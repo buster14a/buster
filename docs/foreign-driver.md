@@ -22,13 +22,9 @@ when the command line names a dynamic linker or a shared library, with neither
 `-static` nor `-pie`, #5050) named `a.out`, entry `_start`, the lanes
 its objects pay for (below), and all optional transformations disabled but the
 debug sections' strings' merge ("Merged debug strings";
-`--no-merge-debug-strings` concatenates them). `--merge-strings` merges
-nothing where a PC-relative reference reaches a literal, as in a PIE or a
-shared library that compilers' objects make: the link succeeds with every copy
-kept and one note on standard error that names the reason, which
-`--fatal-warnings` doesn't count
-([#5845](https://github.com/buster14a/buster/issues/5845); [foreign string
-merging](foreign-string-merging.md)'s "Refusals"). `-pie` makes a dynamic PIE,
+`--no-merge-debug-strings` concatenates them). `--merge-strings` keeps each
+string literal once, in every kind of output
+([foreign string merging](foreign-string-merging.md)). `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of

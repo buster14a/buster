@@ -636,14 +636,14 @@ static void test_plan(Test *test)
     snprintf(jq_full, sizeof(jq_full), "%s/full.json", test->work);
     check(test, full_status == 0 && full_out != NULL && write_file(jq_full, full_out, strlen(full_out)), "plan full");
     free(full_out);
-    check(test, jq_check(".include | length == 7", jq_full), "full include count");
+    check(test, jq_check(".include | length == 6", jq_full), "full include count");
     size_t lines = count_lines(full); (void)lines;
     char blocks_path[TEST_PATH], plan_path[TEST_PATH];
     snprintf(blocks_path, sizeof(blocks_path), "%s/blocks.tsv", full);
     snprintf(plan_path, sizeof(plan_path), "%s/plan.tsv", full);
     check(test, count_lines(blocks_path) >= 6 && unique_second_fields(blocks_path) == (unsigned)count_lines(blocks_path), "full groups are distinct");
     check(test, unique_second_fields(plan_path) == (unsigned)count_lines(plan_path), "full plan names are distinct");
-    check(test, file_contains(plan_path, "Benchmark-the-whole-link-against-GNU-ld-lld-mold-and-wild") && file_contains(plan_path, "Benchmark-foreign-string-pooling-through-executable-output") && file_contains(plan_path, "Benchmark-the-floors"), "full plan names");
+    check(test, file_contains(plan_path, "Benchmark-the-whole-link-against-GNU-ld-lld-mold-and-wild") && file_contains(plan_path, "Benchmark-the-executable-writer") && file_contains(plan_path, "Benchmark-the-floors"), "full plan names");
     DIR *listing = opendir(full);
     for (struct dirent *entry = listing != NULL ? readdir(listing) : NULL; entry != NULL; entry = readdir(listing))
     {

@@ -4869,6 +4869,22 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
             {
                 continue;
             }
+            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+            {
+                // The atom of a pruned frame isn't the section's bytes, nor will one be whose new relocations leave an
+                // orphan to prune: a full link takes both.
+                const ForeignLinkUnwind* frame = foreign_link_unwind(&entry->converted, obj_id, s);
+                valid = frame == 0 || frame->plan.bytes.length == frame->plan.old_length;
+                if (valid && !rela_unchanged)
+                {
+                    const Elf64_Shdr rhdr = daemon_plan_new_shdr(plan, rela_sec);
+                    valid = !foreign_unwind_orphans(daemon_plan_new_sec_bytes(plan, rela_sec, &rhdr));
+                }
+                if (!valid)
+                {
+                    continue;
+                }
+            }
 
             bool reused = false;
             uint32_t fbegin = 1u;
@@ -6542,10 +6558,6 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
     const bool done_fast = hit != 0 && done;
-    if (done_fast)
-    {
-        foreign_driver_strings_note(&hit->driver);
-    }
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
@@ -6900,6 +6912,7 @@ static void daemon_session_entry(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;

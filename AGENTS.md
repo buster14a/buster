@@ -413,7 +413,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-inflate, test-zstd` — `inflate.c`, `zstd_decompress.c` — [guide](docs/commands/foreign-debug.md).
 - `link-foreign` — `foreign_driver.c` — [guide](docs/commands/foreign-driver.md).
 - `foreign-gc` (section GC) — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
-- `benchmark-foreign-strings` — `foreign_strings.c` — [guide](docs/commands/foreign-strings.md).
+- `--merge-strings` (string literals) — `foreign_literals.c` — [guide](docs/commands/foreign-literals.md).
 - `foreign-unwind` (COMDAT unwind pruning) — `foreign_unwind.c` — [guide](docs/commands/foreign-unwind.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
@@ -421,4 +421,4 @@ index](docs/commands/README.md#detailed-sections).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
-- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_pptok, wf_objcheck, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).
+- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_opt_diff, wf_pptok, wf_objcheck, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).

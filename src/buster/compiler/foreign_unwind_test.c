@@ -264,6 +264,71 @@ static void foreign_unwind_test_kept(ForeignTestTally* tally, const ForeignUnwin
     arena_pop_to(arena, saved);
 }
 
+// What ld.lld -r leaves of an FDE's relocations when it discards the function: type, symbol and addend 0.
+static void foreign_unwind_test_orphan(ForeignUnwindTestInput* fixture, uint32_t record)
+{
+    fixture->records[record].section = 0;
+    for (uint32_t i = 0; i < fixture->relocation_count; i += 1)
+    {
+        Elf64_Rela* relocation = &fixture->relocations[i];
+        if (relocation->r_offset >= fixture->records[record].offset && relocation->r_offset < fixture->records[record].offset + fixture->records[record].length)
+        {
+            relocation->r_info = 0;
+            relocation->r_addend = 0;
+        }
+    }
+}
+
+static bool foreign_unwind_test_found(const ForeignUnwindTestInput* fixture)
+{
+    return foreign_unwind_orphans((String8){
+        .pointer = (char*)fixture->relocations,
+        .length = (uint64_t)fixture->relocation_count * sizeof(Elf64_Rela),
+    });
+}
+
+static void foreign_unwind_test_orphans(ForeignTestTally* tally, Arena* arena)
+{
+    ForeignUnwindTestInput fixture;
+    // Each FDE of tables of 1 to 17 as the orphan, in every place of a batch and of a tail; then the relocation as GNU
+    // ld -r leaves it, at the offset of the entry before it, which is no orphan.
+    for (uint32_t count = 1; count <= 17; count += 1)
+    {
+        for (uint32_t orphan = 0; orphan < count; orphan += 1)
+        {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "FDE %u of %u is an orphan", orphan, count);
+            foreign_unwind_test_begin(&fixture);
+            const uint32_t cie = foreign_unwind_test_cie(&fixture, false, count > 1);
+            for (uint32_t fde = 0; fde < count; fde += 1)
+            {
+                foreign_unwind_test_fde(&fixture, cie, 1, false, fde != orphan, 1, fde != orphan ? 101 : 0);
+            }
+            foreign_test_expect(tally, !foreign_unwind_test_found(&fixture), "no orphan before one is made", detail);
+            foreign_unwind_test_orphan(&fixture, cie + 1 + orphan);
+            foreign_test_expect(tally, foreign_unwind_test_found(&fixture), "find the orphan's relocation", detail);
+            foreign_unwind_test_kept(tally, &fixture, arena, detail);
+            if (orphan != 0)
+            {
+                fixture.relocations[orphan].r_offset = fixture.relocations[orphan - 1].r_offset;
+                foreign_test_expect(tally, !foreign_unwind_test_found(&fixture), "a relocation at the offset before it is no orphan's", detail);
+            }
+        }
+    }
+    foreign_unwind_test_begin(&fixture);
+    foreign_test_expect(tally, !foreign_unwind_test_found(&fixture), "an empty table has no orphan", 0);
+
+    // The orphan's LSDA pointer keeps its bytes without a relocation, and the CIE that only it used goes with it.
+    foreign_unwind_test_begin(&fixture);
+    const uint32_t dropped_cie = foreign_unwind_test_cie(&fixture, true, false);
+    const uint32_t dropped = foreign_unwind_test_fde(&fixture, dropped_cie, 1, true, false, 1, 0);
+    const uint32_t cie = foreign_unwind_test_cie(&fixture, true, true);
+    foreign_unwind_test_fde(&fixture, cie, 1, true, true, 1, 101);
+    foreign_unwind_test_orphan(&fixture, dropped);
+    fixture.bytes[fixture.records[dropped].offset + 17] = 5;
+    foreign_unwind_test_kept(tally, &fixture, arena, "an orphan with an LSDA and a CIE of its own");
+}
+
 static void foreign_unwind_test_successes(ForeignTestTally* tally, Arena* arena)
 {
     ForeignUnwindTestInput fixture;
@@ -434,6 +499,8 @@ static void foreign_unwind_test_failures(ForeignTestTally* tally, Arena* arena)
         "unsupported initial-location encoding",
         "CIE augmentation extends beyond record",
         "nonzero bytes after terminator",
+        "NONE with a symbol at pc_begin",
+        "NONE of no symbol beside pc_begin",
     };
     for (uint32_t change = 0; change < BUSTER_ARRAY_LENGTH(cases); change += 1)
     {
@@ -492,6 +559,11 @@ static void foreign_unwind_test_failures(ForeignTestTally* tally, Arena* arena)
         else if (change == 13)
         {
             fixture.bytes[15] = 0x7f;
+        }
+        else if (change == 15 || change == 16)
+        {
+            fixture.relocations[0].r_info = ELF64_R_INFO(change == 15 ? 1 : 0, R_X86_64_NONE);
+            fixture.relocations[0].r_offset += change == 16 ? 4 : 0;
         }
         else
         {
@@ -558,6 +630,7 @@ static bool foreign_unwind_test(void)
     if (arena.base != 0)
     {
         foreign_unwind_test_successes(&tally, &arena);
+        foreign_unwind_test_orphans(&tally, &arena);
         foreign_unwind_test_failures(&tally, &arena);
         foreign_unwind_test_order_errors(&tally, &arena);
     }

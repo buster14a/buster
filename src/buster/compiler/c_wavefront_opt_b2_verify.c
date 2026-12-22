@@ -754,16 +754,19 @@ struct WfB2vSum
     bool ok;
 };
 
-// Expand V through the rows that make it until only STOP0 and STOP1, the values the operation holds in registers, are
-// left. WIDTH bytes of the result are used, so a row at least that wide may be split; a narrower index would need its
-// extension, which no address form has. WHOLE splits V itself even where the operation also reads V.
-static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t stop0, uint32_t stop1, uint32_t width)
+// Expand V through the rows that make it until only BASE and INDEX << SCALE, what the operation reads in registers, are
+// left. Each stands for one term: in c + c with a constant c, the operation may read one c and have the other as its
+// displacement. WIDTH bytes of the result are used, so a row at least that wide may be split; a narrower index would need
+// its extension, which no address form has. WHOLE splits V itself even where the operation also reads V.
+static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t base, uint32_t index, uint32_t scale, uint32_t width)
 {
     const WfOptFunc* const fn = c->fn;
     WfB2vSum s;
     uint32_t todo[BUSTER_WF_B2V_TERMS + 2u];
     uint32_t todo_shift[BUSTER_WF_B2V_TERMS + 2u];
     uint32_t top = 1u;
+    bool base_left = base != BUSTER_WF_IR_VAL_NONE;
+    bool index_left = index != BUSTER_WF_IR_VAL_NONE;
     memset(&s, 0, sizeof(s));
     s.symaddr = BUSTER_WF_IR_VAL_NONE;
     s.alloca = BUSTER_WF_IR_VAL_NONE;
@@ -775,7 +778,10 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t s
         top -= 1u;
         const uint32_t x = todo[top];
         const uint32_t sh = todo_shift[top];
-        const bool held = (x == stop0 || x == stop1) && !(whole && step == 0u);
+        const bool split = whole && step == 0u;
+        const bool is_base = !split && base_left && x == base && sh == 0u;
+        const bool is_index = !split && !is_base && index_left && x == index && sh == scale;
+        const bool held = is_base || is_index;
         const bool known = x < fn->inst_count && step < 4u * BUSTER_WF_B2V_TERMS;
         const WfOptInst* const ins = known ? &fn->insts[x] : NULL;
         const bool wide = known && wf_b2_type_width(ins->ty) >= width;
@@ -792,6 +798,8 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t s
                 s.val[s.terms] = x;
                 s.shift[s.terms] = sh;
                 s.terms += 1u;
+                base_left = base_left && !is_base;
+                index_left = index_left && !is_index;
             }
         }
         else if (ins->op == WF_IR_OP_ICONST)
@@ -855,7 +863,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
     const uint8_t where = m->flags & (BUSTER_WF_VMOP_F_MEM_RIP | BUSTER_WF_VMOP_F_MEM_FRAME);
     const uint32_t b = wf_b2v_val(c, base);
     const uint32_t x = wf_b2v_val(c, index);
-    const WfB2vSum s = wf_b2v_sum(c, ptr, false, b, x, 8u);
+    const WfB2vSum s = wf_b2v_sum(c, ptr, false, b, x, wf_b2_unpack_scale(m->cc_scale), 8u);
     bool ok = wf_b2v_sum_is(&s, b, x, wf_b2_unpack_scale(m->cc_scale)) && (m->flags & BUSTER_WF_VMOP_F_HAS_MEM) != 0u;
     uint64_t disp = s.constant;
     if (s.symaddr != none)
@@ -923,7 +931,7 @@ static bool wf_b2v_is_lea(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint
     const uint32_t b = wf_b2v_val(c, m->v_src0);
     const uint32_t x = wf_b2v_val(c, m->v_src1);
     const uint32_t scale = wf_b2_unpack_scale(m->cc_scale);
-    const WfB2vSum s = wf_b2v_sum(c, i, true, b, x, width);
+    const WfB2vSum s = wf_b2v_sum(c, i, true, b, x, scale, width);
     WfOptMop want = wf_b2v_want(WF_MOP2_LEA_SIB, width, i, b, x, BUSTER_WF_IR_VAL_NONE);
     want.cc_scale = wf_b2_pack_cc_scale(0u, (uint8_t)scale, false);
     want.disp = m->disp;

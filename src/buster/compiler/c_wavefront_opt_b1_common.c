@@ -114,6 +114,8 @@ struct WfB1ModuleCtx
     uint32_t anon_str_seq;
     uint32_t static_loc_seq;
     const char* last_refusal; // why the last function was refused, or NULL
+    uint8_t last_refused;     // enum WfB1Refusal of the last function
+    bool roomy;               // reserve eight times what a function's tokens say it needs
     bool log_refusals;
     bool skip_finalize;
     WfB1Stats stats;
@@ -2049,133 +2051,56 @@ static uint32_t wf_b1_addr_of(WfB1FnCtx* fc, WfB1Val v)
     return ptr;
 }
 
-static uint32_t wf_b1_emit_shift_imm(WfB1FnCtx* fc, uint8_t op, uint32_t v, uint32_t by)
+// Packing starts a bit-field at any bit of its first byte (#5558), so one that doesn't fit its unit ends in the byte after it,
+// and in no later one. The rest of the field is read there, and nothing past it: the object may end with that byte.
+// UNIT_V is the unit at PTR; the result is the field's value in its declared type.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_load_split_bf_cold(WfB1FnCtx* fc, uint32_t unit_v, uint32_t ptr, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
-    return by != 0u ? wf_b1_emit_op2(fc, op, WF_IR_TY_I64, v, wf_b1_emit_iconst(fc, WF_IR_TY_I64, by)) : v;
-}
-
-// COUNT bytes at PTR + AT, 8 at most, as an integer of 64 bits; or, with STORE, V's low bytes there. Nothing beyond them is
-// touched, since the object may end a page.
-BUSTER_WF_COLD
-static uint32_t wf_b1_bytes(WfB1FnCtx* fc, uint32_t ptr, uint32_t at, uint32_t count, uint16_t flags, uint32_t alias, bool store, uint32_t v)
-{
-    static const uint8_t types[9] = { [1] = WF_IR_TY_I8, [2] = WF_IR_TY_I16, [4] = WF_IR_TY_I32, [8] = WF_IR_TY_I64 };
-    uint32_t all = BUSTER_WF_IR_VAL_NONE;
-    for (uint32_t done = 0u; done < count;)
+    const uint32_t base_wty = wf_ty_strip_bitfield(wty);
+    const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, base_wty);
+    const uint32_t ubits = wf_ir_type_bits(unit_ty);
+    const uint32_t bw = wf_ty_bf_width(wty);
+    const uint32_t bo = wf_ty_bf_off(wty);
+    const uint32_t end_ptr = wf_b1_emit_ptradd_const(fc, ptr, (int64_t)(ubits / 8u));
+    const uint32_t end_v = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, WF_IR_TY_I8, mfl, end_ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                              0u, alias_id, wf_ir_meta_pack(1u, 0u));
+    const uint32_t unit64 = ubits < 64u ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, unit_v) : unit_v;
+    const uint32_t end64 = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, end_v);
+    const uint32_t low = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I64, unit64, wf_b1_emit_iconst(fc, WF_IR_TY_I64, bo));
+    const uint32_t high = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, end64, wf_b1_emit_iconst(fc, WF_IR_TY_I64, ubits - bo));
+    uint32_t cur = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, low, high);
+    if (bw < 64u)
     {
-        uint32_t size = 8u;
-        while (size > count - done)
-        {
-            size /= 2u;
-        }
-        const uint8_t ty = types[size];
-        const uint32_t from = wf_b1_emit_ptradd_const(fc, ptr, (int64_t)(at + done));
-        const uint32_t meta = wf_ir_meta_pack(1u, 0u);
-        if (store)
-        {
-            const uint32_t part = wf_b1_emit_shift_imm(fc, WF_IR_OP_LSHR, v, 8u * done);
-            (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, flags, from,
-                                     size == 8u ? part : wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, ty, part), BUSTER_WF_IR_VAL_NONE, 0u, alias, meta);
-        }
-        else
-        {
-            uint32_t part = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, ty, flags, from, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, alias, meta);
-            part = size == 8u ? part : wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, part);
-            part = wf_b1_emit_shift_imm(fc, WF_IR_OP_SHL, part, 8u * done);
-            all = done == 0u ? part : wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, all, part);
-        }
-        done += size;
+        const uint32_t sh = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u - bw);
+        cur = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, cur, sh);
+        cur = wf_b1_emit_op2(fc, wf_b1_wfty_is_unsigned(base_wty) ? WF_IR_OP_LSHR : WF_IR_OP_ASHR, WF_IR_TY_I64, cur, sh);
     }
-    return all;
+    return ubits < 64u ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, unit_ty, cur) : cur;
 }
 
-// A bit-field of a packed structure that doesn't fit its storage unit, WIDTH bits from bit OFF of PTR on: at most 9 bytes.
-typedef struct WfB1Span WfB1Span;
-struct WfB1Span
+// Writes the bits of MASKED, a split field's value without bits above its width, that lie in the byte after its unit at PTR.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_store_split_bf_cold(WfB1FnCtx* fc, uint32_t masked, uint32_t ptr, uint32_t lty, uint16_t mfl, uint32_t alias_id)
 {
-    uint32_t ptr;
-    uint32_t first; // the byte its lowest bit is in
-    uint32_t shift; // and where in it
-    uint32_t low;   // the bytes, 8 at most, and the ones after them
-    uint32_t high;
-    uint32_t alias;
-    uint16_t flags;
-};
-
-static WfB1Span wf_b1_bf_span(uint32_t ptr, uint32_t off, uint32_t width, uint16_t flags, uint32_t alias)
-{
-    const uint32_t bytes = (off % 8u + width + 7u) / 8u;
-    return (WfB1Span){
-        .ptr = ptr,
-        .first = off / 8u,
-        .shift = off % 8u,
-        .low = bytes < 8u ? bytes : 8u,
-        .high = bytes < 8u ? 0u : bytes - 8u,
-        .alias = alias,
-        .flags = (uint16_t)(flags & BUSTER_WF_IR_F_VOLATILE),
-    };
-}
-
-// The field in the low bits of an integer of 64 bits, with others' above.
-BUSTER_WF_COLD
-static uint32_t wf_b1_load_span(WfB1FnCtx* fc, const WfB1Span* s)
-{
-    uint32_t v = wf_b1_bytes(fc, s->ptr, s->first, s->low, s->flags, s->alias, false, 0u);
-    v = wf_b1_emit_shift_imm(fc, WF_IR_OP_LSHR, v, s->shift);
-    if (s->high != 0u)
-    {
-        const uint32_t top = wf_b1_bytes(fc, s->ptr, s->first + 8u, s->high, s->flags, s->alias, false, 0u);
-        v = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, v, wf_b1_emit_shift_imm(fc, WF_IR_OP_SHL, top, 64u - s->shift));
-    }
-    return v;
-}
-
-// Puts V, which has nothing above the field's MASK, in place of the bits KEEP doesn't have of the COUNT bytes at AT.
-BUSTER_WF_COLD
-static void wf_b1_merge_bytes(WfB1FnCtx* fc, const WfB1Span* s, uint32_t at, uint32_t count, uint64_t keep, uint32_t v)
-{
-    const uint32_t old = wf_b1_bytes(fc, s->ptr, at, count, s->flags, s->alias, false, 0u);
-    const uint32_t kept = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, old, wf_b1_emit_iconst(fc, WF_IR_TY_I64, keep));
-    (void)wf_b1_bytes(fc, s->ptr, at, count, s->flags, s->alias, true, wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, kept, v));
-}
-
-BUSTER_WF_COLD
-static void wf_b1_store_span(WfB1FnCtx* fc, const WfB1Span* s, uint64_t mask, uint32_t v)
-{
-    wf_b1_merge_bytes(fc, s, s->first, s->low, ~(mask << s->shift), wf_b1_emit_shift_imm(fc, WF_IR_OP_SHL, v, s->shift));
-    if (s->high != 0u)
-    {
-        wf_b1_merge_bytes(fc, s, s->first + 8u, s->high, ~(mask >> (64u - s->shift)),
-                          wf_b1_emit_shift_imm(fc, WF_IR_OP_LSHR, v, 64u - s->shift));
-    }
-}
-
-static uint64_t wf_b1_bf_mask(uint32_t width)
-{
-    return width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << width) - 1u;
-}
-
-BUSTER_WF_COLD
-static uint32_t wf_b1_materialize_split_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint8_t unit_ty, uint16_t mfl, uint32_t alias_id)
-{
-    const uint32_t width = wf_ty_bf_width(wty);
-    const WfB1Span span = wf_b1_bf_span(ptr, wf_ty_bf_off(wty), width, mfl, alias_id);
-    uint32_t v = wf_b1_load_span(fc, &span);
-    if (wf_b1_wfty_is_unsigned(wf_ty_strip_bitfield(wty)))
-    {
-        v = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, v, wf_b1_emit_iconst(fc, WF_IR_TY_I64, wf_b1_bf_mask(width)));
-    }
-    else
-    {
-        v = wf_b1_emit_shift_imm(fc, WF_IR_OP_SHL, v, 64u - width);
-        v = wf_b1_emit_shift_imm(fc, WF_IR_OP_ASHR, v, 64u - width);
-    }
-    return unit_ty == WF_IR_TY_I64 ? v : wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, unit_ty, v);
+    const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, wf_ty_strip_bitfield(lty));
+    const uint32_t ubits = wf_ir_type_bits(unit_ty);
+    const uint32_t in_unit = ubits - wf_ty_bf_off(lty);
+    const uint32_t kept_mask = 0xffu & ~((1u << (wf_ty_bf_width(lty) - in_unit)) - 1u);
+    const uint32_t end_ptr = wf_b1_emit_ptradd_const(fc, ptr, (int64_t)(ubits / 8u));
+    const uint32_t old = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, WF_IR_TY_I8, mfl, end_ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                            0u, alias_id, wf_ir_meta_pack(1u, 0u));
+    const uint32_t kept = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I8, old, wf_b1_emit_iconst(fc, WF_IR_TY_I8, kept_mask));
+    const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, unit_ty, masked, wf_b1_emit_iconst(fc, unit_ty, in_unit));
+    const uint32_t rest8 = ubits > 8u ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I8, rest) : rest;
+    const uint32_t merged = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I8, kept, rest8);
+    (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, mfl, end_ptr, merged, BUSTER_WF_IR_VAL_NONE, 0u, alias_id, wf_ir_meta_pack(1u, 0u));
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_materialize_unit_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint16_t mfl, uint32_t alias_id)
+static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
+    const uint32_t ptr = wf_b1_addr_of(fc, v);
     const uint32_t base_wty = wf_ty_strip_bitfield(wty);
     const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, base_wty);
     const uint32_t ubits = wf_ir_type_bits(unit_ty);
@@ -2193,7 +2118,11 @@ static uint32_t wf_b1_materialize_unit_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint
     const uint32_t bw = wf_ty_bf_width(wty);
     const uint32_t bo = wf_ty_bf_off(wty);
     uint32_t cur = raw;
-    if (wf_b1_wfty_is_unsigned(base_wty))
+    if (bo + bw > ubits)
+    {
+        cur = wf_b1_load_split_bf_cold(fc, raw, ptr, wty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias_id);
+    }
+    else if (wf_b1_wfty_is_unsigned(base_wty))
     {
         if (bo != 0u)
         {
@@ -2223,16 +2152,6 @@ static uint32_t wf_b1_materialize_unit_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint
         }
     }
     return cur;
-}
-
-BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint16_t mfl, uint32_t alias_id)
-{
-    const uint32_t ptr = wf_b1_addr_of(fc, v);
-    const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, wf_ty_strip_bitfield(wty));
-    const bool split = wf_ty_bf_off(wty) + wf_ty_bf_width(wty) > wf_ir_type_bits(unit_ty);
-    return split ? wf_b1_materialize_split_bf_cold(fc, ptr, wty, unit_ty, mfl, alias_id)
-                 : wf_b1_materialize_unit_bf_cold(fc, ptr, wty, mfl, alias_id);
 }
 
 BUSTER_WF_OPT_B1_HOT
@@ -2511,37 +2430,31 @@ static WfB1Val wf_b1_store_bf_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uint
     const uint32_t ptr = wf_b1_addr_of(fc, lhs);
     uint32_t rv = wf_b1_materialize_rval(fc, rhs);
     rv = wf_b1_convert_id(fc, rv, rty, base_lty);
+    const uint32_t old_u = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, unit_ty,
+                                              (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
+                                              ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                              0u, lalias, wf_ir_meta_pack(al, 0u));
     const uint32_t bw = wf_ty_bf_width(lty);
     const uint32_t bo = wf_ty_bf_off(lty);
-    const uint64_t fmask = wf_b1_bf_mask(bw);
-    uint32_t masked_rv = BUSTER_WF_IR_VAL_NONE;
+    const uint64_t fmask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
+    const uint64_t clr_mask = ~(fmask << bo);
+    const uint32_t cm_v = wf_b1_emit_iconst(fc, unit_ty, clr_mask);
+    const uint32_t fm_v = wf_b1_emit_iconst(fc, unit_ty, fmask);
+    const uint32_t kept = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, old_u, cm_v);
+    const uint32_t masked_rv = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, rv, fm_v);
+    uint32_t ins = masked_rv;
+    if (bo != 0u)
+    {
+        const uint32_t sh = wf_b1_emit_iconst(fc, unit_ty, (uint64_t)bo);
+        ins = wf_b1_emit_op2(fc, WF_IR_OP_SHL, unit_ty, ins, sh);
+    }
+    const uint32_t merged = wf_b1_emit_op2(fc, WF_IR_OP_OR, unit_ty, kept, ins);
+    (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID,
+                             (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
+                             ptr, merged, BUSTER_WF_IR_VAL_NONE, 0u, lalias, wf_ir_meta_pack(al, 0u));
     if (bo + bw > ubits)
     {
-        const WfB1Span span = wf_b1_bf_span(ptr, bo, bw, lmfl, lalias);
-        masked_rv = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, rv, wf_b1_emit_iconst(fc, unit_ty, fmask));
-        wf_b1_store_span(fc, &span, fmask, unit_ty == WF_IR_TY_I64 ? masked_rv : wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, masked_rv));
-    }
-    else
-    {
-        const uint32_t old_u = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, unit_ty,
-                                                  (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
-                                                  ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                                  0u, lalias, wf_ir_meta_pack(al, 0u));
-        const uint64_t clr_mask = ~(fmask << bo);
-        const uint32_t cm_v = wf_b1_emit_iconst(fc, unit_ty, clr_mask);
-        const uint32_t fm_v = wf_b1_emit_iconst(fc, unit_ty, fmask);
-        const uint32_t kept = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, old_u, cm_v);
-        masked_rv = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, rv, fm_v);
-        uint32_t ins = masked_rv;
-        if (bo != 0u)
-        {
-            const uint32_t sh = wf_b1_emit_iconst(fc, unit_ty, (uint64_t)bo);
-            ins = wf_b1_emit_op2(fc, WF_IR_OP_SHL, unit_ty, ins, sh);
-        }
-        const uint32_t merged = wf_b1_emit_op2(fc, WF_IR_OP_OR, unit_ty, kept, ins);
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID,
-                                 (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
-                                 ptr, merged, BUSTER_WF_IR_VAL_NONE, 0u, lalias, wf_ir_meta_pack(al, 0u));
+        wf_b1_store_split_bf_cold(fc, masked_rv, ptr, lty, (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE), lalias);
     }
     uint32_t ret_v = masked_rv;
     if (!wf_b1_wfty_is_unsigned(base_lty) && bw < ubits)
@@ -3509,6 +3422,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         uint32_t ret_wty = wf_ty_scalar(2u, false);
         uint32_t ret_opt_ty = 0u;
         const WfFnSig* wf_sig = NULL;
+        const uint32_t* plain_types = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
         bool fnptr_void_opt = false;
@@ -3533,6 +3447,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         fixed_params = wf_sig->nparams;
                         is_variadic = wf_fn_sig_is_variadic(wf_sig);
                     }
+                    else if (wf_bind_fn_has_plain_sig(fb))
+                    {
+                        plain_types = fc->eng->fn_sig_ext_types + wf_bind_fn_plain_off(fb);
+                        fixed_params = wf_bind_fn_plain_nparams(fb);
+                    }
                 }
                 if (fc->opt != NULL && fid < fc->opt->ident_meta_cap)
                 {
@@ -3544,7 +3463,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         {
                             opt_sig = &fc->opt->fn_sigs[osidx];
                             ret_opt_ty = opt_sig->ret_ty;
-                            if (wf_sig == NULL)
+                            if (wf_sig == NULL && plain_types == NULL)
                             {
                                 fixed_params = opt_sig->nparams;
                                 is_variadic = opt_sig->is_variadic != 0u;
@@ -3645,9 +3564,9 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 const uint32_t aty = wf_ty_strip_bitfield(av.wf_ty);
                 uint32_t passed_ty = aty;
                 (void)wf_b1_refuse_type(fc, aty);
-                if (wf_sig != NULL && i < wf_sig->nparams)
+                if (i < fixed_params && (wf_sig != NULL || plain_types != NULL))
                 {
-                    const uint32_t pty = wf_fn_sig_param_type(fc->eng, wf_sig, i);
+                    const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i) : plain_types[i];
                     if (!wf_b1_wfty_is_agg_val(fc->eng, pty))
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pty);
@@ -3697,7 +3616,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     fc->ssa->call_arg_count = arg_off + nargs;
                     const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
-                    const bool prototyped = (wf_sig != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                    const bool prototyped = (wf_sig != NULL || plain_types != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
                     // The descriptors are made last: the arguments may have made calls, and so descriptors, of their own.
                     uint32_t described = 0u;
                     if (ret_irty == WF_IR_TY_AGG)

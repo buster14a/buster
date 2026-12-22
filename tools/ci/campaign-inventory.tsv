@@ -5,7 +5,6 @@ object	300	c020	Benchmark the import path
 object	300	c022	Benchmark the executable writer
 object	300	c024	Benchmark the foreign inputs against mold and wild
 object	300	c025	Benchmark the foreign inputs
-object	300	c026	Benchmark foreign string pooling through executable output
 backend	420	c027	Benchmark the whole link against GNU ld, lld, mold and wild
 backend	420	c028	Benchmark the whole link by link-foreign
 object	300	c029	Benchmark the floors

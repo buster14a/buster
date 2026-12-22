@@ -1124,6 +1124,8 @@ int main(void)
     make_deb("libperf", "2.0", native_arch, "libimage (>= 0.5), libpinned (= 1.0)");
     make_deb("zstd", "1.1", native_arch, NULL);
     make_deb("qemu-user", "1:8.2.2", native_arch, NULL);
+    make_deb("csmith", "2.3.0", native_arch, NULL);
+    make_deb("libcsmith-dev", "2.3.0", native_arch, NULL);
     make_deb("libpinned", "1.0", native_arch, NULL);
     make_deb("pinner", "1.0", native_arch, "libpinned (= 1.0)");
     make_deb("libimage", "1.0", native_arch, NULL);
@@ -1905,7 +1907,7 @@ int main(void)
     expect_grep(log_path_local, "input=apt source=network", "the wavefront apt closure was not acquired");
     expect_grep(log_path_local, "input=wavefront-corpora source=network", "the wavefront corpora were not acquired");
     expect_grep(log_path_local, "acquiring the wavefront corpora failed (attempt 1 of 3)", "the failed download was not retried");
-    const char* wavefront_request = "request gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev qemu-user";
+    const char* wavefront_request = "request gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev qemu-user csmith libcsmith-dev";
     char wmanifest[PATH_MAX];
     snprintf(wmanifest, sizeof(wmanifest), "%s/apt/MANIFEST", wbundle);
     expect_grep_exact(wmanifest, wavefront_request, "the wavefront manifest does not record its package list");

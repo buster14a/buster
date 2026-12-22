@@ -58,8 +58,6 @@ struct ForeignDriver
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
     bool merge_strings;
-    // Why --merge-strings merged nothing (foreign_strings_refusal), or null: set by the link, for its note.
-    const char* strings_refusal;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
     bool dedup_unwind;
@@ -2334,16 +2332,6 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
-// Says that --merge-strings merged nothing, and why (#5845). A note, not a warning, which --fatal-warnings would fail
-// the link on: the output is right, only larger. The daemon repeats it when an unchanged link needs no work.
-static void foreign_driver_strings_note(const ForeignDriver* driver)
-{
-    if (driver->strings_refusal != 0)
-    {
-        fprintf(stderr, "link-foreign: note: --merge-strings left the string literals unmerged: %s\n", driver->strings_refusal);
-    }
-}
-
 // A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
 typedef struct ForeignDriverWarning ForeignDriverWarning;
 struct ForeignDriverWarning
@@ -2352,47 +2340,55 @@ struct ForeignDriverWarning
     uint32_t symbol_length;
     String8 text;
     uint32_t object;
+    // Whether the link has a symbol of a tied warning's name, which a reference may still print it for.
+    bool found;
     bool printed;
 };
 
-// Sets in `marked` the bit of each symbol whose name is a tied warning's (`count` of them), 16 symbols at a time: a gather
-// of their names' lengths against the warnings', then the bytes of the few that are as long.
-static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked)
+// Sets in `marked` the bit of the symbol that each tied warning (`count` of them) names, which the resolution's table has:
+// a warning is a global name's, as GNU ld's is. The first and the last marked go in *lowest and *highest, or 0, which is
+// no symbol.
+static void foreign_driver_warned_symbols(const Foreign* foreign, const ForeignLink* converted, ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest,
+                                          SymbolId* highest)
 {
-    const uint32_t symbol_count = link->symbols.count;
-    memset(marked, 0, ((uint64_t)symbol_count + 31) / 32 * sizeof(*marked));
-    for (SymbolId first = 0; first < symbol_count; first += 16)
+    *lowest = 0;
+    *highest = 0;
+    memset(marked, 0, ((uint64_t)converted->link.symbols.count + 31) / 32 * sizeof(*marked));
+    for (uint32_t w = 0; w < count; w += 1)
     {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, symbol_count - first < 16 ? symbol_count - first : 16);
-        const __m512i names = _mm512_maskz_loadu_epi32(lanes, link->symbols.name + first);
-        const __mmask16 named = _mm512_test_epi32_mask(names, names);
-        const __m512i lengths = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), named, names, (const void*)link->names.length, sizeof(uint32_t));
-        for (uint32_t w = 0; w < count; w += 1)
+        const uint32_t length = warnings[w].symbol_length;
+        const uint32_t name = length != 0 ? foreign_find_name(foreign, warnings[w].symbol, length, link_hash(warnings[w].symbol, length)) : 0;
+        const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+        if (symbol != 0)
         {
-            const uint32_t length = warnings[w].symbol_length;
-            uint32_t same = length != 0 ? _mm512_mask_cmpeq_epi32_mask(named, lengths, _mm512_set1_epi32((int)length)) : 0;
-            for (; same != 0; same &= same - 1)
-            {
-                const SymbolId symbol = first + (SymbolId)__builtin_ctz(same);
-                const bool equal = memcmp(warnings[w].symbol, link->names.bytes[link->symbols.name[symbol]], length) == 0;
-                marked[symbol / 32] |= (uint32_t)equal << (symbol % 32);
-            }
+            warnings[w].found = true;
+            marked[symbol / 32] |= 1u << (symbol % 32);
+            *lowest = *lowest == 0 || symbol < *lowest ? symbol : *lowest;
+            *highest = symbol > *highest ? symbol : *highest;
         }
     }
 }
 
-// The first fixup at or after `fixup` whose target is marked, or the fixups' count: 16 targets at a time.
-static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32_t* marked, FixupId fixup)
+// The first fixup at or after `fixup` whose target is marked, or the fixups' count: 16 targets at a time against the
+// marked symbols' range, from `lowest` to `highest`, and a target in it against the marks. Most links with a warning have
+// one marked symbol, and a gather for every 16 fixups cost a link of buster's own objects 2.3 ms of 25 (#5991).
+static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32_t* marked, SymbolId lowest, SymbolId highest, FixupId fixup)
 {
+    const __m512i low = _mm512_set1_epi32((int)lowest);
+    const __m512i span = _mm512_set1_epi32((int)(highest - lowest));
     uint32_t hits = 0;
     FixupId first = fixup;
     while (hits == 0 && first < fixups->count)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, fixups->count - first < 16 ? fixups->count - first : 16);
         const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first);
-        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_srli_epi32(targets, 5), (const void*)marked, sizeof(uint32_t));
-        const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
-        hits = _mm512_mask_test_epi32_mask(lanes, words, bits);
+        const __mmask16 near = _mm512_mask_cmple_epu32_mask(lanes, _mm512_sub_epi32(targets, low), span);
+        if (near != 0)
+        {
+            const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), near, _mm512_srli_epi32(targets, 5), (const void*)marked, sizeof(uint32_t));
+            const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
+            hits = _mm512_mask_test_epi32_mask(near, words, bits);
+        }
         first += hits != 0 ? (uint32_t)__builtin_ctz(hits) : 16;
     }
     return first < fixups->count ? first : fixups->count;
@@ -2464,12 +2460,20 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
         // Only a reference to a tied warning's symbol prints: glibc's static dlopen has one, in a link of a million fixups.
         uint32_t* const marked = at != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ((uint64_t)link->symbols.count + 31) / 32) : 0;
         fits = fits && marked != 0;
+        SymbolId lowest = 0;
+        SymbolId highest = 0;
         if (marked != 0)
         {
-            foreign_driver_warned_symbols(link, warnings, at, marked);
+            foreign_driver_warned_symbols(foreign, converted, warnings, at, marked, &lowest, &highest);
         }
-        for (FixupId fixup = marked != 0 ? foreign_driver_next_warned(&link->fixups, marked, 0) : link->fixups.count; fixup < link->fixups.count;
-             fixup = foreign_driver_next_warned(&link->fixups, marked, fixup + 1))
+        // The search ends with the last warning that a reference can print, not with the last fixup.
+        uint32_t waiting = 0;
+        for (uint32_t w = 0; w < at; w += 1)
+        {
+            waiting += warnings[w].found ? 1 : 0;
+        }
+        for (FixupId fixup = highest != 0 ? foreign_driver_next_warned(&link->fixups, marked, lowest, highest, 0) : link->fixups.count; waiting != 0 && fixup < link->fixups.count;
+             fixup = foreign_driver_next_warned(&link->fixups, marked, lowest, highest, fixup + 1))
         {
             const SymbolId target = link->fixups.target[fixup];
             const NameId name_id = target != 0 ? link->symbols.name[target] : 0;
@@ -2551,6 +2555,7 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
                     }
                 }
                 warning->printed = true;
+                waiting -= 1;
                 warned += 1;
                 if (func_found)
                 {
@@ -3048,7 +3053,9 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
                 const uint32_t unit = link->atoms.unit[atom];
-                if (unit == 0 || unit >= foreign->object_count)
+                // The merged literals of an alignment (foreign_literals.c) are no object's, and are named as LLD names them.
+                const bool literals = unit == 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS && link->atoms.size[atom] != 0;
+                if ((unit == 0 && !literals) || unit >= foreign->object_count)
                 {
                     continue;
                 }
@@ -3056,6 +3063,11 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
                 if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
+                    continue;
+                }
+                if (literals)
+                {
+                    fprintf(out, " <internal>(.rodata.str1.%u) 0x%016llx %8llx\n", 1u << link->atoms.alignment_log2[atom], (unsigned long long)address, (unsigned long long)size);
                     continue;
                 }
                 String8 input_name = link->atoms.section[atom];
@@ -3547,6 +3559,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
+            .emit_relocs = driver.linker.emit_relocs,
             .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
             .script = driver.script,
@@ -3623,16 +3636,20 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    if (succeeded && !driver.help && driver.merge_strings)
+    // A script's layout merges the literals itself, with the option or without (executable_script_dedup_strings).
+    if (succeeded && !driver.help && driver.merge_strings && driver.script == NULL)
     {
-        ForeignStringsMerge merged = { 0 };
-        const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
-        driver.strings_refusal = foreign_strings_refusal(error);
-        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || driver.strings_refusal != 0;
-        foreign_driver_strings_note(&driver);
+        ForeignLiterals literals;
+        if (foreign_literals_begin(&literals, &converted, &foreign, lanes, &arena))
+        {
+            lane_flow_round_begin(active_flow, FOREIGN_FLOW_LITERALS, &literals, lanes);
+            foreign_literals_lane(&literals);
+            lane_flow_round_end(active_flow);
+        }
+        succeeded = literals.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded)
         {
-            fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
+            foreign_driver_link_error(&driver, &foreign, (ForeignLinkResult){ .error = literals.error });
         }
     }
     // The inserted sections and the symbols' order (#5848), on the atoms as they will be written, to which it adds the
@@ -3891,6 +3908,7 @@ static void foreign_driver_flow(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case FOREIGN_FLOW_END: break;
                 }

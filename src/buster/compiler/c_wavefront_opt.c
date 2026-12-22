@@ -2946,6 +2946,234 @@ static void wf_opt_parse_bracket(
     *out_quals = bq;
 }
 
+// Whether the `(` at LP begins a parameter list, `()` included, and not a declarator in parentheses: `int (T)` with a typedef
+// name T is a function that takes a T, and `int (x)` an int (C17 6.7.6.3p11).
+static bool wf_opt_opens_params(WfEngine* eng, uint32_t lp, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t q = lp + 1u;
+    bool opens = q >= end || kinds[q] == WF_TOK_RPAREN || kinds[q] == WF_TOK_DOT;
+    if (!opens && kinds[q] != WF_TOK_STAR && kinds[q] != WF_TOK_LPAREN)
+    {
+        opens = wf_opt_parse_decl_spec(eng, &q, end).seen;
+    }
+    return opens;
+}
+
+// Reads the qualifiers after a `*`, from *IO on.
+static uint8_t wf_opt_parse_ptr_quals(const WfEngine* eng, uint32_t* io, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t q = *io;
+    uint8_t quals = 0u;
+    while (q < end && (kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_RESTRICT ||
+                       wf_opt_is_atomic_tok(eng, kinds[q], datas[q])))
+    {
+        quals |= kinds[q] == WF_TOK_KW_CONST      ? BUSTER_WF_OPT_Q_CONST
+                 : kinds[q] == WF_TOK_KW_VOLATILE ? BUSTER_WF_OPT_Q_VOLATILE
+                 : kinds[q] == WF_TOK_KW_RESTRICT ? BUSTER_WF_OPT_Q_RESTRICT
+                                                  : BUSTER_WF_OPT_Q_ATOMIC;
+        q += 1u;
+    }
+    *io = q;
+    return quals;
+}
+
+// The type of a function that returns RET_TY and whose parameters are [LO, HI), for a function or a pointer to one that is a
+// parameter itself. Its own parameters' declarators aren't followed further down: one with a function, an array or a pointer
+// in parentheses is known to be a pointer, and to what isn't.
+static WfOptTypeId wf_opt_parse_inner_params(WfEngine* eng, uint32_t lo, uint32_t hi, WfOptTypeId ret_ty)
+{
+    WfOptCtx* const opt = eng->opt;
+    const uint8_t* const kinds = eng->tile->kind;
+    WfOptTypeId tys[32];
+    uint32_t count = 0u;
+    bool is_variadic = false;
+    const bool is_void = lo + 1u == hi && kinds[lo] == WF_TOK_KW_VOID;
+    uint32_t at = is_void ? hi : lo;
+    while (at < hi)
+    {
+        uint32_t end = at;
+        uint32_t depth = 0u;
+        while (end < hi && (depth != 0u || kinds[end] != WF_TOK_COMMA))
+        {
+            const bool opens = kinds[end] == WF_TOK_LPAREN || kinds[end] == WF_TOK_LBRACKET;
+            const bool closes = kinds[end] == WF_TOK_RPAREN || kinds[end] == WF_TOK_RBRACKET;
+            depth = opens ? depth + 1u : closes && depth != 0u ? depth - 1u : depth;
+            end += 1u;
+        }
+        if (at + 2u < end && kinds[at] == WF_TOK_DOT && kinds[at + 1u] == WF_TOK_DOT)
+        {
+            is_variadic = true;
+        }
+        else
+        {
+            uint32_t q = at;
+            const WfOptSpecRes spec = wf_opt_parse_decl_spec(eng, &q, end);
+            WfOptTypeId ty = spec.seen ? spec.base_ty : wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
+            while (q < end && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_RESTRICT))
+            {
+                const bool star = kinds[q] == WF_TOK_STAR;
+                q += 1u;
+                ty = star ? wf_opt_make_ptr(opt, ty, wf_opt_parse_ptr_quals(eng, &q, end), 0u, 0u) : ty;
+            }
+            q += q < end && kinds[q] == WF_TOK_IDENT ? 1u : 0u;
+            // `(x)` and `((x))` are the name alone.
+            uint32_t after = q;
+            while (after < end && kinds[after] == WF_TOK_LPAREN)
+            {
+                after += 1u;
+            }
+            after += after < end && kinds[after] == WF_TOK_IDENT ? 1u : 0u;
+            while (after < end && kinds[after] == WF_TOK_RPAREN)
+            {
+                after += 1u;
+            }
+            const bool name_only = (after == end || kinds[after] == WF_TOK_KW_ATTRIBUTE) && !wf_opt_opens_params(eng, q, end);
+            if (q < end && kinds[q] == WF_TOK_LBRACKET)
+            {
+                ty = wf_opt_make_ptr(opt, ty, 0u, BUSTER_WF_OPT_TF_DECAYED_PARAM, 0u);
+            }
+            else if (q < end && kinds[q] == WF_TOK_LPAREN && !name_only)
+            {
+                ty = wf_opt_make_ptr(opt, wf_opt_make_func(opt, ty, NULL, 0u, false, true), 0u, 0u, 0u);
+            }
+            if (count < 32u)
+            {
+                tys[count] = ty;
+                count += 1u;
+            }
+        }
+        at = end < hi ? end + 1u : hi;
+    }
+    return wf_opt_make_func(opt, ret_ty, tys, count, is_variadic, lo >= hi);
+}
+
+// The type of a parameter whose specifiers and first stars give BASE, with the rest of its declarator in [LO, HI), and its name
+// in *PID. A declarator in parentheses is a layer of its own, and the type is built from the outermost layer in: `int (*(a[2]))(int)`
+// is an array of pointers to functions. Then an array becomes a pointer to its element, with the extent of `[static N]`, and a
+// function a pointer to it (C17 6.7.6.3p7-8).
+static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t hi, WfOptTypeId base, uint32_t* pid)
+{
+    typedef struct WfOptParamLayer WfOptParamLayer;
+    struct WfOptParamLayer
+    {
+        uint8_t stars[4];
+        uint32_t star_count;
+        uint32_t suffix;
+        uint32_t end;
+    };
+    WfOptCtx* const opt = eng->opt;
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfOptParamLayer layers[8];
+    uint32_t count = 0u;
+    uint32_t at = lo;
+    uint32_t end = hi;
+    bool inner = true;
+    while (inner && count < 8u)
+    {
+        WfOptParamLayer* const layer = &layers[count];
+        layer->star_count = 0u;
+        while (at < end && kinds[at] == WF_TOK_STAR)
+        {
+            at += 1u;
+            const uint8_t quals = wf_opt_parse_ptr_quals(eng, &at, end);
+            if (layer->star_count < 4u)
+            {
+                layer->stars[layer->star_count] = quals;
+                layer->star_count += 1u;
+            }
+        }
+        inner = at < end && kinds[at] == WF_TOK_LPAREN && !wf_opt_opens_params(eng, at, end);
+        if (inner)
+        {
+            const uint32_t rp = wf_opt_find_matching_rparen(kinds, at + 1u, end);
+            layer->suffix = rp < end ? rp + 1u : end;
+            layer->end = end;
+            at += 1u;
+            end = rp;
+        }
+        else
+        {
+            if (at < end && kinds[at] == WF_TOK_IDENT)
+            {
+                *pid = datas[at];
+                at += 1u;
+            }
+            layer->suffix = at;
+            layer->end = end;
+        }
+        count += 1u;
+    }
+
+    // An array's first dimension waits, as FIRST, until it is known whether the array is the parameter itself.
+    WfOptTypeId ty = base;
+    bool is_array = false;
+    bool is_func = false;
+    bool first_static = false;
+    uint8_t first_quals = 0u;
+    uint32_t first = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const WfOptParamLayer* const layer = &layers[i];
+        uint32_t q = layer->suffix;
+        const bool array = q < layer->end && kinds[q] == WF_TOK_LBRACKET;
+        const bool func = q < layer->end && kinds[q] == WF_TOK_LPAREN;
+        if (is_array && (layer->star_count != 0u || array || func))
+        {
+            ty = wf_opt_make_array(opt, ty, first);
+            is_array = false;
+        }
+        is_func = is_func && layer->star_count == 0u && !array && !func;
+        for (uint32_t k = 0u; k < layer->star_count; k += 1u)
+        {
+            ty = wf_opt_make_ptr(opt, ty, layer->stars[k], 0u, 0u);
+        }
+        if (array)
+        {
+            uint32_t dims[8];
+            uint32_t dim_count = 0u;
+            while (q < layer->end && kinds[q] == WF_TOK_LBRACKET)
+            {
+                uint32_t dim = 0u;
+                bool is_static = false;
+                uint8_t quals = 0u;
+                wf_opt_parse_bracket(eng, &q, layer->end, &dim, &is_static, &quals);
+                first_static = dim_count == 0u ? is_static : first_static;
+                first_quals = dim_count == 0u ? quals : first_quals;
+                if (dim_count < 8u)
+                {
+                    dims[dim_count] = dim;
+                    dim_count += 1u;
+                }
+            }
+            for (uint32_t k = dim_count; k > 1u; k -= 1u)
+            {
+                ty = wf_opt_make_array(opt, ty, dims[k - 1u]);
+            }
+            first = dims[0];
+            is_array = true;
+        }
+        else if (func)
+        {
+            ty = wf_opt_parse_inner_params(eng, q + 1u, wf_opt_find_matching_rparen(kinds, q + 1u, layer->end), ty);
+            is_func = true;
+        }
+    }
+    if (is_array)
+    {
+        const bool extent = first_static && first > 0u;
+        ty = wf_opt_make_ptr(opt, ty, first_quals, extent ? BUSTER_WF_OPT_TF_STATIC_EXTENT : BUSTER_WF_OPT_TF_DECAYED_PARAM, extent ? first : 0u);
+    }
+    else if (is_func)
+    {
+        ty = wf_opt_make_ptr(opt, ty, 0u, 0u, 0u);
+    }
+    return ty;
+}
+
 // Non-recursive parameter-list parser for function definitions, prototypes, and function pointers.
 // Handles nested function-pointer parameters via explicit bracket/paren slicing (zero recursion!).
 static void wf_opt_parse_param_list_flat(WfEngine* eng, uint32_t ps, uint32_t pe, WfOptParamList* out)
@@ -3122,190 +3350,7 @@ static void wf_opt_parse_param_list_flat(WfEngine* eng, uint32_t ps, uint32_t pe
                     }
                 }
                 uint32_t pid = 0u;
-                bool is_ptr_arr = false;
-                if (q < seg_end && kinds[q] == WF_TOK_LPAREN && q + 1u < seg_end && kinds[q + 1u] == WF_TOK_STAR)
-                {
-                    // Function-pointer or pointer-to-array parameter: e.g. `int (*cb)(double, long)` or `int (*a)[8]`.
-                    const uint32_t rp = wf_opt_find_matching_rparen(kinds, q + 1u, seg_end);
-                    uint32_t ip = q + 2u;
-                    uint8_t fp_quals[4] = { 0u, 0u, 0u, 0u };
-                    uint32_t fp_stars = 1u;
-                    while (ip < rp)
-                    {
-                        if (kinds[ip] == WF_TOK_STAR && fp_stars < 4u)
-                        {
-                            fp_stars += 1u;
-                            ip += 1u;
-                        }
-                        else if (kinds[ip] == WF_TOK_KW_CONST)
-                        {
-                            fp_quals[fp_stars - 1u] |= BUSTER_WF_OPT_Q_CONST;
-                            ip += 1u;
-                        }
-                        else if (kinds[ip] == WF_TOK_KW_VOLATILE)
-                        {
-                            fp_quals[fp_stars - 1u] |= BUSTER_WF_OPT_Q_VOLATILE;
-                            ip += 1u;
-                        }
-                        else if (kinds[ip] == WF_TOK_KW_RESTRICT)
-                        {
-                            fp_quals[fp_stars - 1u] |= BUSTER_WF_OPT_Q_RESTRICT;
-                            ip += 1u;
-                        }
-                        else if (kinds[ip] == WF_TOK_IDENT)
-                        {
-                            pid = datas[ip++];
-                        }
-                        else
-                        {
-                            ip += 1u;
-                        }
-                    }
-                    q = rp < seg_end ? rp + 1u : seg_end;
-                    if (q < seg_end && kinds[q] == WF_TOK_LBRACKET)
-                    {
-                        is_ptr_arr = true;
-                        uint32_t dims[8];
-                        uint32_t nd = 0u;
-                        while (q < seg_end && kinds[q] == WF_TOK_LBRACKET)
-                        {
-                            uint32_t d = 0u;
-                            bool st = false;
-                            uint8_t bq = 0u;
-                            wf_opt_parse_bracket(eng, &q, seg_end, &d, &st, &bq);
-                            if (nd < 8u)
-                            {
-                                dims[nd++] = d;
-                            }
-                        }
-                        for (int di = (int)nd - 1; di >= 0; di -= 1)
-                        {
-                            pty = wf_opt_make_array(opt, pty, dims[di]);
-                        }
-                        for (uint32_t si = 0u; si < fp_stars; si += 1u)
-                        {
-                            pty = wf_opt_make_ptr(opt, pty, fp_quals[si], 0u, 0u);
-                        }
-                    }
-                    else if (q < seg_end && kinds[q] == WF_TOK_LPAREN)
-                    {
-                        // Parse 1-level nested function-pointer parameter types iteratively (zero recursion!).
-                        const uint32_t fp_rp = wf_opt_find_matching_rparen(kinds, q + 1u, seg_end);
-                        WfOptTypeId sub_tys[32];
-                        uint32_t sub_n = 0u;
-                        bool sub_var = false;
-                        bool sub_kr = (q + 1u >= fp_rp);
-                        if (!(q + 2u == fp_rp && kinds[q + 1u] == WF_TOK_KW_VOID) && q + 1u < fp_rp)
-                        {
-                            uint32_t sp_i = q + 1u;
-                            while (sp_i < fp_rp)
-                            {
-                                uint32_t sc = sp_i;
-                                uint32_t spd = 0u;
-                                while (sc < fp_rp)
-                                {
-                                    if (kinds[sc] == WF_TOK_LPAREN)
-                                    {
-                                        spd += 1u;
-                                    }
-                                    else if (kinds[sc] == WF_TOK_RPAREN && spd > 0u)
-                                    {
-                                        spd -= 1u;
-                                    }
-                                    else if (kinds[sc] == WF_TOK_COMMA && spd == 0u)
-                                    {
-                                        break;
-                                    }
-                                    sc += 1u;
-                                }
-                                if (sp_i + 2u < sc && kinds[sp_i] == WF_TOK_DOT && kinds[sp_i + 1u] == WF_TOK_DOT)
-                                {
-                                    sub_var = true;
-                                    break;
-                                }
-                                uint32_t sq = sp_i;
-                                const WfOptSpecRes ssp = wf_opt_parse_decl_spec(eng, &sq, sc);
-                                WfOptTypeId sty = ssp.seen ? ssp.base_ty : wf_opt_make_prim(opt, WF_OPT_TY_INT, 0u, 0u, 0u);
-                                while (sq < sc && (kinds[sq] == WF_TOK_STAR || kinds[sq] == WF_TOK_KW_CONST ||
-                                                   kinds[sq] == WF_TOK_KW_VOLATILE || kinds[sq] == WF_TOK_KW_RESTRICT))
-                                {
-                                    if (kinds[sq] == WF_TOK_STAR)
-                                    {
-                                        uint8_t sqq = 0u;
-                                        sq += 1u;
-                                        while (sq < sc && (kinds[sq] == WF_TOK_KW_CONST || kinds[sq] == WF_TOK_KW_VOLATILE || kinds[sq] == WF_TOK_KW_RESTRICT))
-                                        {
-                                            if (kinds[sq] == WF_TOK_KW_CONST)
-                                            {
-                                                sqq |= BUSTER_WF_OPT_Q_CONST;
-                                            }
-                                            else if (kinds[sq] == WF_TOK_KW_VOLATILE)
-                                            {
-                                                sqq |= BUSTER_WF_OPT_Q_VOLATILE;
-                                            }
-                                            else
-                                            {
-                                                sqq |= BUSTER_WF_OPT_Q_RESTRICT;
-                                            }
-                                            sq += 1u;
-                                        }
-                                        sty = wf_opt_make_ptr(opt, sty, sqq, 0u, 0u);
-                                    }
-                                    else
-                                    {
-                                        sq += 1u;
-                                    }
-                                }
-                                if (sub_n < 32u)
-                                {
-                                    sub_tys[sub_n++] = sty;
-                                }
-                                sp_i = sc < fp_rp ? sc + 1u : fp_rp;
-                            }
-                        }
-                        pty = wf_opt_make_func(opt, pty, sub_tys, sub_n, sub_var, sub_kr);
-                        for (uint32_t si = 0u; si < fp_stars; si += 1u)
-                        {
-                            pty = wf_opt_make_ptr(opt, pty, fp_quals[si], 0u, 0u);
-                        }
-                        q = fp_rp < seg_end ? fp_rp + 1u : seg_end;
-                    }
-                }
-                else if (q < seg_end && kinds[q] == WF_TOK_IDENT)
-                {
-                    pid = datas[q++];
-                }
-
-                // Array parameter decay: preserve C17 `T[static N]` extent vs plain decayed `T[N]` refusal!
-                if (!is_ptr_arr && q < seg_end && kinds[q] == WF_TOK_LBRACKET)
-                {
-                    uint32_t dims[8];
-                    bool is_st[8];
-                    uint8_t bqs[8];
-                    uint32_t nd = 0u;
-                    while (q < seg_end && kinds[q] == WF_TOK_LBRACKET)
-                    {
-                        uint32_t d = 0u;
-                        bool st = false;
-                        uint8_t bq = 0u;
-                        wf_opt_parse_bracket(eng, &q, seg_end, &d, &st, &bq);
-                        if (nd < 8u)
-                        {
-                            dims[nd] = d;
-                            is_st[nd] = st;
-                            bqs[nd] = bq;
-                            nd += 1u;
-                        }
-                    }
-                    // Inner dimensions (1..nd-1) form array element type; outermost dim 0 decays to pointer.
-                    for (int di = (int)nd - 1; di >= 1; di -= 1)
-                    {
-                        pty = wf_opt_make_array(opt, pty, dims[di]);
-                    }
-                    const uint8_t pflags = (is_st[0] && dims[0] > 0u) ? BUSTER_WF_OPT_TF_STATIC_EXTENT : BUSTER_WF_OPT_TF_DECAYED_PARAM;
-                    const uint32_t pext = (is_st[0] && dims[0] > 0u) ? dims[0] : 0u;
-                    pty = wf_opt_make_ptr(opt, pty, bqs[0], pflags, pext);
-                }
+                pty = wf_opt_param_declarator(eng, q, seg_end, pty, &pid);
 
                 if (out->nparams < BUSTER_WF_MAX_PARAMS)
                 {
@@ -4484,6 +4529,23 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             (uint64_t)opt->fn_sig_param_used * sizeof(WfOptTypeId) +
             (uint64_t)opt->attr_count * sizeof(WfOptDeclAttr) +
             (uint64_t)opt->str_used;
+    }
+}
+
+// A line for each captured function, `wf_opt_fn: INDEX NAME STATE`: the index is --bisect-fn's, and the state says whose code
+// the object has, with ` verified` when --opt-verify's checkers accepted it. tools/wavefront/wf_opt_diff.c reads it.
+BUSTER_WF_COLD
+static void wf_opt_list_functions_cold(const WfEngine* eng, FILE* out)
+{
+    const WfOptUnitStore* const s = &eng->opt->store;
+    for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
+    {
+        const WfOptFnDesc* const fn = &s->fns[fi];
+        const bool emitted = (fn->flags & BUSTER_WF_OPT_FN_EMITTED) != 0u;
+        const bool fell_back = (fn->flags & BUSTER_WF_OPT_FN_FELL_BACK_O0) != 0u;
+        const bool verified = emitted && !fell_back && (fn->flags & BUSTER_WF_OPT_FN_VERIFIED) != 0u;
+        fprintf(out, "wf_opt_fn: %u %.*s %s%s\n", fi, (int)eng->ident_str_len[fn->name_id], (const char*)wf_ident_ptr(eng, fn->name_id),
+                !emitted ? "unused" : fell_back ? "O0" : "optimized", verified ? " verified" : "");
     }
 }
 

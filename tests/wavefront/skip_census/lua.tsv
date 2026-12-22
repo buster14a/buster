@@ -5,31 +5,31 @@ file_semi	0	inert	bare file-scope ';' accepted as an empty declaration like clan
 file_extension	146	inert	GNU __extension__ marker at file scope; no semantics or code
 file_static_assert	0	handled	file-scope _Static_assert is evaluated by wf_static_assert_cold and emits no code
 file_pragma_pack	0	handled	#pragma pack updates alignment state through wf_apply_pragma_pack and emits no code
-file_bad_type	0	refuse	file-scope declaration type parse failure skips a token; must fail with a diagnostic
-file_unparsed_decl	0	refuse	file-scope declarator not starting with an identifier skipped to ';'; must fail
-file_decl_tail	0	refuse	failed declarator after comma skips to ';' and stops the list; must fail
-file_typedef_stall	0	fix	valid parenthesized function typedef such as musl's (cookie_read_function_t) steps one token at a time; parse it, do not refuse
+file_bad_type	0	refuse	file-scope declaration type parse failure skips a token; fails with a diagnostic
+file_unparsed_decl	0	refuse	file-scope declarator not starting with an identifier skipped to ';'; fails with a diagnostic
+file_decl_tail	0	refuse	failed declarator after comma skips to ';' and stops the list; fails with a diagnostic
+file_typedef_stall	0	refuse	typedef list loop made no progress; fails with a diagnostic
 stmt_semi	697	inert	empty statement ';' in a body emits nothing
 stmt_assert_void0	0	inert	exact 9-token ((void)(0)); assert expansion is side-effect-free and emits nothing
 stmt_extension	0	inert	statement-level GNU __extension__ marker emits nothing
 stmt_static_assert	0	handled	block-scope _Static_assert is evaluated and emits no code
 stmt_pragma_pack	0	handled	block-scope #pragma pack updates alignment state and emits no code
-stmt_expr_stall	0	refuse	expression statement consumed no token and skipped one; must fail
-local_bad_type	0	refuse	local declaration type parse failure skips a token; must fail
-local_decl_stall	0	refuse	local declarator loop made no progress and skipped a token; must fail
-local_typedef_stall	0	fix	valid local function-pointer typedef steps one token at a time; parse it, do not refuse
+stmt_expr_stall	0	refuse	expression statement consumed no token and skipped one; fails with a diagnostic
+local_bad_type	0	refuse	local declaration type parse failure skips a token; fails with a diagnostic
+local_decl_stall	0	refuse	local declarator loop made no progress and skipped a token; fails with a diagnostic
+local_typedef_stall	0	refuse	typedef list loop made no progress; fails with a diagnostic
 struct_semi	0	inert	extra ';' in a struct or union body accepted like clang; no layout or code
-struct_bad_type	0	refuse	struct member type parse failure skips a token; must fail
-struct_member_stall	0	refuse	struct member loop made no progress and skipped a token; must fail
-struct_nested_stall	0	refuse	nested struct member loop made no progress and skipped a token; must fail
-enum_stall	0	refuse	enum list loop made no progress and skipped a token; must fail
-kr_param_stall	0	refuse	K&R parameter list loop made no progress and skipped a token; must fail
-call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped one; must fail
+struct_bad_type	0	refuse	struct member type parse failure skips a token; fails with a diagnostic
+struct_member_stall	0	refuse	struct member loop made no progress and skipped a token; fails with a diagnostic
+struct_nested_stall	0	refuse	nested struct member loop made no progress and skipped a token; fails with a diagnostic
+enum_stall	0	refuse	enum list loop made no progress and skipped a token; fails with a diagnostic
+kr_param_stall	0	refuse	K&R parameter list loop made no progress and skipped a token; fails with a diagnostic
+call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped one; fails with a diagnostic
 extension_tok	2	inert	GNU __extension__ prefix inside declarations and expressions; no code effect
 attr_tok	77406	handled	attribute/alignas sequence consumed by wf_skip_attr_cold; known attributes are applied or refused, advisory ones ignored
 asm_tok	1470	handled	GNU asm rename sequence consumed by wf_parse_asm_rename_cold; sets the symbol's asm name or fails
 init_excess_array	0	inert	excess braced array initializer elements skipped like clang; values past the array are discarded
 init_excess_struct	0	inert	excess braced struct initializer elements skipped like clang; values past the fields are discarded
 init_excess_scalar	0	inert	excess braced scalar values skipped like clang; values past the first are discarded
-init_local_stall	0	refuse	local initializer loop made no progress and skipped a token; must fail
-init_global_stall	0	refuse	global initializer loop made no progress and skipped a token; must fail
+init_local_stall	0	refuse	local initializer loop made no progress and skipped a token; fails with a diagnostic
+init_global_stall	0	refuse	global initializer loop made no progress and skipped a token; fails with a diagnostic

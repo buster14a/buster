@@ -212,12 +212,7 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
             {
                 first = state->failed_at[other];
                 build->result.error = state->failure[other];
-                const uint32_t name = (uint32_t)names->order[first];
-                build->result.name = name + 1;
-                build->result.object = state->decisions[first].object;
-                build->result.definition = state->decisions[first].definition;
-                build->result.definition_section = state->decisions[first].definition_section;
-                build->result.tls_definition = state->decisions[first].tls_definition;
+                foreign_link_name_failure(&build->result, build->foreign, (uint32_t)names->order[first], &state->decisions[first]);
             }
             state->name_base[other] = name_at;
             state->symbol_base[other] = symbol_at;
@@ -813,7 +808,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             {
                 build->result.error = FOREIGN_LINK_ERROR_CAPACITY;
             }
-            else if (!link_reserve_fixups(&output->link, build->arena, (uint32_t)total_fixups, (uint32_t)total_wide))
+            else if (!link_reserve_fixups(&output->link, build->arena, (uint32_t)total_fixups, (uint32_t)total_wide, build->options.relink || build->options.emit_relocs))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
             }
@@ -1119,7 +1114,11 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                 any_wide = any_wide || task->wide_actual != 0;
             }
             uint64_t* new_begins = 0;
-            if (!any_gap)
+            if (any_gap && foreign_link_find_orphans(build))
+            {
+                build->result.error = FOREIGN_LINK_ERROR_INPUT;
+            }
+            else if (!any_gap)
             {
                 output->link.fixups.count = (uint32_t)state->reloc_fixup_end;
             }
@@ -1536,7 +1535,7 @@ static void foreign_link_unwind_lanes(ForeignLinkLanes* state)
     {
         const uint32_t id = (uint32_t)at + 1;
         lists[at - range.begin] = 0;
-        failure = foreign_link_object_unwind(output, foreign, id, scratch.arena, &lists[at - range.begin]);
+        failure = foreign_link_object_unwind(output, foreign, id, build->prune_orphans, scratch.arena, &lists[at - range.begin]);
         for (const ForeignLinkUnwind* frame = lists[at - range.begin]; failure.error == FOREIGN_LINK_ERROR_NONE && frame != 0; frame = frame->next)
         {
             bytes += foreign_link_unwind_bytes(frame);
@@ -1605,7 +1604,7 @@ static void foreign_link_lane(void* argument)
     {
         foreign_link_build_start(build);
         // The objects' costs, by which the lanes share them: an object's sections and local symbols are what its
-        // import reads. Also build unwind costs for COMDAT/excluded unwind pruning.
+        // import reads. Also build unwind costs for COMDAT/excluded unwind pruning, and for the search for orphans.
         const Foreign* foreign = build->foreign;
         const uint32_t object_count = foreign->object_count;
         const uint32_t unwind_count = object_count > 1 ? object_count - 1 : 0;
@@ -1624,7 +1623,7 @@ static void foreign_link_lane(void* argument)
         for (uint32_t at = 0; costs_ok && at < unwind_count; at += 1)
         {
             const ForeignObject* input = &foreign->objects[at + 1];
-            const bool prune = input->library == 0 && (input->discarded != 0 || input->excluded_allocated);
+            const bool prune = input->library == 0 && (input->discarded != 0 || input->excluded_allocated || build->prune_orphans);
             unwind_cost += prune ? input->relocation_bytes + 64 : 0;
             state->unwind_costs[at] = unwind_cost;
         }

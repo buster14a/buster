@@ -6,30 +6,13 @@
 #5564	5e-3	live-case	1
 #5564	1.0L	live-case	1
 #5564	""	live-list	0
-#5564	""	live-case	1
 #5564	"a\\"b"	live-list	0
-#5564	"a\\"b"	live-case	1
 #5564	"\\\\"	live-list	0
-#5564	"\\\\"	live-case	1
 #5564	"\\q"	live-list	0
-#5564	"\\q"	live-case	1
-#5564	"\\x"	live-case	1
-#5564	"\\u12"	live-case	1
-#5564	"\\ud800"	live-case	1
-#5564	"\\u0041"	live-case	1
 #5564	"\\U00110000"	live-list	0
-#5564	"\\U00110000"	live-case	1
 #5564	"\xc3\xa9"	live-list	0
-#5564	"\xc3\xa9"	live-case	1
-#5564	u"\\x"	live-case	1
-#5564	L"\\x"	live-case	1
-#5564	U"\\ud800"	live-case	1
 #5564	"a\\\x0ab"	live-list	0
-#5564	"a\\\x0ab"	live-case	1
 #5564	$	live-case	1
-// #5836: tokens that a parser path steps over.
-#5836	...	live-function,live-static	1
-#5836	+ +	live-function,live-static,live-case	1
 // #5913: 0x1e+1 is read as three tokens.
 #5913	0x1e+1	str,str-nested	"0x1e+1 +1"
 #5913	0x1e+1	str-variadic	"0x1e+1 +1, z"
@@ -41,7 +24,6 @@
 #5914	\x01	str,str-nested,str-body	""
 #5914	\x01	str-variadic	", z"
 #5914	\x01	str-neighbours	"( )"
-#5914	\x01	live-case	1
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	if,if-argument,if-body	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"

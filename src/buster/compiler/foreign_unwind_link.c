@@ -2,7 +2,11 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The foreign producer's COMDAT unwind handoff. Included by foreign_link.c after its section/symbol import helpers.
-// Only objects with discarded COMDAT or excluded sections need filtering. Original Foreign bytes and headers stay unchanged;
+// Only objects with discarded COMDAT or excluded sections, or an FDE that ld.lld -r left without its function (an
+// orphan, foreign_unwind_orphans), need filtering. An ordinary conversion doesn't look for orphans: that read of every
+// .eh_frame's relocations took 0.5% of a link of 512 objects. If the relocations' import stored fewer fixups than there
+// were relocations, some were R_X86_64_NONE, and only then does foreign_link_find_orphans look; if it finds one, the
+// conversion is made again with those frames pruned too (foreign_link_build_mode). Original Foreign bytes and headers stay unchanged;
 // compact bytes and records live in the output arena. The ordinary importer consumes those records directly.
 // foreign_check_tables already guarantees at most one RELA table per target section.
 // Symbol import first validates original extents; this adapter then maps retained EH symbols into compact bytes.
@@ -28,13 +32,14 @@ static ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_
 
 // One object's unwind plans: for each of its relocation sections that applies to an .eh_frame atom, the pruned frame
 // (foreign_unwind_prune), pushed from `arena` with its record and put first in `*list`. An object without discarded or
-// excluded allocated sections has none.
-static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, Arena* arena, ForeignLinkUnwind** list)
+// excluded allocated sections has none, but with `prune_orphans` for a frame that may hold an orphan.
+static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, bool prune_orphans, Arena* arena, ForeignLinkUnwind** list)
 {
     ForeignLinkResult result = { 0 };
     const ForeignObject* input = &foreign->objects[id];
     const ImportObject* object = &output->objects[id];
-    if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
+    const bool dropped = input->discarded != 0 || input->excluded_allocated;
+    if (input->library == 0 && (dropped || prune_orphans))
     {
         const uint32_t eh = input->eh_frame_section;
         const bool fast_eh = eh != UINT32_MAX;
@@ -44,10 +49,11 @@ static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, c
             const uint32_t section = fast_eh ? input->eh_frame_rela_section : input->relocations[r];
             const Elf64_Shdr header = import_section_header(&input->elf, section);
             const AtomId atom = object->section_atoms[header.sh_info];
-            if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+            const bool unwind = atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
+            const String8 relocations = unwind ? import_section_bytes(&input->elf, &header) : (String8){ 0 };
+            if (unwind && (dropped || foreign_unwind_orphans(relocations)))
             {
                 ForeignLinkUnwind* frame = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
-                const String8 relocations = import_section_bytes(&input->elf, &header);
                 if (frame == 0)
                 {
                     result.error = FOREIGN_LINK_ERROR_MEMORY;
@@ -98,13 +104,14 @@ static bool foreign_link_unwind_table(ForeignLink* output, const Foreign* foreig
     return output->unwind != 0;
 }
 
-static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const Foreign* foreign, bool prune_orphans, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
-        const ForeignObject* input = &foreign->objects[id];
-        if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
+        ForeignLinkUnwind* list = 0;
+        result = foreign_link_object_unwind(output, foreign, id, prune_orphans, arena, &list);
+        if (result.error == FOREIGN_LINK_ERROR_NONE && list != 0)
         {
             if (output->unwind == 0 && !foreign_link_unwind_table(output, foreign, arena))
             {
@@ -112,7 +119,7 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
             }
             else
             {
-                result = foreign_link_object_unwind(output, foreign, id, arena, &output->unwind[id]);
+                output->unwind[id] = list;
             }
         }
     }

@@ -1,0 +1,6 @@
+// Csmith seeds that a driver is known to get wrong, for wf_gates --only csmith (#5524): `SEED TAB COMPILER TAB RESULT TAB #ISSUE`.
+// The compiler is O0 (buster-wf-cc) or O1, O2 or O3 (buster-wf-opt), and the result is how the report's text begins. A failure
+// that isn't here fails the gate. So does a line whose failure doesn't happen, or happens in another way.
+4	O0	malformed: callee-saved: func_1 at	#6006
+74	O0	wrong: it prints something else	#5852
+108	O0	wrong: it prints something else	#5852

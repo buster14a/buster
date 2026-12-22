@@ -128,6 +128,12 @@ struct ForeignDebugStringPool
     uint32_t grow;
     uint32_t unfinished;
     uint32_t stop;
+    // Each string's alignment in the block, less 1, for a pool of literals (foreign_literals.c): 0 for a debug section's.
+    // The bytes between strings are zero. And where the last string ends, by the lanes' largest.
+    uint64_t align_mask;
+    uint64_t end;
+    // How many strings the sections have, if the producer has counted them, or 0: the table's first size.
+    uint64_t strings;
 };
 
 // The hash of `length` bytes at `bytes`, none past them read: each 64 bytes whitened and through an AES round at once,
@@ -881,33 +887,45 @@ static bool foreign_debug_string_upgrade_compact(ForeignDebugStringPool* pool, u
     return ok;
 }
 
+// Of strings that the producer counted: slots that three in four of them fill to the table's half, where it grows. Lane 0
+// alone makes the larger table, and one with room for all of them costs more to clear than it saves where many repeat: of
+// the literals of 512 generated C units 98 in 100 are distinct, and of buster's own 33.
 static uint64_t foreign_debug_string_estimate_capacity(const ForeignDebugStringPool* pool)
 {
-    const uint64_t bytes = pool->costs[pool->count - 1];
-    const uint64_t every = foreign_debug_string_capacity(2 * bytes + 2);
-    uint64_t largest = 0;
-    uint32_t sample = 0;
-    for (uint32_t s = 0; s < pool->count; s += 1)
+    uint64_t result;
+    if (pool->strings != 0)
     {
-        const uint64_t size = pool->costs[s] - (s != 0 ? pool->costs[s - 1] : 0);
-        sample = size > largest ? s : sample;
-        largest = size > largest ? size : largest;
+        result = foreign_debug_string_capacity(pool->strings + pool->strings / 2);
     }
-    const uint64_t sampled = largest < 32768 ? largest : 32768;
-    uint64_t nuls = 0;
-    for (uint64_t at = 0; at < sampled; at += 64)
+    else
     {
-        const __mmask64 loaded = sampled - at >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)(sampled - at));
-        const __m512i block = _mm512_maskz_loadu_epi8(loaded, pool->sections[sample].bytes + at);
-        nuls += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
+        const uint64_t bytes = pool->costs[pool->count - 1];
+        const uint64_t every = foreign_debug_string_capacity(2 * bytes + 2);
+        uint64_t largest = 0;
+        uint32_t sample = 0;
+        for (uint32_t s = 0; s < pool->count; s += 1)
+        {
+            const uint64_t size = pool->costs[s] - (s != 0 ? pool->costs[s - 1] : 0);
+            sample = size > largest ? s : sample;
+            largest = size > largest ? size : largest;
+        }
+        const uint64_t sampled = largest < 32768 ? largest : 32768;
+        uint64_t nuls = 0;
+        for (uint64_t at = 0; at < sampled; at += 64)
+        {
+            const __mmask64 loaded = sampled - at >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)(sampled - at));
+            const __m512i block = _mm512_maskz_loadu_epi8(loaded, pool->sections[sample].bytes + at);
+            nuls += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
+        }
+        const uint64_t rest = bytes - largest;
+        const uint64_t small_rest = rest < (4ull << 20) ? rest : (4ull << 20);
+        const uint64_t large_rest = rest - small_rest;
+        const uint64_t effective = largest + small_rest / 4 + large_rest / 32;
+        const uint64_t strings = (nuls + 1) * effective / (sampled != 0 ? sampled : 1);
+        const uint64_t first = foreign_debug_string_capacity(pool->first_capacity != 0 ? pool->first_capacity : strings * 5 / 2);
+        result = pool->first_capacity == 0 && every < first ? every : first;
     }
-    const uint64_t rest = bytes - largest;
-    const uint64_t small_rest = rest < (4ull << 20) ? rest : (4ull << 20);
-    const uint64_t large_rest = rest - small_rest;
-    const uint64_t effective = largest + small_rest / 4 + large_rest / 32;
-    const uint64_t strings = (nuls + 1) * effective / (sampled != 0 ? sampled : 1);
-    const uint64_t first = foreign_debug_string_capacity(pool->first_capacity != 0 ? pool->first_capacity : strings * 5 / 2);
-    return pool->first_capacity == 0 && every < first ? every : first;
+    return result;
 }
 
 static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
@@ -1238,17 +1256,50 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
     }
 }
 
+// The lane's strings that kept their slots into the block, each with its place at its slot. `align_mask` is the pool's, a
+// constant 0 for a packed one's.
+BUSTER_INLINE void foreign_debug_strings_copy(ForeignDebugStringPool* pool, const ForeignDebugStringCandidate* candidates, uint64_t count, const uint64_t align_mask)
+{
+    uint32_t current = UINT32_MAX;
+    uint64_t at = 0;
+    uint64_t end = 0;
+    for (uint64_t c = 0; c < count; c += 1)
+    {
+        const ForeignDebugStringCandidate candidate = candidates[c];
+        const ForeignDebugStringSection* section = &pool->sections[candidate.section];
+        at = candidate.section != current ? section->kept_base : at;
+        current = candidate.section;
+        memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
+        pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
+        at += (uint64_t)candidate.length + 1;
+        if (align_mask != 0)
+        {
+            const uint64_t gap = (0 - at) & align_mask;
+            end = at > end ? at : end;
+            memset(pool->merged + at, 0, gap);
+            at += gap;
+        }
+    }
+    if (align_mask != 0)
+    {
+        __atomic_fetch_max(&pool->end, end, __ATOMIC_RELAXED);
+    }
+}
+
 // A pool's strings merged (see the file's comment), by every lane of the calling thread's group: the sections' maps,
 // and the block (pool->merged, pool->merged_bytes) from the pool's arena. Lane 0 reads pool->result after it.
 static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
 {
     const uint32_t lane = lane_index();
     const uint32_t lanes = lane_count();
-    if (lanes == 1)
+    // The kernel for one lane packs its strings: it is the debug sections' and has nothing for an alignment, which cost
+    // them 1 to 2% of their merge even as a constant 0 (#5898). One lane merges an aligned pool as several do.
+    const bool packed = pool->align_mask == 0;
+    if (packed && lanes == 1)
     {
         foreign_debug_strings_merge_1t(pool);
     }
-    else if (pool->first_capacity == 0 && pool->costs[pool->count - 1] < (256ull << 10))
+    else if (packed && pool->first_capacity == 0 && pool->costs[pool->count - 1] < (256ull << 10))
     {
         if (lane == 0)
         {
@@ -1324,6 +1375,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         const bool inserted = foreign_debug_string_proceed(pool);
         if (inserted)
         {
+            const uint64_t align_mask = pool->align_mask;
             uint64_t kept = 0;
             for (uint64_t c = 0; c < mine.candidate_count; c += 1)
             {
@@ -1334,7 +1386,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
                 {
                     mine.candidates[kept] = candidate;
                     kept += 1;
-                    section->kept_bytes += (uint64_t)candidate.length + 1;
+                    section->kept_bytes += ((uint64_t)candidate.length + 1 + align_mask) & ~align_mask;
                 }
             }
             mine.candidate_count = kept;
@@ -1387,19 +1439,20 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         }
         if (foreign_debug_string_proceed(pool) && inserted)
         {
-            uint32_t current = UINT32_MAX;
-            uint64_t at = 0;
-            for (uint64_t c = 0; c < mine.candidate_count; c += 1)
+            if (pool->align_mask == 0)
             {
-                const ForeignDebugStringCandidate candidate = mine.candidates[c];
-                const ForeignDebugStringSection* section = &pool->sections[candidate.section];
-                at = candidate.section != current ? section->kept_base : at;
-                current = candidate.section;
-                memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
-                pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
-                at += (uint64_t)candidate.length + 1;
+                foreign_debug_strings_copy(pool, mine.candidates, mine.candidate_count, 0);
+            }
+            else
+            {
+                foreign_debug_strings_copy(pool, mine.candidates, mine.candidate_count, pool->align_mask);
             }
             lane_sync();
+            if (lane == 0 && pool->align_mask != 0)
+            {
+                // Without the last string's own padding.
+                pool->merged_bytes = pool->end;
+            }
             // Pass 3: each string's start and its place, its slot's, with prefetch ahead instead of vpgather.
             const uint32_t* slot_places = pool->slot_places;
             for (uint32_t j = 0; j < mine.owned_count; j += 1)

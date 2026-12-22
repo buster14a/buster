@@ -508,12 +508,13 @@ jobs:
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's
-      # raddbg_main.c, each object buster-wf-cc's byte for byte.
+      # raddbg_main.c, each object buster-wf-cc's byte for byte. The csmith gate (#5524), generated programs for fixed seeds
+      # through the plain drivers against clang, runs here because this item ends long before the queue's last one.
       - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only tsan --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only tsan,csmith --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates

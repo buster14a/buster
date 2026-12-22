@@ -108,6 +108,11 @@ struct ForeignLink
     // Canonical symbol by ForeignNames index, and input-index maps by ForeignObject index.
     SymbolId* names;
     ImportObject* objects;
+    // Every regular object's ForeignObject.rare together, and the ids, first to last, that a crt object may have
+    // (BUSTER_FOREIGN_RARE_CRT): what the names' decisions ask, without reading each name's object.
+    uint8_t rare;
+    uint32_t crt_first;
+    uint32_t crt_last;
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
@@ -229,6 +234,8 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // --emit-relocs: the link keeps each fixup's ELF type (LinkFixups.elf_type), as a relinkable output's does.
+    bool emit_relocs;
     // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic (#5033): 0 none, 1 functions,
     // 2 non-weak functions, 3 every symbol: a shared library's own definitions of the matching kind are
     // marked protected here, so the writer binds the library's references to them locally while they stay
@@ -931,11 +938,10 @@ struct ForeignLinkName
     uint8_t common_alignment;
     bool kept;
     ForeignLinkError error;
-    // A TLS mismatch's defining object and section (#5037), carried to the result.
-    uint32_t definition;
-    String8 definition_section;
-    bool tls_definition;
 };
+// One of these is written for each name of the link, so what only a report needs isn't kept here: a TLS mismatch's
+// definition comes from the name again (foreign_link_name_failure).
+_Static_assert(sizeof(ForeignLinkName) <= 40, "a name's decision is at most 40 bytes");
 
 // Whether the object defining `name` is a crt startup object (its input's basename names one: Scrt1.o, crt1.o,
 // rcrt1.o), whose own __data_start/data_start definitions the linker supersedes (#4906).
@@ -1145,7 +1151,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
             object_id = winner.object;
         }
     }
-    else if (defined && (foreign->objects[names->winner[name].object].rare & BUSTER_FOREIGN_RARE_CRT) != 0 &&
+    else if (defined && names->winner[name].object - output->crt_first <= output->crt_last - output->crt_first &&
              foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
     {
         // __data_start/data_start from a crt object's own definition are the linker's (#4906): the .data
@@ -1161,16 +1167,14 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         // referenced TLS-ly (the name flag's bit). Reported here, where the winner is known, with both
         // objects and the defining section; link_check would catch it unnamed.
         const bool winner_tls = ELF64_ST_TYPE(winner.info) == STT_TLS;
-        const bool tls_ref = (names->flags[name] & BUSTER_FOREIGN_NAME_TLS_REFERENCED) != 0;
-        if (winner_tls || tls_ref)
+        // The search reads every object's symbols, so only a name with a reference of the other kind makes it.
+        const uint8_t other_kind = winner_tls ? BUSTER_FOREIGN_NAME_PLAIN_REFERENCED : BUSTER_FOREIGN_NAME_TLS_REFERENCED;
+        if ((names->flags[name] & other_kind) != 0)
         {
             const uint32_t referrer = foreign_link_tls_referrer(foreign, name, !winner_tls);
             if (referrer != 0)
             {
                 result.error = FOREIGN_LINK_ERROR_TLS_MISMATCH;
-                result.definition = winner.object;
-                result.definition_section = foreign_link_section_name(foreign, winner.object, winner.section);
-                result.tls_definition = winner_tls;
                 object_id = referrer;
             }
         }
@@ -1235,7 +1239,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         else if (section < output->objects[object_id].section_count)
         {
             atom = output->objects[object_id].section_atoms[section];
-            if (atom != 0 && ELF64_ST_TYPE(symbol.st_info) != STT_SECTION && value < output->link.atoms.size[atom] &&
+            if ((output->rare & BUSTER_FOREIGN_RARE_REVERSED) != 0 && atom != 0 && ELF64_ST_TYPE(symbol.st_info) != STT_SECTION && value < output->link.atoms.size[atom] &&
                 foreign_link_reversed_section(foreign, object_id, section, output->link.atoms.size[atom]))
             {
                 value = foreign_link_mirror_entry(value, output->link.atoms.size[atom]);
@@ -1394,6 +1398,21 @@ static __attribute__((noinline, cold)) SymbolId foreign_link_add_name_slow(Link*
     return symbol;
 }
 
+// Says in `result`, whose error is set, which name's decision failed and the object to blame; and of a TLS mismatch
+// (#5037), the winning definition's object and section and which side is TLS.
+static void foreign_link_name_failure(ForeignLinkResult* result, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
+{
+    result->name = name + 1;
+    result->object = decision->object;
+    if (result->error == FOREIGN_LINK_ERROR_TLS_MISMATCH)
+    {
+        const ForeignWinnerMeta winner = foreign->names.winner[name];
+        result->definition = winner.object;
+        result->definition_section = foreign_link_section_name(foreign, winner.object, winner.section);
+        result->tls_definition = ELF64_ST_TYPE(winner.info) == STT_TLS;
+    }
+}
+
 // Name `name`'s symbol, as foreign_link_decide_name decided it: a common symbol's atom first, then its borrowed name
 // and its symbol, into output->names. Returns FOREIGN_LINK_ERROR_LINK if the link refuses one.
 static inline __attribute__((always_inline)) ForeignLinkError foreign_link_add_name(Link* link, ForeignLink* output, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
@@ -1496,11 +1515,7 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
         }
         if (result.error != FOREIGN_LINK_ERROR_NONE)
         {
-            result.name = name + 1;
-            result.object = decision.object;
-            result.definition = decision.definition;
-            result.definition_section = decision.definition_section;
-            result.tls_definition = decision.tls_definition;
+            foreign_link_name_failure(&result, foreign, name, &decision);
         }
     }
     if (untyped != 0)
@@ -3758,10 +3773,37 @@ struct ForeignLinkBuild
     uint8_t* required;
     ForeignLinkBounds bounds;
     ForeignLinkResult result;
+    // Whether the frames that hold an orphan are pruned; and whether a conversion that doesn't prune them found one,
+    // which stops it (foreign_link_find_orphans).
+    bool prune_orphans;
+    bool found_orphans;
     // When the conversion started, and when each phase ended.
     uint64_t start;
     uint64_t ends[FOREIGN_LINK_PHASES];
 };
+
+// Whether a frame that this conversion took whole holds an orphan, into build->found_orphans. Called when the import of
+// the relocations met an R_X86_64_NONE.
+static bool foreign_link_find_orphans(ForeignLinkBuild* build)
+{
+    const Foreign* foreign = build->foreign;
+    const ForeignLink* output = build->output;
+    for (uint32_t id = 1; !build->prune_orphans && !build->found_orphans && id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &foreign->objects[id];
+        for (uint32_t r = 0; input->library == 0 && !build->found_orphans && r < input->relocation_count; r += 1)
+        {
+            const uint32_t target = input->reloc_targets[r];
+            const AtomId atom = target < input->elf.section_count ? output->objects[id].section_atoms[target] : 0;
+            if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && foreign_link_unwind(output, id, target) == 0)
+            {
+                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
+                build->found_orphans = foreign_unwind_orphans(import_section_bytes(&input->elf, &header));
+            }
+        }
+    }
+    return build->found_orphans;
+}
 
 // The first steps: the libraries, the order, the __start_ and __stop_ plan and the link's tables.
 static void foreign_link_build_start(ForeignLinkBuild* build)
@@ -3827,6 +3869,19 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
         !foreign_link_capacity(foreign, build->bounds.group_count, extra_atoms, extra_names, &capacity, &build->has_shared_names))
     {
         result.error = FOREIGN_LINK_ERROR_CAPACITY;
+    }
+    output->rare = 0;
+    output->crt_first = UINT32_MAX;
+    output->crt_last = UINT32_MAX;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const uint8_t rare = foreign->objects[id].library == 0 ? foreign->objects[id].rare : 0;
+        output->rare |= rare;
+        if ((rare & BUSTER_FOREIGN_RARE_CRT) != 0)
+        {
+            output->crt_first = output->crt_first == UINT32_MAX ? id : output->crt_first;
+            output->crt_last = id;
+        }
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
@@ -4359,7 +4414,7 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     foreign_link_gnu_property_merge(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->arena);
+        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->prune_orphans, build->arena);
     }
     foreign_link_build_required(build);
 }
@@ -5055,8 +5110,10 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
 
 #include <buster/compiler/foreign_link_lanes.c>
 
-static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
-                                                 ForeignLinkOptions options)
+// One conversion. With *orphans it prunes the frames that hold an orphan too; without, it fails and sets *orphans when
+// it finds one, for the caller to convert again.
+static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
+                                                 ForeignLinkOptions options, bool* orphans)
 {
     ForeignLinkBuild build = {
         .output = output,
@@ -5067,6 +5124,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .interpreter = interpreter,
         .defer_undefined = defer_undefined || options.relink,
         .options = options,
+        .prune_orphans = *orphans,
         .start = foreign_now(),
     };
     if (foreign->lanes > 1)
@@ -5099,9 +5157,11 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         SymbolId min_global_special = UINT32_MAX;
         SymbolId max_global_special = 0;
         bool all_checked = false;
+        uint64_t imported_entries = 0;
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            uint64_t exact_entries = foreign_link_bound_relocation_entries(output, foreign, &build.bounds);
+            const uint64_t bound_entries = foreign_link_bound_relocation_entries(output, foreign, &build.bounds);
+            uint64_t exact_entries = bound_entries;
             for (uint32_t id = 1; id < foreign->object_count; id += 1)
             {
                 const ForeignObject* input = &foreign->objects[id];
@@ -5124,11 +5184,12 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                     }
                 }
             }
+            imported_entries = exact_entries - bound_entries;
             if (exact_entries >= UINT32_MAX)
             {
                 build.result.error = FOREIGN_LINK_ERROR_CAPACITY;
             }
-            else if (!link_reserve_fixups(&output->link, arena, (uint32_t)exact_entries, (uint32_t)exact_entries))
+            else if (!link_reserve_fixups(&output->link, arena, (uint32_t)exact_entries, (uint32_t)exact_entries, build.options.relink || build.options.emit_relocs))
             {
                 build.result.error = FOREIGN_LINK_ERROR_MEMORY;
             }
@@ -5181,6 +5242,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         };
         const ImportFixupCheck* active_check = special_bits != 0 ? &check : 0;
         ImportFixupCheck cached_check = check;
+        const FixupId first_fixup = output->link.fixups.count;
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
         {
             if (foreign->objects[id].library == 0)
@@ -5202,6 +5264,10 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 }
                 all_checked = all_checked && obj_checked;
             }
+        }
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->link.fixups.count - first_fixup != imported_entries && foreign_link_find_orphans(&build))
+        {
+            build.result.error = FOREIGN_LINK_ERROR_INPUT;
         }
         // Legacy .ctors/.dtors entries reverse once their fixups exist (#5028).
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
@@ -5352,7 +5418,32 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         output->phase_nanoseconds[phase] = end - previous;
         previous = end;
     }
+    *orphans = build.found_orphans;
     return build.result;
+}
+
+static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
+                                                 ForeignLinkOptions options)
+{
+    const uint64_t saved = arena->length;
+    const uint64_t saved_names = name_arena->length;
+    bool orphans = false;
+    ForeignLinkResult result = foreign_link_build_once(output, foreign, arena, name_arena, kind, interpreter, defer_undefined, options, &orphans);
+    if (orphans)
+    {
+        // Zero again: the conversion's pushes expect what a fresh arena gives.
+        arena_rewind(arena, saved);
+        arena_rewind(name_arena, saved_names);
+        uint64_t first[FOREIGN_LINK_PHASES];
+        memcpy(first, output->phase_nanoseconds, sizeof(first));
+        result = foreign_link_build_once(output, foreign, arena, name_arena, kind, interpreter, defer_undefined, options, &orphans);
+        for (uint32_t phase = 0; phase < FOREIGN_LINK_PHASES; phase += 1)
+        {
+            // Each phase's time is both conversions'.
+            output->phase_nanoseconds[phase] += first[phase];
+        }
+    }
+    return result;
 }
 
 // A static executable whose entry is _start.

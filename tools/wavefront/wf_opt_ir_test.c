@@ -1009,10 +1009,23 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> i32 [auto] {\n"
         "bb0:\n  %0:i32 = call @printf()\n  ret %0\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 27. A call without a prototype ("variadic", to a callee that isn't) may pass anything (#5524), but its result is one type
+    ok = wf_test_parse_verify_and_run(
+             "fn @g(ptr, i32) -> i64 [auto] {\n"
+             "bb0:\n  %0:i64 = iconst 1\n  ret %0\n}\n"
+             "fn @f() -> i64 [auto] {\n"
+             "bb0:\n  %0:i32 = iconst 0\n  %1:i64 = call @g(%0, %0) variadic\n  %2:i64 = call @g(%0) variadic\n  ret %2\n}\n",
+             NULL, NULL, 0u, NULL, true) && ok;
+    ok = wf_test_expect_verify_err("call_unprototyped_result",
+        "fn @g() -> i8 [auto] {\n"
+        "bb0:\n  %0:i8 = iconst 0xff\n  ret %0\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = call @g() variadic\n  ret %0\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (70/70 negative cases caught with exact error codes, 4 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (71/71 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
     }
     return ok;
 }
