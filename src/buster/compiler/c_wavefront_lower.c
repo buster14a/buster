@@ -3475,7 +3475,8 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
         {
             eng->tag_struct_id[tag_id] = wf_tag_pack_enum(enum_ty);
         }
-        uint32_t q = enum_start;
+        // wf_enum_provisional_bind made every constant an int already when all values fit int.
+        uint32_t q = all_fit_int ? enum_end : enum_start;
         while (q < enum_end)
         {
             if (kinds[q] != WF_TOK_IDENT)
