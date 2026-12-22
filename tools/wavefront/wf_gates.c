@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -1942,10 +1944,10 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
             ok = false;
         }
     }
-    static const char* const neg_flags[5] = {
-        "--opt-strict", "-fPIC", "-g", "-ffast-math", "-ffp-contract=fast",
+    static const char* const neg_flags[4] = {
+        "-fPIC", "-g", "-ffast-math", "-ffp-contract=fast",
     };
-    for (uint32_t i = 0u; i < 5u && ok; i += 1u)
+    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
     {
         (void)unlink(obj);
         char* av_neg[] = { (char*)cfg->wf_cc_bin, "--wf-opt", "-O2", (char*)neg_flags[i], "-c", src, "-o", obj, NULL };
@@ -1961,7 +1963,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     if (ok)
     {
         // #5567: an unknown __builtin_* under -O2/-march must fail with a diagnostic naming it and leave no object.
-        ok = wf_write_text(builtin_src, "int wf_opt_builtin_probe(int x) { return __builtin_constant_p(x); }\n");
+        ok = wf_write_text(builtin_src, "int wf_opt_builtin_probe(int x) { return __builtin_popcountg(x); }\n");
     }
     if (ok)
     {
@@ -1979,7 +1981,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
             fclose(bfp);
         }
         btext[bn] = '\0';
-        if (rc == 0 || wf_path_exists(builtin_obj) || strstr(btext, "__builtin_constant_p") == NULL ||
+        if (rc == 0 || wf_path_exists(builtin_obj) || strstr(btext, "__builtin_popcountg") == NULL ||
             strstr(btext, "fallback") == NULL)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse unknown __builtin_* fallback (rc=%d):\n", rc);
@@ -2046,6 +2048,8 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     (void)unlink(manifest);
     return ok;
 }
+
+#include "wf_gates_opt.c"
 
 // Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882). The value fixtures run
 // buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
@@ -2663,7 +2667,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "__opt_enc_test__", "self-opt-enc-test.log", 120u, "scalar encoder and branch relaxation (#5829: every op's operand edges, branch chains, refusals, page ends) PASS against LLVM MC" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "__opt_b2_exec__", "self-opt-b2-exec.log", 120u, "B2's machine operations against the IR (#5833: each selection pattern over boundary values, random functions, known faults by issue, seeded faults) PASS" },
+        { "__opt_b2_exec__", "self-opt-b2-exec.log", 120u, "B2's machine operations against the IR (#5833: each selection pattern over boundary values, random functions, seeded faults) PASS" },
     };
     char script[16][PATH_MAX];
     char log[16][PATH_MAX];
@@ -2764,6 +2768,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
+    const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) && wf_gate_self_b2_faults(cfg) : false;
     const bool opt_t3_ok = opt_b1_test_built ? wf_gate_self_t3(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
@@ -2853,7 +2858,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_values_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
+    return ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -3183,6 +3188,7 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
                         break;
                     }
                 }
+                ok = ok && wf_opt_ctest(cfg, files, cnt);
                 for (uint32_t i = 0u; i < cnt; i += 1u)
                 {
                     free(files[i]);
@@ -3375,6 +3381,17 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
             {
                 fprintf(stderr, "[sqlite] FAIL: cli14 did not load the extension and call wf_answer() (#5794)\n");
                 wf_print_file_tail(out_wf, 2048u);
+                result = false;
+                done = true;
+                break;
+            }
+            char* opt_flags[24] = { sql_inc };
+            for (uint32_t e = 0u; e < ne; e += 1u)
+            {
+                opt_flags[1u + e] = (char*)extra[e];
+            }
+            if (!wf_opt_sqlite(cfg, tag, opt_flags, 1u + ne, sql_in, out_c0))
+            {
                 result = false;
                 done = true;
                 break;
@@ -3651,6 +3668,7 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                             }
                         }
                     }
+                    ok = ok && wf_opt_lua(cfg, files, cnt, scripts);
                     for (uint32_t i = 0u; i < cnt; i += 1u)
                     {
                         free(obj_names[i]);
@@ -4048,13 +4066,12 @@ static bool wf_gate_rad_enc(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/rad_enc.log", cfg->tmp_dir);
     snprintf(wfir, sizeof(wfir), "%s/raddbg.wfir", cfg->tmp_dir);
     snprintf(wfenc, sizeof(wfenc), "%s/raddbg.wfenc", cfg->tmp_dir);
-    // glibc's bits/floatn.h declares _Complex types, which RAD does not use and B1 refuses.
     char* av_b1[64] = {
         (char*)cfg->wf_opt_b1_test_bin, "--file", "../src/raddbg/raddbg_main.c", "--dump-bin", wfir, "--unity-lazy", "-w", "-mcx16",
         "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-Dstrdup=_strdup", "-Dgnu_printf=printf", "-DLNX_WM_ICON=1",
-        "-DBUILD_GIT_HASH=\"5b0d5f6\"", "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103", "-D_Complex=",
+        "-DBUILD_GIT_HASH=\"5b0d5f6\"", "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103",
     };
-    uint32_t k = 17u;
+    uint32_t k = 16u;
     for (uint32_t i = 0u; i < cfg->rad_inc_count && k < 63u; i += 1u)
     {
         av_b1[k++] = cfg->rad_inc[i];
@@ -4458,6 +4475,11 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                                                 if (!wf_files_equal(t8_c, t8_w))
                                                 {
                                                     fprintf(stderr, "[rad] FAIL: T8 radbin --rdi PDB mismatch\n");
+                                                    result = false;
+                                                    done = true;
+                                                }
+                                                else if (!wf_opt_rad(cfg, units, names, objs))
+                                                {
                                                     result = false;
                                                     done = true;
                                                 }

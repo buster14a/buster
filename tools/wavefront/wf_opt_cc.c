@@ -3,7 +3,14 @@
 // Lean static optimizing C17 compiler driver for Wavefront Engine (Option A: buster-wf-opt, #5522 Opt-1).
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
+#define BUSTER_WF_IR_SINK 1
+#define BUSTER_WF_OPT_CODEGEN 1
 #include <buster/compiler/c_wavefront.c>
+// The IR's library has functions for its tests alone (text and binary forms, analyses by themselves).
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include <buster/compiler/c_wavefront_opt_codegen.c>
+#pragma clang diagnostic pop
 #define BUSTER_WF_CC_TOOL "buster-wf-opt"
 #include "wf_cc_start.c"
 #include "wf_cli.c"

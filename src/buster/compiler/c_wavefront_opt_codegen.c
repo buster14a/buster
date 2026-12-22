@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront optimizing path: a captured function to code in the engine's object (#5829, #5520 M2).
+//
+// wf_opt_codegen_fn takes one function through B1 (IR), B2 (selection and allocation), K-Emit and K-Enc, and appends the
+// result to the engine's .text with its relocations and symbol, where -O0's functions of the same unit are too. Nothing
+// reaches the object before every stage has accepted the function, so a refused one leaves only undefined-symbol entries
+// that its -O0 code needs as well, and a reason.
+//
+// B1 reads a function that is known to be valid C. The lowerer checks the constraints (#5564), and its checks are off in the
+// walk that builds the IR, where a function's locals are not in the engine's bindings. So -O0's lowering goes first: an
+// error it finds is the unit's, with the same message, and what it wrote is taken back before the function is optimized.
+//
+// The IR module numbers symbols on its own. One that the engine knows resolves to its entry in the object's symbol table;
+// strings, static locals and compound literals, which B1 keeps in the module, are placed in .rodata, .data or .bss when a
+// function that is kept first refers to them.
+//
+// Compiled only with BUSTER_WF_IR_SINK and BUSTER_WF_OPT_CODEGEN, after c_wavefront.c (tools/wavefront/wf_opt_cc.c).
+#pragma once
+
+#include <buster/compiler/c_wavefront_opt_b1_sink.c>
+#include <buster/compiler/c_wavefront_opt_b2_soa.c>
+#include <buster/compiler/c_wavefront_opt_enc.c>
+#include <buster/compiler/c_wavefront_opt_emit.c>
+
+#define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
+
+// Where an IR symbol is: an object symbol or, with bit 31, a section, as WfObjReloc.sym_idx has them, and an offset.
+typedef struct WfOptHome WfOptHome;
+struct WfOptHome
+{
+    uint32_t sym;
+    uint32_t off;
+};
+
+#define BUSTER_WF_OPT_HOME_NONE UINT32_C(0)
+#define BUSTER_WF_OPT_HOME_TLS UINT32_MAX
+
+struct WfOptCodegen
+{
+    WfB1ModuleCtx mc;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptB2Work b2;
+    WfOptIrArena arena;     // homes, the encoder's buffers
+    WfOptEncWork enc;
+    WfOptHome* homes;       // by IR symbol
+    uint32_t* placing;      // globals whose relocations are still to be written
+    uint32_t home_cap;
+    uint32_t helpers[WF_EMIT_FN_COUNT];
+    uint8_t* referred;      // by identifier: enum WfOptReferred
+    uint32_t referred_cap;
+    uint32_t isa;
+    uint32_t emitted;
+    uint32_t refused;
+    const char* why;
+    char msg[128];
+    bool ready;
+};
+
+// What -O0's code of the functions that were optimized says of a name, which their own code may not say.
+enum WfOptReferred
+{
+    WF_OPT_REFERRED_NOT = 0,
+    WF_OPT_REFERRED_TO = 1,
+    WF_OPT_REFERRED_CHECKED = 2,
+};
+
+static void wf_opt_codegen_end(WfOptCodegen* cg)
+{
+    wf_b1_mod_ctx_destroy(&cg->mc);
+    wf_opt_mod_destroy(&cg->mod);
+    wf_opt_ssa_destroy(&cg->ssa);
+    wf_b2_work_destroy(&cg->b2);
+    wf_opt_ir_arena_destroy(&cg->arena);
+    memset(cg, 0, sizeof(*cg));
+}
+
+static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
+{
+    const uint64_t isa = eng->opt->cfg.isa_mask;
+    const uint32_t sym_cap = 65536u;
+    memset(cg, 0, sizeof(*cg));
+    cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
+    bool ok = wf_opt_mod_init_ex(&cg->mod, (size_t)1u << 31, sym_cap, 32768u, 262144u, 4u << 20, 64u << 20, 262144u) &&
+              wf_opt_ssa_init(&cg->ssa, (size_t)1u << 30) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
+              wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
+              wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
+              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc);
+    if (ok)
+    {
+        cg->b2.isa = cg->isa;
+        cg->home_cap = cg->mod.sym_cap;
+        cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
+        cg->placing = (uint32_t*)wf_opt_ir_arena_alloc(&cg->arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
+        cg->referred_cap = eng->ident_count + 1u;
+        cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->arena, cg->referred_cap, 64u);
+        ok = cg->homes != NULL && cg->placing != NULL && cg->referred != NULL;
+    }
+    if (ok)
+    {
+        const uint32_t count = eng->sym_count < cg->mc.objsym_cap ? eng->sym_count : cg->mc.objsym_cap;
+        for (uint32_t si = 1u; si < count; si += 1u)
+        {
+            const uint32_t ir = cg->mc.objsym_to_sym[si];
+            const WfObjSym* const s = &eng->syms[si];
+            const bool tls = s->shndx == BUSTER_WF_SH_TDATA || s->shndx == BUSTER_WF_SH_TBSS || wf_sym_type(s) == STT_TLS;
+            if (ir < cg->home_cap)
+            {
+                cg->homes[ir] = (WfOptHome){ .sym = tls ? BUSTER_WF_OPT_HOME_TLS : si };
+            }
+        }
+        const uint32_t whole[3][2] = {
+            { cg->mc.sym_rodata, BUSTER_WF_SH_RODATA },
+            { cg->mc.sym_data_anon, BUSTER_WF_SH_DATA },
+            { cg->mc.sym_bss_anon, BUSTER_WF_SH_BSS },
+        };
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            if (whole[k][0] < cg->home_cap)
+            {
+                cg->homes[whole[k][0]] = (WfOptHome){ .sym = UINT32_C(0x80000000) | whole[k][1] };
+            }
+        }
+        cg->ready = true;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// -O0's checks
+// ---------------------------------------------------------------------------
+
+// How far the object goes: its sections, their alignments, its symbols and its relocations.
+typedef struct WfOptMark WfOptMark;
+struct WfOptMark
+{
+    uint32_t text_used;
+    uint32_t rodata_used;
+    uint32_t data_used;
+    uint32_t bss_used;
+    uint32_t tdata_used;
+    uint32_t tbss_used;
+    uint32_t text_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t reloc_count;
+    uint32_t data_reloc_count;
+    uint32_t data_reloc_max_off;
+    uint32_t other_used;
+    uint32_t other_reloc_count;
+    uint32_t other_reloc_max_off;
+    uint32_t sym_count;
+    uint32_t local_sym_count;
+    uint32_t tls_reloc_count;
+    uint32_t sec_obj_count;
+    uint32_t realign_fn_count;
+    uint16_t raw_reloc_count;
+    uint32_t own;  // the function's symbol, or 0
+    WfObjSym was;  // and what it says
+};
+
+static WfOptMark wf_opt_codegen_mark(const WfEngine* eng, uint32_t name_id)
+{
+    const uint32_t own = eng->ident_sym_idx[name_id];
+    return (WfOptMark){
+        .text_used = eng->text_used,
+        .rodata_used = eng->rodata_used,
+        .data_used = eng->data_used,
+        .bss_used = eng->bss_used,
+        .tdata_used = eng->tdata_used,
+        .tbss_used = eng->tbss_used,
+        .text_align = eng->text_align,
+        .rodata_align = eng->rodata_align,
+        .data_align = eng->data_align,
+        .bss_align = eng->bss_align,
+        .tdata_align = eng->tdata_align,
+        .tbss_align = eng->tbss_align,
+        .reloc_count = eng->reloc_count,
+        .data_reloc_count = eng->data_reloc_count,
+        .data_reloc_max_off = eng->data_reloc_max_off,
+        .other_used = eng->init_other.used,
+        .other_reloc_count = eng->init_other.reloc_count,
+        .other_reloc_max_off = eng->init_other.reloc_max_off,
+        .sym_count = eng->sym_count,
+        .local_sym_count = eng->local_sym_count,
+        .tls_reloc_count = eng->tls_reloc_count,
+        .sec_obj_count = eng->sec_obj_count,
+        .realign_fn_count = eng->realign_fn_count,
+        .raw_reloc_count = eng->raw_reloc_count,
+        .own = own,
+        .was = eng->syms[own],
+    };
+}
+
+// Takes the object back to M. Whoever writes a section next finds zeros there, as it did.
+static void wf_opt_codegen_rewind(WfOptCodegen* cg, WfEngine* eng, const WfOptMark* m)
+{
+    memset(eng->rodata + m->rodata_used, 0, eng->rodata_used - m->rodata_used);
+    memset(eng->data_sec + m->data_used, 0, eng->data_used - m->data_used);
+    memset(eng->tdata + m->tdata_used, 0, eng->tdata_used - m->tdata_used);
+    bool renamed = false; // a symbol with a name of its own: an asm label's, or a static local's
+    for (uint32_t si = m->sym_count; si < eng->sym_count; si += 1u)
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        const uint32_t id = (s->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? s->name_off & ~BUSTER_WF_IDENT_SRC_BIT : 0u;
+        if (id != 0u && eng->ident_sym_idx[id] == si)
+        {
+            wf_set_ident_sym_idx(eng, id, 0u);
+        }
+        if (id < cg->referred_cap && s->shndx == SHN_UNDEF && cg->referred[id] == WF_OPT_REFERRED_NOT)
+        {
+            cg->referred[id] = WF_OPT_REFERRED_TO;
+        }
+        renamed = renamed || id == 0u;
+    }
+    if (renamed)
+    {
+        // Nothing leads from it to its identifier.
+        const __m512i gone = _mm512_set1_epi32((int)m->sym_count);
+        for (uint32_t id = 0u; id <= eng->ident_count; id += 16u)
+        {
+            const uint32_t left = eng->ident_count + 1u - id;
+            const __mmask16 in = left >= 16u ? (__mmask16)0xFFFFu : (__mmask16)_bzhi_u32(0xFFFFu, left);
+            const __mmask16 stale = _mm512_mask_cmpge_epu32_mask(in, _mm512_maskz_loadu_epi32(in, eng->ident_sym_idx + id), gone);
+            _mm512_mask_storeu_epi32(eng->ident_sym_idx + id, stale, _mm512_setzero_si512());
+        }
+    }
+    eng->syms[m->own] = m->was;
+    eng->text_used = m->text_used;
+    eng->rodata_used = m->rodata_used;
+    eng->data_used = m->data_used;
+    eng->bss_used = m->bss_used;
+    eng->tdata_used = m->tdata_used;
+    eng->tbss_used = m->tbss_used;
+    eng->text_align = m->text_align;
+    eng->rodata_align = m->rodata_align;
+    eng->data_align = m->data_align;
+    eng->bss_align = m->bss_align;
+    eng->tdata_align = m->tdata_align;
+    eng->tbss_align = m->tbss_align;
+    eng->reloc_count = m->reloc_count;
+    eng->data_reloc_count = m->data_reloc_count;
+    eng->data_reloc_max_off = m->data_reloc_max_off;
+    eng->init_other.used = m->other_used;
+    eng->init_other.reloc_count = m->other_reloc_count;
+    eng->init_other.reloc_max_off = m->other_reloc_max_off;
+    eng->sym_count = m->sym_count;
+    eng->local_sym_count = m->local_sym_count;
+    eng->tls_reloc_count = m->tls_reloc_count;
+    eng->sec_obj_count = m->sec_obj_count;
+    eng->realign_fn_count = m->realign_fn_count;
+    eng->raw_reloc_count = m->raw_reloc_count;
+}
+
+// Lowers FN as -O0 does, for the checks alone. The engine has failed, with a message, when the function is not valid.
+static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    if (fn->tok_count > BUSTER_WF_TILE_MAX - 64u)
+    {
+        wf_fail_cold(eng, "captured function exceeds tile capacity");
+    }
+    else
+    {
+        eng->opt->checking = true;
+        wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
+        eng->opt->checking = false;
+    }
+    if (!eng->failed)
+    {
+        wf_opt_codegen_rewind(cg, eng, &mark);
+    }
+}
+
+// Checks FN, a static or inline function that no code in the object refers to, where -O0's code of another one did and so
+// would have had it lowered. False when it did not, or FN has been checked.
+static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    const bool left = cg->ready && fn->name_id < cg->referred_cap && cg->referred[fn->name_id] == WF_OPT_REFERRED_TO;
+    if (left)
+    {
+        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+    }
+    return left;
+}
+
+// ---------------------------------------------------------------------------
+// Symbols and data
+// ---------------------------------------------------------------------------
+
+// Whether FN calls a function that can return twice, as clang's returns_twice list has them.
+static bool wf_opt_codegen_returns_twice(const WfOptModule* mod, const WfOptFunc* fn)
+{
+    static const char* const names[] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+    bool result = false;
+    for (uint32_t i = 0u; i < fn->inst_count && !result; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_CALL && fn->aux[i].alias_id < mod->sym_count)
+        {
+            const WfOptSymbol* const s = &mod->syms[fn->aux[i].alias_id];
+            for (uint32_t k = 0u; k < sizeof(names) / sizeof(names[0]); k += 1u)
+            {
+                result = result || (s->name_len == strlen(names[k]) && memcmp(mod->str_pool + s->name_off, names[k], s->name_len) == 0);
+            }
+        }
+    }
+    return result;
+}
+
+static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
+{
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
+    const uint32_t known = eng->ident_sym_idx[id];
+    return known != 0u ? known : wf_intern_undef_sym_cold(eng, id);
+}
+
+// COUNT bytes at a multiple of ALIGN in SECTION, their offset in *OFF; BYTES, or zeros without them.
+static bool wf_opt_codegen_place(WfEngine* eng, uint32_t section, const uint8_t* bytes, uint32_t count, uint32_t align, uint32_t* off)
+{
+    const bool in_data = section == BUSTER_WF_SH_DATA;
+    uint8_t* const base = in_data ? eng->data_sec : eng->rodata;
+    uint32_t* const used = section == BUSTER_WF_SH_BSS ? &eng->bss_used : in_data ? &eng->data_used : &eng->rodata_used;
+    uint32_t* const most = section == BUSTER_WF_SH_BSS ? &eng->bss_align : in_data ? &eng->data_align : &eng->rodata_align;
+    const uint32_t cap = section == BUSTER_WF_SH_BSS ? UINT32_MAX - 16u : in_data ? eng->data_cap : eng->rodata_cap;
+    const uint64_t at = ((uint64_t)*used + align - 1u) & ~(uint64_t)(align - 1u);
+    const bool ok = at + count + 64u <= cap;
+    if (ok && section != BUSTER_WF_SH_BSS)
+    {
+        memset(base + *used, 0, at - *used);
+        if (bytes != NULL)
+        {
+            memcpy(base + at, bytes, count);
+        }
+        else
+        {
+            memset(base + at, 0, count);
+        }
+    }
+    if (ok)
+    {
+        *off = (uint32_t)at;
+        *used = (uint32_t)at + count;
+        *most = align > *most ? align : *most;
+    }
+    return ok;
+}
+
+// The IR symbol's home, which it gets here when it has none: an object symbol of its name, or a place in a section, for
+// it and for every global of the module that its relocations lead to.
+static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t ir_sym)
+{
+    WfOptModule* const mod = &cg->mod;
+    uint32_t top = 0u;
+    uint32_t next = ir_sym;
+    uint32_t reloc = 0u;
+    bool done = false;
+    while (!done && cg->why == NULL)
+    {
+        if (next < cg->home_cap && cg->homes[next].sym == BUSTER_WF_OPT_HOME_NONE)
+        {
+            const WfOptSymbol* const s = &mod->syms[next];
+            const char* const name = mod->str_pool + s->name_off;
+            WfOptHome home = { 0 };
+            if ((s->flags & BUSTER_WF_IR_SYM_TLS) != 0u)
+            {
+                home.sym = BUSTER_WF_OPT_HOME_TLS;
+            }
+            else if (s->kind == WF_IR_SYM_FUNC_DEF || s->kind == WF_IR_SYM_FUNC_EXTERN || s->kind == WF_IR_SYM_GLOBAL_EXTERN)
+            {
+                home.sym = wf_opt_codegen_named(eng, name, s->name_len);
+                home.sym = wf_sym_type(&eng->syms[home.sym]) == STT_TLS ? BUSTER_WF_OPT_HOME_TLS : home.sym;
+            }
+            else
+            {
+                const bool bss = s->kind == WF_IR_SYM_GLOBAL_BSS;
+                const uint32_t section = bss ? BUSTER_WF_SH_BSS
+                                         : s->kind == WF_IR_SYM_GLOBAL_RODATA && s->reloc_count == 0u ? BUSTER_WF_SH_RODATA
+                                                                                                          : BUSTER_WF_SH_DATA;
+                const uint8_t* const bytes = bss ? NULL : mod->data_pool + s->data_off;
+                home.sym = UINT32_C(0x80000000) | section;
+                if (!wf_opt_codegen_place(eng, section, bytes, s->data_size, s->align != 0u ? s->align : 1u, &home.off))
+                {
+                    cg->why = "no room for a constant";
+                }
+                cg->placing[top] = next;
+                top += s->reloc_count != 0u ? 1u : 0u;
+            }
+            cg->homes[next] = home;
+        }
+        // Then the next relocation of the last global placed: its target first, when that has no home yet.
+        bool descends = false;
+        while (top != 0u && !descends && cg->why == NULL)
+        {
+            const uint32_t owner = cg->placing[top - 1u];
+            const WfOptSymbol* const s = &mod->syms[owner];
+            if (reloc == s->reloc_count)
+            {
+                top -= 1u;
+                reloc = 0u;
+                // The ones under it on the stack start over; what they did already stays as it is.
+            }
+            else
+            {
+                const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + reloc];
+                const WfOptHome to = r->target_sym < cg->home_cap ? cg->homes[r->target_sym] : (WfOptHome){ 0 };
+                if (to.sym == BUSTER_WF_OPT_HOME_NONE)
+                {
+                    next = r->target_sym;
+                    reloc = 0u;
+                    descends = true;
+                }
+                else if (to.sym == BUSTER_WF_OPT_HOME_TLS)
+                {
+                    cg->why = "the address of a thread-local object in static data";
+                }
+                else
+                {
+                    (void)wf_add_data_reloc_cold(eng, cg->homes[owner].off + r->byte_off, to.sym,
+                                                 (int32_t)(r->addend + to.off), R_X86_64_64);
+                    reloc += 1u;
+                }
+            }
+        }
+        done = !descends;
+    }
+    return ir_sym < cg->home_cap ? cg->homes[ir_sym] : (WfOptHome){ 0 };
+}
+
+// ---------------------------------------------------------------------------
+// One function
+// ---------------------------------------------------------------------------
+
+static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_t sym, uint32_t consts)
+{
+    WfOptHome home = { 0 };
+    if (sym == BUSTER_WF_EMIT_SYM_CONSTS)
+    {
+        home = (WfOptHome){ .sym = UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA, .off = consts };
+    }
+    else if (sym >= BUSTER_WF_EMIT_SYM_HELPER)
+    {
+        static const char* const names[WF_EMIT_FN_COUNT] = {
+            "memcpy",       "memmove",      "memset",    "__divti3",  "__udivti3", "__modti3",     "__umodti3",
+            "__floattisf",  "__floattidf",  "__floattixf",  "__floatuntisf", "__floatuntidf", "__floatuntixf",
+            "__fixsfti",    "__fixdfti",    "__fixxfti", "__fixunssfti", "__fixunsdfti", "__fixunsxfti",
+        };
+        const uint32_t k = sym - BUSTER_WF_EMIT_SYM_HELPER;
+        if (cg->helpers[k] == 0u)
+        {
+            cg->helpers[k] = wf_opt_codegen_named(eng, names[k], (uint32_t)strlen(names[k]));
+        }
+        home.sym = cg->helpers[k];
+    }
+    else
+    {
+        home = wf_opt_codegen_home(cg, eng, sym);
+        if (home.sym == BUSTER_WF_OPT_HOME_TLS)
+        {
+            cg->why = "a thread-local object";
+        }
+    }
+    return home;
+}
+
+// Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol.
+static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const WfOptEmitOut* emit,
+                                  const WfOptEncReloc* relocs, uint32_t reloc_count, uint32_t start, uint32_t bytes)
+{
+    uint32_t consts = 0u;
+    if (emit->const_count != 0u &&
+        !wf_opt_codegen_place(eng, BUSTER_WF_SH_RODATA, (const uint8_t*)emit->consts, emit->const_count * 16u, 16u, &consts))
+    {
+        cg->why = "no room for its constants";
+    }
+    const uint32_t first = eng->reloc_count;
+    for (uint32_t i = 0u; i < reloc_count && cg->why == NULL; i += 1u)
+    {
+        const WfOptEncReloc r = relocs[i];
+        const WfOptHome home = wf_opt_codegen_operand(cg, eng, r.sym_idx, consts);
+        if (eng->reloc_count >= eng->reloc_cap)
+        {
+            (void)wf_grow_relocs_cold(eng);
+        }
+        if (eng->reloc_count >= eng->reloc_cap)
+        {
+            cg->why = "no room for its relocations";
+        }
+        else
+        {
+            eng->relocs[eng->reloc_count] = (WfObjReloc){
+                .offset = r.offset,
+                .sym_idx = home.sym,
+                .addend = r.addend + (int32_t)home.off,
+                // A section symbol needs no procedure linkage.
+                .type = (home.sym & UINT32_C(0x80000000)) != 0u ? R_X86_64_PC32 : r.type,
+            };
+            eng->reloc_count += 1u;
+        }
+    }
+    if (cg->why != NULL)
+    {
+        eng->reloc_count = first;
+    }
+    else
+    {
+        const bool lazy = (fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u;
+        const bool is_static = lazy ? (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u : (fn->wf_fn_flags & 1u) != 0u;
+        eng->text_used = start + bytes;
+        eng->undo_count = 0u;
+        eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
+        wf_finish_func_sym_cold(eng, fn->name_id, fn->wf_ret_ty, is_static, 0u, 0u);
+        eng->decl_is_weak = false;
+        // The labels it was given are -O0's; the function's place is known here.
+        eng->fn_fixup_count -= 1u;
+        WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
+        s->value = start;
+        s->size = bytes;
+    }
+}
+
+// Compiles function FI of the capture store into the object. False when the scalar path can't: cg->why says why, and the
+// object is as if it had not been tried.
+static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+{
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    const uint32_t funcs = cg->mod.func_count;
+    cg->why = NULL;
+    if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
+    {
+        wf_flush_and_patch_tile(eng);
+    }
+    if (!wf_b1_sink_lower_fn(&cg->mc, fi) || cg->mod.func_count != funcs + 1u)
+    {
+        cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
+    }
+    WfOptB2FuncOut b2;
+    WfOptEmitOut emit;
+    WfOptSoAFunc soa;
+    memset(&b2, 0, sizeof(b2));
+    memset(&emit, 0, sizeof(emit));
+    if (cg->why == NULL && !eng->failed)
+    {
+        const WfOptFunc* const ir = &cg->mod.funcs[funcs];
+        const size_t mark = cg->mod.arena.used;
+        cg->b2.unshared_slots = wf_opt_codegen_returns_twice(&cg->mod, ir);
+        if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
+            !wf_b2_soa_run_func(&cg->b2, &soa, funcs, WF_B2_K_ALL, false, &b2))
+        {
+            cg->why = "B2 ran out of memory";
+        }
+        else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, &emit))
+        {
+            cg->why = emit.refused;
+        }
+        cg->mod.arena.used = mark;
+    }
+    if (cg->why == NULL && !eng->failed)
+    {
+        if (eng->fn_align_count != 0u)
+        {
+            wf_place_aligned_fn_cold(eng, fn->name_id);
+        }
+        const uint32_t start = (eng->text_used + 15u) & ~15u;
+        const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
+        WfOptEncReloc* const relocs =
+            (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
+        uint32_t* const label_off = (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u);
+        if (need > eng->text_cap)
+        {
+            (void)wf_elf_map_grow_text_cold(eng, need);
+        }
+        if (relocs == NULL || label_off == NULL || need > eng->text_cap)
+        {
+            cg->why = "no room to encode it";
+        }
+        else
+        {
+            memset(eng->text + eng->text_used, 0xCC, start - eng->text_used);
+            const WfOptEncJob job = {
+                .ops = emit.ops,
+                .op_count = emit.op_count,
+                .label_count = emit.label_count,
+                .label_op = emit.label_op,
+                .label_off = label_off,
+                .out = eng->text + start,
+                .out_cap = eng->text_cap - start,
+                .text_base = start,
+                .relocs = relocs,
+                .reloc_cap = emit.op_count + 1u,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, &cg->enc);
+            if (r.status != WF_ENC_OK)
+            {
+                const WfOptPhysMop m = r.fail_op < emit.op_count ? emit.ops[r.fail_op] : (WfOptPhysMop){ 0 };
+                snprintf(cg->msg, sizeof(cg->msg), "machine op %u (%u, width %u) has no encoding", r.fail_op, m.op, m.width);
+                cg->why = cg->msg;
+            }
+            else
+            {
+                wf_opt_emit_tables(&emit, label_off, eng->text + start);
+                wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
+            }
+        }
+    }
+    const bool ok = cg->why == NULL && !eng->failed;
+    cg->emitted += ok ? 1u : 0u;
+    cg->refused += ok ? 0u : 1u;
+    return ok;
+}
+
+// FN, which the capture store holds, with the unit's state made on first use. *WHY is the reason of a refusal, and stays NULL
+// for -O0 itself.
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
+{
+    bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
+    if (ok && !cg->ready && !wf_opt_codegen_begin(cg, eng))
+    {
+        wf_opt_codegen_end(cg);
+        *why = "the optimizing path has no memory for the unit";
+        ok = false;
+    }
+    if (ok)
+    {
+        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        eng->tile->kind = own_kind;
+        eng->tile->data = own_data;
+        ok = !eng->failed && wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
+        *why = eng->failed ? NULL : cg->why;
+    }
+    return ok;
+}
