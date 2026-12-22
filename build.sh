@@ -635,7 +635,7 @@ case "$command" in
         build call-graph-ir
         flock -u "$lock"
         flock -u "$trees"
-        run "$cmake" "-DCOMPILER=$checker" "-DIR=$tree/call-graph" -P "$root/cmake/BusterCallGraph.cmake"
+        run "$tree/codegen-tools/build_step" call-graph "COMPILER=$checker" "IR=$tree/call-graph"
         ;;
     shifts)
         build compiler shifts "${products[@]:1}"

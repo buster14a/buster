@@ -25,6 +25,7 @@
 //   - --check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]: reads ELF64 .symtab from each linked executable or PIE
 //     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every symbol of wfb_hot_syms has pairwise
 //     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237).
+//   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992).
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -2557,6 +2558,8 @@ static int wfb_self_test_placements(void)
     return result;
 }
 
+#include "wf_bench_corpora.c"
+
 int main(int argc, char** argv)
 {
     int result;
@@ -2601,6 +2604,12 @@ int main(int argc, char** argv)
             {
                 result = wfb_self_test_placements();
             }
+            done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--corpora") == 0 && argc == 2)
+        {
+            result = wfb_corpora_main(argv[0]);
             done = true;
             break;
         }
@@ -2821,7 +2830,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

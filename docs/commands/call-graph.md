@@ -29,7 +29,7 @@ doesn't emit an `extern inline` body at all) and without debug information,
 `call-graph/` (the `call-graph-ir` target, which recaptures only the units
 whose inputs changed), and runs `check-call-graph FILE.ll...` on them with
 `BUSTER_COMPILER`, which the parallel runner sets, or else the configuration's
-built executable (so it needs a build; `cmake/BusterCallGraph.cmake`).
+built executable (so it needs a build; `tools/codegen/build_step.c`).
 It captures the wavefront engine's drivers and optimizing-path test units (`tools/wavefront/wf_cc.c`, `wf_opt_cc.c`,
 `wf_opt_test.c`, `wf_opt_b1_test.c`, `wf_opt_b2_test.c`, `wf_opt_enc_wide_test.c`, `wf_opt_corpus_test.c`, `wf_opt_enc_test.c`, `wf_objcheck.c`, and `wf_driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
 build of the engine with its own `main`, so each runs alone, as `check-call-graph --wavefront FILE.ll` against

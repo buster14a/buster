@@ -1544,10 +1544,10 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
     }
-    if (eng->fn_sig_ext_types != NULL)
+    if (eng->fn_sig_ext_words != NULL)
     {
-        (void)munmap(eng->fn_sig_ext_types, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
-        eng->fn_sig_ext_types = NULL;
+        (void)munmap(eng->fn_sig_ext_words, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
+        eng->fn_sig_ext_words = NULL;
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
@@ -4911,13 +4911,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         }
     }
 
-#if BUSTER_WF_OPT
-    if (!eng->failed && wf_opt_avx_target(eng))
-    {
-        wf_opt_check_wide_functions_cold(eng);
-    }
-#endif
-
     const uint64_t te0 = timed ? wf_now_ns() : 0u;
     const bool built = !eng->failed && wf_build_elf(eng);
     const uint64_t te1 = timed ? wf_now_ns() : 0u;
@@ -5072,7 +5065,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_ARR_INFO: base = (uint8_t*)eng->arr_info; break;
         case WF_PT_ARR_HT_SLOTS: base = (uint8_t*)eng->arr_ht_slots; break;
         case WF_PT_FN_SIGS: base = (uint8_t*)eng->fn_sigs; break;
-        case WF_PT_FN_SIG_EXT: base = (uint8_t*)eng->fn_sig_ext_types; break;
+        case WF_PT_FN_SIG_EXT: base = (uint8_t*)eng->fn_sig_ext_words; break;
         case WF_PT_LAZY_PROTOS: base = (uint8_t*)eng->lazy_protos; break;
         case WF_PT_LAZY_TOK_K: base = eng->lazy_tok_k; break;
         case WF_PT_LAZY_TOK_D: base = (uint8_t*)eng->lazy_tok_d; break;
@@ -6012,9 +6005,9 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         // at their slots rather than copying the whole table.
         ok = ok && wf_pre_put(pool, WF_PRE_K_ARR, WF_PT_ARR_HT_SLOTS, eng->arr_count, eng->arr_ht_slots, na * 2u);
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIGS, 0u, eng->fn_sigs, (eng->fn_sig_count + 1u) * (uint32_t)sizeof(WfFnSig));
-        if (eng->fn_sig_ext_types != NULL)
+        if (eng->fn_sig_ext_words != NULL)
         {
-            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIG_EXT, 0u, eng->fn_sig_ext_types, eng->fn_sig_ext_used * 4u);
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIG_EXT, 0u, eng->fn_sig_ext_words, eng->fn_sig_ext_used * 4u);
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LAZY_PROTOS, 0u, eng->lazy_protos, (eng->lazy_proto_count + 1u) * (uint32_t)sizeof(WfLazyProto));
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LAZY_TOK_K, 0u, eng->lazy_tok_k, eng->lazy_tok_used);
@@ -8422,8 +8415,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .aux = aux,
                 .val = val,
                 .kind = kind,
-                .pad = 0u,
-                .extras = (WfTyEx)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
+                .extras = wf_ident_ex(eng, id),
             };
         }
 

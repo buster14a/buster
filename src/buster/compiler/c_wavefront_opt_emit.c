@@ -152,24 +152,67 @@ static void wf_ke_extend(WfEmit* e, uint8_t dst, uint8_t src, uint8_t width, boo
     wf_ke_push(e, m);
 }
 
+// COUNT bytes, the first in VALUE's low byte.
+static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
+{
+    WfOptPhysMop m = wf_ke_mop(WF_MACH_RAW, count, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    m.disp = (int32_t)(uint32_t)value;
+    m.imm32 = (int32_t)(uint32_t)(value >> 32);
+    wf_ke_push(e, m);
+}
+
+// vmovdqu between ymm REG, or vmovdqu64 between zmm REG, one of the first 16, and [BASE + DISP] (#5849).
+static void wf_ke_ymm_zmm(WfEmit* e, uint8_t width, bool store, uint8_t reg, uint8_t base, int32_t disp)
+{
+    const uint32_t r = reg - BUSTER_WF_B2_XMM_BASE;
+    const uint32_t map = 0x41u | ((~r >> 3u & 1u) << 7u) | ((~(uint32_t)base >> 3u & 1u) << 5u);
+    const bool sib = (base & 7u) == 4u;
+    const uint64_t op = store ? 0x7Fu : 0x6Fu;
+    const uint64_t modrm = 0x80u | ((r & 7u) << 3u) | (base & 7u);
+    if (width == 32u)
+    {
+        wf_ke_raw(e, 0xC4u | ((uint64_t)map << 8u) | (UINT64_C(0x7E) << 16u) | (op << 24u), 4u);
+    }
+    else
+    {
+        wf_ke_raw(e, 0x62u | ((uint64_t)(map | 0x10u) << 8u) | (UINT64_C(0x48FE) << 16u) | (op << 32u), 5u);
+    }
+    wf_ke_raw(e, modrm | (sib ? 0x2400u : 0u) | ((uint64_t)(uint32_t)disp << (sib ? 16u : 8u)), sib ? 6u : 5u);
+    e->raw_regs |= UINT32_C(1) << base;
+}
+
 // A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here.
 static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
-    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-    m.disp = disp;
-    wf_ke_push(e, m);
+    if (width > 16u)
+    {
+        wf_ke_ymm_zmm(e, width, false, dst, base, disp);
+    }
+    else
+    {
+        WfOptPhysMop m = wf_ke_mop(WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
+        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+        m.disp = disp;
+        wf_ke_push(e, m);
+    }
 }
 
 static void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
-    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-    m.idx_reg = src;
-    m.disp = disp;
-    wf_ke_push(e, m);
+    if (width > 16u)
+    {
+        wf_ke_ymm_zmm(e, width, true, src, base, disp);
+    }
+    else
+    {
+        WfOptPhysMop m = wf_ke_mop(WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
+        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+        m.idx_reg = src;
+        m.disp = disp;
+        wf_ke_push(e, m);
+    }
 }
 
 static void wf_ke_store_imm(WfEmit* e, uint8_t width, int32_t imm, uint8_t base, int32_t disp)
@@ -216,15 +259,6 @@ static void wf_ke_const(WfEmit* e, uint8_t reg, uint64_t value, uint8_t width)
         m.width = 8u;
         m.imm32 = fits ? 0 : (int32_t)(uint32_t)(value >> 32);
     }
-    wf_ke_push(e, m);
-}
-
-// COUNT bytes, the first in VALUE's low byte.
-static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
-{
-    WfOptPhysMop m = wf_ke_mop(WF_MACH_RAW, count, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
-    m.disp = (int32_t)(uint32_t)value;
-    m.imm32 = (int32_t)(uint32_t)(value >> 32);
     wf_ke_push(e, m);
 }
 
@@ -715,7 +749,7 @@ static void wf_ke_result(WfEmit* e, WfOptPhysMop m)
         const uint8_t reg = wf_ke_result_reg(m.cc_scale, part);
         if (reg != BUSTER_WF_EMIT_NONE)
         {
-            wf_ke_store(e, m.cc_scale == WF_IR_ABI_VEC16 ? 16u : 8u, reg, BUSTER_WF_EMIT_RBP, at + 8 * (int32_t)part);
+            wf_ke_store(e, wf_ir_abi_part_bytes(m.cc_scale), reg, BUSTER_WF_EMIT_RBP, at + 8 * (int32_t)part);
         }
     }
 }
@@ -814,7 +848,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
             {
                 if (p->reg[k][part] != BUSTER_WF_EMIT_NONE)
                 {
-                    const uint8_t width = p->cls[k] == WF_IR_ABI_VEC16 ? 16u : agg ? 8u : m[i].width;
+                    const uint8_t width = agg ? wf_ir_abi_part_bytes(p->cls[k]) : m[i].width;
                     wf_ke_store(e, width, p->reg[k][part], BUSTER_WF_EMIT_RBP, slot + 8 * (int32_t)part);
                 }
             }
@@ -829,7 +863,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
                 wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
                 continue;
             }
-            const uint32_t words = agg || m[i].width == 16u ? 2u : 1u;
+            const uint32_t words = agg ? wf_ir_abi_copy_bytes(p->cls[k]) / 8u : m[i].width == 16u ? 2u : 1u;
             const uint32_t size = agg ? wf_ir_aux_hi(e->fn->aux[e->fn->blocks[0].inst_off + k].imm_u64) : 8u * words;
             for (uint32_t w = 0u; w < words && 8u * w < size; w += 1u)
             {
@@ -970,7 +1004,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
                 {
                     c.from[reg] = value;
                     c.kind[reg] = WF_KE_COPY_LOAD;
-                    c.width[reg] = cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+                    c.width[reg] = wf_ir_abi_part_bytes(cls);
                     c.at[reg] = 8 * (int32_t)part;
                 }
             }

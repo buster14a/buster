@@ -6,7 +6,7 @@
 //
 //   unreferenced SCRIPT PART...
 //
-// writes SCRIPT, the lines of a linker script's /DISCARD/ that the join (BusterCodegenMerge.cmake) gives its
+// writes SCRIPT, the lines of a linker script's /DISCARD/ that the join (build_step.c) gives its
 // relocatable link: "PART"(SECTION), each a section of PART that holds a function the unit defined locally, which
 // presplit (tools/codegen/presplit.c) left in its part because another part named it, through its alias
 // (NAME.buster_split, which the part's optimizer gives the function itself where no other name of it is left), or

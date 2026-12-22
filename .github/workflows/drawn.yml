@@ -454,7 +454,9 @@ jobs:
       # the row's offline bundle alone (BUSTER_CI_OFFLINE, set by the hosted-tools step); a missing one fails.
       - name: Read the wavefront corpora from the offline bundle
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'
-        run: bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
 
       # Every wavefront item's runner of the gates, and the engine's builtin headers.
       - name: Build the wavefront gates' runner

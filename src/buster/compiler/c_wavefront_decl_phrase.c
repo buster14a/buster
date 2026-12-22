@@ -183,12 +183,12 @@ static const uint8_t wf_fs_type_of[2048] = {
     [WF_FS_TB] = 20u,
 };
 
-// The types, with the type extras of `signed char` and `long long` in the top byte. 0 is no type.
-#define BUSTER_WF_FS_EXTRA(ex) ((uint32_t)(ex) << 24)
+// The types, with a bit above the type word for BUSTER_WF_TYEX_BASE, `signed char`'s and `long long`'s. 0 is no type.
+#define BUSTER_WF_FS_BASE_EX (UINT32_C(1) << 24)
 static const uint32_t wf_fs_type[21] = {
     [1] = BUSTER_WF_TY_VOID,
     [2] = 0u,
-    [3] = 0u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_SIGNED_CHAR),
+    [3] = 0u | BUSTER_WF_FS_BASE_EX,
     [4] = 0u | BUSTER_WF_TY_UNSIGNED,
     [5] = 1u,
     [6] = 1u,
@@ -199,9 +199,9 @@ static const uint32_t wf_fs_type[21] = {
     [11] = 3u,
     [12] = 3u,
     [13] = 3u | BUSTER_WF_TY_UNSIGNED,
-    [14] = 3u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
-    [15] = 3u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
-    [16] = 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
+    [14] = 3u | BUSTER_WF_FS_BASE_EX,
+    [15] = 3u | BUSTER_WF_FS_BASE_EX,
+    [16] = 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_FS_BASE_EX,
     [17] = 2u | BUSTER_WF_TY_FLOAT,
     [18] = 3u | BUSTER_WF_TY_FLOAT,
     [19] = 1u | BUSTER_WF_TY_FLOAT,
@@ -279,8 +279,8 @@ enum WfFsKind
 };
 
 // Reads the first n of the up to eight token kinds in key. What is bound to the first name among them is named_bind,
-// with named_ex in ident_ty_extra.
-static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind named_bind, WfTyEx named_ex)
+// with named_ex in ident_ty_extra. Qualifiers behind more than three pointers are left to the general reading.
+static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind named_bind, uint16_t named_ex)
 {
     const __m128i k = _mm_cvtsi64_si128((long long)_bzhi_u64(key, 8u * n));
     const uint32_t in = _bzhi_u32(0xffu, n);
@@ -306,22 +306,26 @@ static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind name
     const bool plain_name = wf_bind_sym_kind(named_bind) == WF_SYM_TYPEDEF && wf_bind_td_align(named_bind) == 0u && !wf_ty_is_fn_type(named_ty) &&
                             named_ty != BUSTER_WF_TY_AUTO_MARK;
     uint32_t ty = r.named ? named_ty : (wf_fs_type[kind] & BUSTER_WF_TY_MASK);
-    WfTyEx ex = (WfTyEx)(r.named ? (named_ex & BUSTER_WF_IDENT_TY_MASK) : (wf_fs_type[kind] >> 24));
+    const WfTyEx type_ex = (wf_fs_type[kind] & BUSTER_WF_FS_BASE_EX) != 0u ? BUSTER_WF_TYEX_BASE : 0u;
+    WfTyEx ex = r.named ? (WfTyEx)(named_ex & BUSTER_WF_IDENT_TY_MASK) : type_ex;
     // Behind the first star only stars and qualifiers may follow. Each star makes a pointer, and a qualifier belongs to
     // what stands in front of it.
     const uint32_t declarator = in & (0u - (stars & (0u - stars)));
-    for (uint32_t left = stars | consts | volatiles; left != 0u; left &= left - 1u)
+    for (uint32_t left = stars | consts | volatiles | restricts; left != 0u; left &= left - 1u)
     {
         const uint32_t at = left & (0u - left);
         const bool star = (stars & at) != 0u;
         ty = star ? wf_ty_ptr(ty, 0u) : ty;
-        ex = star ? wf_tyex_ptr(ex) : (WfTyEx)(ex | ((consts & at) != 0u ? BUSTER_WF_TYEX_TOP_CONST : BUSTER_WF_TYEX_TOP_VOLATILE));
+        ex = star ? wf_tyex_ptr(ex) : (WfTyEx)(ex | ((consts & at) != 0u      ? BUSTER_WF_TYEX_TOP_CONST
+                                                       : (volatiles & at) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE
+                                                                                : BUSTER_WF_TYEX_TOP_RESTRICT));
     }
     r.ty = ty;
     r.ex = ex;
     // Each keyword once, `long` apart. `inline inline` is C, and rare enough for the general reading.
     const uint32_t once = (uint32_t)__builtin_popcount(r.words) + ((r.words >> WF_FS_WORD_LONG2) & 1u);
     r.ok = (keywords & ~tabled) == 0u && (r.words & 1u) == 0u && once == (uint32_t)__builtin_popcount(keywords) && (declarator & (keywords | names)) == 0u &&
+           (ex >> BUSTER_WF_TYEX_DEEP_SHIFT) == 0u && (!r.named || (named_ex & BUSTER_WF_TYEX_CODE_DEEP) == 0u) &&
            (restricts & ~declarator) == 0u && (tags == 0u || tags << 1 == names) &&
            (r.named ? plain_name && mix == 0u && (names & (names - 1u)) == 0u : kind != 0u);
     return r;
@@ -337,7 +341,7 @@ static const WfPhraseMemo wf_fs_refused = {
 // and remembers in e what they say of the declared name. That depends on nothing but the key and what is bound to the
 // first name from there on, which is the type's, or the declared name itself behind keywords and then new.
 BUSTER_WF_WARM
-static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, WfTyEx first_ex, WfPhraseMemo* e)
+static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, uint16_t first_ex, WfPhraseMemo* e)
 {
     const WfPhraseMemo* result = &wf_fs_refused;
     const bool is_free = first_bind == 0u && first_ex == 0u;
@@ -395,7 +399,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, W
                 e->use = WF_PHRASE_OBJECT;
             }
             e->ty = f.ty;
-            e->ex = f.ex;
+            e->ex = (WfTyExCode)f.ex;
             e->kinds = key;
             e->first_bind = first_bind;
             e->first_ex = first_ex;
@@ -407,7 +411,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, W
 
 // What the declaration whose tokens up to its first `(` or its `;` are key's says of its name. first_bind and first_ex
 // are what is bound to the first name from the declaration's start on.
-static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, WfTyEx first_ex)
+static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, uint16_t first_ex)
 {
     WfPhraseMemo* const slot = &eng->phrase_memos[_mm_crc32_u64(first_bind, key) & (BUSTER_WF_PHRASE_MEMOS - 1u)];
     const WfPhraseMemo* f = slot;
@@ -576,7 +580,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
     uint32_t vis = eng->pragma_visibility;
     uint32_t effect = 0u;
     WfBind first_bind = 0u;
-    WfTyEx first_ex = 0u;
+    uint16_t first_ex = 0u;
     bool has_name = false;
     uint32_t next = 0u;
     // Gather the tokens up to the first `(`, `;` or other bracket outside the attribute lists.
@@ -619,7 +623,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
                 const uint32_t sid = is_tag ? eng->tag_struct_id[first] : 0u;
                 const uint32_t tag_ty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
                 first_bind = is_tag ? wf_bind_sym(WF_SYM_TYPEDEF, tag_ty) : eng->binds[first];
-                first_ex = is_tag ? 0u : eng->ident_ty_extra[first];
+                first_ex = is_tag ? (uint16_t)0u : eng->ident_ty_extra[first];
                 ok = !is_tag || sid != 0u;
                 has_name = true;
             }
