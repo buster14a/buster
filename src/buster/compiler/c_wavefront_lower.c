@@ -2286,17 +2286,23 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
 BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit, uint32_t* out_count);
 
+// Whether this lowering runs only for its checks, before B1 compiles the function: B1 takes some code that this doesn't.
+static inline bool wf_only_checking(const WfEngine* eng)
+{
+#if BUSTER_WF_OPT
+    return eng->opt != NULL && eng->opt->checking;
+#else
+    BUSTER_UNUSED(eng);
+    return false;
+#endif
+}
+
 // An undeclared `__builtin_*` name is a builtin the engine does not implement, never a user function; diagnose it
 // by name wherever an expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565).
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
 {
-#if BUSTER_WF_OPT
-    const bool known_later = eng->opt != NULL && eng->opt->checking; // B1 has some that this lowering doesn't
-#else
-    const bool known_later = false;
-#endif
-    if (BUSTER_UNLIKELY(!known_later && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
+    if (BUSTER_UNLIKELY(!wf_only_checking(eng) && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
     {
         const uint32_t flen = eng->ident_str_len[id];
         if (BUSTER_UNLIKELY(flen >= 10u))
@@ -10247,6 +10253,7 @@ static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask)
     {
         wf_em_d(eng, WF_MOP_SUB_RI | (3u << 6), WF_REG_RSP, 0u, 8);
     }
+    eng->push_bytes += (nsaved + (nsaved & 1u)) * 8u;
 }
 
 BUSTER_WF_UNLIKELY_OZ
@@ -10263,6 +10270,84 @@ static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask)
         rb &= ~(UINT32_C(1) << sr);
         wf_em_rr(eng, WF_MOP_POP_R | (3u << 6), sr, 0u);
     }
+    const uint32_t nsaved = (uint32_t)__builtin_popcount(save_mask);
+    eng->push_bytes -= (nsaved + (nsaved & 1u)) * 8u;
+}
+
+// Whether token t names a label of a labeled statement: `name:` where a statement starts.
+BUSTER_WF_COLD
+static bool wf_label_starts_at_cold(const uint8_t* kinds, uint32_t t)
+{
+    const bool named = t > 0u && kinds[t] == WF_TOK_IDENT && kinds[t + 1u] == WF_TOK_COLON;
+    const uint8_t prev = named ? kinds[t - 1u] : WF_TOK_EOF;
+    bool result = prev == WF_TOK_SEMI || prev == WF_TOK_LBRACE || prev == WF_TOK_RBRACE || prev == WF_TOK_COLON || prev == WF_TOK_KW_ELSE ||
+                  prev == WF_TOK_KW_DO;
+    if (prev == WF_TOK_RPAREN)
+    {
+        // After `if (...)` and the like, but not after the cast of `c ? (int)name : 0`.
+        uint32_t open = t - 1u;
+        uint32_t depth = 1u;
+        while (depth > 0u && open > 0u)
+        {
+            open -= 1u;
+            depth += kinds[open] == WF_TOK_RPAREN ? 1u : 0u;
+            depth -= kinds[open] == WF_TOK_LPAREN ? 1u : 0u;
+        }
+        const uint8_t head = open > 0u ? kinds[open - 1u] : WF_TOK_EOF;
+        result = head == WF_TOK_KW_IF || head == WF_TOK_KW_WHILE || head == WF_TOK_KW_FOR || head == WF_TOK_KW_SWITCH;
+    }
+    return result;
+}
+
+// The bytes pushed around the statement expression that token t is in, of those being lowered.
+static uint32_t wf_push_bytes_at(const WfEngine* eng, uint32_t t)
+{
+    const WfStmtExprScope* scope = eng->stmt_expr;
+    while (scope != NULL && (t < scope->start || t >= scope->end))
+    {
+        scope = scope->outer;
+    }
+    return scope != NULL ? scope->push_bytes : 0u;
+}
+
+// Pops what is pushed beyond DEPTH bytes, before a jump to where only those are (#6051). The registers are dead there.
+static inline void wf_emit_pop_to(WfEngine* eng, uint32_t depth)
+{
+    if (eng->push_bytes != depth)
+    {
+        wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)(eng->push_bytes - depth));
+    }
+}
+
+// Before the jump of a goto in a statement expression that has values pushed around it. LABEL_ID is the label's name, or
+// 0 for a computed goto, whose target may be any label of the function: they must all be under the same bytes.
+BUSTER_WF_COLD
+static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    const WfStmtExprScope* outermost = eng->stmt_expr;
+    while (outermost != NULL && outermost->outer != NULL)
+    {
+        outermost = outermost->outer;
+    }
+    const uint32_t end = outermost != NULL ? outermost->body_end : 0u;
+    uint32_t depth = 0u;
+    bool found = false;
+    for (uint32_t t = eng->fn_body_start; t + 1u < end; t += 1u)
+    {
+        if ((label_id == 0u || datas[t] == label_id) && wf_label_starts_at_cold(kinds, t))
+        {
+            const uint32_t at = wf_push_bytes_at(eng, t);
+            if (found && at != depth && !wf_only_checking(eng))
+            {
+                wf_fail_cold(eng, "a computed goto in a statement expression with values live around it, in a function with labels in and out of it, is not supported");
+            }
+            depth = at;
+            found = true;
+        }
+    }
+    wf_emit_pop_to(eng, depth);
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -12413,6 +12498,14 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     {
         wf_call_save_regs_cold(eng, save_mask);
     }
+    const WfStmtExprScope scope = {
+        .start = blk_s,
+        .end = blk_end,
+        .push_bytes = eng->push_bytes,
+        .body_end = saved_body_end,
+        .outer = eng->stmt_expr,
+    };
+    eng->stmt_expr = &scope;
 
     // Check if the final statement before `}` is a value-producing expression statement.
     uint32_t last_semi = blk_end;
@@ -12474,6 +12567,8 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         eng->fn_body_end = blk_end;
         wf_lower_function_body_fast(eng, tile, blk_s, blk_end);
     }
+
+    eng->stmt_expr = scope.outer;
 
     // A value or an address in one of the saved registers moves out of the way of its restore.
     const uint8_t res_reg = wf_val_reg(res);
@@ -27135,10 +27230,7 @@ static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t p, uint32_t label_id)
     uint32_t q = eng->cleanup_body_e;
     for (uint32_t t = eng->cleanup_body_s + 1u; t + 1u < eng->cleanup_body_e && q == eng->cleanup_body_e; t += 1u)
     {
-        const uint8_t pk = kinds[t - 1u];
-        if (kinds[t] == WF_TOK_IDENT && datas[t] == label_id && kinds[t + 1u] == WF_TOK_COLON &&
-            (pk == WF_TOK_SEMI || pk == WF_TOK_LBRACE || pk == WF_TOK_RBRACE || pk == WF_TOK_COLON || pk == WF_TOK_KW_ELSE ||
-             pk == WF_TOK_RPAREN))
+        if (datas[t] == label_id && wf_label_starts_at_cold(kinds, t))
         {
             q = t;
         }
@@ -29014,6 +29106,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                 {
                                                     const WfVal tv = wf_lower_expr_slice(eng, es, semi, WF_REG_RAX);
                                                     wf_emit_load_lval(eng, tv, WF_REG_RAX);
+                                                    if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+                                                    {
+                                                        wf_goto_pop_cold(eng, 0u);
+                                                    }
                                                     static const uint8_t jmp_rax[2] = { 0xFFu, 0xE0u };
                                                     BUSTER_WF_CENSUS_NOTE_IND_JMP(eng);
                                                     wf_emit_raw_cold(eng, jmp_rax, 2u);
@@ -29025,6 +29121,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                 if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
                                                 {
                                                     wf_cleanup_goto_cold(eng, p - 1u, datas[p]);
+                                                }
+                                                if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+                                                {
+                                                    wf_goto_pop_cold(eng, datas[p]);
                                                 }
                                                 const uint32_t lbl = wf_get_goto_label_cold(eng, datas[p++]);
                                                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl));
@@ -29229,6 +29329,10 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
         if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
         {
             wf_cleanup_goto_cold(eng, p, datas[p + 1u]);
+        }
+        if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+        {
+            wf_goto_pop_cold(eng, datas[p + 1u]);
         }
         wf_em_raw(eng, WF_MOP_JMP_REL32 | (2u << 6) | (BUSTER_WF_MOP_FLAG_BRANCH << 20), lbl);
         p += 2u;
@@ -30425,6 +30529,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             }
             if (p < body_end || eng->fn_return_jumps || cleanups)
             {
+                wf_emit_pop_to(eng, 0u);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
             }
         }
@@ -31087,7 +31192,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     const uint32_t epilogue_label = eng->label_count++;
     eng->mop_count = mc;
+    eng->fn_body_start = body_start;
     eng->fn_body_end = body_end;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;

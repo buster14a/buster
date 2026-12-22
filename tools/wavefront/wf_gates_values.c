@@ -266,6 +266,8 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
+// stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
 // of type, and stmt_expr_live.c while other values are live around them; both check the callee-saved registers, and at
 // every tile target too.
@@ -475,6 +477,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token_crlf", true },
     { "static_linkage", true },
     { "static_lit", true },
+    { "stmt_expr_goto", true },
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
@@ -813,6 +816,14 @@ struct WfVlGroup
     const char* defines;
     // In seconds, or 0 for BUSTER_WF_FX_TIMEOUT.
     uint32_t limit;
+};
+
+static const WfVlRow wf_vl_computed_goto[] = {
+    { "int f(int i) { void* t[2] = {&&in, &&out}; int r = id(1) + ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, false },
+    { "int f(int i) { return id(1) + ({ int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; }); b: k; }); }", NULL, false },
+    { "int f(int i) { return id(1) + ({ goto *(i ? &&a : &&b); a: i = 3; b: i; }); }", NULL, true },
+    { "int f(int i) { int r = id(1) + ({ goto *(i ? &&a : &&b); 3; }); a: return r; b: return 9; }", NULL, true },
+    { "int f(int i) { void* t[2] = {&&in, &&out}; int r = ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_paren_str[] = {
@@ -1509,6 +1520,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
+    // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
+    // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
+    { "computed goto", BUSTER_WF_VL_ROWS(wf_vl_computed_goto), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "computed goto in a statement expression", .prefix = "int id(int);\n", .defines = "f:T" },
     // Malformed declarations in an old-style definition's list (#5859).
     { "kr_declarator", BUSTER_WF_VL_ROWS(wf_vl_old_style), .prefix = "int f(a, b) ", .suffix = " { return b; }\n", .standard = "-std=c17" },
     // Prototype parameter lists that can't be read (#5880, #5881).

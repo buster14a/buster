@@ -1946,6 +1946,17 @@ _Static_assert(BUSTER_WF_LABEL_OFF_CAP <= 65535u, "label_id must fit in uint16_t
 #define BUSTER_WF_MAX_GOTO_LABELS 512u
 #define BUSTER_WF_MAX_LABEL_DATA_FIXUPS 1024u
 
+// A statement expression being lowered: its block's tokens and the bytes pushed around it, which a jump out of it pops.
+typedef struct WfStmtExprScope WfStmtExprScope;
+struct WfStmtExprScope
+{
+    uint32_t start;
+    uint32_t end;
+    uint32_t push_bytes;
+    uint32_t body_end; // of the text around it
+    const WfStmtExprScope* outer;
+};
+
 typedef struct WfGotoLabel WfGotoLabel;
 struct WfGotoLabel
 {
@@ -2387,6 +2398,9 @@ struct WfEngine
     uint32_t fn_body_end;
     uint32_t fn_ret_type;
     uint32_t fn_epilogue_label;
+    uint32_t fn_body_start;
+    uint32_t push_bytes; // what wf_call_save_regs_cold has pushed and not popped yet
+    const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     uint32_t flush_gen;
     uint32_t text_used;
     uint32_t main_ident_id;

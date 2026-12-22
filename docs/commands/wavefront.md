@@ -1035,6 +1035,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     statement expression, the second with values live around it.
     A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
     whole body: `fn_return_jumps` makes it jump in a statement expression and in `main`, whose `return 0` follows.
+  - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
+    with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
+    an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
+    `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
+    computed `goto` is refused when its function's labels are under different counts, which `buster-wf-opt` compiles.
   - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
     its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
     the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
