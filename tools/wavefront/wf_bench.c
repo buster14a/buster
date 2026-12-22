@@ -16,6 +16,7 @@
 //     itself (the state a build is in, the one gates use) and the median after another arm, and their
 //     ratios to the first arm. Round 0 is warm-up and not counted. Layout: wfb_pair_order (who runs when),
 //     wfb_pair_summarize (medians by state), wfb_pair_main (runs), wfb_pair_print (summary), wfb_self_test_pair.
+//     wfb_pair_split counts every arm given: more than BUSTER_WFB_MAX_VARIANTS exits 2 before any run (#5929).
 //   - --pair --copies N (#5789): the same bytes in another file time up to 1.1% apart on the 9700X (where the file's
 //     page-cache pages sit in physical memory), so each arm's executable is copied to N fresh files of equal path
 //     length (wfb_make_copies, wfb_copy_file), every copy is a unit of the rounds, and each arm is reported as the
@@ -1378,6 +1379,31 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
     }
 }
 
+// Splits --pair's arguments into arms at each ":::", which becomes the NULL that ends the arm's argv. Returns how many
+// arms the arguments hold and keeps the first BUSTER_WFB_MAX_VARIANTS of them: the caller refuses a larger count (#5929).
+static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, char*** argvs)
+{
+    int count = 0;
+    int i = 0;
+    while (i < ngroups_args)
+    {
+        int j = i + 1;
+        while (j < ngroups_args && strcmp(groups[j], ":::") != 0)
+        {
+            j += 1;
+        }
+        groups[j < ngroups_args ? j : ngroups_args] = NULL;
+        if (count < BUSTER_WFB_MAX_VARIANTS)
+        {
+            labels[count] = groups[i];
+            argvs[count] = groups + i + 1;
+        }
+        count += 1;
+        i = j + 1;
+    }
+    return count;
+}
+
 // --pair: variants separated by ":::" after "--", each "LABEL cmd args...". With --copies N, each arm's executable
 // is first copied to N fresh files in --copy-dir (wfb_make_copies) and every copy is a unit of its own; without it the
 // arms are the units. After one untimed run of each unit ("first"), round 0 (warm-up, printed as "warmup") and rounds
@@ -1390,25 +1416,11 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     bool done = false;
     char** var_argv[BUSTER_WFB_MAX_VARIANTS];
     const char* var_label[BUSTER_WFB_MAX_VARIANTS];
-    int nv = 0;
-    int i = 0;
-    while (i < ngroups_args && nv < BUSTER_WFB_MAX_VARIANTS)
-    {
-        var_label[nv] = groups[i];
-        var_argv[nv] = groups + i + 1;
-        int j = i + 1;
-        while (j < ngroups_args && strcmp(groups[j], ":::") != 0)
-        {
-            j += 1;
-        }
-        groups[j < ngroups_args ? j : ngroups_args] = NULL;
-        nv += 1;
-        i = j + 1;
-    }
+    const int nv = wfb_pair_split(groups, ngroups_args, var_label, var_argv);
     const int copies = config->copies;
     const uint32_t unit_count = (uint32_t)nv * (uint32_t)(copies > 0 ? copies : 1);
-    bool arms_ok = nv >= 1;
-    for (int v = 0; v < nv; v += 1)
+    bool arms_ok = nv >= 1 && nv <= BUSTER_WFB_MAX_VARIANTS;
+    for (int v = 0; arms_ok && v < nv; v += 1)
     {
         arms_ok = arms_ok && var_argv[v][0] != NULL;
     }
@@ -1637,6 +1649,43 @@ static int wfb_self_test_pair(void)
         result = 0;
     }
     return result;
+}
+
+// The arm limit: BUSTER_WFB_MAX_VARIANTS arms all split out with their own label and command, and one more is counted
+// rather than dropped, so that wfb_pair_main refuses it (#5929).
+static int wfb_self_test_pair_arms(void)
+{
+    bool ok = true;
+    for (int arms = BUSTER_WFB_MAX_VARIANTS; arms <= BUSTER_WFB_MAX_VARIANTS + 1; arms += 1)
+    {
+        char names[BUSTER_WFB_MAX_VARIANTS + 1][16];
+        char command[] = "true";
+        char separator[] = ":::";
+        char* groups[3 * (BUSTER_WFB_MAX_VARIANTS + 1)];
+        for (int arm = 0; arm < arms; arm += 1)
+        {
+            snprintf(names[arm], sizeof(names[arm]), "arm%d", arm);
+            groups[3 * arm] = names[arm];
+            groups[3 * arm + 1] = command;
+            groups[3 * arm + 2] = separator;
+        }
+        const char* labels[BUSTER_WFB_MAX_VARIANTS];
+        char** argvs[BUSTER_WFB_MAX_VARIANTS];
+        ok = ok && wfb_pair_split(groups, 3 * arms - 1, labels, argvs) == arms;
+        for (int arm = 0; ok && arm < BUSTER_WFB_MAX_VARIANTS; arm += 1)
+        {
+            ok = labels[arm] == names[arm] && argvs[arm][0] == command && argvs[arm][1] == NULL;
+        }
+    }
+    if (ok)
+    {
+        printf("wf_bench --self-test: --pair arm limit PASS (%d arms split, one more is counted)\n", BUSTER_WFB_MAX_VARIANTS);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL self-test (--pair arm limit): %d arms or one more did not split as given\n", BUSTER_WFB_MAX_VARIANTS);
+    }
+    return ok ? 0 : 1;
 }
 
 // --copies, three cases. (1) Two arms of two copies each, with the file bias of buster#5749's sqlite3.c record shaped:
@@ -2287,6 +2336,10 @@ int main(int argc, char** argv)
             if (result == 0)
             {
                 result = wfb_self_test_pair();
+            }
+            if (result == 0)
+            {
+                result = wfb_self_test_pair_arms();
             }
             if (result == 0)
             {
