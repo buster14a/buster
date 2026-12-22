@@ -2578,7 +2578,7 @@ static bool executable_run_is_apart(const ExecutableLayout* layout, uint64_t add
 // a run's atoms follow one another (an address at a run's end may be the next atom's); and in `start` what its symbols'
 // values are less: a non-alloc run's first address, 0 for a section with an address. SHN_UNDEF for an atom of neither.
 // The named runs' headers follow the kinds' in group order (executable_write_headers), each with bytes.
-static uint16_t executable_run_section(const ExecutableLayout* layout, const LinkAtoms* atoms, AtomId atom, uint64_t* start)
+static __attribute__((noinline)) uint16_t executable_run_section(const ExecutableLayout* layout, const LinkAtoms* atoms, AtomId atom, uint64_t* start)
 {
     uint16_t result = SHN_UNDEF;
     uint32_t index = layout->named_header_first;
@@ -4265,7 +4265,7 @@ static void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* sp
 
 // The atoms from 1 in a placement's order: those with a rank by it, then the others, each set in id order where ranks
 // agree. The ranked ones are found 8 at a time and radix-sorted. Null without scratch room.
-static uint32_t* executable_rank_order(const ExecutablePlacement* placement, uint32_t count, Arena* arena)
+static __attribute__((noinline)) uint32_t* executable_rank_order(const ExecutablePlacement* placement, uint32_t count, Arena* arena)
 {
     uint32_t* result = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 8);
     uint32_t* others = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 8);
