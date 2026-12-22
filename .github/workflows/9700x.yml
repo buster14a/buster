@@ -350,6 +350,12 @@ jobs:
           tmp_root=$(mktemp -d /tmp/g.XXXXXX)
           trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
+          # A fixture that hangs fails by name (#5963): it is killed, with what it runs, after fixture_limit seconds or
+          # when the step is suite_limit seconds old, whichever comes first, so that the logs below are printed before
+          # the job's limit of 10 minutes. `nightly`, the longest, took at most 142 s in 44 runs of 22 December 2026.
+          fixture_limit=360
+          suite_limit=480
+
           # Ordered longest-first (LPT) so 4-way execution minimizes tail latency while keeping every fixture identical.
           # build-scenarios.c qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
           fixtures=(
@@ -400,8 +406,15 @@ jobs:
                   export GITHUB_STEP_SUMMARY="$run_dir/$name/github-summary"
                   export GITHUB_PATH="$run_dir/$name/github-path"
                   started=$SECONDS
+                  limit=$((suite_limit - (started - suite_start)))
+                  if [ "$limit" -gt "$fixture_limit" ]; then limit=$fixture_limit; fi
+                  if [ "$limit" -lt 1 ]; then limit=1; fi
                   status=0
-                  bash -euo pipefail -c "$cmd" > "$run_dir/$name.log" 2>&1 || status=$?
+                  timeout --kill-after=10 "$limit" bash -euo pipefail -c "$cmd" > "$run_dir/$name.log" 2>&1 || status=$?
+                  # timeout's own statuses: 124, or 137 where the fixture ignored SIGTERM.
+                  if [ "$((SECONDS - started))" -ge "$limit" ] && { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; }; then
+                      status="timed out after $limit s"
+                  fi
                   printf '%s\n' "$status" > "$run_dir/$name.status"
                   printf '%s\n' "$((SECONDS - started))" > "$run_dir/$name.seconds"
                   exit 0
@@ -442,7 +455,7 @@ jobs:
               printf '\n=== CI glue fixture: %s (status=%s, %ss) ===\n' "$name" "$status" "$secs"
               cat "$run_dir/$name.log" 2>/dev/null || true
               if [ "$status" != 0 ]; then
-                  printf '::error title=CI glue fixture failed::%s exited with status %s\n' "$name" "$status"
+                  printf '::error title=CI glue fixture failed::%s: status %s\n' "$name" "$status"
                   failures=$((failures + 1))
               fi
           done

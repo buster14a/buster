@@ -325,6 +325,9 @@ merge-queue candidates. Other events keep the longer limits, since a dispatched
 fuzz item took 12 minutes. From 15 to 22 December 2026 the longest passing glue
 job took 5.4 minutes and the longest passing drawn job 6.3; one candidate of
 21,000 waited 5 minutes for its runner, and those of its draw may wait for it.
+On a runner that lives, a glue fixture that hangs is killed after 6 minutes, or
+when the step is 8 minutes old, so it fails by name and the step still prints
+every fixture's log (#5963).
 The collectors (`collect-1` to `collect-4`) keep their 30 minutes: they wait up
 to 25 for candidates.
 Within a shard, a pull request's or a candidate's runner stops at its first
