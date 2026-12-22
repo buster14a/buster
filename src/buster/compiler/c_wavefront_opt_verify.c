@@ -248,6 +248,8 @@ static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc
     return result;
 }
 
+// A call without a prototype passes what C's default promotions make of its arguments, whatever parameters the old-style
+// definition has: undefined when it runs, but a program may have it where it doesn't (C17 6.5.2.2p6).
 static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn,
                                          uint32_t fi, uint32_t bb, uint32_t iid,
                                          uint32_t sid, uint32_t off, uint32_t cnt, uint8_t ret_ty)
@@ -255,13 +257,14 @@ static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModul
     if (res->ok && sid < mod->sym_count)
     {
         const WfOptSymbol* const callee = &mod->syms[sid];
+        const bool unprototyped = callee->is_variadic == 0u && (fn->aux[iid].meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u;
         if (wf_verify_sym_has_signature(callee))
         {
             if (callee->param_off > mod->param_used || callee->param_count > mod->param_used - callee->param_off)
             {
                 wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "call callee parameter metadata out of range");
             }
-            else if ((callee->is_variadic != 0u) ? (cnt < callee->param_count) : (cnt != callee->param_count))
+            else if (!unprototyped && ((callee->is_variadic != 0u) ? (cnt < callee->param_count) : (cnt != callee->param_count)))
             {
                 wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                                "call argument count does not match callee signature");
@@ -271,7 +274,7 @@ static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModul
                 wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                                "call result type does not match callee return type");
             }
-            else
+            else if (!unprototyped)
             {
                 for (uint32_t k = 0u; k < callee->param_count && k < cnt && res->ok; k += 1u)
                 {

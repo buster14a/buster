@@ -114,6 +114,23 @@ int split_field(struct Split* s, int x)
     return s->split * 1000 + s->low * 10 + s->high;
 }
 
+// A call without a prototype whose arguments aren't what the definition takes: undefined, so it never runs.
+int old_style(n, p, q)
+int n;
+int *p, q;
+{
+    int result = n;
+    if (n < 0)
+    {
+        result = old_style(0, 0, 0) + old_style(1);
+    }
+    else if (p != 0)
+    {
+        result += *p * q;
+    }
+    return result;
+}
+
 int main(void)
 {
     int array[2] = { 5, 6 };
@@ -124,5 +141,6 @@ int main(void)
         printf("%d %d %.17g %d\n", two_entries(i, i + 1), two_entries_addresses(i), two_entries_double(i), split_field(&s, i * 17));
     }
     printf("%d %d %d\n", constant_twice(array), global, other);
+    printf("%d %d\n", old_style(3, array, 4), old_style(5, (int*)0, 6));
     return 0;
 }
