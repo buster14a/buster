@@ -268,7 +268,7 @@ static bool wf_opt_is_unlinked(const char* name, size_t len)
 }
 
 static const WfOptFallback wf_opt_fallbacks[] = {
-    { "always_inline", 21u, "", 0u },
+    { "always_inline", 2u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
