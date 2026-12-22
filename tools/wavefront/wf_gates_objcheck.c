@@ -276,7 +276,7 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
 {
     WfOptPool pool;
     char clang[PATH_MAX], dir[PATH_MAX], log[BUSTER_WF_OC_MODES + 1u][PATH_MAX], shapes[2][PATH_MAX + 16];
-    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 21u) && wf_oc_collect(cfg);
+    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 19u) && wf_oc_collect(cfg);
     for (uint32_t m = 0u; m < BUSTER_WF_OC_MODES; m += 1u)
     {
         for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)

@@ -51,7 +51,7 @@ endif()
 
 # The wavefront engine's drivers & M1a/M1b IR stack: each defines main, so each is checked in a run of its own, against the
 # engine's allowlist (--wavefront / --wavefront-opt-b1, #5365, #5522, #5523, #5524) or --no-allowlist (0 cycles allowed).
-foreach(driver wf_cc wf_opt_cc wf_opt_ir_test wf_opt_b1_test wf_opt_b2_test wf_opt_enc_wide_test wf_opt_corpus_test wf_opt_enc_test wf_objcheck wf_driver)
+foreach(driver wf_cc wf_opt_cc wf_opt_test wf_opt_b1_test wf_opt_b2_test wf_opt_enc_wide_test wf_opt_corpus_test wf_opt_enc_test wf_objcheck wf_driver)
     set(wf_cg_flag "--wavefront")
     if(driver STREQUAL "wf_opt_b1_test")
         set(wf_cg_flag "--wavefront-opt-b1")

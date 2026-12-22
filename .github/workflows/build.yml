@@ -24,6 +24,7 @@ on:
       - tools/ci/hosted-tools.lock
       - tools/ci/install-hosted-tools.c
       - .github/actions/hosted-tools/action.yml
+      - .github/actions/release-inputs/action.yml
       - .github/workflows/build.yml
       - .github/workflows/drawn.yml
       - tools/ci/vector-draw.c

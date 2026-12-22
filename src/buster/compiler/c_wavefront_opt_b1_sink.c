@@ -1042,8 +1042,7 @@ static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1
                 const uint16_t afl = (iop == WF_IR_OP_ADD || iop == WF_IR_OP_SUB || iop == WF_IR_OP_MUL)
                                          ? fc->int_flags
                                          : 0u;
-                const uint32_t vid = afl == 0u ? wf_b1_emit_op2(fc, iop, ir_ty, lid, rid)
-                                               : wf_b1_emit_checked(fc, iop, ir_ty, afl, lid, rid, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                const uint32_t vid = afl == 0u ? wf_b1_emit_op2(fc, iop, ir_ty, lid, rid) : wf_b1_emit_int(fc, iop, ir_ty, afl, lid, rid);
                 out = wf_b1_make_rval(vid, lty, 0u);
             }
         }
