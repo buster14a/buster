@@ -111,6 +111,7 @@ void ai_structs(void)
 }
 
 AI V4 vadd(V4 a, V4 b) { return a + b; }
+AI V4 vsame(V4 a) { return a; }
 AI V4 vset(int x) { return (V4){ x, x + 1, x + 2, x + 3 }; }
 AI D4 dmul(D4 a, D4 b) { return a * b; }
 AI D4 dset(double x) { return (D4){ x, x, x, x }; }
@@ -200,6 +201,31 @@ int ai_declarators(int x)
     int r = k_nested(v, v + 1) + k_ptr(v) + k_const(v + 1) * 5 + k_volatile(v) * 25 + k_array(v) * 125 + k_rows((const int (*)[3])v) * 3;
     r += k_function(ai_id) * 11 + k_pointers(ai_ids) * 121 + k_returns(ai_pick) * 1331;
     return r + a + q + (int)sizeof a;
+}
+
+// A vector variable that is the parameter itself, and comes back as the result, is still a value of its own: what is kept
+// of it doesn't change with the variable. Beside a call that changes the variable, it is the value before or after.
+AI V4 vtwice(V4 a) { return vadd(vsame(a), vsame(a)); }
+
+int ai_borrowed(void)
+{
+    V4 v = { 1, 2, 3, 4 };
+    const V4 w = { 10 };
+    int r = 0;
+    const V4 kept = vsame(v);
+    V4 last = { 0 };
+    v[0] = 5;
+    r = r * 2 + (kept[0] == 1 && vsame(v)[0] == 5);
+    r = r * 2 + ((last = vsame(vsame(v)), v[0] = 6, last)[0] == 5 && v[0] == 6);
+    v = vadd(vsame(v), vsame(v));
+    r = r * 2 + (v[0] == 12 && v[3] == 8);
+    v = vsame(v);
+    r = r * 2 + (vtwice(v)[0] == 24 && v[0] == 12);
+    for (int i = 0; i < 3; i++) { last = vsame(v); v = vadd(last, w); r += last[0] == 12 + i * 10 && v[0] == 22 + i * 10; }
+    V4 t = vsame(v) + ai_change(&v);
+    r = r * 2 + (t[0] == 42 || t[0] == 142);
+    t = ({ V4 u = vsame(v); v[0] = 7; u; });
+    return r * 2 + (t[0] == 142 && v[0] == 7);
 }
 
 // The body's names are the file's, whatever the caller calls its own.
