@@ -244,7 +244,7 @@ pass the check and then die with SIGILL.
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+it runs none of them (`tools/ci/wavefront-build.c`). It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with their lists' compile flags (#5465). The engine builds with
 `-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
@@ -603,7 +603,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
-  bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
+  clang -O2 tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
   ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
@@ -616,7 +616,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `tests/wavefront/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
-    `fetch-wavefront.sh` does not pin its system/GUI headers, so its counts are a record observation instead.
+    `fetch-pinned` does not pin its system/GUI headers, so its counts are a record observation instead.
   - `objcheck` ([#5837](https://github.com/buster14a/buster/issues/5837)) compiles the corpora with both paths and runs
     `wf_objcheck` on the objects ([below](#the-object-checker-wf_objcheck-5837)).
   - `opt` ([#5966](https://github.com/buster14a/buster/issues/5966)) runs the optimizing compiler's `wf_opt_*` suites, which
@@ -641,7 +641,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
   flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
-  `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and
+  `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `fetch-pinned wavefront`'s layout (`tools/ci/fetch-pinned.c`): `DIR/corpus` (the frozen SQLite and
   musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `tests/wavefront/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the
@@ -2244,6 +2244,8 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
+- **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
+  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
   fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
   - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`
