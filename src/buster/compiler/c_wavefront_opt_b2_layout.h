@@ -4,7 +4,7 @@
 // (#5834):
 //   - Register numbers, classes and widths, and the machine opcodes with their flag and cc_scale encodings.
 //   - Virtual Zen 5 machine op (WfOptMop, 32 B AoS & SoA columns) for K-Match.
-//   - Physical allocated machine op (WfOptPhysMop, 16 B) + WFMOP1 binary dump for #5525 B4.
+//   - Physical allocated machine op (WfOptPhysMop, 16 B) + WFMOP1 binary dump.
 //   - Cold allocation certificate side-record (WfOptPhysCert, 12 B) for independent verification.
 //   - Per-function output container (WfOptB2FuncOut) and the checker's error record.
 // Formats only: a rule that says what a right output is (a condition for a predicate, a slot's frame offset, a block
@@ -467,7 +467,7 @@ struct WfOptB2VerifyErr
 };
 
 // ---------------------------------------------------------------------------
-// 4. WFMOP1 Binary Dump Header for #5525 (Opt-10 / B4 Machine Encoder Bake-Off)
+// 4. WFMOP1 Binary Dump Header (the allocator's output; tools/wavefront/wf_opt_finalize.c makes #5525's encoder input)
 // ---------------------------------------------------------------------------
 
 typedef struct WfOptMopBinHdr WfOptMopBinHdr;

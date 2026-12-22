@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 quality scorer & WFMOP1 dumper (#5520, #5523 Opt-2.3):
 //   1. Loop-depth-weighted (10^depth) static spill & machine-instruction quality accumulator.
-//   2. Deterministic WFMOP1 + CRC32C binary exporter for #5525 (Opt-10 / B4 Machine Encoder Bake-Off).
+//   2. Deterministic WFMOP1 + CRC32C binary exporter of the allocator's output.
 // Zero recursion, single return per function, zero goto.
 #pragma once
 
@@ -185,7 +185,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
 }
 
 // ---------------------------------------------------------------------------
-// WFMOP1 Binary Dump Writer (Handoff to #5525 Opt-10 / B4 Machine Encoder Bake-Off)
+// WFMOP1 Binary Dump Writer
 // ---------------------------------------------------------------------------
 
 typedef struct WfOptMopDumpWriter WfOptMopDumpWriter;

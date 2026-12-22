@@ -43,6 +43,8 @@ struct WfGateCfg
     char wf_opt_b2_test_san_bin[PATH_MAX];
     char wf_opt_enc_wide_test_bin[PATH_MAX];
     char wf_opt_enc_wide_test_san_bin[PATH_MAX];
+    char wf_opt_corpus_test_bin[PATH_MAX];
+    char wf_opt_corpus_test_san_bin[PATH_MAX];
     char wf_san_bin[PATH_MAX];
     // The MemorySanitizer and ThreadSanitizer drivers of the msan and tsan gates (#5467), which only --only builds.
     char wf_msan_bin[PATH_MAX];
@@ -977,7 +979,7 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // ---------------------------------------------------------------------------
 // The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
 // TSan drivers of the msan and tsan gates (#5467), and the optimizing driver & unit test targets (#5522 Opt-1.1).
-static const char* const wf_build_names[17] = {
+static const char* const wf_build_names[19] = {
     "buster-wf",
     "static buster-wf-cc (no -lm)",
     "ASan+UBSan buster-wf-san",
@@ -995,8 +997,10 @@ static const char* const wf_build_names[17] = {
     "ASan+UBSan wf_opt_b2_test_san",
     "wf_opt_enc_wide_test",
     "ASan+UBSan wf_opt_enc_wide_test_san",
+    "wf_opt_corpus_test",
+    "ASan+UBSan wf_opt_corpus_test_san",
 };
-static const char* const wf_build_logs[17] = {
+static const char* const wf_build_logs[19] = {
     "build_wf.log",
     "build_cc.log",
     "build_san.log",
@@ -1014,13 +1018,15 @@ static const char* const wf_build_logs[17] = {
     "build_opt_b2_test_san.log",
     "build_opt_enc_wide_test.log",
     "build_opt_enc_wide_test_san.log",
+    "build_opt_corpus_test.log",
+    "build_opt_corpus_test_san.log",
 };
 // The compiles the build gate leaves running for the gates that use them (#5466): the ASan+UBSan drivers, which only the
 // san gate runs, wf_opt_test/wf_opt_ir_test/wf_opt_b1_test/wf_opt_b2_test/wf_opt_enc_wide_test (self/ctest/sqlite/lua/san gates), buster-ld (18 s in a 4-CPU container, the build's longest), which only the
 // gates' links run, the first of them in the ctest gate; and the MSan and TSan drivers, which only their own gates run (#5467).
 // Each overlaps the gates before its first use, which waits for it;
 // the build gate waits itself when no selected gate uses it, and main stops one still running when the run ends.
-static pid_t wf_build_pending[17] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static pid_t wf_build_pending[19] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 
 // Waits for build I, if it is pending; false, after its log's tail, when it failed.
 static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
@@ -1138,6 +1144,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char opt_b1_test_c[PATH_MAX];
     char opt_b2_test_c[PATH_MAX];
     char opt_enc_wide_test_c[PATH_MAX];
+    char opt_corpus_test_c[PATH_MAX];
     char ld_c[PATH_MAX + 64];
     char cc_obj[PATH_MAX];
     char cc_undef[PATH_MAX];
@@ -1155,6 +1162,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(opt_b1_test_c, sizeof(opt_b1_test_c), "%s/tools/wavefront/wf_opt_b1_test.c", cfg->repo);
     snprintf(opt_b2_test_c, sizeof(opt_b2_test_c), "%s/tools/wavefront/wf_opt_b2_test.c", cfg->repo);
     snprintf(opt_enc_wide_test_c, sizeof(opt_enc_wide_test_c), "%s/tools/wavefront/wf_opt_enc_wide_test.c", cfg->repo);
+    snprintf(opt_corpus_test_c, sizeof(opt_corpus_test_c), "%s/tools/wavefront/wf_opt_corpus_test.c", cfg->repo);
     snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
     snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
@@ -1168,7 +1176,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     // build also fails any compile with a branch to a label that is never placed (#4961), buster-ld, from this
     // tree with the build's production semantics (-fwrapv, unsigned char, no strict aliasing) so that it is never
     // stale (#5398), the MSan and TSan drivers when their gates run (#5467), and buster-wf-opt + opt tests (#5522/#5523/#5524).
-    char* av[17][64];
+    char* av[19][64];
     uint32_t k = 0u;
     av[0][k++] = (char*)cfg->clang_bin;
     av[0][k++] = "-O3";
@@ -1489,18 +1497,55 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[16][k++] = (char*)cfg->wf_opt_enc_wide_test_san_bin;
     av[16][k] = NULL;
 
+    // The encoder corpus's checks (#5525 Opt-10.1).
+    k = 0u;
+    av[17][k++] = (char*)cfg->clang_bin;
+    av[17][k++] = "-std=c17";
+    av[17][k++] = "-O3";
+    k = wf_host_args(cfg, av[17], k);
+    av[17][k++] = "-fno-strict-aliasing";
+    av[17][k++] = "-Wall";
+    av[17][k++] = "-Wextra";
+    av[17][k++] = "-Werror";
+    av[17][k++] = "-Wno-unused-function";
+    av[17][k++] = src_inc;
+    av[17][k++] = wf_inc;
+    av[17][k++] = opt_corpus_test_c;
+    av[17][k++] = "-o";
+    av[17][k++] = (char*)cfg->wf_opt_corpus_test_bin;
+    av[17][k] = NULL;
+    k = 0u;
+    av[18][k++] = (char*)cfg->clang_bin;
+    av[18][k++] = "-std=c17";
+    av[18][k++] = "-O0";
+    av[18][k++] = "-g";
+    k = wf_host_args(cfg, av[18], k);
+    av[18][k++] = "-fno-strict-aliasing";
+    av[18][k++] = "-fsanitize=address,undefined";
+    av[18][k++] = "-fno-omit-frame-pointer";
+    av[18][k++] = "-Wall";
+    av[18][k++] = "-Wextra";
+    av[18][k++] = "-Werror";
+    av[18][k++] = "-Wno-unused-function";
+    av[18][k++] = src_inc;
+    av[18][k++] = wf_inc;
+    av[18][k++] = opt_corpus_test_c;
+    av[18][k++] = "-o";
+    av[18][k++] = (char*)cfg->wf_opt_corpus_test_san_bin;
+    av[18][k] = NULL;
+
     // What the selected gates use: a run of the msan or tsan gate alone builds only its driver, and the tsan gate's
     // references come from buster-wf-cc.
     const bool msan = wf_gate_selected(cfg, "msan");
     const bool tsan = wf_gate_selected(cfg, "tsan");
     const bool plain = !wf_gate_sanitizers_only(cfg);
-    const bool want[17] = {
+    const bool want[19] = {
         plain, plain || tsan, plain, plain && cfg->ld_build, msan, tsan, plain, plain, plain,
-        plain, plain, plain, plain, plain, plain, plain, plain,
+        plain, plain, plain, plain, plain, plain, plain, plain, plain, plain,
     };
-    char log[17][PATH_MAX + 32];
-    pid_t pid[17];
-    for (uint32_t i = 0u; i < 17u; i += 1u)
+    char log[19][PATH_MAX + 32];
+    pid_t pid[19];
+    for (uint32_t i = 0u; i < 19u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
         pid[i] = want[i] ? wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u) : -1;
@@ -1512,7 +1557,9 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     const bool b2_later = self_later || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua");
     const bool ld_later = wf_gate_selected(cfg, "ctest") || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") ||
                           wf_gate_selected(cfg, "rad") || wf_gate_selected(cfg, "san");
-    for (uint32_t i = 0u; i < 17u; i += 1u)
+    const bool corpus_later = self_later || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") ||
+                              wf_gate_selected(cfg, "rad");
+    for (uint32_t i = 0u; i < 19u; i += 1u)
     {
         if (!want[i])
         {
@@ -1524,11 +1571,13 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             wf_build_pending[i] = pid[i];
         }
         else if (i == 2u || i == 3u || i == 7u || i == 8u || i == 9u || i == 10u || i == 11u || i == 12u || i == 13u ||
-                 i == 14u || i == 15u || i == 16u)
+                 i == 14u || i == 15u || i == 16u || i == 17u || i == 18u)
         {
-            const bool defer = (i == 2u || i == 8u || i == 10u || i == 12u || i == 14u || i == 16u)
+            const bool defer = (i == 2u || i == 8u || i == 10u || i == 12u || i == 14u || i == 16u || i == 18u)
                                    ? san_later
-                                   : (i == 3u ? ld_later : (i == 11u ? b1_later : (i == 13u ? b2_later : self_later)));
+                                   : (i == 3u ? ld_later
+                                              : (i == 11u ? b1_later
+                                                          : (i == 13u ? b2_later : (i == 17u ? corpus_later : self_later))));
             wf_build_pending[i] = pid[i];
             if (!defer && !wf_build_wait(cfg, i))
             {
@@ -2250,6 +2299,53 @@ static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
 
 // #5488 regression: buffered TLS uses dedicated label_off marker slots reclaimed on drain and must not
 // consume the 32,768 control-flow label budget, while control-flow label overflow must still be diagnosed.
+// Records UNIT's -O0 machine ops (#5525) and encodes them again: the file must hold all that .text comes from.
+static bool wf_gate_replay_mops(const WfGateCfg* cfg, const char* gate, const char* unit, char* const* flags, uint32_t flag_count, const char* object)
+{
+    char log[PATH_MAX], mops[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/%s_mops.log", cfg->tmp_dir, gate);
+    snprintf(mops, sizeof(mops), "%s/%s.wfo0", cfg->tmp_dir, gate);
+    char* av_dump[24];
+    uint32_t k = 0u;
+    av_dump[k++] = (char*)cfg->wf_bin;
+    av_dump[k++] = "--dump-mops";
+    av_dump[k++] = mops;
+    for (uint32_t i = 0u; i < flag_count && k < 20u; i += 1u)
+    {
+        av_dump[k++] = flags[i];
+    }
+    av_dump[k++] = "-c";
+    av_dump[k++] = (char*)unit;
+    av_dump[k++] = "-o";
+    av_dump[k++] = (char*)object;
+    av_dump[k] = NULL;
+    char* av_replay[] = { (char*)cfg->wf_bin, "--replay-mops", mops, NULL };
+    const bool ok = wf_run_proc(av_dump, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0 &&
+                    wf_run_proc(av_replay, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[%s] FAIL: buster-wf --dump-mops and --replay-mops of %s:\n", gate, unit);
+        wf_print_file_tail(log, 4096u);
+    }
+    (void)unlink(mops);
+    return ok;
+}
+
+// Runs wf_opt_corpus_test in MODE on one or two FILES (#5525): --decode an object, --compare two, --verify-enc a stream.
+static bool wf_gate_corpus_check(const WfGateCfg* cfg, const char* gate, const char* mode, const char* file, const char* second)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/%s_corpus.log", cfg->tmp_dir, gate);
+    char* av[] = { (char*)cfg->wf_opt_corpus_test_bin, "--clang", (char*)cfg->clang_bin, (char*)mode, (char*)file, (char*)second, NULL };
+    const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[%s] FAIL: wf_opt_corpus_test %s %s:\n", gate, mode, file);
+        wf_print_file_tail(log, 4096u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
 {
     bool ok = true;
@@ -2320,6 +2416,12 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: #5488 TLS+label-capacity runtime checksum mismatch\n");
             ok = false;
         }
+        else
+        {
+            // Its raw relocations are drained three times in a tile, which a replay must do too (#5525).
+            char* const flags[] = { "-w" };
+            ok = wf_gate_replay_mops(cfg, "self", pos_c, flags, 1u, pos_o);
+        }
     }
 
     // 2. Negative: >32,768 control-flow labels (16,500 ternary ops = 33,000 labels) + TLS must still fail
@@ -2386,7 +2488,9 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_b1_test_built = wf_build_wait(cfg, 11u);
     const bool opt_b2_test_built = wf_build_wait(cfg, 13u);
     const bool opt_enc_wide_built = wf_build_wait(cfg, 15u);
-    bool ok = opt_test_built && opt_ir_test_built && opt_b1_test_built && opt_b2_test_built && opt_enc_wide_built;
+    const bool opt_corpus_built = wf_build_wait(cfg, 17u);
+    bool ok = opt_test_built && opt_ir_test_built && opt_b1_test_built && opt_b2_test_built && opt_enc_wide_built &&
+              opt_corpus_built;
     // --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_enc_wide_test and the fixture scripts are independent (each script works in its own mktemp -d),
     // so they run at once and are reported in this order (#5466, #5522, #5523, #5524, #5525, #5572).
     static const struct
@@ -2395,7 +2499,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[12] = {
+    } steps[13] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
@@ -2406,16 +2510,20 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_ir_test__", "self-opt-ir-test.log", 120u, "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests PASS" },
         { "__opt_b1_test__", "self-opt-b1-test.log", 120u, "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes PASS" },
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
+        { "__opt_corpus__", "self-opt-corpus.log", 120u, "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572: weak, visibility and ifunc symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
     };
-    char script[12][PATH_MAX];
-    char log[12][PATH_MAX];
-    pid_t pid[12];
+    char script[13][PATH_MAX];
+    char log[13][PATH_MAX];
+    pid_t pid[13];
     // The diagnostic pairs' report, a TSV of every run (#5636).
     char diag_report[PATH_MAX];
     snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < 12u; i += 1u)
+    char wide_asm[PATH_MAX], wide_obj[PATH_MAX];
+    snprintf(wide_asm, sizeof(wide_asm), "%s/enc_wide.s", cfg->tmp_dir);
+    snprintf(wide_obj, sizeof(wide_obj), "%s/enc_wide.o", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 13u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         char* av[8];
@@ -2444,6 +2552,17 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             av[k++] = (char*)cfg->wf_opt_enc_wide_test_bin;
             av[k++] = "--clang";
             av[k++] = (char*)cfg->clang_bin;
+            av[k++] = "--dump-asm";
+            av[k++] = wide_asm;
+            av[k++] = "--dump-obj";
+            av[k++] = wide_obj;
+        }
+        else if (strcmp(steps[i].script, "__opt_corpus__") == 0)
+        {
+            av[k++] = (char*)cfg->wf_opt_corpus_test_bin;
+            av[k++] = "--self-test";
+            av[k++] = "--clang";
+            av[k++] = (char*)cfg->clang_bin;
         }
         else
         {
@@ -2468,7 +2587,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
         av[k] = NULL;
         const bool skip = (i == 6u && !opt_test_built) || (i == 7u && !opt_ir_test_built) ||
-                          (i == 8u && !opt_b1_test_built) || (i == 9u && !opt_enc_wide_built);
+                          (i == 8u && !opt_b1_test_built) || (i == 9u && !opt_enc_wide_built) ||
+                          (i == 10u && !opt_corpus_built);
         pid[i] = skip ? -1 : wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
     }
     // The include, --wf-opt dispatch, B2 --dump-mop CLI, and #5488 TLS+label-capacity fixtures run in this process meanwhile.
@@ -2477,7 +2597,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) && wf_gate_self_b2_faults(cfg) : false;
     const bool opt_t3_ok = opt_b1_test_built ? wf_gate_self_t3(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < 12u; i += 1u)
+    for (uint32_t i = 0u; i < 13u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)
@@ -2502,11 +2622,19 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             {
                 fprintf(stderr, "[self] FAIL: wf_opt_enc_wide_test exited %d:\n", rc);
             }
+            else if (strcmp(steps[i].script, "__opt_corpus__") == 0)
+            {
+                fprintf(stderr, "[self] FAIL: wf_opt_corpus_test --self-test exited %d:\n", rc);
+            }
             else
             {
                 fprintf(stderr, "[self] FAIL: tests/wavefront/%s/check.sh exited %d:\n", steps[i].script, rc);
             }
             wf_print_file_tail(log[i], 4096u);
+            ok = false;
+        }
+        else if (i == 9u && opt_corpus_built && !wf_gate_corpus_check(cfg, "self", "--compare", wide_asm, wide_obj))
+        {
             ok = false;
         }
         else if (steps[i].pass != NULL)
@@ -2536,7 +2664,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
         if (i == 8u && tls_lbl_ok)
         {
-            printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime PASS; 16,500 ternary overflow diagnosed) PASS\n");
+            printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
     return ok && include_ok && opt_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
@@ -3076,18 +3204,20 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
     }
     if (!done)
     {
-        if (!wf_build_wait(cfg, 11u) || !wf_build_wait(cfg, 13u))
+        if (!wf_build_wait(cfg, 11u) || !wf_build_wait(cfg, 13u) || !wf_build_wait(cfg, 17u))
         {
             result = false;
         }
         else
         {
-            char b1_log[PATH_MAX], b2_log[PATH_MAX], sql_wfir[PATH_MAX], sql_wfmop[PATH_MAX], fault_log[PATH_MAX];
+            char b1_log[PATH_MAX], b2_log[PATH_MAX], sql_wfir[PATH_MAX], sql_wfenc[PATH_MAX], sql_mops_o[PATH_MAX], fault_log[PATH_MAX];
             snprintf(fault_log, sizeof(fault_log), "%s/sqlite_b2_faults.log", cfg->tmp_dir);
             snprintf(b1_log, sizeof(b1_log), "%s/sqlite_b1.log", cfg->tmp_dir);
             snprintf(b2_log, sizeof(b2_log), "%s/sqlite_b2.log", cfg->tmp_dir);
             snprintf(sql_wfir, sizeof(sql_wfir), "%s/sqlite3.wfir", cfg->tmp_dir);
-            snprintf(sql_wfmop, sizeof(sql_wfmop), "%s/sqlite3.wfmop", cfg->tmp_dir);
+            snprintf(sql_wfenc, sizeof(sql_wfenc), "%s/sqlite3.wfenc", cfg->tmp_dir);
+            snprintf(sql_mops_o, sizeof(sql_mops_o), "%s/sqlite3_mops.o", cfg->tmp_dir);
+            char* const sql_flags[] = { "-w", sql_inc, "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION" };
             char* av_b1[] = {
                 (char*)cfg->wf_opt_b1_test_bin, "--file", sql_c,
                 "--require-fn", "sqlite3VdbeExec", "--require-fn", "yy_reduce", "--min-cov", "90",
@@ -3095,7 +3225,7 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 "-w", sql_inc, "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", NULL,
             };
             char* av_b2[] = {
-                (char*)cfg->wf_opt_b2_test_bin, "--dump", sql_wfir, "--verify", "--dump-mop", sql_wfmop, "--quiet", NULL,
+                (char*)cfg->wf_opt_b2_test_bin, "--dump", sql_wfir, "--verify", "--dump-enc", sql_wfenc, "--quiet", NULL,
             };
             if (wf_run_proc(av_b1, cfg->tmp_dir, NULL, b1_log, b1_log, NULL, 0u, 120u) != 0)
             {
@@ -3110,13 +3240,19 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 result = wf_b2_faults_wait(faults, "sqlite", "sqlite3.wfir", fault_log) && verified;
                 if (!verified)
                 {
-                    fprintf(stderr, "[sqlite] FAIL: wf_opt_b2_test on sqlite3.wfir (#5523 B2 SoA verify+WFMOP1):\n");
+                    fprintf(stderr, "[sqlite] FAIL: wf_opt_b2_test on sqlite3.wfir (#5523 B2 SoA verify, #5525 stream):\n");
                     wf_print_file_tail(b2_log, 4096u);
                 }
             }
             if (result)
             {
-                printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON, loadable extension wf_answer()) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA+WFMOP1 verified incl. sqlite3VdbeExec/yy_reduce, seeded B2 faults rejected)\n");
+                result = wf_gate_corpus_check(cfg, "sqlite", "--verify-enc", sql_wfenc, NULL) &&
+                         wf_gate_replay_mops(cfg, "sqlite", sql_c, sql_flags, 4u, sql_mops_o) &&
+                         wf_gate_corpus_check(cfg, "sqlite", "--decode", sql_mops_o, NULL);
+                if (result)
+                {
+                    printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON, loadable extension wf_answer()) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA verified incl. sqlite3VdbeExec/yy_reduce, seeded B2 faults rejected; #5525: B2's stream assembled and decoded back, -O0 mops replayed to the same .text)\n");
+                }
             }
         }
     }
@@ -3333,19 +3469,19 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     }
                     if (ok)
                     {
-                        if (!wf_build_wait(cfg, 11u) || !wf_build_wait(cfg, 13u))
+                        if (!wf_build_wait(cfg, 11u) || !wf_build_wait(cfg, 13u) || !wf_build_wait(cfg, 17u))
                         {
                             ok = false;
                         }
                         else
                         {
-                            char lvm_c[PATH_MAX], b1_log[PATH_MAX], b2_log[PATH_MAX], lvm_wfir[PATH_MAX], lvm_wfmop[PATH_MAX], fault_log[PATH_MAX];
+                            char lvm_c[PATH_MAX], b1_log[PATH_MAX], b2_log[PATH_MAX], lvm_wfir[PATH_MAX], lvm_wfenc[PATH_MAX], fault_log[PATH_MAX];
                             snprintf(fault_log, sizeof(fault_log), "%s/lua_b2_faults.log", cfg->tmp_dir);
                             snprintf(lvm_c, sizeof(lvm_c), "%s/lvm.c", cfg->lua_src);
                             snprintf(b1_log, sizeof(b1_log), "%s/lua_b1.log", cfg->tmp_dir);
                             snprintf(b2_log, sizeof(b2_log), "%s/lua_b2.log", cfg->tmp_dir);
                             snprintf(lvm_wfir, sizeof(lvm_wfir), "%s/lvm.wfir", cfg->tmp_dir);
-                            snprintf(lvm_wfmop, sizeof(lvm_wfmop), "%s/lvm.wfmop", cfg->tmp_dir);
+                            snprintf(lvm_wfenc, sizeof(lvm_wfenc), "%s/lvm.wfenc", cfg->tmp_dir);
                             char* av_b1[] = {
                                 (char*)cfg->wf_opt_b1_test_bin, "--file", lvm_c,
                                 "--require-fn", "luaV_execute", "--min-cov", "90",
@@ -3353,7 +3489,7 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                                 "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", NULL,
                             };
                             char* av_b2[] = {
-                                (char*)cfg->wf_opt_b2_test_bin, "--dump", lvm_wfir, "--verify", "--dump-mop", lvm_wfmop, "--quiet", NULL,
+                                (char*)cfg->wf_opt_b2_test_bin, "--dump", lvm_wfir, "--verify", "--dump-enc", lvm_wfenc, "--quiet", NULL,
                             };
                             if (wf_run_proc(av_b1, cfg->tmp_dir, NULL, b1_log, b1_log, NULL, 0u, 120u) != 0)
                             {
@@ -3368,15 +3504,19 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                                 ok = wf_b2_faults_wait(faults, "lua", "lvm.wfir", fault_log) && verified;
                                 if (!verified)
                                 {
-                                    fprintf(stderr, "[lua] FAIL: wf_opt_b2_test on lvm.wfir (#5523 B2 SoA luaV_execute+WFMOP1):\n");
+                                    fprintf(stderr, "[lua] FAIL: wf_opt_b2_test on lvm.wfir (#5523 B2 SoA luaV_execute, #5525 stream):\n");
                                     wf_print_file_tail(b2_log, 4096u);
                                 }
+                            }
+                            if (ok)
+                            {
+                                ok = wf_gate_corpus_check(cfg, "lua", "--verify-enc", lvm_wfenc, NULL);
                             }
                         }
                     }
                     if (ok)
                     {
-                        printf("  [lua] %u units (batch==single) x 3 link orders x 5 scripts PASS byte-equal (+ B1/B2 lvm.c/luaV_execute+WFMOP1 verified, seeded B2 faults rejected)\n", cnt);
+                        printf("  [lua] %u units (batch==single) x 3 link orders x 5 scripts PASS byte-equal (+ B1/B2 lvm.c/luaV_execute verified, seeded B2 faults rejected, #5525: its stream assembled and decoded back)\n", cnt);
                     }
                     result = ok;
                 }
@@ -3712,6 +3852,36 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 8: RAD Debugger (5 unity builds + assets + 8 official tests byte-equal)
 // ---------------------------------------------------------------------------
+// raddbg's optimized code (#5525), which has the atomics, aggregates and unsigned conversions that SQLite and Lua lack.
+static bool wf_gate_rad_enc(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX], wfir[PATH_MAX], wfenc[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/rad_enc.log", cfg->tmp_dir);
+    snprintf(wfir, sizeof(wfir), "%s/raddbg.wfir", cfg->tmp_dir);
+    snprintf(wfenc, sizeof(wfenc), "%s/raddbg.wfenc", cfg->tmp_dir);
+    // glibc's bits/floatn.h declares _Complex types, which RAD does not use and B1 refuses.
+    char* av_b1[64] = {
+        (char*)cfg->wf_opt_b1_test_bin, "--file", "../src/raddbg/raddbg_main.c", "--dump-bin", wfir, "--unity-lazy", "-w", "-mcx16",
+        "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-Dstrdup=_strdup", "-Dgnu_printf=printf", "-DLNX_WM_ICON=1",
+        "-DBUILD_GIT_HASH=\"5b0d5f6\"", "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103", "-D_Complex=",
+    };
+    uint32_t k = 17u;
+    for (uint32_t i = 0u; i < cfg->rad_inc_count && k < 63u; i += 1u)
+    {
+        av_b1[k++] = cfg->rad_inc[i];
+    }
+    char* av_b2[] = { (char*)cfg->wf_opt_b2_test_bin, "--dump", wfir, "--verify", "--dump-enc", wfenc, "--quiet", NULL };
+    bool ok = wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 13u) && wf_build_wait(cfg, 17u);
+    if (ok && (wf_run_proc(av_b1, cfg->rad_build, NULL, log, log, NULL, 0u, 180u) != 0 ||
+               wf_run_proc(av_b2, cfg->rad_build, NULL, log, log, NULL, 0u, 120u) != 0))
+    {
+        fprintf(stderr, "[rad] FAIL: wf_opt_b1_test --dump-bin or wf_opt_b2_test --dump-enc on raddbg_main.c:\n");
+        wf_print_file_tail(log, 4096u);
+        ok = false;
+    }
+    return ok && wf_gate_corpus_check(cfg, "rad", "--verify-enc", wfenc, NULL);
+}
+
 static bool wf_gate_rad(const WfGateCfg* cfg)
 {
     bool result;
@@ -4109,8 +4279,12 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                             }
                             if (!done)
                             {
-                                printf("  [rad] 5/5 unity builds%s + 8/8 official RAD tests PASS byte-equal\n", assets ? " + raddbg-assets" : "");
-                                result = true;
+                                result = wf_gate_rad_enc(cfg);
+                                if (result)
+                                {
+                                    printf("  [rad] 5/5 unity builds%s + 8/8 official RAD tests PASS byte-equal (+ #5525: raddbg's optimized stream assembled and decoded back)\n",
+                                           assets ? " + raddbg-assets" : "");
+                                }
                             }
                         }
                     }
@@ -4736,7 +4910,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     // The drivers the build gate left compiling, when it did.
     bool result = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 8u) && wf_build_wait(cfg, 10u) &&
                   wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 12u) && wf_build_wait(cfg, 14u) &&
-                  wf_build_wait(cfg, 16u) &&
+                  wf_build_wait(cfg, 16u) && wf_build_wait(cfg, 18u) &&
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
@@ -4829,7 +5003,19 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     if (result)
     {
-        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_b2_test, wf_opt_enc_wide_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
+        char log[PATH_MAX];
+        snprintf(log, sizeof(log), "%s/san_opt_corpus_test.log", cfg->tmp_dir);
+        char* av[] = { (char*)cfg->wf_opt_corpus_test_san_bin, "--self-test", "--clang", (char*)cfg->clang_bin, NULL };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u) != 0)
+        {
+            fprintf(stderr, "[san] FAIL: wf_opt_corpus_test_san under ASan+UBSan+LSan:\n");
+            wf_print_file_tail(log, 4096u);
+            result = false;
+        }
+    }
+    if (result)
+    {
+        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_b2_test, wf_opt_enc_wide_test, wf_opt_corpus_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
     }
     return result;
 }
@@ -5375,6 +5561,8 @@ int main(int argc, char** argv)
         snprintf(cfg.wf_opt_b2_test_san_bin, sizeof(cfg.wf_opt_b2_test_san_bin), "%s/wf_opt_b2_test_san", cfg.tmp_dir);
         snprintf(cfg.wf_opt_enc_wide_test_bin, sizeof(cfg.wf_opt_enc_wide_test_bin), "%s/wf_opt_enc_wide_test", cfg.tmp_dir);
         snprintf(cfg.wf_opt_enc_wide_test_san_bin, sizeof(cfg.wf_opt_enc_wide_test_san_bin), "%s/wf_opt_enc_wide_test_san", cfg.tmp_dir);
+        snprintf(cfg.wf_opt_corpus_test_bin, sizeof(cfg.wf_opt_corpus_test_bin), "%s/wf_opt_corpus_test", cfg.tmp_dir);
+        snprintf(cfg.wf_opt_corpus_test_san_bin, sizeof(cfg.wf_opt_corpus_test_san_bin), "%s/wf_opt_corpus_test_san", cfg.tmp_dir);
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
         snprintf(cfg.wf_msan_bin, sizeof(cfg.wf_msan_bin), "%s/buster-wf-msan", cfg.tmp_dir);
         snprintf(cfg.wf_tsan_bin, sizeof(cfg.wf_tsan_bin), "%s/buster-wf-tsan", cfg.tmp_dir);
@@ -5413,6 +5601,7 @@ int main(int argc, char** argv)
                 wf_path_exists(cfg.wf_opt_b1_test_bin) && wf_path_exists(cfg.wf_opt_b1_test_san_bin) &&
                 wf_path_exists(cfg.wf_opt_b2_test_bin) && wf_path_exists(cfg.wf_opt_b2_test_san_bin) &&
                 wf_path_exists(cfg.wf_opt_enc_wide_test_bin) && wf_path_exists(cfg.wf_opt_enc_wide_test_san_bin) &&
+                wf_path_exists(cfg.wf_opt_corpus_test_bin) && wf_path_exists(cfg.wf_opt_corpus_test_san_bin) &&
                 wf_path_exists(cfg.wf_san_bin) &&
                 (!wf_gate_selected(&cfg, "msan") || wf_path_exists(cfg.wf_msan_bin)) &&
                 (!wf_gate_selected(&cfg, "tsan") || wf_path_exists(cfg.wf_tsan_bin)) &&
@@ -5433,7 +5622,7 @@ int main(int argc, char** argv)
             }
         }
 
-        for (uint32_t i = 0u; i < 17u; i += 1u)
+        for (uint32_t i = 0u; i < 19u; i += 1u)
         {
             if (wf_build_pending[i] >= 0)
             {

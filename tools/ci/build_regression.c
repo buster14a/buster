@@ -40,6 +40,7 @@
 //     is the same file a clean build makes;
 //   - BUSTER_LINKER reruns the link, as does a BUSTER_LINKER
 //     symlink that names another linker afterwards (#4212);
+//   - buster-ld links the executable and itself by the build's own lines, and both run (#5848);
 //   - a failed post-link step, a failed compile, an interrupt of the build's process group and a termination of
 //     build.sh alone publish nothing and leave nothing running, a clean of the tree during its build waits for the
 //     build, which publishes, and an invalid setting configures nothing;
@@ -1905,6 +1906,55 @@ static void check_configurations(void)
         }
         pass("a static link takes no wild, by any name, and auto's is static");
     }
+}
+
+// The build's own lines with buster's linker (#5848): BUSTER_LINKER names a copy of the tree's buster-ld, which relinks
+// the executable and buster-ld itself and compiles nothing, and both start. buster-ld's line needs
+// --startup-applies-irelative there, which no other linker takes, so auto's link must not have it.
+static void check_own_linker(void)
+{
+    static const char option[] = "--startup-applies-irelative";
+    char graph[PATH_MAX];
+    snprintf(graph, sizeof(graph), "%s/CMakeFiles/impl-Release.ninja", tree);
+    char linker[PATH_MAX];
+    char assignment[PATH_MAX + 16];
+    snprintf(linker, sizeof(linker), "%s/own-buster-ld", work);
+    snprintf(assignment, sizeof(assignment), "BUSTER_LINKER=%s", linker);
+    char* copy[] = { "cp", "build/buster-ld", linker, 0 };
+    if (run(0, 0, copy) != 0)
+    {
+        fail("can't copy build/buster-ld to %s", linker);
+    }
+    Text graph_before = read_file(graph);
+    const bool given_before = strstr(graph_before.data, option) != 0;
+    free(graph_before.data);
+    const char* const own[] = { assignment, 0 };
+    static Snapshot before;
+    char names[8192];
+    snapshot(&before);
+    BUSTER_BUILD_ENV(own, "build", "--config", "Release");
+    ran_since(&before, names, sizeof(names));
+    Text graph_after = read_file(graph);
+    const bool given_after = strstr(graph_after.data, option) != 0;
+    free(graph_after.data);
+    if (given_before || !given_after)
+    {
+        fail("%s is %s auto's link and %s buster-ld's", option, given_before ? "in" : "not in", given_after ? "in" : "not in");
+    }
+    if (strstr(names, "compiler.link ") == 0 || strstr(names, "buster-ld ") == 0 || strstr(names, ".c.o") != 0)
+    {
+        fail("BUSTER_LINKER=%s ran %s", linker, names);
+    }
+    // Statically linked, so that each start runs glibc's IFUNCs through the relocations its startup applied.
+    char* linked[] = { "build/buster-ld", "--version", 0 };
+    char* executable[] = { "build/compiler", "test-zstd", 0 };
+    if (run(0, 0, linked) != 0 || run(0, 0, executable) != 0)
+    {
+        fail("an executable that buster-ld linked doesn't run");
+    }
+    unlink(linker);
+    BUSTER_BUILD("build", "--config", "Release");
+    pass("BUSTER_LINKER=buster-ld links the executable and buster-ld by the build's own lines, and both run");
 }
 
 // Waits up to `seconds` for `child`, and returns its status, or -1 if it is still running.
@@ -4078,6 +4128,7 @@ static const RegressionStep regression_steps[] = {
     { check_incremental, 1 },
     { check_configurations, 1 },
     { build_release, 2 },
+    { check_own_linker, 2 },
     { check_develop, 2 },
     { check_failures, 1 },
     { check_presets_and_prints, 1 },

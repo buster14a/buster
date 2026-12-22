@@ -7019,21 +7019,64 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
         {
-            // -v/-V/--version (#5033): the version line and exit 0, no link.
-            static const char* const probes[] = { "-v", "-V", "--version" };
-            for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(probes); form += 1)
+            // -v and -V print the version line (-V the emulations too) and link the line's inputs, or exit 0 without any;
+            // --version prints and exits 0 either way (#5033, #5844), as GNU ld 2.42 does.
+            typedef struct VersionCase VersionCase;
+            struct VersionCase
             {
-                char name[64];
-                snprintf(name, sizeof(name), "version_probe_%u", form);
+                const char* name;
+                const char* option;
+                const char* input;
+                bool succeeds;
+                bool links;
+                bool prints;
+                bool emulations;
+            };
+            const char* const start = files->objects[FOREIGN_DRIVER_TEST_START];
+            const char* const missing = "/nonexistent/fdriver_version.o";
+            const VersionCase cases[] = {
+                { .name = "version_v_alone", .option = "-v", .succeeds = true, .prints = true },
+                { .name = "version_V_alone", .option = "-V", .succeeds = true, .prints = true, .emulations = true },
+                { .name = "version_long_alone", .option = "--version", .succeeds = true, .prints = true },
+                { .name = "version_v_input", .option = "-v", .input = start, .succeeds = true, .links = true, .prints = true },
+                { .name = "version_V_input", .option = "-V", .input = start, .succeeds = true, .links = true, .prints = true, .emulations = true },
+                { .name = "version_long_input", .option = "--version", .input = start, .succeeds = true, .prints = true },
+                { .name = "version_v_missing", .option = "-v", .input = missing, .prints = true },
+                { .name = "version_V_missing", .option = "-V", .input = missing, .prints = true, .emulations = true },
+                { .name = "version_none_input", .option = "-static", .input = start, .succeeds = true, .links = true },
+                { .name = "version_none_alone", .option = "-static" },
+            };
+            for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+            {
+                const VersionCase* const test = &cases[c];
+                ForeignTestPath executable;
                 ForeignTestPath output;
                 ForeignTestPath errors;
-                snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
-                snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
-                char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)probes[form], 0 };
+                snprintf(executable, sizeof(executable), "%s/fdriver_%s", directory, test->name);
+                snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, test->name);
+                snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, test->name);
+                char* arguments[] = {
+                    (char*)"/proc/self/exe",
+                    (char*)"link-foreign",
+                    (char*)test->option,
+                    (char*)"-o",
+                    executable,
+                    (char*)test->input,
+                    0,
+                };
+                unlink(executable);
                 const int status = test_run(arguments, output, errors);
                 const String8 printed = foreign_test_read(arena, output);
-                foreign_test_expect(tally, status == 0 && printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible"),
-                                    "the version probe prints GNU ld-compatible and exits 0", name);
+                foreign_test_expect(tally, test->succeeds ? status == 0 : status > 0, "the version option's exit status is GNU ld's", test->name);
+                foreign_test_expect(tally, printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible") == test->prints,
+                                    "the version line is printed for a version option alone", test->name);
+                foreign_test_expect(tally, printed.pointer != 0 && foreign_driver_test_contains(printed, "Supported emulations:\n   elf_x86_64\n") == test->emulations,
+                                    "the emulations are printed for -V alone", test->name);
+                foreign_test_expect(tally, (access(executable, F_OK) == 0) == test->links, "the output is written when the line links", test->name);
+                if (test->links && status == 0)
+                {
+                    foreign_test_expect(tally, foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "the linked output runs", test->name);
+                }
             }
         }
 

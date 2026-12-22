@@ -8,7 +8,7 @@
 //     value-flow & fold-legality check, formal K-RA register/spill/parallel-phi-edge
 //     certificate check + record_certs=false vs true bit-identity, loop-depth-weighted
 //     (10^min(depth, 4)) static spill & instruction counts, and deterministic WFMOP1
-//     export for #5525 (Opt-10 / B4).
+//     export; --dump-enc writes the final code that #5525's encoder arms read (wf_opt_finalize.c).
 #define _GNU_SOURCE
 
 #include <stdio.h>
@@ -20,6 +20,7 @@
 #include <buster/compiler/c_wavefront_opt_b2_score.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
+#include "wf_opt_finalize.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -777,6 +778,7 @@ int main(int argc, char** argv)
     int rc = 1;
     const char* dump_path = NULL;
     const char* dump_mop_path = NULL;
+    const char* dump_enc_path = NULL;
     const char* only_fn = NULL;
     uint32_t kernel_mask = WF_B2_K_ALL;
     uint32_t iters = 1u;
@@ -838,6 +840,10 @@ int main(int argc, char** argv)
         {
             dump_mop_path = argv[++i];
         }
+        else if (strcmp(argv[i], "--dump-enc") == 0 && i + 1 < argc)
+        {
+            dump_enc_path = argv[++i];
+        }
         else if (strcmp(argv[i], "--verify") == 0)
         {
             do_verify = true;
@@ -893,7 +899,8 @@ int main(int argc, char** argv)
     if (arg_ok && !do_self_test && dump_path == NULL)
     {
         fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
-                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n"
+                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] "
+                        "[--dump-enc OUT.wfenc] [--quiet]\n"
                         "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
                         "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
@@ -901,6 +908,12 @@ int main(int argc, char** argv)
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
     {
         fprintf(stderr, "wf_opt_b2_test: --only-fn requires a non-empty function name\n");
+        arg_ok = false;
+    }
+    if (arg_ok && dump_enc_path != NULL && (!do_verify || do_self_test || (kernel_mask & WF_B2_K_RA) == 0u || dump_enc_path[0] == '\0'))
+    {
+        // The certificates that --verify checks say which values an op takes, which the stream needs.
+        fprintf(stderr, "wf_opt_b2_test: --dump-enc requires --verify, --kernel all or ra, and an output path\n");
         arg_ok = false;
     }
     if (arg_ok && dump_mop_path != NULL)
@@ -1006,6 +1019,8 @@ int main(int argc, char** argv)
                     writing_mop = wf_b2_mop_writer_begin(&mop_wr, &mod);
                     all_ok = writing_mop;
                 }
+                WfFin fin;
+                wf_fin_begin(&fin, &mod);
 
                 uint32_t matched_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
@@ -1057,6 +1072,10 @@ int main(int argc, char** argv)
                         {
                             wf_b2_mop_writer_add_func(&mop_wr, fn, &out);
                         }
+                        if (dump_enc_path != NULL)
+                        {
+                            wf_fin_func(&fin, fn, &out);
+                        }
                     }
                 }
 
@@ -1097,6 +1116,7 @@ int main(int argc, char** argv)
                 {
                     free(mop_wr.buf);
                 }
+                all_ok = wf_fin_finish(&fin, all_ok ? dump_enc_path : NULL) && all_ok;
             }
             else if (all_ok)
             {

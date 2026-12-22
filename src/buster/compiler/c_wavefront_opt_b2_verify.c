@@ -1202,13 +1202,9 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     }
     else if (op == WF_IR_OP_BR)
     {
-        // K-Match writes VAL_NONE as every unconditional jump's target today; #5801 makes it the target block, and then
-        // the first of these goes.
         WfOptMop want = wf_b2v_want(WF_MOP2_JMP, 0u, none, none, none, none);
-        want.disp = (int32_t)BUSTER_WF_IR_BB_NONE;
-        ok = wf_b2v_same(c, m, want);
         want.disp = (int32_t)wf_ir_aux_lo(imm);
-        ok = ok || wf_b2v_same(c, m, want);
+        ok = wf_b2v_same(c, m, want);
     }
     else if (op == WF_IR_OP_BR_TABLE)
     {
