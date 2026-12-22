@@ -194,6 +194,8 @@ static V2i vc_static_designated[] = { [2] = (V2i)0x200000001LL, [0] = (V2i)(1LL 
 static V2i vc_static_range[4] = { [1 ... 2] = (V2i)0x200000001LL, (V2i)7LL };
 static struct vc_member vc_static_member = { 7, (V2i)0x200000001LL, 8 };
 static struct vc_member vc_static_members[2] = { 1, (V2i)0x300000002LL, 4, { .after = 5, .vector = (V2i)0x700000006LL } };
+static V2i vc_static_chain[] = { (V2i)(long)5, ((V2i)(((V2i)((6LL << 32))))), (V2i)(V4us)-7LL, (V2i)(s64)-8.5, (V2i)sizeof((V2i)9LL), __extension__(V2i)(1 ? ~10LL : 0) };
+static struct { struct vc_member inner[2]; V2i last; } vc_static_nested = { { { 1, { 2, 3 }, 4 }, { 5, (V2i)0x700000006LL, 8 } }, (V2i)0xa00000009LL };
 static V4i vc_static_128 = (V4i)(i128)-2;
 static V4i vc_static_128s[2] = { (V4i)(i128)-3, 1, 2, 3, 4 };
 static V2s vc_static_32[2] = { (V2s)0x20001, (V2s)-2 };
@@ -210,6 +212,12 @@ static void vc_statics(void)
     VC_SHOW("static range", vc_static_range);
     VC_SHOW("static member", vc_static_member);
     VC_SHOW("static members", vc_static_members);
+    VC_SHOW("static chains of casts", vc_static_chain);
+    VC_SHOW("static nested members", vc_static_nested);
+    static V2i in_function = (V2i)0x200000001LL;
+    static struct vc_member member_in_function = { .after = 3, .vector = (V2i)(0x200000001LL + 1) };
+    VC_SHOW("static in a function", in_function);
+    VC_SHOW("static member in a function", member_in_function);
     VC_SHOW("static of 16 bytes", vc_static_128);
     VC_SHOW("static array of 16 bytes", vc_static_128s);
     VC_SHOW("static array of 4 bytes", vc_static_32);

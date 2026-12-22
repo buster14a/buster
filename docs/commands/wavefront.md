@@ -1967,7 +1967,8 @@ register and a frame slot (`wf_emit_vec_cast_cold`); an operand already in memor
 A cast to or from anything else (another size, a pointer, a floating type, `_Bool`, a structure) is refused, as gcc does; clang
 accepts only `_Bool` from a one-byte vector. A static object takes the integer's value in the same way, also where the vector is an array's
 element or a member without braces; values that need more than 64 bits wait for
-[#6011](https://github.com/buster14a/buster/issues/6011).
+[#6011](https://github.com/buster14a/buster/issues/6011). There `wf_vec_static_check_cold` refuses the same casts, and also
+arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant evaluator would carry from lane to lane.
 
 `++` and `--` on a vector add or take one in every lane, as gcc does; clang refuses them in C. Lanes of 16 bytes (`__int128`,
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane

@@ -2988,18 +2988,17 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
     WfVal result;
     const uint32_t raw_ty = wf_val_type(src);
     const uint32_t src_ty = wf_ty_strip_bitfield(raw_ty);
-    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_FLOAT;
     const bool src_vec = wf_ty_is_vector(eng, src_ty);
     const bool dst_vec = wf_ty_is_vector(eng, dst_ty);
     const uint32_t sz = wf_type_byte_size(eng, dst_ty);
-    const bool ok = (src_vec || (src_ty & other) == 0u) && (dst_vec || ((dst_ty & other) == 0u && !wf_ty_is_bool(dst_ty))) &&
+    const bool ok = (src_vec || wf_ty_is_vec_cast_int(src_ty)) && (dst_vec || wf_ty_is_vec_cast_int(dst_ty)) &&
                     wf_type_byte_size(eng, src_ty) == sz;
     const bool src_in_memory = src_vec || (wf_val_is_lval(src) && !wf_ty_is_bitfield(raw_ty));
     if (!ok)
     {
         if (wf_checks_on(eng))
         {
-            wf_fail_cold(eng, "a vector converts only to and from a vector or an integer of its size");
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
         }
         result = wf_val_pack(dst_reg, dst_vec ? BUSTER_WF_VAL_LVAL : 0u, dst_ty, 0);
     }

@@ -908,6 +908,32 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "_Bool vc_bad(V2i v) { return (_Bool)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "struct vc_s { long long a; };\nV2i vc_bad(struct vc_s s) { return (V2i)s; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)1.5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(1.0f + 2);", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = ((V2i)(__int128)5);", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(_Bool)1;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(void*)0;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef short V2s __attribute__((vector_size(4)));\nV2i vc_bad = (V2i)(V2s)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_bad = (V2i)5; return vc_bad; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_bad = (V2i)1.5; return vc_bad; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad[2] = { (V2i)5LL, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad[4] = { [1 ... 2] = (V2i)1.5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct vc_s vc_bad = { 1, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct { struct vc_s s[2]; } vc_bad = { { { 1, { 2, 3 } }, { .v = (V2i)1.5 } } };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nint vc_f(void) { static struct vc_s vc_bad = { 1, (V2i)5 }; return vc_bad.a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct vc_s* vc_bad = &(struct vc_s){ 1, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { "typedef int V8i __attribute__((vector_size(32)));\nV8i vc_bad = (V8i)(__int128)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+};
+
+// Arithmetic on vectors in a static initializer, which the constant evaluator can't do lane by lane (#6038).
+#define BUSTER_WF_VL_VECTOR_STATIC "initializer element is not a compile-time constant: unsupported vector expression"
+static const WfVlRow wf_vl_vector_static[] = {
+    { BUSTER_WF_VL_V2I "V2i vc_limit = -(V2i)5LL;", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_limit = (V2i)5LL + 3;", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_limit[1] = { (V2i)5LL - (V2i)6LL };", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", BUSTER_WF_VL_VECTOR_STATIC, false },
 };
 
 static const WfVlRow wf_vl_atomic[] = {
@@ -1476,6 +1502,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
     // shifts as C does.
     { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
+    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
