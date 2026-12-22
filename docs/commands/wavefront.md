@@ -985,6 +985,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
     that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
     968- and 2000-term `?:` chains, all of which clang compiles.
+  - `expr_types.c` ([#6003](https://github.com/buster14a/buster/issues/6003)): the type of an expression that is not
+    evaluated, for `sizeof`, `_Alignof`, `_Generic`, `__typeof__` and `__auto_type`. `wf_infer_expr_type_cold` keeps
+    what is still to apply in an explicit stack of frames (`WfTypeFrame`): postfix and prefix operators, a binary
+    operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
+    the declarations of a statement expression, which it binds until the last statement's type is known. An expression
+    that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
   - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
     `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
     lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a
@@ -1965,8 +1971,7 @@ statement and declaration dispatcher already takes it as a declaration's type wi
 typedef type is a void-array marker the fast type parsers refuse; the general specifier parsers replace it with
 `wf_parse_auto_type_cold`'s deduction: the initializer's type after `_Generic`'s lvalue, array and function
 conversions. A statement-expression initializer is typed with its block's declarations bound for the moment
-(`wf_auto_type_infer_cold`: scalars, pointers and sized, unsized and multi-dimensional arrays with their qualifier bits,
-put back afterwards; a statement whose brace opens before its `=`, a struct or enum body, binds nothing), so the
+(`wf_stmt_expr_declare_cold`, with their qualifier bits, put back afterwards), so the
 temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro and block-local arrays resolve. A
 declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
 fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values

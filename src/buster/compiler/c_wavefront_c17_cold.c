@@ -4667,22 +4667,129 @@ static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint
 //
 // Converts an expression type for a _Generic controlling expression: C17 6.5.1.1p2/DR 481 lvalue conversion,
 // array-to-pointer and function-to-pointer conversions.
+static void wf_generic_convert(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
+{
+    wf_expr_decay_value(eng, ty_io, ex_io);
+    *ty_io = wf_ty_strip_atomic(*ty_io);
+}
+
 static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint8_t* out_ex, bool* out_fnptr)
 {
-    uint8_t ex = 0u;
-    uint32_t ty = wf_infer_expr_type_cold(eng, s, e, NULL, &ex);
-    if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
-    {
-        const bool elem_const = (ex & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_PTR_CONST)) != 0u;
-        ty = wf_ty_decay_array(eng, ty);
-        ex = (uint8_t)((ex & (BUSTER_WF_TYEX_SIGNED_CHAR | BUSTER_WF_TYEX_LONG_LONG)) |
-                       (elem_const ? BUSTER_WF_TYEX_PTR_CONST : 0u));
-    }
-    ex = (uint8_t)(ex & ~(BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE | BUSTER_WF_TYEX_FUNC_DESIGNATOR));
-    ty = wf_ty_strip_atomic(ty);
-    *out_ex = ex;
+    uint32_t ty = wf_infer_expr_type_cold(eng, s, e, NULL, out_ex);
+    wf_generic_convert(eng, &ty, out_ex);
     *out_fnptr = wf_ty_is_fnptr(ty);
     return ty;
+}
+
+// The association of `_Generic` that the converted controlling type picks from [q, end): the one that matches, else
+// `default`, else the first. False when there is none.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, uint8_t ctrl_ex, uint32_t* out_s, uint32_t* out_e)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint8_t* const depth = eng->tile->paren_depth;
+    const uint8_t pd = q < end ? depth[q] : 0u;
+    const bool ctrl_fnptr = wf_ty_is_fnptr(ctrl_ty);
+    const bool ctrl_is_ptr = (ctrl_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool ctrl_is_char = (!ctrl_is_ptr && (ctrl_ty & BUSTER_WF_TY_STRUCT) == 0u && !wf_ty_is_float(ctrl_ty) && !wf_ty_is_bool(ctrl_ty) && (ctrl_ty & 3u) == 0u) ||
+                              (ctrl_is_ptr && ((ctrl_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u && (ctrl_ty & BUSTER_WF_TY_STRUCT) == 0u);
+
+    uint32_t match_s = 0u, match_e = 0u;
+    uint32_t def_s = 0u, def_e = 0u;
+    uint32_t first_s = 0u, first_e = 0u;
+    while (q < end)
+    {
+        const uint32_t ts = q;
+        const bool is_def = (kinds[q] == WF_TOK_KW_DEFAULT);
+        while (q < end && !(kinds[q] == WF_TOK_COLON && depth[q] == pd))
+        {
+            q += 1u;
+        }
+        const uint32_t te = q;
+        if (q < end)
+        {
+            q += 1u;
+        }
+        const uint32_t es = q;
+        while (q < end && !(kinds[q] == WF_TOK_COMMA && depth[q] == pd))
+        {
+            q += 1u;
+        }
+        const uint32_t ee = q;
+        if (q < end)
+        {
+            q += 1u;
+        }
+
+        if (is_def)
+        {
+            def_s = es;
+            def_e = ee;
+        }
+        else if (match_e == 0u && te > ts)
+        {
+            uint32_t aty = 0u;
+            uint32_t tp = ts;
+            eng->last_ty_extra = 0u;
+            if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
+            {
+                uint8_t aex = eng->last_ty_extra;
+                wf_parse_abstract_declarator_cold(eng, &tp, te, &aty, &aex);
+                bool a_fnptr = wf_ty_is_fnptr(aty);
+
+                // Top-level const/volatile in association NEVER matches lvalue-converted controlling expression!
+                bool eq = ((aex & 24u) == 0u) && ((aty & BUSTER_WF_TY_ARRAY) == 0u);
+                if (eq)
+                {
+                    if (ctrl_fnptr || a_fnptr)
+                    {
+                        eq = (ctrl_fnptr && a_fnptr && wf_fnptr_types_compatible_cold(eng, ctrl_ty, aty));
+                    }
+                    else if ((ctrl_ty & BUSTER_WF_TY_STRUCT) != 0u || (aty & BUSTER_WF_TY_STRUCT) != 0u)
+                    {
+                        eq = (ctrl_ty == aty) && (((ctrl_ex ^ aex) & 1u) == 0u);
+                    }
+                    else if (ctrl_ty != aty)
+                    {
+                        eq = false;
+                    }
+                    else
+                    {
+                        // Pointee const must match for pointers:
+                        if (ctrl_is_ptr && (((ctrl_ex ^ aex) & 1u) != 0u))
+                        {
+                            eq = false;
+                        }
+                        // `signed char` vs plain `char` must match:
+                        if (ctrl_is_char && (ctrl_ty & BUSTER_WF_TY_UNSIGNED) == 0u && (((ctrl_ex ^ aex) & 2u) != 0u))
+                        {
+                            eq = false;
+                        }
+                        // `long` vs `long long` must match for 64-bit integer types:
+                        if (!ctrl_is_ptr && !wf_ty_is_float(ctrl_ty) && (ctrl_ty & 3u) == 3u && (((ctrl_ex ^ aex) & 4u) != 0u))
+                        {
+                            eq = false;
+                        }
+                    }
+                }
+                if (eq)
+                {
+                    match_s = es;
+                    match_e = ee;
+                }
+            }
+        }
+        if (first_s == 0u && ee > es)
+        {
+            first_s = es;
+            first_e = ee;
+        }
+    }
+    const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
+    const uint32_t pick_e = match_e > match_s ? match_e : (def_e > def_s ? def_e : first_e);
+    *out_s = pick_s;
+    *out_e = pick_e;
+    return pick_e > pick_s;
 }
 
 // `_Generic` lowering is cold; keep its expanded signature-matching code out of the hot sections.
@@ -4721,108 +4828,13 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         uint8_t ctrl_ex = 0u;
         bool ctrl_fnptr = false;
         const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex, &ctrl_fnptr);
-        const bool ctrl_is_ptr = (ctrl_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
-        const bool ctrl_is_char = (!ctrl_is_ptr && (ctrl_ty & BUSTER_WF_TY_STRUCT) == 0u && !wf_ty_is_float(ctrl_ty) && !wf_ty_is_bool(ctrl_ty) && (ctrl_ty & 3u) == 0u) ||
-                                  (ctrl_is_ptr && ((ctrl_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u && (ctrl_ty & BUSTER_WF_TY_STRUCT) == 0u);
-
-        uint32_t match_s = 0u, match_e = 0u;
-        uint32_t def_s = 0u, def_e = 0u;
-        uint32_t first_s = 0u, first_e = 0u;
-        while (q < end_p)
-        {
-            const uint32_t ts = q;
-            const bool is_def = (kinds[q] == WF_TOK_KW_DEFAULT);
-            while (q < end_p && !(kinds[q] == WF_TOK_COLON && pdepths[q] == pd))
-            {
-                q += 1u;
-            }
-            const uint32_t te = q;
-            if (q < end_p)
-            {
-                q += 1u;
-            }
-            const uint32_t es = q;
-            while (q < end_p && !(kinds[q] == WF_TOK_COMMA && pdepths[q] == pd))
-            {
-                q += 1u;
-            }
-            const uint32_t ee = q;
-            if (q < end_p)
-            {
-                q += 1u;
-            }
-
-            if (is_def)
-            {
-                def_s = es;
-                def_e = ee;
-            }
-            else if (match_e == 0u && te > ts)
-            {
-                uint32_t aty = 0u;
-                uint32_t tp = ts;
-                eng->last_ty_extra = 0u;
-                if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
-                {
-                    uint8_t aex = eng->last_ty_extra;
-                    wf_parse_abstract_declarator_cold(eng, &tp, te, &aty, &aex);
-                    bool a_fnptr = wf_ty_is_fnptr(aty);
-
-                    // Top-level const/volatile in association NEVER matches lvalue-converted controlling expression!
-                    bool eq = ((aex & 24u) == 0u) && ((aty & BUSTER_WF_TY_ARRAY) == 0u);
-                    if (eq)
-                    {
-                        if (ctrl_fnptr || a_fnptr)
-                        {
-                            eq = (ctrl_fnptr && a_fnptr && wf_fnptr_types_compatible_cold(eng, ctrl_ty, aty));
-                        }
-                        else if ((ctrl_ty & BUSTER_WF_TY_STRUCT) != 0u || (aty & BUSTER_WF_TY_STRUCT) != 0u)
-                        {
-                            eq = (ctrl_ty == aty) && (((ctrl_ex ^ aex) & 1u) == 0u);
-                        }
-                        else if (ctrl_ty != aty)
-                        {
-                            eq = false;
-                        }
-                        else
-                        {
-                            // Pointee const must match for pointers:
-                            if (ctrl_is_ptr && (((ctrl_ex ^ aex) & 1u) != 0u))
-                            {
-                                eq = false;
-                            }
-                            // `signed char` vs plain `char` must match:
-                            if (ctrl_is_char && (ctrl_ty & BUSTER_WF_TY_UNSIGNED) == 0u && (((ctrl_ex ^ aex) & 2u) != 0u))
-                            {
-                                eq = false;
-                            }
-                            // `long` vs `long long` must match for 64-bit integer types:
-                            if (!ctrl_is_ptr && !wf_ty_is_float(ctrl_ty) && (ctrl_ty & 3u) == 3u && (((ctrl_ex ^ aex) & 4u) != 0u))
-                            {
-                                eq = false;
-                            }
-                        }
-                    }
-                    if (eq)
-                    {
-                        match_s = es;
-                        match_e = ee;
-                    }
-                }
-            }
-            if (first_s == 0u && ee > es)
-            {
-                first_s = es;
-                first_e = ee;
-            }
-        }
         if (out_next != NULL)
         {
             *out_next = end_p < limit ? end_p + 1u : limit;
         }
-        const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
-        const uint32_t pick_e = match_e > match_s ? match_e : (def_e > def_s ? def_e : first_e);
-        if (pick_e > pick_s)
+        uint32_t pick_s = 0u;
+        uint32_t pick_e = 0u;
+        if (wf_generic_pick_cold(eng, q, end_p, ctrl_ty, ctrl_ex, &pick_s, &pick_e))
         {
             result = wf_lower_expr_complex(eng, pick_s, pick_e, dst_reg, outer_live);
         }
@@ -8300,16 +8312,14 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
         p = end_p < limit ? end_p + 1u : limit;
         if (inner_s < end_p)
         {
-            if (wf_can_start_type(eng, kinds[inner_s], datas[inner_s]))
+            uint32_t tty = 0u;
+            // `__extension__` starts a type name or an expression.
+            if (wf_can_start_type(eng, kinds[inner_s], datas[inner_s]) && wf_parse_type_name_cold(eng, inner_s, end_p + 1u, &tty) != 0u)
             {
-                uint32_t tty = 0u;
-                if (wf_parse_type_name_cold(eng, inner_s, end_p + 1u, &tty) != 0u)
+                res_ty = tty;
+                if (out_ex != NULL)
                 {
-                    res_ty = tty;
-                    if (out_ex != NULL)
-                    {
-                        *out_ex = eng->last_ty_extra;
-                    }
+                    *out_ex = eng->last_ty_extra;
                 }
             }
             else

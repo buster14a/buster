@@ -237,6 +237,8 @@
 # typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 # is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 # target too.
+# expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
+# `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
 # sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
 # functions and constant expressions; at every tile target too.
 # index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
@@ -372,6 +374,7 @@ empty_asm
 esc_range
 expr_depth
 expr_type
+expr_types
 float128
 float_init
 fn_designator
@@ -500,6 +503,7 @@ enum_scope
 enum_type
 expr_depth
 expr_type
+expr_types
 float128
 float_init
 fn_designator

@@ -264,6 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "dense", 1u, "" },
     { "elide", 1u, "" },
     { "empty_asm", 117u, "" },
+    { "expr_types", 1u, "" },
     { "float128", 63u, "" },
     { "fn_typedef_decl", 4u, "" },
     { "gnu_asm", 21u, "" },
