@@ -400,3 +400,38 @@ int ea_atomic(int v)
     __asm__("" : "=r"(a) : "0"(b * 2));
     return a * 100 + b;
 }
+
+// Each object is on a page of its own, which the harness closes to count the statements that touch it: a register
+// operand reads its volatile variable and a memory operand touches nothing.
+_Alignas(4096) volatile int ea_page_int = 31;
+_Alignas(4096) volatile __int128 ea_page_wide = 32;
+_Alignas(4096) volatile double ea_page_double = 33;
+_Alignas(4096) char ea_page_end[4096];
+
+void ea_volatile(int which)
+{
+    switch (which)
+    {
+        case 0:
+            __asm__("" : : "r"(ea_page_int));
+            break;
+        case 1:
+            __asm__("" : "+r"(ea_page_int));
+            break;
+        case 2:
+            __asm__("" : : "r"(ea_page_wide));
+            break;
+        case 3:
+            __asm__("" : "+r"(ea_page_wide));
+            break;
+        case 4:
+            __asm__("" : : "x"(ea_page_double));
+            break;
+        case 5:
+            __asm__("" : "+m"(ea_page_int), "=m"(ea_page_wide) : "m"(ea_page_double));
+            break;
+        case 6:
+            __asm__("" : "=r"(ea_page_int) : "0"(which));
+            break;
+    }
+}

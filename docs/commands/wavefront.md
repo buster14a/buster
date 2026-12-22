@@ -1423,9 +1423,10 @@ an operand).
 **The empty template** (#5856) has no instruction, so its statement does what its operands ask for
 (`wf_lower_empty_asm_cold`): it evaluates the outputs' objects, then the inputs, each once and in the order written,
 and then stores the tied values, so crossed ties read every input first. A `"+"` operand is tied to itself, a memory
-operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A statement whose operands
-are all plain, non-volatile variables or constants, with no tie, emits no code, as before: musl's barriers keep their
-bytes.
+operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A plain
+variable in a register of its own, or a local that isn't `volatile`, and a constant need no code when they aren't
+tied, so musl's barriers keep their bytes; a file-scope or static variable in a register operand is read, since its
+name doesn't record `volatile` (#5862).
 
 - **Constraints:** `r`, `q`, `Q`, `R`; `a`, `b`, `c`, `d`, `S`, `D`; `x`, `v`; `t`; `m`, `o`; `i`, `n` (inputs);
   `g`, `X`; any mix of them, `&`, and alternatives (`"+r,m"`) on operands that aren't tied. An input is tied by the
@@ -1443,7 +1444,7 @@ bytes.
   refused in those forms too.
 
 `tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
-bit-fields, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
+bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
 `gcc -O0`; `check.sh` compares it with clang and checks the refusals.
 
 ## Aggregate zeroing through xmm15, copies through r11 (#5287)

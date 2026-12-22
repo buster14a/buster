@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints every value of empty_asm.c (#5856); check.sh builds this with clang.
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 typedef struct EaBits EaBits;
 struct EaBits
@@ -24,6 +27,21 @@ extern void ea_bits(EaBits*, long*);
 extern int ea_idioms(int, char*, int*);
 extern int ea_register_variables(int);
 extern int ea_atomic(int);
+extern volatile int ea_page_int;
+extern void ea_volatile(int);
+
+static volatile sig_atomic_t faults;
+
+// The first access to a closed page counts and opens every page.
+static void on_fault(int sig)
+{
+    (void)sig;
+    faults += 1;
+    if (faults > 1 || mprotect((void*)&ea_page_int, 3 * 4096, PROT_READ | PROT_WRITE) != 0)
+    {
+        _exit(3);
+    }
+}
 
 void ea_log(const char* name, const void* value, size_t size)
 {
@@ -68,6 +86,23 @@ int main(void)
     ea_idioms(9, text, out);
     print_ints("idioms", out, 8);
     printf("text %s\n", text);
+    printf("volatile");
+    signal(SIGSEGV, on_fault);
+    for (int which = 0; which < 7; which += 1)
+    {
+        faults = 0;
+        if (mprotect((void*)&ea_page_int, 3 * 4096, PROT_NONE) != 0)
+        {
+            return 2;
+        }
+        ea_volatile(which);
+        printf(" %d", (int)faults);
+    }
+    if (mprotect((void*)&ea_page_int, 3 * 4096, PROT_READ | PROT_WRITE) != 0)
+    {
+        return 2;
+    }
+    printf(" %d\n", ea_page_int);
     printf("register %d atomic %d\n", ea_register_variables(4), ea_atomic(6));
     return 0;
 }
