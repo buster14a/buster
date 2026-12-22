@@ -3,7 +3,7 @@
 // Values given without braces to a struct with no named member (#5375): clang refuses each form ("initializer for
 // aggregate with no elements requires explicit braces"), and the wavefront must too, at once. Each frame for such a
 // struct used to end without taking a token while the enclosing array opened it again, so the compile never ended.
-// check.sh compiles each CASE from 1 to 9 with -DCASE=N. Case 9 is the reduced form of compiling the unity fragment
+// The values suite compiles each CASE from 1 to 9 with -DCASE=N. Case 9 is the reduced form of compiling the unity fragment
 // src/buster/compiler/assembler.c alone: with uint8_t undeclared, its struct has no member.
 
 struct EvEmpty

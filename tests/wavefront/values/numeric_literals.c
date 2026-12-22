@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Valid C17 numeric constants adjacent to the malformed rows of #5719, and malformed pp-numbers that preprocessing
-// only spells, skips or leaves in unused macro bodies. numeric_literals_main.c prints every value; check.sh compares
+// only spells, skips or leaves in unused macro bodies. numeric_literals_main.c prints every value; the values suite compares
 // the wavefront build's output with clang's.
 #define NL_STR2(x) #x
 #define NL_STR(x) NL_STR2(x)

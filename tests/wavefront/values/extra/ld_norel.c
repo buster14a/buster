@@ -1,0 +1,1 @@
+int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const unsigned s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // __builtin_prefetch evaluates its arguments for side effects (#5592): every argument expression is lowered in order,
-// even though the prefetch hint itself emits no observable value. The harness prints the side effects so check.sh can
+// even though the prefetch hint itself emits no observable value. The harness prints the side effects so the values suite can
 // compare them with clang's.
 int pf_preinc(int q)
 {

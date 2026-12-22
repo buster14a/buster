@@ -3,7 +3,7 @@
 // The definitions of the prototype parameter declarator fixture (#5880, #5881): each parameter of a prototype has a
 // full declarator (pointers to functions and arrays, arrays and functions adjusted to pointers, names in parentheses).
 // proto_declarator_caller.c declares them with other spellings of the same types, most without names, and defines the
-// functions they call back; check.sh links every pairing of the two files built by wavefront, clang and gcc.
+// functions they call back; the values suite links every pairing of the two files built by wavefront, clang and gcc.
 
 struct PdPair
 {

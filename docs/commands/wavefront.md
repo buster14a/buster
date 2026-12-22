@@ -641,8 +641,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
-  an unpadded buffer). The `self` gate runs `--test`, its fixture suites and `values/check.sh` at once, the script its units and
-  tile targets in a stripe per CPU; the `rad` gate runs the
+  an unpadded buffer). The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
+  a process per CPU; the `rad` gate runs the
   five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
@@ -679,7 +679,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and intern parses the pieces in length buckets, so either piece may be parsed first.
   - `numeric_literals.c` ([#5719](https://github.com/buster14a/buster/issues/5719)): valid C17 numeric constants
     adjacent to the malformed rows (radix, leading zero, suffix, exponent, hexadecimal-significand and size limits)
-    and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. `check.sh` refuses
+    and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. The `values` suite refuses
     the malformed constants directly, in `#if`, macro bodies, `sizeof`, `_Static_assert` and `case` with clang's
     ordinary numeric-literal diagnostic and no object; long decimal floats past the 60-byte hot parse prefix keep
     clang's values and types; a malformed spelling is classified cold only when its shape is found irregular, so
@@ -771,7 +771,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     with a null pointer and tested for truth. The arm of `?:` and the operand of `&&` or `||` the condition does not
     select are parsed and typed but not evaluated (C17 6.6p3), so what fails there does not fail the initializer.
     Anything else on an address (`| 1`, `* 2`, a cast to `int`, two
-    symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
+    symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
     keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
     address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
     A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
@@ -786,7 +786,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     the last of the standard sections and present only when it has an entry. An object with a relocation stays in
     `.tdata` even if its bytes are all zero. The compound literals it names have static storage duration and go to
     `.data` with their own relocations. A thread-local object named in a static initializer, an array too, is refused
-    as not a compile-time constant. `check.sh` also wants the relocations in `.rela.tdata` alone, and
+    as not a compile-time constant. The `values` suite also wants the relocations in `.rela.tdata` alone, and
     `wf_opt_b1_test`'s `tls_addr` case checks that the B1 IR gives them to the right objects. `tls_label.c` replaces
     elements of thread-local and shared label tables whose relocations have the same indexes: a fix-up's `is_tls`
     chooses its table. Both fixtures also run as `buster-wf-opt -O2` compiles them.
@@ -803,7 +803,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The
     table holds 1,024 elements a function and an element past it fails the unit; functions of one tile used to share
     it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
-    `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
+    The `values` suite also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
     static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
@@ -847,7 +847,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     Ordinary `<math.h>` `signbit` (which expands through `__builtin_signbitf`/`__builtin_signbit`/`__builtin_signbitl`)
     and those three direct builtins also accept every valid real floating argument type (including float/double/long
     double conversions), signed zero, subnormals, infinities and NaNs, evaluate the argument once, and fold static
-    initializers to clang's exact 0/1 values. `check.sh` also checks that undeclared unknown `__builtin_*` names are
+    initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
     refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
     while dormant macro bodies, skipped groups and declared functions keep compiling.
   - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
@@ -883,7 +883,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     deferred store (#5487), one lays out its own record under `#pragma pack`, and old-style definitions
     convert their promoted `float` parameters (#5882). The functions nothing names
     call a function that has no definition, so the link fails if one is emitted. Two more are marked `used`,
-    on the definition and on a separate declaration, and `check.sh` looks for both in the object where `nm` is
+    on the definition and on a separate declaration, and the `values` suite looks for both in the object where `nm` is
     installed. Verified at every tile target from 16 to 80.
   - `lazy_member.c`, `memb_sat.c`, `unity_grow.c` ([#5487](https://github.com/buster14a/buster/issues/5487)): lazy
     per-struct `eng->members` indexing (`BUSTER_WF_STRUCT_MEMBERS_INDEXED`, `BUSTER_WF_MEMB_SMALL_LIMIT = 4`).
@@ -939,14 +939,14 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     a longer one in buffers mapped a token per byte (`wf_pp_eval_if_long_cold`); its operator and value stacks
     are as long as its token buffers, so nesting never overflows them. An expansion that fills its buffer is
     expanded again, with `__COUNTER__` restored, into buffers as long as the expander's, 524,288 tokens
-    (`wf_pp_eval_if_regrown_cold`); a line past that fails the compile with a diagnostic, which `check.sh`
+    (`wf_pp_eval_if_regrown_cold`); a line past that fails the compile with a diagnostic, which the `values` suite
     checks with a 540,000-token line.
   - `splice_skip.c` ([#5293](https://github.com/buster14a/buster/issues/5293)): in a skipped group a `#` is a
     directive only at the start of a logical line. A `#endif`, `#else`, `#elif` or `#if` that begins the
     physical line after a splice continues the line before it (a directive or code line, a `//` comment, a
     quote), unless only whitespace and comments precede it there (spaces, `/* c */`, `/* " */`, a block comment
     across lines). Its two includes of `splice_skip.h` check the same rule in include-guard detection. A CRLF copy
-    (`splice_skip_crlf`, written by `check.sh`) runs too, and both at every tile target from 16 to 80. Joining
+    (`splice_skip_crlf`, written by the `values` suite) runs too, and both at every tile target from 16 to 80. Joining
     splices inside tokens and directive names belong to `splice_token` ([#5312](https://github.com/buster14a/buster/issues/5312)).
     The skipped-group scan and the guard scan take the logical-line check only for a line-start `#` whose newline
     may be escaped (`wf_skip_hash_class` 2: a `\` or CR before it): `wf_skip_hash_after_splice_cold` lexes forward
@@ -979,7 +979,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     (`wf_pp_expand_stream_deep_cold`), with `__COUNTER__` given back. Every pending level keeps its argument in the
     expander's scratch, about 2 d² tokens at depth d, so `F(x) x + 1` nested 419 deep fills it (418 compiles): in the
     deep instance a full scratch or token stack fails with `macro expansion capacity exceeded` instead of compiling what
-    is left, and `check.sh` checks that for a 600-deep nest that clang compiles. An expansion stream also fails with
+    is left, and the `values` suite checks that for a 600-deep nest that clang compiles. An expansion stream also fails with
     that diagnostic after `32 * pp_work_cap` token steps, so an exponential macro expansion stops before spending the
     fuzzer's timeout reaching the capacity; a main-tile expansion whose output fills its segment is refused with the
     same diagnostic rather than compiled truncated (#5468). Verified at every tile target from 16
@@ -993,7 +993,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     tile so nothing lowers it. A closing delimiter with no matching opener is detected on that token and fails early
     with "unmatched closing '}'" or "unmatched closing ')'" instead of either nesting-limit diagnostic. If both a
     wrapped opener and an unmatched closer occur in one scan, the first fault in token order selects the diagnostic.
-    `check.sh` requires the nesting diagnostic at 254 to 257, 300, 511, 512 and 1000 nested statements, where clang
+    The `values` suite requires the nesting diagnostic at 254 to 257, 300, 511, 512 and 1000 nested statements, where clang
     compiles and runs the unit, the unmatched-closer diagnostics for a lone `}` and `)`, and the first-fault ordering
     with later openers after an unmatched closer. The executed cost is one instruction a full word plus 1, 5 and 8 a
     scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
@@ -1005,7 +1005,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     registers (`wf_sreg`), which had 32 entries, so a `?:` or assignment chain of 33 terms already compiled to the
     wrong registers. Each push now fails the compile with `expression stack capacity exceeded` where the binary push
     does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
-    that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
+    that limit allows (71). The `values` suite requires that diagnostic, within 10 seconds, one past each limit and for
     968- and 2000-term `?:` chains, all of which clang compiles.
   - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
     `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
@@ -1021,7 +1021,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
-    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
+    The `values` suite also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
     The element folds however it is written ([#5979](https://github.com/buster14a/buster/issues/5979)): `("ab")[1]`,
     `1["ab"]` and `*"ab"` in all of these. A static initializer also folds `*("ab" + 1)` and a string literal inside
@@ -1049,7 +1049,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     (`wf_init_str_fits_cold`): outside braces another type is refused, and in braces the literal is left to the
     element, whose own rules apply. A bare literal's element type is not checked yet. A member takes a literal whole
     only if its elements are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace
-    elision. `check.sh` also requires the same object with and without the parentheses at file scope. Function bodies
+    elision. The `values` suite also requires the same object with and without the parentheses at file scope. Function bodies
     may differ in frame size alone, which follows the body's token count.
   - `string_value.c`: where a string literal does and does not stand for the whole array. An array type of unknown
     size that reaches the declaration whole, from a later declarator of a list or a typedef, takes its count from the
@@ -1064,7 +1064,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
     `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
     the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
-    diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
+    diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. Character constants are
     decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
   - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
     expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal
@@ -1075,7 +1075,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     prefix back from the source, and a prefixed constant is decoded again where its prefix token is dropped
     (`wf_lex_char_after_ident_cold`, and the preprocessor's prefixed branches). A constant whose prefix ends a tile
     goes to the next tile with it (`wf_lex_tile_end_prefix_cold`, #5452). An `INT` token's value stays below 2^31 (`#if` and 8-byte array
-    elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
+    elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. The `values` suite also
     compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
     its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
     and unused macro bodies holding them, which compile. An empty constant, `'''` (a quote between quotes), a raw
@@ -1090,7 +1090,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     constant (and `u8'a'`, refused before C23) goes to the rare path, which decodes it with its prefix; and only a
     byte below 0x80 other than a backslash, so a lone byte above 0x7f, which is not UTF-8, is read by `wf_scan_char`
     as a signed char (a raw 0xE9 byte between quotes is -23, an `int` `WF_TOK_INT64`) and is refused in a prefixed
-    constant. `check.sh` writes `char_raw.c`, whose constants hold such bytes, and compares its values with clang's;
+    constant. The `values` suite writes `char_raw.c`, whose constants hold such bytes, and compares its values with clang's;
     it also compiles `u8'a'` and `u`, `U` and `L` constants holding one such byte, which must fail. Verified against
     clang and at every tile target from 16 to 80. `wf_lex_tile_core` retires fewer instructions than before (the
     3-byte path no longer looks for a prefix), and the objects of SQLite and Lua are unchanged. A negative constant in
@@ -1105,20 +1105,20 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     name cut before `(`, `#if`/`#ifdef`/`#elif`/`#undef` lines, spliced `#endif`/`#else`/`#elif` in skipped
     groups, comments between `#` and a directive name (active and skipped, including one across lines and one
     around a spliced name), splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records
-    of each of four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds
+    of each of four kinds whose splices reach every lane of a 64-byte block. The `values` suite also builds
     `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
     Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
     sets (#5308).
   - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
     backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
     bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
-    that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
+    that it falls on both sides of a 64-byte block edge. The `values` suite runs it as LF and as CRLF, and at every tile target
     from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
     and the strings that must be refused (`"p\\⏎\"q"`).
   - `splice_stringize.c` ([#5893](https://github.com/buster14a/buster/issues/5893)): splices in the operand of `#`:
     inside plain and prefixed strings (0 to 70 bytes before the splice, both sides of a 64-byte block edge), and beside
     punctuators, identifiers, numbers, character constants, comments and stray bytes, with and without white space,
-    through nested and variadic macros, and brackets and digraphs of a spliced macro body. `check.sh` runs it as LF and
+    through nested and variadic macros, and brackets and digraphs of a spliced macro body. The `values` suite runs it as LF and
     as CRLF, and at every tile target from 16 to 80.
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
@@ -1183,7 +1183,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     declaration and an inline definition after either provide the external definition. A `WfBind` bit records that a
     file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
     `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
-    mode. `check.sh` compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
+    mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
     `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
     to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
@@ -1305,7 +1305,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
     while `STB_GLOBAL`, `STB_WEAK`, weak aliases (verified with strong overrides in `fold_reloc_main.c`),
     `SHN_UNDEF`, cross-section (`.rodata`/`.data`/`.bss`), and `.rela.data` (`R_X86_64_64`) relocations are
-    preserved. `check.sh` checks `readelf -Wr` on `fold_reloc-wf.o` and on an all-static unit emptied to zero
+    preserved. The `values` suite checks `readelf -Wr` on `fold_reloc-wf.o` and on an all-static unit emptied to zero
     `.rela.text` entries, and verifies tile invariance from 16 to 80; the `san` gate compiles `fold_reloc.c` under
     ASan+UBSan.
   - `callee_save.c` ([#5302](https://github.com/buster14a/buster/issues/5302)): trims unused tail callee-saved
@@ -1316,7 +1316,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     flushed functions unchanged. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
     `r12`–`r15`), aligned `movaps` + `snprintf("%f")` calls across `0..5` used registers, small/large frames,
     multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
-    borderline-mop unflushed functions, and large flushed functions; `check.sh` checks exact prologue push counts
+    borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
     via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
   - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in
     `wf_init_local_mem_cold`: `{0}` / `{}` / `{0L}` / `{0u}` / `{'\0'}` / `{0.0}` / `{NULL}` fast exit on nested
@@ -1335,7 +1335,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     bitfield stores (`wf_emit_bitfield_store_imm_cold`). Covers `sizeof` arithmetic, `1ULL << 40`, `296L % 7L`,
     `(0xffffffffU + 0L) / 2L`, `0xffffffffUL > 0L`, signed vs unsigned shifts/comparisons/division, `int32_t` overflow
     into `int64_t`, untaken UB guards (`0 ? 1/0 : 7`, `INT64_MIN / -1`, negative/`>= width` shifts), pointer-immediate
-    scaling, constant enum/negative/side-effect/wide indexes, and plain/volatile bitfields. `check.sh` also checks
+    scaling, constant enum/negative/side-effect/wide indexes, and plain/volatile bitfields. The `values` suite also checks
     `objdump -d` on `fold64-wf.o` (no `div`/`idiv` in `f_sizeof_div`/`f_long_mod`, no `imul` in
     `f_idx_enum`/`f_idx_neg`, no `push` in `f_bf_const`) and tile invariance from 16 to 80; `san` compiles `fold64.c`
     under ASan+UBSan.
@@ -1345,7 +1345,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
     `(__typeof__(p)*)&p`, struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing, local 1D/2D/typedef
     arrays and GCC vectors, pointer-to-array `&pa[i][j]` including the 5th callee-saved slot, inverted `&i[p]`,
-    and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). `check.sh` verifies values
+    and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). The `values` suite verifies values
     against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
     the `san` gate compiles `pointee_addr.c` under ASan+UBSan.
   - `nested_regs.c` ([#5300](https://github.com/buster14a/buster/issues/5300)): callee-saved register homing for
@@ -1358,7 +1358,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
     across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
     Duff's-device loops, `> 5` concurrent locals (including pointer `r12` avoidance), `volatile` + `setjmp`,
-    `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; `check.sh` verifies exact
+    `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; the `values` suite verifies exact
     `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
     `san` compiles `nested_regs.c` under ASan+UBSan.
   - `compact_encode.c` ([#5239](https://github.com/buster14a/buster/issues/5239)): branch-free AVX-512 compact
@@ -1366,7 +1366,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `rbp`/`r13` `Mod=01 + disp8=0` and `rsp`/`r12` SIB `0x24`, `imm8` ALU/CMP/IMUL `0x83`/`0x6B` boundaries
     `-129/-128/127/128`, `MOV_RI32` `0` -> `xor r32, r32` vs non-zero `C7` 32/64-bit sign-extension, bare REX
     `0x40` omission preserving `spl`/`bpl`/`sil`/`dil` byte-register accesses and 2-byte `PUSH_R`, RIP-relative
-    32/64-bit relocation offset sync, and flushed large-frame prologue `sub rsp` patching). `check.sh` verifies
+    32/64-bit relocation offset sync, and flushed large-frame prologue `sub rsp` patching). The `values` suite verifies
     values against clang, checks `objdump -d` on `compact_encode-wf.o` (zero `(bad)` decodes, compact `xor`/
     `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
     invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
@@ -1408,7 +1408,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `wf_restore_spelled_ints_range`'s batch passes 64 entries and carries the rest into the next, with cold fallbacks
     (escapes, octal, binary, multi-character, `L` and long hex spellings) on both sides of the flush, and a last batch
     of five fast and cold lanes whose final literal is the last byte of `spell_batch_tail.h` (no newline follows it),
-    so the decode reads into the zero padding after the file. `check.sh` compares values with clang and checks every
+    so the decode reads into the zero padding after the file. The `values` suite compares values with clang and checks every
     tile target from 16 to 80, where the walks' last chunks hold every number of lanes from one to eight.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
@@ -1445,7 +1445,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     under ASan+UBSan in `san`.
 
   ```sh
-  tests/wavefront/values/check.sh build/buster-wf-cc
+  ./build/wf_gates --fixture values build/buster-wf-cc clang
   ```
 - **Non-multiplexed per-stage hardware counters (`--perf-stages`):**
   ```sh
@@ -1700,7 +1700,7 @@ The first failure is an object's verdict. In the order they are checked:
 **The gate.** `wf_gates --only objcheck` compiles SQLite, Lua, musl, c-testsuite, RAD's `raddbg_main.c` and the value
 fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,736 objects and
 12,300 functions a path. The inventory is exact (`wf_oc_reconcile`): the pinned corpora's counts, and every C file of
-`tests/wavefront/values` but the harnesses and `unity.c`'s three parts, each fixture that its `check.sh` lists among them.
+`tests/wavefront/values` but the harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
 function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
@@ -1882,7 +1882,7 @@ left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
 paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
-`cpuid` forms against clang, and `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `addl`, both file-scope
+`cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
@@ -1912,7 +1912,7 @@ name doesn't record `volatile` (#5862).
 
 `tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
 bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
-`gcc -O0`; `check.sh` compares it with clang and checks the refusals.
+`gcc -O0`; the `values` suite compares it with clang and checks the refusals.
 
 ## Aggregate zeroing through xmm15, copies through r11 (#5287)
 
@@ -1975,7 +1975,7 @@ GNU's `__complex__` and `__complex` alternate spellings of `_Complex` are recogn
 types (`_Complex int`, GNU, and its `__complex__`/`__complex` spelling), integer imaginary constants (`1i`, including
 in unevaluated `sizeof`, `_Alignof`, `_Generic` and `__typeof__` operands) and imaginary constants in a `#if`
 expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
-still compile. `tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the
+still compile. The `values` suite runs `complex.c` against clang at every tile target and checks the
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
 series.
 
@@ -1992,7 +1992,7 @@ put back afterwards; a statement whose brace opens before its `=`, a struct or e
 temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro and block-local arrays resolve. A
 declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
 fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
-against clang, at every tile target too, and `check.sh` the refusals.
+against clang, at every tile target too, and the `values` suite the refusals.
 
 ## IEEE binary128 (`__float128`, `_Float128`, #5600)
 
@@ -2030,7 +2030,7 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
   initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
   `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
-  double; `check.sh` pins each. Conversions between `__float128` and the complex types go through the real part, as
+  double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
   `float128_gnu.c` checks against gcc.
 - **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
   binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
@@ -2421,7 +2421,7 @@ next quote and the lines between were lost without a message.
 - **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
 - **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
-  `check.sh`'s `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
+  The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
   on both sides of a 64-byte block edge.
 
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
@@ -2616,11 +2616,12 @@ clang's object or stop the compile with a diagnostic naming them:
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required` (EXTRA: the driver's level), `pptok`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
+`required` (EXTRA: the driver's level), `pptok`, `values`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
 `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
-`values` is still a `check.sh` script.
+`values` is in `wf_gates_values.c`: a new unit is `NAME.c` and `NAME_main.c` in `tests/wavefront/values` and a line of
+`wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
@@ -2664,7 +2665,7 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
 - The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
-- Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). `tests/wavefront/values/check.sh` asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
+- Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). The `values` suite asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
 - `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. The long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`, including the 80-bit x87 bounds and `LDBL_*` through `<float.h>`) are seeded and baked as [#5559](https://github.com/buster14a/buster/issues/5559) defines them; the `__LDBL_NORM_MAX__`/`__LDBL_DENORM_MIN__` values feed `LDBL_NORM_MAX`/`LDBL_TRUE_MIN`. When a floating predefine has no source spelling (the baked table or a preamble snapshot), stringizing it appends the `L` suffix for its long double type, so `STR(__LDBL_MAX__)` still spells a long double constant.
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
 
@@ -2918,7 +2919,7 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   example of C17 6.10.3.3p4). A body that has one sets `saw_stray`, and the scan before lowering refuses a
   `WF_TOK_PP_STR` or a `WF_TOK_PP_PASTE` that reached the code.
 - **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two headers it
-  includes again, for the recorded place across files, the stray refusal rows and batches of `check.sh`, and
+  includes again, for the recorded place across files, the stray refusal rows and batches of the `values` suite, and
   `wf_pptok`'s `#`, `##` and `%:` rows.
 
 ## Preprocessing tokens by macro place (#5895)

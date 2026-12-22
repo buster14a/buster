@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // `asm` statements with an empty template (#5856): every operand is evaluated once and an output tied to an input
 // takes its value. EA_TIE and EA_KEEP are a matrix of constraint, type and storage class; the functions after them
-// hold the forms with several operands. Every value goes through ea_log, which empty_asm_main.c prints, and check.sh
+// hold the forms with several operands. Every value goes through ea_log, which empty_asm_main.c prints, and the values suite
 // compares them with clang's. gcc -O0 prints the same. Only values both compilers define are logged: the upper bits
 // of a narrow value that is no object, and an output with no tied input, are not.
 #include <stddef.h>

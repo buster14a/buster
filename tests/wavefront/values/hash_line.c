@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Where a '#' starts a directive (#5912): only as the first token of its logical line, with splices and comments before
 // it as white space (C17 5.1.1.2, 6.10p2). Any other '#', '##', '%:' or '%:%:' is a punctuator, which a macro's argument
-// may spell or drop. hash_line_main.c prints each object. check.sh also builds this file with CR LF line ends and at
+// may spell or drop. hash_line_main.c prints each object. The values suite also builds this file with CR LF line ends and at
 // every tile target, so that a '#' falls on each side of a tile's edge; hl_pad's rows move it over a 64-byte block's.
 #define T(x) #x
 #define X(x) T(x)

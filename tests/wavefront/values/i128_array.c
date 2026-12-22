@@ -3,7 +3,7 @@
 // Direct one-dimensional signed and unsigned __int128 array element fixture (#5575): subscript expressions of
 // file-scope and local arrays must have __int128/unsigned __int128 type and 16-byte width, and values whose high
 // 64 bits are nonzero must round-trip through array stores and loads with both halves preserved, without using
-// floating-point conversion. i128_array_main.c prints every result; check.sh compares it with clang.
+// floating-point conversion. i128_array_main.c prints every result; the values suite compares it with clang.
 
 typedef __int128 IaS128;
 typedef unsigned __int128 IaU128;

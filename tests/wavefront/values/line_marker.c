@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // GNU line markers (#5613): `# N "file" [flags]` is `#line N "file"` for the following line, in the main file and in
 // an included header; flags after the file name are ignored. line_marker_main.c prints each function's result and
-// check.sh compares the wavefront build with clang's.
+// The values suite compares the wavefront build with clang's.
 #include "line_marker_hdr.h"
 int lm_hdr_call_before(void) { return lm_hdr_before(); }
 int lm_hdr_call_line(void) { return lm_hdr_line(); }

@@ -3,7 +3,7 @@
 // The binary128 spellings clang does not accept (#5600): the _Float128 keyword and the TS 18661-3 f128/F128 literal
 // suffix, beside __float128 and q/Q, in declarations, typedefs, struct members, casts, sizeof, _Generic and macros
 // (pasted and stringized), and conversions between __float128 and the complex types, through their real part.
-// check.sh builds this program with wavefront and with gcc and compares their output.
+// The values suite builds this program with wavefront and with gcc and compares their output.
 
 #include <stdio.h>
 #include <string.h>
