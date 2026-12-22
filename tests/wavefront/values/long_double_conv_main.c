@@ -66,6 +66,21 @@ unsigned long long ldc_bits_u(void);
 long long ldc_bits_s(void);
 unsigned int ldc_bits_u32(void);
 int ldc_bits_s32(void);
+int ldc_ce_bool_half(void);
+int ldc_ce_bool_neg_half(void);
+int ldc_ce_bool_zero(void);
+int ldc_ce_bool_tiny(void);
+long long ldc_ce_s64(void);
+unsigned long long ldc_ce_u64_exact(void);
+unsigned long long ldc_ce_u64_max(void);
+int ldc_ce_array_size(void);
+int ldc_ce_case(int x);
+int ldc_ce_case_u64(unsigned long long x);
+void ldc_bf_compound(int which, unsigned long long out[6]);
+void ldc_bf_init(int which, unsigned long long out[6]);
+int ldc_bf_bool_compound(void);
+void ldc_i128_compound(int which, LdcS128* s_out, LdcU128* u_out);
+void ldc_i128_compound_fp(int which, LdcS128* s_out, LdcU128* u_out);
 
 int main(void)
 {
@@ -237,5 +252,42 @@ int main(void)
            ldc_cond_arm(1, u64s[5], 2.5L));
     printf("arg %La %La %d\n", ldc_arg_ld(u64s[3]), ldc_cond_arm(0, u64s[5], 2.5L),
            ldc_cmp_u64(9007199254740994.0L, 9007199254740993ULL));
+    printf("ce %d %d %d %d %lld %llu %llu %d %d %d %d %d\n", ldc_ce_bool_half(), ldc_ce_bool_neg_half(),
+           ldc_ce_bool_zero(), ldc_ce_bool_tiny(), ldc_ce_s64(), ldc_ce_u64_exact(), ldc_ce_u64_max(),
+           ldc_ce_array_size(), ldc_ce_case(1), ldc_ce_case(2),
+           ldc_ce_case_u64(9007199254740993ULL), ldc_ce_case_u64(18446744073709551615ULL));
+    for (unsigned which = 0; which < 4; which += 1)
+    {
+        unsigned long long out[6];
+        ldc_bf_compound((int)which, out);
+        printf("bfca %u %llu %lld %u %d %u %d\n", which, out[0], (long long)out[1], (unsigned)out[2],
+               (int)(long long)out[3], (unsigned)out[4], (int)(long long)out[5]);
+    }
+    for (unsigned which = 0; which < 3; which += 1)
+    {
+        unsigned long long out[6];
+        ldc_bf_init((int)which, out);
+        printf("bfinit %u %llu %lld %u %d %u %d\n", which, out[0], (long long)out[1], (unsigned)out[2],
+               (int)(long long)out[3], (unsigned)out[4], (int)(long long)out[5]);
+    }
+    printf("bfbool %d\n", ldc_bf_bool_compound());
+    for (unsigned which = 0; which < 4; which += 1)
+    {
+        LdcS128 s = 0;
+        LdcU128 u = 0;
+        ldc_i128_compound((int)which, &s, &u);
+        printf("i128ca %u %016llx%016llx %016llx%016llx\n", which,
+               (unsigned long long)((LdcU128)s >> 64), (unsigned long long)s,
+               (unsigned long long)(u >> 64), (unsigned long long)u);
+    }
+    for (unsigned which = 0; which < 2; which += 1)
+    {
+        LdcS128 s = 0;
+        LdcU128 u = 0;
+        ldc_i128_compound_fp((int)which, &s, &u);
+        printf("i128cafp %u %016llx%016llx %016llx%016llx\n", which,
+               (unsigned long long)((LdcU128)s >> 64), (unsigned long long)s,
+               (unsigned long long)(u >> 64), (unsigned long long)u);
+    }
     return 0;
 }

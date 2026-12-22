@@ -142,7 +142,8 @@
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
-# element selected after the literal, and the plain and literal siblings after it; checked at every tile target too.
+# element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
+# casts, and the plain and literal siblings after it; checked at every tile target too.
 # builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 # __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 # and no object (#5565).
@@ -152,8 +153,10 @@
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
-# float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
-# arguments, returns and conditional arms, at every tile target too.
+# float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields (including
+# automatic initialization and compound assignment), __int128 compound assignment, floating casts in integer
+# constant expressions (enums, array bounds, case labels and _Static_assert), assignments, arguments, returns and
+# conditional arms, at every tile target too.
 # i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
 # 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
 # nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
@@ -183,8 +186,9 @@
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
-# func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
-# static-initializer semantics of #5561, using defined non-crashing checks only.
+# func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
+# (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
+# conditional address initializers, using defined non-crashing checks only.
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`

@@ -501,11 +501,15 @@ static bool build_wavefront_binaries(const char* directory)
     }
     char* driver[] = {
         "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
-        "-static", "-Isrc", "tools/wavefront/wf_driver.c", "-lm"
+        "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
+        "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
+        "-fno-pie", "-static", "-Isrc", "tools/wavefront/wf_driver.c", "-lm"
     };
     char* compact[] = {
         "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
-        "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info", "-Wl,-e,wf_cc_start",
+        "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
+        "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
+        "-fno-pie", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info", "-Wl,-e,wf_cc_start",
         "-Isrc", "tools/wavefront/wf_cc.c"
     };
     char* gates[] = {

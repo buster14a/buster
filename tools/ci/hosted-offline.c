@@ -34,7 +34,7 @@
 
 #define BUSTER_OFFLINE_FORMAT "buster-hosted-apt 3"
 #define BUSTER_BASE_PACKAGES 10
-#define BUSTER_WAVEFRONT_PACKAGES 8
+#define BUSTER_WAVEFRONT_PACKAGES 9
 #define BUSTER_OFFLINE_PACKAGES (BUSTER_BASE_PACKAGES + BUSTER_WAVEFRONT_PACKAGES)
 
 typedef struct MapEntry MapEntry;
@@ -102,13 +102,13 @@ static const char* const package_names[BUSTER_OFFLINE_PACKAGES] = {
     "gcc", "g++", "binutils", "libc6-dev", "gdb", "zstd", "linux-perf",
     "libzstd-dev", "libxml2-dev", "zlib1g-dev",
     "pkg-config", "libfreetype-dev", "libx11-dev", "libxext-dev", "libxfixes-dev",
-    "libxrandr-dev", "libgl-dev", "libegl-dev"
+    "libxrandr-dev", "libgl-dev", "libegl-dev", "qemu-user"
 };
 static const char* const relation_packages[BUSTER_OFFLINE_PACKAGES] = {
     "gcc", "g++", "binutils", "libc6-dev", "gdb", "zstd", "linux-perf",
     "libzstd-dev", "libxml2-dev", "zlib1g-dev",
     "pkg-config", "libfreetype-dev", "libx11-dev", "libxext-dev", "libxfixes-dev",
-    "libxrandr-dev", "libgl-dev", "libegl-dev"
+    "libxrandr-dev", "libgl-dev", "libegl-dev", "qemu-user"
 };
 
 static char temporary_directory_path[PATH_MAX];

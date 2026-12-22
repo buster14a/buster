@@ -397,7 +397,8 @@ there at a time, so everything takes one lock:
   workflow, job, PR number and title (or a push's first line), the run's link
   and the PR's.
 - Hold the lock per run, never around a series of runs: a CI job waits for it
-  and times out after 10 minutes.
+  and times out after 10 minutes. One paired comparison of at most about 2
+  minutes counts as one run ([benchpress](benchpress.md#working-there)).
 - No pull request runs a 9700X job (#2055, the owner's decision on
   2026-11-10): its merged first-parent state is measured in the nightly window,
   where each job queues behind the others, so keep the job short. A state's
@@ -506,7 +507,8 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   which `prepare-hosted-tools.yml`'s `prepare-wavefront` job makes beside the
   main one when its caller passes `wavefront: true` (`hosted-offline.c` with
   `BUSTER_HOSTED_SET=wavefront`). Its apt closure adds the RAD Debugger's build
-  packages to `setup-hosted.c`'s, and its `ci` directory holds
+  packages and `qemu-user` (`qemu-x86_64` for the start check on CPUs without
+  AVX-512) to `setup-hosted.c`'s, and its `ci` directory holds
   `tools/ci/fetch-wavefront.sh`'s corpora (the frozen corpus, c-testsuite, Lua
   5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning

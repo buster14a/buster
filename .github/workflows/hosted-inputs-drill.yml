@@ -277,6 +277,7 @@ jobs:
           test "$BUSTER_HOSTED_SET" = wavefront && test "$BUSTER_CI_OFFLINE" = 1
           bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
           pkg-config --cflags freetype2 x11 xext xfixes xrandr gl egl
+          qemu-x86_64 --version | head -n 1
           test ! -e "$(dirname "$(command -v clang)")/../lib/libLLVMSupport.a"
           printf 'The wavefront item reached no external host: its apt closure and corpora came from its bundle.\n' | tee -a "$GITHUB_STEP_SUMMARY"
 

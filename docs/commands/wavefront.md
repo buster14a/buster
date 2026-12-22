@@ -205,9 +205,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
-clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -220,6 +220,15 @@ object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([belo
 and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465). The engine builds with
 `-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
 does not assume the trampoline clobbers nothing (#5746).
+`-fno-pie`: the drivers are linked at a fixed address, and clang compiles for any address by default. With it a table's
+address is part of the load that reads it, not an instruction and a register of its own: 1.1 to 1.3% fewer instructions
+and 0.4% less time on average over seven corpora (#5820). A dynamically linked driver also needs `-no-pie` at its link.
+The four `-mllvm` options after `-enable-ipra` turn more small branches into straight-line code (the two `phi-node`
+folding thresholds), order blocks by the ext-TSP model and inline less: 0.3 to 0.6% less time on average over
+the seven corpora, with the same objects (#5819). They are hidden LLVM options, so re-time them when the pinned clang
+changes: a removed one fails the build, but one whose meaning changes fails nothing.
+`buster-wf-opt` keeps its flags without them: with `--wf-opt -O2` they gained nothing on `sqlite3.c` and Lua and cost
+0.4 to 0.7% on musl.
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
@@ -346,13 +355,17 @@ about 2,100 cycles.
   `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
   **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
-  is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
-  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main`, and
-  the linked `buster-ld`'s `main` and `host_tier.h` functions, and fails on a vector or mask register, a
+  is dropped before the driver reads its options; anywhere else it is an unsupported option. Static `buster-ld` enters
+  at `buster_ld_entry`, which does the same before glibc starts (an amd64v3 libc's startup would itself need
+  instructions an older CPU lacks); a link without that entry checks in `main`. `wf_gates`' build gate disassembles
+  each static driver's `.text.buster_host_start` and `main`, and the linked `buster-ld`'s entry, `main` and
+  `host_tier.h` functions, and fails on a vector or mask register, a
   general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
   `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
   which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
-  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  and exit 1 (without QEMU the gate prints a note that it didn't, unless `--require-qemu` makes the missing emulator
+  a failure). The hosted `w1` item passes `--require-qemu`; the 9700X jobs run the Zen 5 version natively and don't
+  need QEMU. `buster-wf --test` checks the selection over
   CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
   against the compiler runtime's CPU model; the `driver` fixtures check the option.
   - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
@@ -488,8 +501,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
   `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
-  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
-  unknown option or gate name fails (#5466).
+  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
+  `--keep-tmp`. An unknown option or gate name fails (#5466).
 
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
   and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
@@ -539,7 +552,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
-  `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its
+  `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). It is
+  linked statically with `-Wl,-e,buster_ld_entry`, as the Release build is, so its CPU check runs before glibc
+  starts. Its
   command line is clang's own: `clang -### -no-pie` prints the GNU ld command once per link shape, and later links
   of that shape (c-testsuite's 220, Lua's orders) substitute their inputs and output, so clang's driver runs once
   for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still
@@ -583,7 +598,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     rounding mode and 2^63 correction, and width-matched `fld`/`fstp` for float and double), never through a
     `double` intermediate; `__int128` uses libgcc's x87 helpers. Every integer width/signedness, 2^53+1, 2^63,
     2^64-1 and 128-bit values round trip, fractional truncation, `_Bool` and truth in `!`, `&&`, `||`, `?:` and
-    statements, bit-fields, assignments, arguments, returns and conditional arms; checked at every tile target too.
+    statements, bit-fields (including automatic positional, designated and compound-literal initialization and
+    compound assignment), `__int128` compound assignment from floating values, floating-to-integer casts in integer
+    constant expressions (enums, array bounds, case labels and `_Static_assert`), assignments, arguments, returns
+    and conditional arms; checked at every tile target too and compiled under ASan+UBSan in `san`.
   - `i128_array.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): one-dimensional signed and unsigned
     `__int128` array subscripts have 16-byte width and match `__int128`/`unsigned __int128` in `_Generic` for
     file-scope and local arrays; values with nonzero high 64 bits round-trip through array stores and loads with both
@@ -1565,7 +1583,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   ```sh
   for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
     clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
   done
   build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040

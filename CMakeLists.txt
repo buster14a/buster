@@ -416,6 +416,11 @@ set_target_properties(buster-ld PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
 )
 target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
+# The static executable enters at buster_ld_entry before glibc's startup, which can itself need an ISA variant
+# newer than the CPU this check refuses (#5672).
+if(buster_static)
+    target_link_options(buster-ld PRIVATE -Wl,-e,buster_ld_entry)
+endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 buster_compile_commands(compiler buster-ld)
 
