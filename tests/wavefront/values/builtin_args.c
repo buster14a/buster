@@ -61,6 +61,7 @@ int ba_va_end_call(int n, ...)
     va_start(ap, n);
     int a = va_arg(ap, int);
     va_end(*ba_same(&ap));
+    va_start(ap, n);
     va_end(*(ba_same)(&ap));
     return a + 10 * ba_calls;
 }
@@ -170,4 +171,69 @@ int ba_expect_unevaluated(int z)
 int ba_expect_plain(int z, int w)
 {
     return (int)__builtin_expect(z, (long)(w)) + (int)__builtin_expect(w, (ba_long)(z)) * 10;
+}
+
+// Volatile reads (#5872's review). The harness keeps each object on an inaccessible page and counts the faults.
+typedef volatile int ba_vint;
+
+struct ba_vmember
+{
+    volatile int v;
+    volatile int bits : 5;
+};
+
+extern volatile int ba_vol_int;
+extern ba_vint ba_vol_typedef;
+extern volatile long double ba_vol_ld;
+extern struct ba_vmember ba_vol_member;
+extern va_list* volatile ba_vol_list;
+
+int ba_vol_name(int z)
+{
+    return (int)__builtin_expect(z, ba_vol_int);
+}
+
+int ba_vol_name_sum(int z)
+{
+    return (int)__builtin_expect(z + 1, 1 + ba_vol_typedef);
+}
+
+int ba_vol_long_double(int z)
+{
+    return (int)__builtin_expect(z, ba_vol_ld);
+}
+
+int ba_vol_dot(int z)
+{
+    return (int)__builtin_expect(z, ba_vol_member.v);
+}
+
+int ba_vol_bits(int z, struct ba_vmember* p)
+{
+    return (int)__builtin_expect(z, p->bits);
+}
+
+int ba_vol_deref(int z, volatile int* p)
+{
+    return (int)__builtin_expect(z, *p);
+}
+
+int ba_vol_subscript(int z, volatile signed char* p)
+{
+    return (int)__builtin_expect(z * 2, p[1]);
+}
+
+int ba_vol_va_end(int n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    int a = va_arg(ap, int);
+    va_end(*ba_vol_list);
+    va_end(ap);
+    return a;
+}
+
+int ba_vol_unread(int z)
+{
+    return (int)__builtin_expect(z, sizeof(ba_vol_int)) + (int)__builtin_expect(z, &ba_vol_int != 0);
 }

@@ -11502,37 +11502,69 @@ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end
     return result;
 }
 
-// Whether the argument tokens [start, end) of a builtin that ignores the argument's value can have a side effect: an
-// assignment, ++ or --, a call, a statement expression, or a va_* or atomic builtin. An argument without one needs no
-// code (#5862). `start` follows the builtin's '(' or a ',', so kinds[start - 1] is in the tile.
+// Whether a builtin that ignores its argument's value must evaluate the argument tokens [start, end). False only for
+// an argument proven free of side effects, which needs no code (#5862). True for an assignment, ++ or --, a call, a
+// statement expression, a va_* or atomic builtin and a volatile local. File-scope names and parameters don't record
+// volatile, and an lvalue doesn't say whether a pointer's target or a member is, so an object with static storage, a
+// parameter, a dereference, a subscript and a member access are true as well.
+// `start` follows the builtin's '(' or a ',', so kinds[start - 1] is in the tile.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_arg_has_side_effect_cold(const WfEngine* eng, uint32_t start, uint32_t end)
+static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end)
 {
+    // Bit k of effect_kinds: the token kind k < 64 is an effect wherever it is.
+    const uint64_t effect_kinds = (((UINT64_C(1) << (WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN + 1)) - 1u) << WF_TOK_ASSIGN) |
+                                  (UINT64_C(1) << WF_TOK_DEC) | (UINT64_C(1) << WF_TOK_INC) | (UINT64_C(1) << WF_TOK_LBRACKET) |
+                                  (UINT64_C(1) << WF_TOK_DOT) | (UINT64_C(1) << WF_TOK_ARROW);
+    // Bit k of value_kinds: a '*' after the token kind k < 64 multiplies, or belongs to a type name.
+    const uint64_t value_kinds = (UINT64_C(1) << WF_TOK_IDENT) | (UINT64_C(1) << WF_TOK_INT) | (UINT64_C(1) << WF_TOK_CHAR) |
+                                 (UINT64_C(1) << WF_TOK_INT64) | (UINT64_C(1) << WF_TOK_FLOAT) | (UINT64_C(1) << WF_TOK_RBRACKET);
     bool result = false;
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
+    const __m512i bits = _mm512_set1_epi64((long long)UINT64_C(0x8040201008040201));
+    const __m512i low = _mm512_set1_epi8(63);
+    const __m512i effect_lut = _mm512_broadcast_i32x4(_mm_cvtsi64_si128((long long)effect_kinds));
+    const __m512i value_lut = _mm512_broadcast_i32x4(_mm_cvtsi64_si128((long long)value_kinds));
     for (uint32_t i = start; i < end && !result; i += 64u)
     {
         const __mmask64 live = _bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
         const __m512i k = _mm512_maskz_loadu_epi8(live, kinds + i);
         const __m512i prev = _mm512_maskz_loadu_epi8(live, kinds + i - 1u);
-        const __mmask64 lparen = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
-        const __mmask64 after_rparen = lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_RPAREN));
-        const __mmask64 effects =
-            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_ASSIGN)), _mm512_set1_epi8(WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN)) |
-            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_DEC)), _mm512_set1_epi8(WF_TOK_INC - WF_TOK_DEC)) |
+        const __m512i k_bit = _mm512_shuffle_epi8(bits, _mm512_and_si512(k, _mm512_set1_epi8(7)));
+        const __m512i prev_bit = _mm512_shuffle_epi8(bits, _mm512_and_si512(prev, _mm512_set1_epi8(7)));
+        const __m512i k_byte = _mm512_and_si512(_mm512_srli_epi16(k, 3), _mm512_set1_epi8(7));
+        const __m512i prev_byte = _mm512_and_si512(_mm512_srli_epi16(prev, 3), _mm512_set1_epi8(7));
+        const __mmask64 effect = _mm512_cmple_epu8_mask(k, low) & _mm512_test_epi8_mask(_mm512_shuffle_epi8(effect_lut, k_byte), k_bit);
+        const __mmask64 prev_value = _mm512_cmple_epu8_mask(prev, low) & _mm512_test_epi8_mask(_mm512_shuffle_epi8(value_lut, prev_byte), prev_bit);
+        const __mmask64 prev_type = _mm512_cmpge_epu8_mask(prev, _mm512_set1_epi8(WF_TOK_KW_BASE)) &
+                                    _mm512_cmple_epu8_mask(prev, _mm512_set1_epi8(WF_TOK_KW_TYPEOF));
+        const __mmask64 builtin =
             _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_KW_BUILTIN_VA_START)), _mm512_set1_epi8(WF_TOK_KW_BUILTIN_VA_COPY - WF_TOK_KW_BUILTIN_VA_START)) |
             _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_ATOMIC_LOAD_N)), _mm512_set1_epi8(WF_TOK_KW_SYNC_SYNCHRONIZE - WF_TOK_KW_ATOMIC_LOAD_N)) |
-            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_ATOMIC_EXCHANGE_N)), _mm512_set1_epi8(WF_TOK_KW_ATOMIC_FETCH_XOR - WF_TOK_KW_ATOMIC_EXCHANGE_N)) |
-            (lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_IDENT))) |
-            (lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_RBRACKET))) |
-            (_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_LPAREN)));
-        result = effects != 0u;
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_ATOMIC_EXCHANGE_N)), _mm512_set1_epi8(WF_TOK_KW_ATOMIC_FETCH_XOR - WF_TOK_KW_ATOMIC_EXCHANGE_N));
+        const __mmask64 deref = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STAR)) & ~(prev_value | prev_type);
+        const __mmask64 lparen = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const __mmask64 call = lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_IDENT));
+        const __mmask64 stmt_expr = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_LPAREN));
+        result = (effect | builtin | deref | call | stmt_expr) != 0u;
         // `)(` is a call unless the ')' ends a cast's type name, whose last token is a '*' or a type.
-        for (uint64_t m = after_rparen; m != 0u && !result; m &= m - 1u)
+        for (uint64_t m = lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_RPAREN)); m != 0u && !result; m &= m - 1u)
         {
             const uint32_t q = i + (uint32_t)_tzcnt_u64(m) - 2u;
             result = kinds[q] != WF_TOK_STAR && !wf_can_start_type(eng, kinds[q], datas[q]);
+        }
+        for (uint64_t m = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)); m != 0u && !result; m &= m - 1u)
+        {
+            const uint32_t q = i + (uint32_t)_tzcnt_u64(m);
+            const uint32_t sym = wf_bind_sym_kind(eng->binds[datas[q]]);
+            result = sym == WF_SYM_NONE || (sym >= WF_SYM_GLOBAL_DATA && sym <= WF_SYM_GLOBAL_BSS) || sym == WF_SYM_TLS ||
+                     (eng->ident_ty_extra[datas[q]] & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u;
+            for (uint32_t j = 0u; j < eng->fn_nparams && !result; j += 16u)
+            {
+                const uint32_t left = eng->fn_nparams - j;
+                const __m512i ids = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(0xffffu, left < 16u ? left : 16u), eng->cur_param_ids + j);
+                result = _mm512_cmpeq_epi32_mask(ids, _mm512_set1_epi32((int)datas[q])) != 0u;
+            }
         }
     }
     return result;
@@ -11599,7 +11631,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
         {
             if (kw == WF_TOK_KW_BUILTIN_VA_END)
             {
-                if (BUSTER_UNLIKELY(wf_arg_has_side_effect_cold(eng, arg_s, end_p)))
+                if (BUSTER_UNLIKELY(wf_arg_needs_eval_cold(eng, arg_s, end_p)))
                 {
                     (void)wf_lower_expr_slice_ex(eng, arg_s, end_p, dst_reg, outer_live);
                 }
@@ -11690,12 +11722,17 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                     if (kw == WF_TOK_KW_BUILTIN_EXPECT)
                                     {
                                         result = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
-                                        if (BUSTER_UNLIKELY(comma < end_p && wf_arg_has_side_effect_cold(eng, comma + 1u, end_p)))
+                                        if (BUSTER_UNLIKELY(comma < end_p && wf_arg_needs_eval_cold(eng, comma + 1u, end_p)))
                                         {
                                             // The second argument is evaluated in dst_reg and may call, so the first one's value waits
                                             // in a frame slot.
                                             result = wf_spill_vtop_cold(eng, result, 0u);
-                                            (void)wf_lower_expr_slice_ex(eng, comma + 1u, end_p, dst_reg, outer_live);
+                                            const WfVal hint = wf_lower_expr_slice_ex(eng, comma + 1u, end_p, dst_reg, outer_live);
+                                            // The parameter is a long: its conversion reads an lvalue, which may be volatile.
+                                            if (wf_val_is_lval(hint) && (wf_val_type(hint) & BUSTER_WF_TY_ARRAY) == 0u)
+                                            {
+                                                (void)wf_emit_cast_cold(eng, hint, wf_ty_scalar(3u, false), dst_reg);
+                                            }
                                         }
                                     }
                                     else
@@ -29722,6 +29759,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
+    eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
