@@ -1070,6 +1070,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
     `rax`, and the operands waiting to the left of the subscript, are kept across a call between the brackets. The
     expression typer finds the type of `E2` when `E1` is no pointer.
+  - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
+    `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
+    in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0
+    of a step and the load of a bit-field write no general register but their destination, and the conversions of an
+    `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
+    the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). With five or more operands waiting,
+    [#5852](https://github.com/buster14a/buster/issues/5852)'s faults remain.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

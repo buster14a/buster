@@ -282,6 +282,8 @@ struct WfVlUnit
 // functions and constant expressions; at every tile target too.
 // index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
 // index, pointer and element; at every tile target too.
+// assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
+// (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -375,6 +377,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },
     { "atomic_layout", true },
