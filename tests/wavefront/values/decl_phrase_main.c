@@ -11,6 +11,7 @@ struct dp_pair
 };
 
 int dp_kinds(unsigned char* out);
+int dp_qualifiers(unsigned char* out);
 int dp_calls(long* out);
 
 signed char dp_trailing = -3;
@@ -22,6 +23,36 @@ static const int dp_pointed = 25;
 const int* const volatile dp_pointer = &dp_pointed;
 static unsigned long dp_count = 26;
 unsigned long* dp_counter = &dp_count;
+
+const int dp_q_const = 1;
+int* const dp_q_fixed = 0;
+const int* dp_q_target;
+const int dp_q_named = 1;
+int* const dp_q_named_fixed = 0;
+int const dp_q_row[3];
+int* const* dp_q_twice;
+signed char* const dp_q_narrow = 0;
+const long long* dp_q_wide;
+
+const int* dp_q_result(void)
+{
+    return dp_q_target;
+}
+
+const int* dp_q_named_result(void)
+{
+    return dp_q_target;
+}
+
+int* const* dp_q_fixed_result(void)
+{
+    return dp_q_twice;
+}
+
+const signed char* dp_q_narrow_result(int a)
+{
+    return a != 0 ? dp_q_narrow : 0;
+}
 
 int dp_paren(int a)
 {
@@ -114,6 +145,11 @@ int main(void)
     for (int i = 0; i < n; i += 1)
     {
         printf("kind %d: %d\n", i, kinds[i]);
+    }
+    n = dp_qualifiers(kinds);
+    for (int i = 0; i < n; i += 1)
+    {
+        printf("qualifier %d: %d\n", i, kinds[i]);
     }
     n = dp_calls(values);
     for (int i = 0; i < n; i += 1)

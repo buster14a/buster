@@ -45,6 +45,23 @@ extern int dp_table[4];
 extern const int* const volatile dp_pointer;
 extern dp_size_p dp_counter;
 
+// Qualifiers of the name itself and of what it points to, written out and through typedefs.
+typedef const int dp_const_int;
+typedef int* dp_int_p;
+extern const int dp_q_const;
+extern int* const dp_q_fixed;
+extern const int* dp_q_target;
+extern dp_const_int dp_q_named;
+extern const dp_int_p dp_q_named_fixed;
+extern int const dp_q_row[3];
+extern dp_int_p const* dp_q_twice;
+extern signed char* const dp_q_narrow;
+extern const long long* dp_q_wide;
+const int* dp_q_result(void);
+dp_const_int* dp_q_named_result(void);
+dp_int_p const* dp_q_fixed_result(void);
+const signed char* dp_q_narrow_result(int a);
+
 // An inline attribute on a prototype alone, and a visibility the definition keeps.
 static __attribute__((__always_inline__, __visibility__("hidden"))) int dp_local(int a);
 DP_HIDDEN int dp_hidden(int a);
@@ -87,6 +104,19 @@ static __inline__ __attribute__((__always_inline__)) dp_wide dp_unused(dp_wide n
         const int*: 15,          \
         default: 16)
 
+#define DP_POINTS(x)                    \
+    _Generic((x),                       \
+        int*: 1,                        \
+        const int*: 2,                  \
+        int**: 3,                       \
+        int* const*: 4,                 \
+        signed char**: 5,               \
+        signed char* const*: 6,         \
+        const long long*: 7,            \
+        const long*: 8,                 \
+        const signed char*: 9,          \
+        default: 10)
+
 int dp_hidden_object = 11;
 
 int dp_hidden(int a)
@@ -120,6 +150,25 @@ int dp_kinds(unsigned char* out)
     out[n++] = (unsigned char)sizeof(dp_table);
     out[n++] = (unsigned char)sizeof(dp_object);
     out[n++] = (unsigned char)sizeof(dp_fixed_p);
+    return n;
+}
+
+int dp_qualifiers(unsigned char* out)
+{
+    int n = 0;
+    out[n++] = DP_POINTS(&dp_q_const);
+    out[n++] = DP_POINTS(&dp_q_fixed);
+    out[n++] = DP_POINTS(dp_q_target);
+    out[n++] = DP_POINTS(&dp_q_named);
+    out[n++] = DP_POINTS(&dp_q_named_fixed);
+    out[n++] = DP_POINTS(dp_q_row);
+    out[n++] = DP_POINTS(dp_q_twice);
+    out[n++] = DP_POINTS(&dp_q_narrow);
+    out[n++] = DP_POINTS(dp_q_wide);
+    out[n++] = DP_POINTS(dp_q_result());
+    out[n++] = DP_POINTS(dp_q_named_result());
+    out[n++] = DP_POINTS(dp_q_fixed_result());
+    out[n++] = DP_POINTS(dp_q_narrow_result(1));
     return n;
 }
 

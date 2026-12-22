@@ -617,6 +617,178 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+#define BUSTER_WF_TEST_NAMES 1024u
+
+// What a unit leaves of its names.
+typedef struct WfTestNames WfTestNames;
+struct WfTestNames
+{
+    WfBind binds[BUSTER_WF_TEST_NAMES];
+    uint64_t waiting[BUSTER_WF_TEST_NAMES]; // the parameters and the return type a prototype keeps, or 0
+    uint32_t syms[BUSTER_WF_TEST_NAMES];
+    uint8_t extras[BUSTER_WF_TEST_NAMES];
+    uint32_t count;
+    uint32_t inline_defs;
+    uint32_t structs;
+    uint32_t signatures;
+    uint64_t arrays; // what stands behind the array types' numbers
+};
+
+static bool wf_test_names_take(const char* first, const char* second, uint32_t tile_target, WfCensus* census, WfTestNames* out)
+{
+    const size_t a = strlen(first);
+    const size_t b = strlen(second);
+    wf_engine_reset_warm(&eng);
+    eng.census = census;
+    eng.tile_target = tile_target;
+    memcpy(eng.src_arena, first, a);
+    memcpy(eng.src_arena + a, second, b);
+    memset(eng.src_arena + a + b, 0, BUSTER_WF_SRC_PAD);
+    eng.src = eng.src_arena;
+    eng.src_len = a + b;
+    eng.src_mapped_len = 0u;
+    eng.src_arena_used = (uint32_t)(((a + b + 4095u) & ~(size_t)4095u) + 4096u);
+    wf_init_src_frame_0(&eng, "<decl_phrase>", a + b);
+    const bool ok = wf_compile_memory(&eng, false) && eng.ident_count < BUSTER_WF_TEST_NAMES;
+    memset(out, 0, sizeof(*out));
+    out->count = ok ? eng.ident_count + 1u : 0u;
+    out->inline_defs = eng.inl_def_count;
+    out->structs = eng.struct_count;
+    out->signatures = eng.fn_sig_count;
+    for (uint32_t i = 1u; i <= eng.arr_count; i += 1u)
+    {
+        out->arrays = (out->arrays * 1099511628211u + eng.arr_info[i].elem_type) * 1099511628211u + eng.arr_info[i].elem_count + 1u;
+    }
+    for (uint32_t id = 1u; id < out->count; id += 1u)
+    {
+        const uint32_t proto = eng.fn_proto_idx[id];
+        out->binds[id] = eng.binds[id];
+        out->extras[id] = eng.ident_ty_extra[id];
+        out->syms[id] = eng.ident_sym_idx[id];
+        if (proto != 0u)
+        {
+            const WfLazyProto kept = eng.lazy_protos[proto];
+            uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
+            for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
+            {
+                const uint8_t kind = eng.lazy_tok_k[kept.tok_off + i];
+                const bool valued = kind >= WF_TOK_IDENT && kind <= WF_TOK_SPELL;
+                sum = sum * 1099511628211u + kind + (valued ? (uint64_t)eng.lazy_tok_d[kept.tok_off + i] << 8 : 0u);
+            }
+            out->waiting[id] = sum;
+        }
+    }
+    eng.census = NULL;
+    return ok;
+}
+
+// #5928: a declaration read by its phrase has to leave its name as wf_lower_tile does. The trace census sends every one
+// there, so each text is compiled both ways and what is left of every name compared. One engine compiles them all: the
+// phrases it remembers outlive a text, and the same typedefs stand for other types in the next one. The small tiles cut
+// the declarations at every token.
+static bool wf_test_decl_phrase_parity(void)
+{
+    static const char* const types[] = {
+        "typedef int ta; typedef const char* tb; struct s { int a; };\n",
+        "typedef unsigned char ta; typedef struct s* tb;\n",
+        "typedef const long long ta; typedef signed char* const tb; struct s { ta a; tb b; };\n",
+        "typedef volatile short ta; typedef int tb[3]; struct s;\n",
+        "typedef struct s { long a[3]; } ta; typedef ta* tb;\n",
+        "typedef _Bool ta; typedef double tb; union s;\n",
+        "typedef int ta(int); typedef int (*tb)(void); struct s;\n",
+    };
+    static const char decls[] =
+        "extern ta* o1; extern const ta* o2; extern ta* const o3; extern const ta* const volatile o4; extern volatile ta* o5;\n"
+        "extern ta const* const* o6; extern ta** const* volatile o7; extern tb* o8; extern const tb* const o9;\n"
+        "extern signed char p1; extern const long long p2; extern int const volatile p3; extern unsigned long long int* p4;\n"
+        "extern char const* const p5[]; extern const signed char p6[3]; extern int unsigned p7[]; extern long signed const* p8;\n"
+        "extern __attribute__((visibility(\"hidden\"))) const int* q1; extern int q2 __attribute__((unused)); extern int q3, *q4;\n"
+        "__attribute__((visibility(\"protected\"))) extern volatile int q5; extern __attribute__((aligned(16))) int q6;\n"
+        "extern struct s* q7; extern const struct s* const q8; extern struct later* q9;\n"
+        "ta* f1(ta* a, tb* b); extern const ta* f2(const char*, int) __attribute__((nothrow)) __attribute__((nonnull(1)));\n"
+        "const int* const f3(void); extern unsigned char(f4)(int); volatile int* f5(void); struct s* f6(struct s*);\n"
+        "__attribute__((visibility(\"hidden\"))) int f7(int (*)(int), int[3]); extern int f8(int) __asm__(\"other\");\n"
+        "static __attribute__((always_inline, visibility(\"hidden\"))) int f9(int); int f10(const char*, ...); double f11(void);\n"
+        "typedef ta* d1; typedef const ta* const d2; typedef volatile int d3; typedef signed char d4; typedef const d4 d5;\n"
+        "typedef unsigned long long int d6; __extension__ typedef long long d7; typedef d5* const d8; typedef int d9, *d10;\n"
+        "extern d5 r1; extern d8 r2; d5 r3(d6); extern d8* const r4; d3* r5(void);\n"
+        "static inline int g1(int a) { return a; } static __inline__ __attribute__((unused)) const int* g2(int* a) { return a; }\n"
+        "static __inline__ d6 __attribute__((always_inline, nodebug)) g3(d6 a, d4 b) { return a + b; } static inline int g4(void) { return 1; }\n"
+        "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n";
+    static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
+    static WfTestNames ordinary;
+    static WfTestNames by_phrase;
+    bool ok = false;
+    if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        uint32_t names = 0u;
+        uint32_t phrases = 0u;
+        ok = true;
+        for (uint32_t t = 0u; ok && t < sizeof(targets) / sizeof(targets[0]); t += 1u)
+        {
+            for (uint32_t u = 0u; ok && u < sizeof(types) / sizeof(types[0]); u += 1u)
+            {
+                WfCensus census;
+                memset(&census, 0, sizeof(census));
+                ok = wf_test_names_take(types[u], decls, targets[t], &census, &ordinary) &&
+                     wf_test_names_take(types[u], decls, targets[t], NULL, &by_phrase);
+                wf_census_release_cold(&census);
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u: %s\n", u, targets[t],
+                            eng.fail_reason != NULL ? eng.fail_reason : "too many names");
+                }
+                else
+                {
+                    ok = memcmp(&ordinary, &by_phrase, sizeof(ordinary)) == 0;
+                    for (uint32_t id = 1u; !ok && id < ordinary.count; id += 1u)
+                    {
+                        if (ordinary.binds[id] != by_phrase.binds[id] || ordinary.extras[id] != by_phrase.extras[id] ||
+                            ordinary.syms[id] != by_phrase.syms[id] || ordinary.waiting[id] != by_phrase.waiting[id])
+                        {
+                            fprintf(stderr,
+                                    "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u, %.*s: binding %llx and %llx, extras %x and %x, "
+                                    "symbol %u and %u, parameters %llx and %llx\n",
+                                    u, targets[t], (int)eng.ident_str_len[id], (const char*)wf_ident_ptr(&eng, id),
+                                    (unsigned long long)ordinary.binds[id], (unsigned long long)by_phrase.binds[id], ordinary.extras[id],
+                                    by_phrase.extras[id], ordinary.syms[id], by_phrase.syms[id], (unsigned long long)ordinary.waiting[id],
+                                    (unsigned long long)by_phrase.waiting[id]);
+                        }
+                    }
+                    if (!ok)
+                    {
+                        fprintf(stderr,
+                                "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u: inline functions %u and %u, structs %u and %u, "
+                                "signatures %u and %u, arrays %llx and %llx\n",
+                                u, targets[t], ordinary.inline_defs, by_phrase.inline_defs, ordinary.structs, by_phrase.structs, ordinary.signatures,
+                                by_phrase.signatures, (unsigned long long)ordinary.arrays, (unsigned long long)by_phrase.arrays);
+                    }
+                    names += ordinary.count;
+                }
+            }
+        }
+        for (uint32_t i = 0u; i < BUSTER_WF_PHRASE_MEMOS; i += 1u)
+        {
+            phrases += eng.phrase_memos[i].use != WF_PHRASE_OTHER ? 1u : 0u;
+        }
+        // Without a remembered phrase the ordinary path was compared with itself.
+        if (ok && phrases < 40u)
+        {
+            fprintf(stderr, "FAIL: wf_test_decl_phrase_parity: only %u phrases were read\n", phrases);
+            ok = false;
+        }
+        if (ok)
+        {
+            printf("wf_test_decl_phrase_parity: PASS (%zu texts at %zu tile targets, %u names, %u phrases)\n", sizeof(types) / sizeof(types[0]),
+                   sizeof(targets) / sizeof(targets[0]), names, phrases);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+#endif
+
 // #5928: what an attribute list does is remembered by its names' numbers, which a warm reset outside a batch gives anew.
 // The second unit's `weak` then has the number of the first unit's unknown attribute.
 static bool wf_test_attr_memo_renumbered(void)
@@ -1424,6 +1596,16 @@ static int wf_run_oracle_test(void)
                                                 done = true;
                                             }
                                         }
+#if BUSTER_WF_ENABLE_TRACE
+                                        if (!done)
+                                        {
+                                            if (!wf_test_decl_phrase_parity())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+#endif
                                         if (!done)
                                         {
                                             if (!wf_test_attr_memo_renumbered())

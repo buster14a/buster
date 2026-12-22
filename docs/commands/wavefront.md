@@ -524,8 +524,11 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   Objects are byte-identical. Branch-free reading without the memo took 432 instructions a declaration and was 0.4%
   slower than main: only one declaration then fits the core's window. The same memo for definitions' parameters
   removed their mispredictions from the reader and none from the compile, and was not kept.
-- **Fixtures:** `tests/wavefront/values/decl_phrase.c` has the declaration forms, and `buster-wf --test`'s
-  `wf_test_attr_memo_renumbered` a warm reset that gives a remembered list's identifiers to other names.
+- **Fixtures:** `tests/wavefront/values/decl_phrase.c` compares types, qualifiers and calls with clang, at every tile
+  target. `buster-wf --test` has two: `wf_test_decl_phrase_parity` compiles seven texts at four tile targets both ways,
+  since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type extras,
+  symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
+  identifiers to other names. A new form of declaration belongs in the first one's text.
 
 ## M0 instrumentation and verification commands
 
