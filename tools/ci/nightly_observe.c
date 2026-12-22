@@ -9,6 +9,7 @@
 #define BUSTER_NIGHTLY_OBSERVER_GRACE (2 * 3600)
 #define BUSTER_NIGHTLY_OBSERVER_FRESHNESS (36 * 3600)
 #define BUSTER_NIGHTLY_OBSERVER_COLLECTION (15 * 60)
+#define BUSTER_NIGHTLY_OBSERVER_GAPS 4096
 
 typedef enum NightlyObserverRecordState NightlyObserverRecordState;
 enum NightlyObserverRecordState
@@ -40,6 +41,21 @@ struct NightlyObserverAttempt
     uint32_t worker_end;
     // The campaign blocks its commit's own nightly.c declares, or empty: unknown, so no campaign of it completes.
     char worker_blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
+    // The cycle the collector read it for, or empty: a capture from before #6095, or a title without a date.
+    char cycle[11];
+    // Read by an earlier observer (`origin`, or 0 outside Actions) at `collected`, and unchanged in this one's listing.
+    bool reused;
+    uint64_t origin;
+    int64_t collected;
+};
+
+// One failure to collect, and the inclusive range of cycles whose evidence it can hide (#6095).
+typedef struct NightlyObserverGap NightlyObserverGap;
+struct NightlyObserverGap
+{
+    char first[11];
+    char last[11];
+    char* text;
 };
 
 typedef struct NightlyObserverInput NightlyObserverInput;
@@ -54,8 +70,16 @@ struct NightlyObserverInput
     int64_t collected_end;
     int64_t ledger_fetched;
     int64_t ledger_published;
+    // False: a failure with no known extent, so no cycle has its evidence. A failure whose extent is known is a gap.
     bool collection_complete;
     bool ledger_present;
+    const NightlyObserverGap* gaps;
+    uint32_t gap_count;
+    // Zero limits: the capture doesn't say what it spent.
+    uint64_t requests;
+    uint64_t request_limit;
+    uint64_t seconds;
+    uint64_t second_limit;
 };
 
 typedef struct NightlyObserverCycle NightlyObserverCycle;
@@ -95,10 +119,37 @@ static bool nightly_observer_sources(const NightlyObserverInput* input)
                  input->ledger_fetched >= input->collected_start && input->ledger_fetched <= input->collected_end &&
                  input->ledger_published > 0 && input->ledger_published <= input->ledger_fetched &&
                  input->now - input->ledger_published <= BUSTER_NIGHTLY_OBSERVER_FRESHNESS;
+    return valid;
+}
+
+static bool nightly_observer_gap_covers(const NightlyObserverGap* gap, const char* date)
+{
+    return strcmp(gap->first, date) <= 0 && strcmp(date, gap->last) <= 0;
+}
+
+// Unreadable facts leave only the collector's date, and with neither the attempt could belong to any cycle.
+static bool nightly_observer_concerns(const NightlyObserverAttempt* attempt, const char* date)
+{
+    char requested[11] = { 0 };
+    bool admit = false;
+    const bool named = nightly_request(attempt->run.request, requested, &admit);
+    const bool declared = attempt->cycle[0] != 0;
+    return (!named && !declared) || (named && strcmp(requested, date) == 0) || (declared && strcmp(attempt->cycle, date) == 0);
+}
+
+// The sources every verdict needs, and this cycle's own: another cycle's gap or broken attempt doesn't count here.
+static bool nightly_observer_cycle_sources(const NightlyObserverInput* input, const char* date)
+{
+    bool valid = nightly_observer_sources(input);
+    for (uint32_t i = 0; valid && i < input->gap_count; i += 1)
+    {
+        valid = !nightly_observer_gap_covers(&input->gaps[i], date);
+    }
     for (uint32_t i = 0; valid && i < input->attempt_count; i += 1)
     {
         const NightlyObserverAttempt* attempt = &input->attempts[i];
-        valid = attempt->facts_valid && attempt->jobs_complete && attempt->record_state != NIGHTLY_OBSERVER_RECORD_UNAVAILABLE;
+        valid = (attempt->facts_valid && attempt->jobs_complete && attempt->record_state != NIGHTLY_OBSERVER_RECORD_UNAVAILABLE) ||
+                !nightly_observer_concerns(attempt, date);
     }
     return valid;
 }
@@ -228,7 +279,7 @@ static NightlyObserverCycle nightly_observe_cycle(const NightlyObserverInput* in
     {
         cycle.reason = "calendar unavailable";
     }
-    else if (!nightly_observer_sources(input))
+    else if (!nightly_observer_cycle_sources(input, date))
     {
         cycle.reason = "evidence-unavailable: incomplete collection, unavailable ledger or stale receipt";
     }
@@ -394,7 +445,99 @@ static void nightly_observer_attempt(FILE* output, const NightlyObserverAttempt*
         nightly_observer_time(output, attempt->published);
         fputs(".", output);
     }
+    if (attempt->reused)
+    {
+        fputs(" **Historical evidence**, collected ", output);
+        nightly_observer_time(output, attempt->collected);
+        if (attempt->origin != 0)
+        {
+            fprintf(output, " by [observer %llu](https://github.com/buster14a/buster/actions/runs/%llu)",
+                    (unsigned long long)attempt->origin, (unsigned long long)attempt->origin);
+        }
+        fputs("; its run is unchanged in this observation's listing.", output);
+    }
+    else if (attempt->collected != 0)
+    {
+        fputs(" Freshly verified.", output);
+    }
     fputc('\n', output);
+}
+
+// The newest cycle whose hardware window has closed, or false: the range is invalid, too long or has none.
+static bool nightly_observer_latest(const NightlyObserverInput* input, char date[11])
+{
+    int64_t day = 0;
+    bool valid = nightly_observer_date(input->since != NULL ? input->since : "", &day);
+    bool found = false;
+    bool finished = false;
+    for (uint32_t i = 0; valid && !finished && i <= BUSTER_NIGHTLY_CYCLES; i += 1)
+    {
+        NightlyLocal local;
+        valid = nightly_madrid(day, &local);
+        const NightlyWindow window = nightly_window(day, 0);
+        valid = valid && window.valid;
+        finished = valid && input->now < window.deadline;
+        if (valid && !finished)
+        {
+            snprintf(date, 11, "%04d-%02d-%02d", local.year, local.month, local.day);
+            found = true;
+            valid = nightly_madrid_instant(local.year, local.month, local.day + 1, 0, &day);
+        }
+    }
+    return valid && finished && found;
+}
+
+static void nightly_observer_gap(FILE* output, const NightlyObserverGap* gap)
+{
+    if (strcmp(gap->first, "0000-00-00") == 0 && strcmp(gap->last, "9999-99-99") == 0)
+    {
+        fputs("- Every cycle", output);
+    }
+    else if (strcmp(gap->first, "0000-00-00") == 0)
+    {
+        fprintf(output, "- Cycles through %s", gap->last);
+    }
+    else
+    {
+        fprintf(output, "- Cycle %s", gap->first);
+    }
+    fputs(": ", output);
+    nightly_observer_text(output, gap->text);
+    fputc('\n', output);
+}
+
+static void nightly_observer_summary(const NightlyObserverInput* input, FILE* output)
+{
+    char date[11] = { 0 };
+    if (nightly_observer_latest(input, date))
+    {
+        const NightlyObserverCycle cycle = nightly_observe_cycle(input, date);
+        uint32_t fresh = 0;
+        uint32_t reused = 0;
+        for (uint32_t i = 0; i < input->attempt_count; i += 1)
+        {
+            const bool concerns = nightly_observer_concerns(&input->attempts[i], date);
+            reused += concerns && input->attempts[i].reused;
+            fresh += concerns && !input->attempts[i].reused;
+        }
+        fprintf(output, "## Latest closed cycle: %s — %s\n\n%s. Its evidence: %u attempts read by this observation, %u by an earlier one. "
+                "Other cycles' gaps and failures don't change this verdict; they still decide the observation result below.\n\n",
+                date, cycle.status, cycle.reason, fresh, reused);
+    }
+    if (input->request_limit != 0)
+    {
+        fprintf(output, "Collection spent %llu of %llu requests and %llu of %llu seconds.\n\n", (unsigned long long)input->requests,
+                (unsigned long long)input->request_limit, (unsigned long long)input->seconds, (unsigned long long)input->second_limit);
+    }
+    if (input->gap_count != 0)
+    {
+        fprintf(output, "## Collection failures\n\n%u evidence gaps. The cycles each one names stay unavailable.\n\n", input->gap_count);
+        for (uint32_t i = 0; i < input->gap_count; i += 1)
+        {
+            nightly_observer_gap(output, &input->gaps[i]);
+        }
+        fputc('\n', output);
+    }
 }
 
 static int nightly_observe_report(const NightlyObserverInput* input, FILE* output)
@@ -414,10 +557,11 @@ static int nightly_observe_report(const NightlyObserverInput* input, FILE* outpu
     nightly_observer_time(output, input->collected_end);
     fputs("; ledger published ", output);
     nightly_observer_time(output, input->ledger_published);
-    fprintf(output, ". Evidence receipt: **%s**.\n\n", nightly_observer_sources(input) ? "available" : "evidence-unavailable");
+    fprintf(output, ". Evidence receipt: **%s**.\n\n", !nightly_observer_sources(input) ? "evidence-unavailable" : input->gap_count != 0 ? "partial" : "available");
     fputs("This is a bounded observation, not an atomic API snapshot. Receipt freshness ends at ", output);
     nightly_observer_time(output, input->collected_start + BUSTER_NIGHTLY_OBSERVER_COLLECTION);
     fputs("; an older saved green report is historical evidence, not a current pass.\n\n", output);
+    nightly_observer_summary(input, output);
     uint32_t count = 0;
     uint32_t complete = 0;
     uint32_t missed = 0;
@@ -531,13 +675,15 @@ static bool nightly_observer_read(const char* path, NightlyText* text)
 
 // Exactly one collection receipt and ledger receipt, plus one row per run attempt. The per-attempt files use the
 // existing strict facts and coverage formats; neither protocol is duplicated and nothing is rewritten.
-static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* input, NightlyObserverAttempt* attempts)
+static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* input, NightlyObserverAttempt* attempts, NightlyObserverGap* gaps)
 {
     size_t offset = 0;
     char line[BUSTER_NIGHTLY_LINE];
     bool valid = true;
     bool collection = false;
     bool ledger = false;
+    bool budget = false;
+    bool partial = false;
     while (valid && nightly_next_line(text, &offset, line, &valid))
     {
         char* fields[BUSTER_NIGHTLY_FIELDS];
@@ -545,9 +691,30 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
         if (valid && count == 4 && strcmp(fields[0], "collection") == 0 && !collection)
         {
             valid = nightly_epoch(fields[1], &input->collected_start) && nightly_epoch(fields[2], &input->collected_end) &&
-                    (strcmp(fields[3], "complete") == 0 || strcmp(fields[3], "unavailable") == 0);
-            input->collection_complete = valid && strcmp(fields[3], "complete") == 0;
+                    (strcmp(fields[3], "complete") == 0 || strcmp(fields[3], "partial") == 0 || strcmp(fields[3], "unavailable") == 0);
+            input->collection_complete = valid && strcmp(fields[3], "unavailable") != 0;
+            partial = valid && strcmp(fields[3], "partial") == 0;
             collection = true;
+        }
+        else if (valid && count == 5 && strcmp(fields[0], "gap") == 0 && input->gap_count < BUSTER_NIGHTLY_OBSERVER_GAPS)
+        {
+            NightlyObserverGap* gap = &gaps[input->gap_count];
+            valid = strlen(fields[1]) == 10 && strlen(fields[2]) == 10 && strcmp(fields[1], fields[2]) <= 0;
+            if (valid)
+            {
+                const size_t size = strlen(fields[3]) + strlen(fields[4]) + 3;
+                nightly_copy(gap->first, sizeof(gap->first), fields[1]);
+                nightly_copy(gap->last, sizeof(gap->last), fields[2]);
+                gap->text = nightly_allocate(size, 1);
+                snprintf(gap->text, size, "%s: %s", fields[3], fields[4]);
+                input->gap_count += 1;
+            }
+        }
+        else if (valid && count == 5 && strcmp(fields[0], "budget") == 0 && !budget)
+        {
+            valid = nightly_number(fields[1], INT64_MAX, &input->requests) && nightly_number(fields[2], INT64_MAX, &input->request_limit) &&
+                    nightly_number(fields[3], INT64_MAX, &input->seconds) && nightly_number(fields[4], INT64_MAX, &input->second_limit);
+            budget = true;
         }
         else if (valid && count == 4 && strcmp(fields[0], "ledger") == 0 && !ledger)
         {
@@ -558,7 +725,7 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
             input->ledger_present = valid && strcmp(fields[2], "present") == 0;
             ledger = true;
         }
-        else if (valid && (count == 12 || count == 13) && strcmp(fields[0], "attempt") == 0 && input->attempt_count < BUSTER_NIGHTLY_RUNS)
+        else if (valid && (count == 12 || count == 13 || count == 17) && strcmp(fields[0], "attempt") == 0 && input->attempt_count < BUSTER_NIGHTLY_RUNS)
         {
             NightlyObserverAttempt attempt = { 0 };
             uint64_t values[8] = { 0 };
@@ -573,8 +740,16 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
                     record < BUSTER_NIGHTLY_COUNT(nightly_observer_record_names) &&
                     (strcmp(fields[7], "complete") == 0 || strcmp(fields[7], "unavailable") == 0);
             // A capture from before the blocks (#5838) has no such field: unknown, as `-` is.
-            const bool declared = count == 13 && strcmp(fields[12], "-") != 0;
+            const bool declared = count >= 13 && strcmp(fields[12], "-") != 0;
             valid = valid && (!declared || nightly_blocks_count(fields[12], NULL, 0, NULL) != 0);
+            // The cycle, who read it and when (#6095); a capture from before has none of them.
+            if (valid && count == 17)
+            {
+                attempt.reused = strcmp(fields[14], "reused") == 0;
+                valid = (attempt.reused || strcmp(fields[14], "fresh") == 0) && nightly_number(fields[15], INT64_MAX, &attempt.origin) &&
+                        nightly_epoch(fields[16], &attempt.collected) && (strcmp(fields[13], "-") == 0 || strlen(fields[13]) == 10);
+                nightly_copy(attempt.cycle, sizeof(attempt.cycle), valid && strcmp(fields[13], "-") != 0 ? fields[13] : "");
+            }
             attempt.run.attempt = (uint32_t)values[0];
             for (uint32_t i = 0; valid && i < input->attempt_count; i += 1)
             {
@@ -602,7 +777,8 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
             valid = false;
         }
     }
-    return valid && collection && ledger;
+    // Partial without a gap names no extent, and a gap under `complete` contradicts itself.
+    return valid && collection && ledger && (!input->collection_complete || partial == (input->gap_count != 0));
 }
 
 static void nightly_observer_load_attempt(NightlyObserverAttempt* attempt, const char* directory, const char* records, NightlyFacts* facts)
@@ -630,7 +806,9 @@ static void nightly_observer_load_attempt(NightlyObserverAttempt* attempt, const
         attempt->facts_valid = fact->workflow && fact->repository == BUSTER_NIGHTLY_REPOSITORY && fact->event == NIGHTLY_EVENT_DISPATCH &&
                                fact->nightly && fact->purpose == NIGHTLY_PURPOSE_SNAPSHOT && strcmp(fact->head, fact->target) == 0 &&
                                strcmp(fact->branch, branch) == 0 && nightly_request(fact->request, date, &admitted) && admitted == fact->admit &&
-                               nightly_observer_date(date, &midnight);
+                               nightly_observer_date(date, &midnight) &&
+                               (attempt->cycle[0] == 0 || strcmp(attempt->cycle, date) == 0) &&
+                               (!attempt->reused || (fact->completed && attempt->record_state == NIGHTLY_OBSERVER_RECORD_PRESENT));
         for (uint32_t i = 0; i < facts->job_count; i += 1)
         {
             attempt->facts_valid = attempt->facts_valid && facts->jobs[i].run == run;

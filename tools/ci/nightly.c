@@ -7523,8 +7523,10 @@ static int nightly_command_observe(int argc, char** argv)
         .since = nightly_required(argc, argv, "--since"),
         .now = nightly_option_epoch(argc, argv, "--now"),
     };
+    NightlyObserverGap* gaps = nightly_allocate(BUSTER_NIGHTLY_OBSERVER_GAPS, sizeof(NightlyObserverGap));
+    input.gaps = gaps;
     NightlyText manifest = { 0 };
-    const bool receipt = nightly_observer_read(nightly_required(argc, argv, "--observations"), &manifest) && nightly_observer_manifest(manifest, &input, attempts);
+    const bool receipt = nightly_observer_read(nightly_required(argc, argv, "--observations"), &manifest) && nightly_observer_manifest(manifest, &input, attempts, gaps);
     free(manifest.data);
     input.collection_complete = input.collection_complete && receipt;
     NightlyText text = { 0 };
@@ -7542,7 +7544,6 @@ static int nightly_command_observe(int argc, char** argv)
     for (uint32_t i = 0; i < input.attempt_count; i += 1)
     {
         nightly_observer_load_attempt(&attempts[i], directory, records, &facts);
-        input.collection_complete = input.collection_complete && attempts[i].facts_valid;
     }
     nightly_facts_free(&facts);
     FILE* report = fopen(nightly_required(argc, argv, "--report"), "wb");
@@ -7556,6 +7557,16 @@ static int nightly_command_observe(int argc, char** argv)
         status = 2;
     }
     printf("observation\t%s\n", status == 0 ? "complete" : status == 1 ? "incomplete" : "evidence-unavailable");
+    char latest[11] = { 0 };
+    if (nightly_observer_latest(&input, latest))
+    {
+        printf("latest\t%s\t%s\n", latest, nightly_observe_cycle(&input, latest).status);
+    }
+    for (uint32_t i = 0; i < input.gap_count; i += 1)
+    {
+        free(gaps[i].text);
+    }
+    free(gaps);
     for (uint32_t i = 0; i < input.attempt_count; i += 1)
     {
         free(attempts[i].record);

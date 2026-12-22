@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static char work[PATH_MAX];
@@ -567,6 +568,7 @@ static const char fake_gh[] =
     "    repos/buster14a/buster/actions/workflows/nightly-backfill.yml/runs*)\n"
     "        # A failed coordinator is deliberate: ledger evidence does not need green.\n"
     "        printf '{\"workflow_runs\":[{\"id\":9000,\"head_repository\":{\"id\":1421805693},\"head_branch\":\"main\",\"event\":\"schedule\",\"path\":\".github/workflows/nightly-backfill.yml\",\"status\":\"completed\",\"conclusion\":\"failure\"}]}' ;;\n"
+    "    repos/buster14a/buster/actions/workflows/nightly-observe.yml/runs*) printf '{\"workflow_runs\":[]}' ;;\n"
     "    repos/buster14a/buster/actions/runs/9000/artifacts*)\n"
     "        published='2026-11-26T08:45:00Z'\n"
     "        [[ \"$CASE\" != stale ]] || published='2026-11-24T08:45:00Z'\n"
@@ -737,6 +739,467 @@ static void run_case(const char* name, int expected)
     if (!nonempty_file(report_path))
     {
         fail("%s left no explicit report", name);
+    }
+}
+
+// Forty-six cycles as the December 22 capture had them (#6095): a deferred preparation and an admitted snapshot a
+// cycle, each with several pages of artifacts and a full job list. Every answer is a file named after its endpoint, and
+// a scenario's own directory answers before the shared one.
+#define HISTORY_CYCLES 46
+#define HISTORY_FIRST 10000
+
+static const char history_gh[] =
+    "#!/usr/bin/env bash\n"
+    "[[ \"$#\" -eq 4 && \"$1 $2 $3\" == 'api --method GET' ]] || exit 99\n"
+    "endpoint=${4#repos/buster14a/buster/}\n"
+    "case \"$endpoint\" in\n"
+    "    contents/tools/ci/nightly.c*) endpoint=worker ;;\n"
+    "    actions/workflows/9700x.yml/runs*created=2026-12-22T19:57:02Z..*) endpoint=final ;;\n"
+    "esac\n"
+    "key=${endpoint//[\\/?&:=]/_}\n"
+    "for directory in \"$OVERLAY\" \"$HISTORY\"; do\n"
+    "    if [[ -f \"$directory/$key\" ]]; then exec cat \"$directory/$key\"; fi\n"
+    "done\n"
+    "[[ \"$endpoint\" != actions/workflows/9700x.yml/runs* ]] || { printf '{\"total_count\":0,\"workflow_runs\":[]}'; exit 0; }\n"
+    "exit 1\n";
+
+static void history_answer(const char* directory, const char* endpoint, const char* text)
+{
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof(path), "%s/", directory);
+    for (const char* at = endpoint; *at != 0; at += 1)
+    {
+        path[length] = strchr("/?&:=", *at) != NULL ? '_' : *at;
+        length += 1;
+    }
+    path[length] = 0;
+    if (!write_file(path, text))
+    {
+        fail("cannot write %s", path);
+    }
+}
+
+static void history_time(long long instant, const char* format, char out[32])
+{
+    const time_t seconds = (time_t)instant;
+    struct tm parts;
+    if (gmtime_r(&seconds, &parts) == NULL || strftime(out, 32, format, &parts) == 0)
+    {
+        fail("cannot format a history date");
+    }
+}
+
+typedef struct HistoryRun HistoryRun;
+struct HistoryRun
+{
+    int cycle;
+    bool admit;
+    int attempt;
+    const char* conclusion;
+    long long id;
+    long long created;
+    char date[32];
+    char compact[32];
+    char sha[41];
+};
+
+static HistoryRun history_run(int cycle, bool admit, int attempt, const char* conclusion, long long first_midnight)
+{
+    HistoryRun run = {
+        .cycle = cycle,
+        .admit = admit,
+        .attempt = attempt,
+        .conclusion = conclusion,
+        .id = HISTORY_FIRST + cycle * 2 + admit,
+        .created = first_midnight + cycle * 86400LL + (admit ? 3684 : -5215),
+    };
+    history_time(first_midnight + cycle * 86400LL, "%Y-%m-%d", run.date);
+    history_time(first_midnight + cycle * 86400LL, "%Y%m%d", run.compact);
+    snprintf(run.sha, sizeof(run.sha), "%040x", cycle + 1);
+    return run;
+}
+
+// The run's JSON; a later attempt starts and ends two hours after the one before.
+static char* history_run_json(const HistoryRun* run)
+{
+    char created[32];
+    char started[32];
+    char updated[32];
+    const long long start = run->created + (run->attempt - 1) * 7200;
+    history_time(run->created, "%Y-%m-%dT%H:%M:%SZ", created);
+    history_time(start, "%Y-%m-%dT%H:%M:%SZ", started);
+    history_time(start + 851, "%Y-%m-%dT%H:%M:%SZ", updated);
+    char* json = NULL;
+    if (asprintf(&json,
+            "{\"id\":%lld,\"run_attempt\":%d,\"event\":\"workflow_dispatch\",\"status\":\"completed\",\"conclusion\":\"%s\","
+            "\"head_sha\":\"%s\",\"path\":\".github/workflows/9700x.yml\",\"head_branch\":\"nightly/%s\",\"created_at\":\"%s\","
+            "\"run_started_at\":\"%s\",\"updated_at\":\"%s\",\"head_repository\":{\"id\":1421805693},"
+            "\"display_title\":\"Nightly snapshot (%s) of %s [%s.9000.%d.%s]\"}",
+            run->id, run->attempt, run->conclusion, run->sha, run->sha, created, started, updated, run->admit ? "admit" : "defer",
+            run->sha, run->compact, run->admit ? 10001 : 1, run->admit ? "admit" : "defer") < 0)
+    {
+        fail("out of memory");
+    }
+    return json;
+}
+
+static void history_write_run(const char* directory, const HistoryRun* run)
+{
+    char endpoint[256];
+    char started[32];
+    char finished[32];
+    char published[32];
+    const long long start = run->created + (run->attempt - 1) * 7200;
+    history_time(start + 273, "%Y-%m-%dT%H:%M:%SZ", started);
+    history_time(start + 814, "%Y-%m-%dT%H:%M:%SZ", finished);
+    history_time(start + 848, "%Y-%m-%dT%H:%M:%SZ", published);
+    char* json = history_run_json(run);
+    snprintf(endpoint, sizeof(endpoint), "actions/runs/%lld", run->id);
+    history_answer(directory, endpoint, json);
+    snprintf(endpoint, sizeof(endpoint), "actions/runs/%lld/attempts/%d", run->id, run->attempt);
+    history_answer(directory, endpoint, json);
+    free(json);
+    // 102 jobs and 212 artifacts, the record among the last: a single page of either would miss evidence.
+    char* pages[3] = { NULL };
+    size_t lengths[3] = { 0 };
+    FILE* files[3] = { NULL };
+    for (int page = 0; page < 2; page += 1)
+    {
+        files[page] = open_memstream(&pages[page], &lengths[page]);
+        fputs("{\"total_count\":102,\"jobs\":[", files[page]);
+    }
+    for (int i = 0; i < 102; i += 1)
+    {
+        fprintf(files[i / 100], "%s{\"id\":%lld,\"run_id\":%lld,\"run_attempt\":%d,\"status\":\"completed\",\"conclusion\":\"%s\",\"name\":\"",
+                i % 100 != 0 ? "," : "", run->id * 10000 + run->attempt * 1000 + i, run->id, run->attempt,
+                i != 101 ? "success" : run->admit ? run->conclusion : "skipped");
+        fprintf(files[i / 100], i != 101 ? "Hosted item %d" : "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)", i);
+        fprintf(files[i / 100], "\",\"started_at\":\"%s\",\"completed_at\":\"%s\"}", started, finished);
+    }
+    for (int page = 0; page < 2; page += 1)
+    {
+        fputs("]}", files[page]);
+        fclose(files[page]);
+        snprintf(endpoint, sizeof(endpoint), "actions/runs/%lld/attempts/%d/jobs?&per_page=100&page=%d", run->id, run->attempt, page + 1);
+        history_answer(directory, endpoint, pages[page]);
+        free(pages[page]);
+    }
+    for (int page = 0; page < 3; page += 1)
+    {
+        files[page] = open_memstream(&pages[page], &lengths[page]);
+        fputs("{\"total_count\":212,\"artifacts\":[", files[page]);
+    }
+    for (int i = 0; i < 212; i += 1)
+    {
+        const int record = i - 211 + run->attempt;
+        fprintf(files[i / 100], "%s{\"id\":%lld,\"name\":\"", i % 100 != 0 ? "," : "", run->id * 1000 + (record > 0 ? record : 100 + i));
+        fprintf(files[i / 100], record > 0 ? "coverage-record-%d" : "job-log-%d", record > 0 ? record : i);
+        fprintf(files[i / 100], "\",\"expired\":false,\"created_at\":\"%s\"}", published);
+    }
+    for (int page = 0; page < 3; page += 1)
+    {
+        fputs("]}", files[page]);
+        fclose(files[page]);
+        snprintf(endpoint, sizeof(endpoint), "actions/runs/%lld/artifacts?&per_page=100&page=%d", run->id, page + 1);
+        history_answer(directory, endpoint, pages[page]);
+        free(pages[page]);
+    }
+    char value[128];
+    char* record = replace_all(record_template, "@SHA@", run->sha);
+    record = replace_all(record, "@OTHER@", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    snprintf(value, sizeof(value), "run\t%lld\n", run->id);
+    record = replace_once(record, "run\t700\n", value);
+    snprintf(value, sizeof(value), "attempt\t%d\n", run->attempt);
+    record = replace_once(record, "attempt\t1\n", value);
+    snprintf(value, sizeof(value), "%s.9000.%d.%s", run->compact, run->admit ? 10001 : 1, run->admit ? "admit" : "defer");
+    record = replace_once(record, "20261126.9000.1.admit", value);
+    if (!run->admit)
+    {
+        record = replace_once(record, "hardware\tadmit\nhardware_reason\tadmitted", "hardware\tskip\nhardware_reason\tdeferred");
+        record = replace_once(record, "benchmark_result\tsuccess", "benchmark_result\tskipped");
+        record = replace_once(record, "window\topen\nnative\tpassed", "window\t-\nnative\t-");
+        record = replace_once(record, "outcome\tcomplete", "outcome\tdeferred");
+    }
+    else if (strcmp(run->conclusion, "success") != 0)
+    {
+        record = replace_once(record, "benchmark_result\tsuccess", "benchmark_result\tfailure");
+        record = replace_once(record, "native\tpassed", "native\tstarted");
+        record = replace_once(record, "outcome\tcomplete", "outcome\tblocked-native");
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/record.tsv", directory);
+    write_file(path, record);
+    free(record);
+    run_checked("cd '%s' && rm -f record.zip && zip -q -0 record.zip record.tsv && mv record.zip actions_artifacts_%lld_zip", directory, run->id * 1000 + run->attempt);
+}
+
+// A UTC day's listing: that day's admission and the evening's preparation of the next cycle, with `rerun` in place of the
+// run it reruns. `total` other than 0 overstates the listing.
+static void history_write_day(const char* directory, long long first_midnight, int day, const HistoryRun* rerun, int total)
+{
+    char date[32];
+    char endpoint[256];
+    history_time(first_midnight + day * 86400LL, "%Y-%m-%d", date);
+    snprintf(endpoint, sizeof(endpoint), "actions/workflows/9700x.yml/runs?event=workflow_dispatch&created=%sT00:00:00Z..%sT%sZ&per_page=100&page=1",
+             date, date, day == HISTORY_CYCLES - 1 ? "19:57:02" : "23:59:59");
+    char* text = NULL;
+    size_t length = 0;
+    FILE* file = open_memstream(&text, &length);
+    int count = 0;
+    char* rows[2] = { NULL };
+    for (int i = 0; i < 2; i += 1)
+    {
+        const int cycle = i == 0 ? day : day + 1;
+        if (cycle >= 0 && cycle < HISTORY_CYCLES)
+        {
+            const HistoryRun run = history_run(cycle, i == 0, 1, "success", first_midnight);
+            rows[count] = history_run_json(rerun != NULL && rerun->id == run.id ? rerun : &run);
+            count += 1;
+        }
+    }
+    fprintf(file, "{\"total_count\":%d,\"workflow_runs\":[%s%s%s]}", total != 0 ? total : count, rows[0], count == 2 ? "," : "", count == 2 ? rows[1] : "");
+    fclose(file);
+    history_answer(directory, endpoint, text);
+    free(rows[0]);
+    free(rows[1]);
+    free(text);
+}
+
+// `evidence` as the artifact an observer run on `branch` retained.
+static void history_write_sealed(const char* directory, const char* evidence, const char* branch)
+{
+    char* text = NULL;
+    if (asprintf(&text, "{\"workflow_runs\":[{\"id\":5000,\"head_repository\":{\"id\":1421805693},\"head_branch\":\"%s\",\"event\":\"schedule\","
+                        "\"status\":\"completed\",\"conclusion\":\"failure\",\"path\":\".github/workflows/nightly-observe.yml\"}]}", branch) < 0)
+    {
+        fail("out of memory");
+    }
+    history_answer(directory, "actions/workflows/nightly-observe.yml/runs?branch=main&per_page=20", text);
+    free(text);
+    history_answer(directory, "actions/runs/5000/artifacts?&per_page=100&page=1",
+        "{\"total_count\":1,\"artifacts\":[{\"id\":5001,\"name\":\"nightly-evidence-5000-1\",\"expired\":false,\"created_at\":\"2026-12-22T13:30:00Z\"}]}");
+    run_checked("cd '%s' && cp '%s' evidence.tsv && rm -f evidence.zip && zip -q evidence.zip evidence.tsv && mv evidence.zip actions_artifacts_5001_zip",
+                directory, evidence);
+}
+
+static const char* history_overlay(const char* name)
+{
+    static char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/history-%s.answers", work, name);
+    run_checked("mkdir -p '%s'", path);
+    return path;
+}
+
+static pid_t history_start(const char* name, int requests)
+{
+    fflush(NULL);
+    pid_t child = fork();
+    if (child == 0)
+    {
+        _exit(run("PATH=\"%s/sleeping:$PATH\" FIXTURES='%s/history' HISTORY='%s/history' OVERLAY='%s/history-%s.answers' GITHUB_REPOSITORY=buster14a/buster "
+                  "GITHUB_RUN_ID=6000 NIGHTLY_OBSERVE_GH='%s/bin/history-gh' NIGHTLY_OBSERVE_SINCE=2026-11-07 NIGHTLY_OBSERVE_NOW=1797969422 "
+                  "NIGHTLY_OBSERVE_MAX_REQUESTS=%d NIGHTLY_OBSERVE_TEST_TOOL='%s/nightly' '%s/nightly-observe' '%s/history-%s' > '%s/history-%s.log' 2>&1",
+                  work, work, work, work, name, work, requests, work, work, work, name, work, name));
+    }
+    if (child < 0)
+    {
+        fail("cannot fork");
+    }
+    return child;
+}
+
+static void history_finish(pid_t child, const char* name, int expected, char report[PATH_MAX])
+{
+    int raw = 0;
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/history-%s.log", work, name);
+    snprintf(report, PATH_MAX, "%s/history-%s/report.md", work, name);
+    if (waitpid(child, &raw, 0) != child || !WIFEXITED(raw) || WEXITSTATUS(raw) != expected)
+    {
+        char* text = slurp(log);
+        const size_t length = text != NULL ? strlen(text) : 0;
+        fail("history %s returned %d, expected %d\n%s", name, WIFEXITED(raw) ? WEXITSTATUS(raw) : -1, expected,
+             text != NULL ? text + (length > 2000 ? length - 2000 : 0) : "");
+    }
+}
+
+static size_t history_requests(const char* name)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/history-%s/requests.tsv", work, name);
+    return count_lines_containing(path, "\t");
+}
+
+static size_t history_attempts(const char* name, const char* receipt)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/history-%s/observations.tsv", work, name);
+    return count_lines_containing(path, receipt);
+}
+
+static void test_history(void)
+{
+    const long long first_midnight = 1794009600; // 2026-11-07T00:00:00Z
+    char history[PATH_MAX];
+    char path[PATH_MAX];
+    snprintf(history, sizeof(history), "%s/history", work);
+    snprintf(path, sizeof(path), "%s/bin/history-gh", work);
+    run_checked("mkdir -p '%s'", history);
+    if (!write_executable(path, history_gh))
+    {
+        fail("cannot write the history gh");
+    }
+    run_checked("cp '%s/worker.json' '%s/worker'", fixtures, history);
+    char* ledger = NULL;
+    size_t length = 0;
+    FILE* file = open_memstream(&ledger, &length);
+    fputs("# buster-nightly-ledger 1\n", file);
+    for (int cycle = 0; cycle < HISTORY_CYCLES; cycle += 1)
+    {
+        for (int admit = 0; admit < 2; admit += 1)
+        {
+            const HistoryRun run = history_run(cycle, admit != 0, 1, "success", first_midnight);
+            history_write_run(history, &run);
+            if (admit == 0)
+            {
+                fprintf(file, "cycle\t%s\t%s\t9000\t%lld\n", run.date, run.sha, run.created - 2);
+            }
+        }
+    }
+    for (int day = -1; day < HISTORY_CYCLES; day += 1)
+    {
+        history_write_day(history, first_midnight, day, NULL, 0);
+    }
+    fclose(file);
+    snprintf(path, sizeof(path), "%s/ledger.tsv", history);
+    write_file(path, ledger);
+    free(ledger);
+    run_checked("cd '%s' && zip -q ledger.zip ledger.tsv && mv ledger.zip actions_artifacts_9001_zip", history);
+    history_answer(history, "actions/workflows/nightly-backfill.yml/runs?branch=main&per_page=20",
+        "{\"workflow_runs\":[{\"id\":9000,\"head_repository\":{\"id\":1421805693},\"head_branch\":\"main\",\"event\":\"schedule\","
+        "\"path\":\".github/workflows/nightly-backfill.yml\"}]}");
+    history_answer(history, "actions/runs/9000/artifacts?&per_page=100&page=1",
+        "{\"total_count\":1,\"artifacts\":[{\"id\":9001,\"name\":\"nightly-ledger-window-1\",\"expired\":false,\"created_at\":\"2026-12-22T15:08:27Z\"}]}");
+    history_answer(history, "actions/workflows/nightly-observe.yml/runs?branch=main&per_page=20", "{\"workflow_runs\":[]}");
+
+    history_answer(history, "final", "{\"total_count\":0,\"workflow_runs\":[]}");
+
+    // An exhausted budget costs the oldest cycles only, and a full one seals what later observers can reuse.
+    char report[PATH_MAX];
+    (void)history_overlay("exhausted");
+    (void)history_overlay("full");
+    const pid_t exhausted = history_start("exhausted", 300);
+    const pid_t full = history_start("full", 2000);
+    history_finish(exhausted, "exhausted", 2, report);
+    expect_file(report, "^## Latest closed cycle: 2026-12-22 — complete-at-pin$", "an exhausted budget leaves the newest cycle its verdict");
+    expect_file(report, "^## 2026-12-10 — complete-at-pin$", "every cycle read before the budget ended keeps its verdict");
+    expect_file(report, "^## 2026-11-07 — awaiting-evidence$", "a cycle the budget didn't reach stays unavailable");
+    expect_file(report, "^- Cycles through 2026-1[12]-[0-9]+: runs: Collection budget exhausted", "the report names the failure and its cycles");
+    expect_file(report, "^Collection spent [0-9]+ of 300 requests and [0-9]+ of 720 seconds", "the report gives what was spent");
+    snprintf(path, sizeof(path), "%s/history-exhausted.log", work);
+    expect_file(path, "Latest closed cycle 2026-12-22: complete-at-pin", "the job's annotation names the newest cycle's verdict");
+    if (history_requests("exhausted") > 300)
+    {
+        fail("collection spent more than its budget");
+    }
+    snprintf(path, sizeof(path), "%s/history-exhausted/raw/final-dispatches.json", work);
+    if (!nonempty_file(path))
+    {
+        fail("the closing dispatch listing lost its share of the budget");
+    }
+    history_finish(full, "full", 0, report);
+    expect_file(report, "^46 closed cycles: 46 complete, 0 known incomplete, 0 awaiting evidence", "a full budget completes the whole history");
+    if (history_attempts("full", "\tfresh\t") != 92)
+    {
+        fail("a collection without sealed evidence didn't read all 92 runs");
+    }
+
+    char sealed[PATH_MAX];
+    char partial[PATH_MAX];
+    snprintf(sealed, sizeof(sealed), "%s/history-full/sealed/evidence.tsv", work);
+    snprintf(partial, sizeof(partial), "%s/history-exhausted/sealed/evidence.tsv", work);
+    history_write_sealed(history_overlay("reused"), sealed, "main");
+    history_write_sealed(history_overlay("resumed"), partial, "main");
+    // A failed rerun of an old cycle's admission, after its evidence was sealed.
+    const char* overlay = history_overlay("rerun");
+    const HistoryRun rerun = history_run(20, true, 2, "failure", first_midnight);
+    history_write_sealed(overlay, sealed, "main");
+    history_write_run(overlay, &rerun);
+    history_write_day(overlay, first_midnight, 20, &rerun, 0);
+    // An old day whose listing counts a row it doesn't show, and an old run whose sealed row no longer matches and whose
+    // record has gone.
+    overlay = history_overlay("changed");
+    history_write_sealed(overlay, sealed, "main");
+    history_write_day(overlay, first_midnight, 20, NULL, 3);
+    char* evidence = slurp(sealed);
+    char* stale = replace_once(evidence, "\t10041\t1\t", "\t10041\t2\t");
+    snprintf(path, sizeof(path), "%s/stale.tsv", work);
+    write_file(path, stale);
+    free(stale);
+    overlay = history_overlay("lost");
+    history_write_sealed(overlay, path, "main");
+    char endpoint[256];
+    snprintf(endpoint, sizeof(endpoint), "actions/artifacts/%lld/zip", (HISTORY_FIRST + 20 * 2 + 1) * 1000LL + 1);
+    history_answer(overlay, endpoint, "not a zip");
+    // Sealed evidence that is cut, another collector's or not main's is no evidence: the runs are read again.
+    const char* const refused[] = { "cut", "foreign", "branch" };
+    for (int i = 0; i < 3; i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/refused.tsv", work);
+        char* text = i == 0 ? replace_once(evidence, "end\t92\n", "") : i == 1 ? replace_once(evidence, "reader\t", "reader\t0") : strdup(evidence);
+        write_file(path, text);
+        free(text);
+        history_write_sealed(history_overlay(refused[i]), path, i == 2 ? "topic" : "main");
+    }
+    free(evidence);
+
+    const pid_t reused = history_start("reused", 300);
+    const pid_t resumed = history_start("resumed", 900);
+    const pid_t rerunning = history_start("rerun", 300);
+    const pid_t changed = history_start("changed", 300);
+    const pid_t lost = history_start("lost", 300);
+    pid_t refusals[3];
+    for (int i = 0; i < 3; i += 1)
+    {
+        refusals[i] = history_start(refused[i], 60);
+    }
+    history_finish(reused, "reused", 0, report);
+    expect_file(report, "^## Latest closed cycle: 2026-12-22 — complete-at-pin$", "sealed history leaves the budget to the newest cycle");
+    expect_file(report, "Its evidence: 2 attempts read by this observation, 0 by an earlier one", "the newest cycle is never reused evidence");
+    expect_file(report, "\\*\\*Historical evidence\\*\\*, collected 2026-12-22T.* by \\[observer 6000\\]", "reused evidence names its observer");
+    if (history_attempts("reused", "\treused\t6000\t") != 90 || history_attempts("reused", "\tfresh\t") != 2)
+    {
+        fail("a sealed history wasn't reused for every settled run and no other");
+    }
+    snprintf(path, sizeof(path), "%s/history-reused/sealed/evidence.tsv", work);
+    if (count_lines_starting(path, "run\t") != 92)
+    {
+        fail("reused evidence wasn't sealed again for the next observer");
+    }
+    history_finish(resumed, "resumed", 0, report);
+    expect_file(report, "^46 closed cycles: 46 complete", "a second observer finishes the history the first one's budget left");
+    if (history_requests("full") <= 900)
+    {
+        fail("the resumed history's budget would have read all of it without sealed evidence");
+    }
+    history_finish(rerunning, "rerun", 1, report);
+    expect_file(report, "^## 2026-11-27 — failed$", "a rerun replaces its cycle's sealed evidence");
+    expect_file(report, "^46 closed cycles: 45 complete, 1 known incomplete, 0 awaiting evidence", "a rerun changes no other cycle");
+    history_finish(changed, "changed", 2, report);
+    expect_file(report, "^## 2026-11-29 — complete-at-pin$", "an incomplete listing doesn't reach cycles its day can't hold");
+    expect_file(report, "^## 2026-11-28 — awaiting-evidence$", "an incomplete listing can hide the next date's preparation");
+    expect_file(report, "^## 2026-11-07 — awaiting-evidence$", "an incomplete listing can hide a later run of an earlier cycle");
+    history_finish(lost, "lost", 2, report);
+    expect_file(report, "^## 2026-11-27 — awaiting-evidence$", "an unreadable record keeps its cycle unavailable");
+    expect_file(report, "^46 closed cycles: 45 complete, 0 known incomplete, 1 awaiting evidence", "an unreadable record costs one cycle");
+    for (int i = 0; i < 3; i += 1)
+    {
+        history_finish(refusals[i], refused[i], 2, report);
+        if (history_attempts(refused[i], "\treused\t") != 0)
+        {
+            fail("%s sealed evidence was reused", refused[i]);
+        }
+        expect_file(report, "^## Latest closed cycle: 2026-12-22 — complete-at-pin$", "refused sealed evidence costs only repeated reads");
     }
 }
 
@@ -913,12 +1376,24 @@ int main(int argc, char** argv)
     {
         fail("out of memory");
     }
+    // The long history shares only the built tools and the worker answer with the single-cycle cases, so both run at once.
+    fflush(NULL);
+    const pid_t history_tests = fork();
+    if (history_tests == 0)
+    {
+        test_history();
+        _exit(0);
+    }
+    if (history_tests < 0)
+    {
+        fail("cannot fork");
+    }
     run_case("complete", 0);
     char expected_path[PATH_MAX];
     snprintf(expected_path, sizeof(expected_path), "%s/complete/report.md", work);
     expect_file(expected_path, "complete-at-pin", "exact full native record completes at the pin");
     snprintf(expected_path, sizeof(expected_path), "%s/complete/observations.tsv", work);
-    expect_file(expected_path, "^attempt\t700\t1\t[0-9]+\t1001\t[0-9]+\t[0-9]+\tcomplete\tpresent\t[0-9]+\t2\t8\tmachine,object,backend,wavefront$",
+    expect_file(expected_path, "^attempt\t700\t1\t[0-9]+\t1001\t[0-9]+\t[0-9]+\tcomplete\tpresent\t[0-9]+\t2\t8\tmachine,object,backend,wavefront\t2026-11-26\tfresh\t0\t[0-9]+$",
         "attempt, native timestamps, worker window and campaign blocks retained");
     expect_file_contains(calls_path, "/attempts/1/jobs", "collection asks for the exact attempt jobs");
     snprintf(expected_path, sizeof(expected_path), "%s/complete/records/700-1.tsv", work);
@@ -964,7 +1439,8 @@ int main(int argc, char** argv)
     expect_file(expected_path, "not-attempted", "targeted work supplies no full obligation");
     run_case("api-failure", 2);
     snprintf(expected_path, sizeof(expected_path), "%s/api-failure/observations.tsv", work);
-    expect_file(expected_path, "^collection\t[0-9]+\t[0-9]+\tunavailable$", "API failure stays explicit");
+    expect_file(expected_path, "^collection\t[0-9]+\t[0-9]+\tpartial$", "API failure stays explicit");
+    expect_file(expected_path, "^gap\t0000-00-00\t2026-11-27\truns-2026-11-26-1\t", "an unread day names the cycles it can hide");
     snprintf(expected_path, sizeof(expected_path), "%s/api-failure/requests.tsv", work);
     expect_file(expected_path, "^runs-2026-11-26-1\t2\tfailed\t", "a failed read is tried again");
     if (count_lines_starting(calls_path, "sleep ") != count_lines_containing(expected_path, "\t1\tfailed\t") ||
@@ -1039,6 +1515,11 @@ int main(int argc, char** argv)
         snprintf(expected_path, sizeof(expected_path), "%s/%s/notes.tsv", work, timestamp_names[i]);
         expect_file(expected_path, "Native job timestamps are invalid",
             "every successful native block needs valid ordered timestamps, including inherited jobs");
+    }
+    int history_status = 0;
+    if (waitpid(history_tests, &history_status, 0) != history_tests || !WIFEXITED(history_status) || WEXITSTATUS(history_status) != 0)
+    {
+        fail("the 46-cycle history failed");
     }
     char reused_log[PATH_MAX];
     snprintf(reused_log, sizeof(reused_log), "%s/reused.log", work);
@@ -1117,6 +1598,8 @@ int main(int argc, char** argv)
         fail("independent observer schedules changed without fixture update");
     }
     free(workflow_text);
+    expect_file_contains(workflow, "path: ${{ runner.temp }}/nightly-observe/sealed/evidence.tsv", "settled evidence must reach later observers");
+    expect_file_contains(workflow, "name: nightly-evidence-${{ github.run_id }}-", "later observers find sealed evidence by its run");
     expect_file_contains(workflow, "retention-days: 90", "observer must retain original decisions and evidence");
     printf("nightly-observe: bounded collection and independent workflow fixtures passed\n");
     free(snapshot);

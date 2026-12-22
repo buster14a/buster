@@ -24,6 +24,12 @@
 
 #define BUSTER_OBSERVE_PAGE_BYTES 16777216u
 #define BUSTER_OBSERVE_JSON_LIMIT 16777217u
+#define BUSTER_OBSERVE_DATE_FIRST "0000-00-00"
+#define BUSTER_OBSERVE_DATE_LAST "9999-99-99"
+// A run whose last update is younger than this is always read again, so the newest closed cycle never rests on reuse.
+#define BUSTER_OBSERVE_SETTLED 86400
+#define BUSTER_OBSERVE_SEALED_LIMIT 67108864u
+#define BUSTER_OBSERVE_SEALED_RUNS 5
 
 typedef struct ObserverBuffer ObserverBuffer;
 struct ObserverBuffer
@@ -54,6 +60,39 @@ static long long worker_start;
 static long long worker_end;
 static char worker_blocks[256];
 static bool finishing_called;
+// What the reads in progress may spend: less than the whole budget while runs are collected, so that the closing
+// dispatch listing, which every cycle needs, keeps its share.
+static long long active_request_limit;
+static long long active_time_limit;
+
+// The cycles a failure concerns while it is in effect: every one unless a caller narrows it (#6095).
+typedef struct ObserverScope ObserverScope;
+struct ObserverScope
+{
+    char first[11];
+    char last[11];
+    bool optional;
+};
+static ObserverScope scope = { BUSTER_OBSERVE_DATE_FIRST, BUSTER_OBSERVE_DATE_LAST, false };
+static ObserverScope* gaps;
+static size_t gap_count;
+static size_t gap_capacity;
+
+// One settled run's evidence. `identity` is its row of the dispatch listing; `body` its lines in the sealed file.
+typedef struct SealedRun SealedRun;
+struct SealedRun
+{
+    unsigned long long id;
+    long long origin;
+    long long collected;
+    char* identity;
+    char* body;
+};
+static SealedRun* sealed_runs;
+static size_t sealed_count;
+static size_t sealed_capacity;
+static char reader_hash[64];
+static long long observer_run;
 
 static const char* const run_schema_filter =
     "def positive_integer: type == \"number\" and . > 0 and floor == .;\n"
@@ -652,13 +691,56 @@ static size_t capture_limited(char** arguments, const char* stdout_path, const c
     return total;
 }
 
+static ObserverScope scope_set(const char* first, const char* last, bool optional)
+{
+    ObserverScope previous = scope;
+    format_text(scope.first, sizeof(scope.first), "%s", first);
+    format_text(scope.last, sizeof(scope.last), "%s", last);
+    scope.optional = optional;
+    return previous;
+}
+
+static bool gap_covers(const char* date)
+{
+    bool covered = false;
+    for (size_t i = 0; i < gap_count && !covered; i += 1)
+    {
+        covered = strcmp(gaps[i].first, date) <= 0 && strcmp(date, gaps[i].last) <= 0;
+    }
+    return covered;
+}
+
+// Missing evidence is a gap for the cycles in scope and for no other; a source that only saves work leaves a note.
 static void unavailable(const char* key, const char* message)
 {
-    collection_complete = false;
-    append_line(format_alloc("%s/notes.tsv", output_directory), "%s\t%s\n", key, message);
+    char path[PATH_MAX];
+    format_text(path, sizeof(path), "%s/notes.tsv", output_directory);
+    append_line(path, "%s\t%s\n", key, message);
+    if (!scope.optional)
+    {
+        if (gap_count == gap_capacity)
+        {
+            gap_capacity = gap_capacity == 0 ? 16 : gap_capacity * 2;
+            gaps = realloc(gaps, gap_capacity * sizeof(ObserverScope));
+            if (gaps == NULL)
+            {
+                fail_message("out of memory");
+            }
+        }
+        gaps[gap_count] = scope;
+        gap_count += 1;
+        format_text(path, sizeof(path), "%s/observations.tsv", output_directory);
+        append_line(path, "gap\t%s\t%s\t%s\t%s\n", scope.first, scope.last, key, message);
+    }
+}
+
+static bool budget_exhausted(void)
+{
+    return requests_made >= active_request_limit || elapsed_seconds() >= active_time_limit;
 }
 
 static int finish_report(void);
+static bool resolve_source_root(void);
 static void collection_abort(int status);
 
 static void jq_must(char** arguments, const char* stdout_path)
@@ -795,7 +877,7 @@ static bool read_api(const char* key, const char* endpoint, const char* kind)
     format_text(requests_path, sizeof(requests_path), "%s/requests.tsv", output_directory);
     for (int attempt = 1; attempt <= 2 && !result; attempt += 1)
     {
-        if (requests_made >= request_limit || elapsed_seconds() >= time_limit)
+        if (budget_exhausted())
         {
             unavailable(key, "Collection request/time budget exhausted.");
             break;
@@ -1223,240 +1305,6 @@ static bool parse_ull_digits(const char* text, size_t length, unsigned long long
     return valid;
 }
 
-static int compare_unsigned(const void* left, const void* right)
-{
-    const unsigned long long* a = left;
-    const unsigned long long* b = right;
-    return *a < *b ? -1 : *a > *b ? 1 : 0;
-}
-
-static void append_numeric_ids_source(NumericIdList* list, const char* data, size_t length)
-{
-    size_t offset = 0;
-    while (offset < length)
-    {
-        size_t end = offset;
-        while (end < length && data[end] != '\n')
-        {
-            end += 1;
-        }
-        unsigned long long value = 0;
-        if (parse_ull_digits(data + offset, end - offset, &value) && value > 0)
-        {
-            numeric_list_add(list, value);
-        }
-        offset = end < length ? end + 1 : end;
-    }
-}
-
-static void load_runs(void)
-{
-    char* date_before_args[] = { "date", "-u", "-d", NULL, "+%s", NULL };
-    char since_midnight[128];
-    format_text(since_midnight, sizeof(since_midnight), "%s 00:00:00", since_date);
-    date_before_args[3] = since_midnight;
-    char* start_text = date_value(date_before_args);
-    long long first = strtoll(start_text, NULL, 10) - 86400;
-    free(start_text);
-    long long last = snapshot_seconds / 86400 * 86400;
-    if (last < first || (last - first) / 86400 > 1024)
-    {
-        unavailable("runs", "Requested calendar span exceeds the bounded collection range.");
-    }
-    else
-    {
-    long long day = first;
-    while (day <= last)
-    {
-        char day_argument[64];
-        format_text(day_argument, sizeof(day_argument), "@%lld", day);
-        char* day_args[] = { "date", "-u", "-d", day_argument, "+%F", NULL };
-        char* date_text = date_value(day_args);
-        long long end_epoch = day + 86399 < snapshot_seconds ? day + 86399 : snapshot_seconds;
-        char end_argument[64];
-        format_text(end_argument, sizeof(end_argument), "@%lld", end_epoch);
-        char* end_args[] = { "date", "-u", "-d", end_argument, "+%FT%TZ", NULL };
-        char* end_text = date_value(end_args);
-        char key[256];
-        char endpoint[PATH_MAX];
-        format_text(key, sizeof(key), "runs-%s", date_text);
-        format_text(endpoint, sizeof(endpoint),
-                    "repos/%s/actions/workflows/9700x.yml/runs?event=workflow_dispatch&created=%sT00:00:00Z..%s",
-                    repository_name, date_text, end_text);
-        (void)read_pages(key, endpoint, "workflow_runs");
-        char runs_path[PATH_MAX];
-        format_text(runs_path, sizeof(runs_path), "%s/raw/%s.json", output_directory, key);
-        char first_bound[64];
-        format_text(first_bound, sizeof(first_bound), "%sT00:00:00Z", date_text);
-        bool valid = valid_runs(runs_path, true);
-        if (valid)
-        {
-            char* range_args[] = {
-                "jq", "-e", "--arg", "first", first_bound, "--arg", "last", end_text,
-                "all(.workflow_runs[]; .created_at >= $first and .created_at <= $last)", runs_path, NULL
-            };
-            valid = jq_check_file(range_args);
-        }
-        if (!valid)
-        {
-            char note_key[256];
-            format_text(note_key, sizeof(note_key), "runs-%s", date_text);
-            unavailable(note_key, "Dispatch listing contains malformed, foreign or out-of-range run metadata.");
-        }
-        char* snapshot_args[] = {
-            "jq", "-c",
-            ".workflow_runs[] | select(if (.display_title | type) == \"string\" then "
-            "(.display_title | startswith(\"Nightly snapshot \")) else false end)",
-            runs_path, NULL
-        };
-        int snapshot_status = 1;
-        size_t snapshot_length = 0;
-        char* snapshots = capture_argv(snapshot_args, NULL, NULL, 0, &snapshot_status, &snapshot_length);
-        if (snapshot_status != 0 || snapshots == NULL)
-        {
-            free(snapshots);
-            collection_abort(snapshot_status == 0 ? 1 : snapshot_status);
-        }
-        char snapshot_path[PATH_MAX];
-        format_text(snapshot_path, sizeof(snapshot_path), "%s/snapshot-runs.jsonl", output_directory);
-        if (!write_data(snapshot_path, snapshots, snapshot_length, true))
-        {
-            free(snapshots);
-            fail_message("cannot append snapshot runs");
-        }
-        free(snapshots);
-        free(date_text);
-        free(end_text);
-        if (requests_made >= request_limit || elapsed_seconds() >= time_limit)
-        {
-            break;
-        }
-        day += 86400;
-    }
-    if (day < last)
-    {
-        unavailable("runs", "Calendar-run listing stopped before its final date.");
-    }
-    NumericIdList ids = { 0 };
-    char snapshot_path[PATH_MAX];
-    format_text(snapshot_path, sizeof(snapshot_path), "%s/snapshot-runs.jsonl", output_directory);
-    size_t snapshot_length = 0;
-    char* snapshot_data = read_file_data(snapshot_path, &snapshot_length);
-    char* id_args[] = {
-        "jq", "-r", ".id | select(type == \"number\" and . > 0 and floor == .)", snapshot_path, NULL
-    };
-    int id_status = 1;
-    size_t id_length = 0;
-    char* id_text = capture_argv(id_args, NULL, NULL, 0, &id_status, &id_length);
-    if (snapshot_data != NULL && id_status == 0 && id_text != NULL)
-    {
-        append_numeric_ids_source(&ids, id_text, id_length);
-    }
-    else if (id_status != 0)
-    {
-        free(id_text);
-        collection_abort(id_status);
-    }
-    free(id_text);
-    free(snapshot_data);
-    char* first_token = format_alloc("%s", since_date);
-    char compact_first[16] = { 0 };
-    size_t compact_count = 0;
-    for (size_t i = 0; first_token != NULL && first_token[i] != 0; i += 1)
-    {
-        if (first_token[i] != '-' && compact_count + 1 < sizeof(compact_first))
-        {
-            compact_first[compact_count++] = first_token[i];
-        }
-    }
-    free(first_token);
-    char snapshot_argument[64];
-    format_text(snapshot_argument, sizeof(snapshot_argument), "@%lld", snapshot_seconds);
-    char* last_date_args[] = {
-        "env", "TZ=Europe/Madrid", "date", "-d", snapshot_argument, "+%Y%m%d", NULL
-    };
-    char* last_token = date_value(last_date_args);
-    char ledger_path[PATH_MAX];
-    format_text(ledger_path, sizeof(ledger_path), "%s/ledger.tsv", output_directory);
-    size_t ledger_length = 0;
-    char* ledger_data = read_file_data(ledger_path, &ledger_length);
-    size_t line_offset = 0;
-    while (ledger_data != NULL && line_offset < ledger_length)
-    {
-        size_t line_end = line_offset;
-        while (line_end < ledger_length && ledger_data[line_end] != '\n')
-        {
-            line_end += 1;
-        }
-        char* fields[8] = { 0 };
-        size_t field_count = 0;
-        size_t cursor = line_offset;
-        while (cursor <= line_end)
-        {
-            size_t field_start = cursor;
-            while (cursor < line_end && ledger_data[cursor] != '\t')
-            {
-                cursor += 1;
-            }
-            if (field_count < 8)
-            {
-                size_t field_length = cursor - field_start;
-                fields[field_count] = format_alloc("%.*s", (int)field_length, ledger_data + field_start);
-            }
-            field_count += 1;
-            if (cursor >= line_end)
-            {
-                break;
-            }
-            cursor += 1;
-        }
-        if (field_count >= 7 && strcmp(fields[0], "run") == 0 && strcmp(fields[5], "snapshot") == 0)
-        {
-            unsigned long long run_id = 0;
-            const char* request = fields[6];
-            const char* dot = strchr(request, '.');
-            size_t prefix_length = dot != NULL ? (size_t)(dot - request) : strlen(request);
-            if (valid_positive_decimal(fields[1]) && parse_ull_digits(fields[1], strlen(fields[1]), &run_id) &&
-                prefix_length == 8 && strncmp(request, compact_first, 8) >= 0 && strncmp(request, last_token, 8) <= 0)
-            {
-                numeric_list_add(&ids, run_id);
-            }
-        }
-        for (size_t i = 0; i < field_count && i < 8; i += 1)
-        {
-            free(fields[i]);
-        }
-        line_offset = line_end < ledger_length ? line_end + 1 : line_end;
-    }
-    free(ledger_data);
-    free(last_token);
-    qsort(ids.ids, ids.count, sizeof(unsigned long long), compare_unsigned);
-    char snapshot_tsv[PATH_MAX];
-    format_text(snapshot_tsv, sizeof(snapshot_tsv), "%s/snapshot-runs.tsv", output_directory);
-    int descriptor = open(snapshot_tsv, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    bool wrote = descriptor >= 0;
-    for (size_t i = 0; wrote && i < ids.count; i += 1)
-    {
-        if (i > 0 && ids.ids[i] == ids.ids[i - 1])
-        {
-            continue;
-        }
-        char line[64];
-        int line_length = snprintf(line, sizeof(line), "%llu\n", ids.ids[i]);
-        wrote = line_length > 0 && write(descriptor, line, (size_t)line_length) == line_length;
-    }
-    if (descriptor >= 0)
-    {
-        wrote = close(descriptor) == 0 && wrote;
-    }
-    free(ids.ids);
-    if (!wrote)
-    {
-        fail_message("cannot write snapshot runs");
-    }
-    }
-}
-
 static void worker_window(const char* sha)
 {
     worker_start = 0;
@@ -1670,8 +1518,359 @@ static bool parse_int64_digits(const char* text, long long* out)
     return valid;
 }
 
-static void load_attempts(const char* run_text)
+static bool next_line(const char* data, size_t length, size_t* offset, char* line, size_t capacity)
 {
+    bool found = false;
+    while (!found && data != NULL && *offset < length)
+    {
+        const size_t start = *offset;
+        const char* newline = memchr(data + start, '\n', length - start);
+        const size_t end = newline != NULL ? (size_t)(newline - data) : length;
+        *offset = newline != NULL ? end + 1 : end;
+        if (end > start && end - start < capacity)
+        {
+            memcpy(line, data + start, end - start);
+            line[end - start] = 0;
+            found = true;
+        }
+        else if (end > start)
+        {
+            fail_message("oversized collected row");
+        }
+    }
+    return found;
+}
+
+// The listing row that must be unchanged for a run's sealed evidence to stand: its attempt, target, times and result.
+// A rerun changes the attempt and the update time. The first two columns are for the caller.
+static const char* const run_row_filter =
+    "[.id, ((.display_title | capture(\"\\\\[(?<date>[0-9]{8})\\\\.\") | .date) // \"-\"), "
+    "(try (.updated_at | fromdateiso8601) catch 0), .id, .run_attempt, .head_sha, .created_at, .updated_at, .status, "
+    "(.conclusion // \"-\"), .display_title] | @tsv";
+
+static const char* after_fields(const char* line, int count)
+{
+    const char* at = line;
+    for (int i = 0; i < count && at != NULL; i += 1)
+    {
+        at = strchr(at, '\t');
+        at = at != NULL ? at + 1 : NULL;
+    }
+    return at;
+}
+
+static SealedRun* sealed_find(unsigned long long id)
+{
+    SealedRun* result = NULL;
+    for (size_t i = 0; i < sealed_count && result == NULL; i += 1)
+    {
+        if (sealed_runs[i].id == id)
+        {
+            result = &sealed_runs[i];
+        }
+    }
+    return result;
+}
+
+static void sealed_add(SealedRun run)
+{
+    if (sealed_count == sealed_capacity)
+    {
+        sealed_capacity = sealed_capacity == 0 ? 64 : sealed_capacity * 2;
+        sealed_runs = realloc(sealed_runs, sealed_capacity * sizeof(SealedRun));
+        if (sealed_runs == NULL)
+        {
+            fail_message("out of memory");
+        }
+    }
+    sealed_runs[sealed_count] = run;
+    sealed_count += 1;
+}
+
+static void seal_file(FILE* output, const char* kind, const char* directory, const char* run_text, long long attempt)
+{
+    char path[PATH_MAX];
+    format_text(path, sizeof(path), "%s/%s/%s-%lld.tsv", output_directory, directory, run_text, attempt);
+    size_t length = 0;
+    char* data = read_file_data(path, &length);
+    size_t offset = 0;
+    char line[4096];
+    while (next_line(data, length, &offset, line, sizeof(line)))
+    {
+        fprintf(output, "%s\t%lld\t%s\n", kind, attempt, line);
+    }
+    free(data);
+}
+
+// Keep a completed run whose every attempt was read without a gap. Its worker window isn't kept: the current tool
+// derives that from the measured commit's source on every observation.
+static void seal_run(const char* run_text, long long attempts, const char* run_path, const char* observed)
+{
+    char* row_args[] = { "jq", "-r", (char*)run_row_filter, (char*)run_path, NULL };
+    char* row = jq_capture_must(row_args);
+    const char* identity = after_fields(row, 3);
+    unsigned long long id = 0;
+    if (identity != NULL && strstr(identity, "\tcompleted\t") != NULL && parse_ull_digits(run_text, strlen(run_text), &id))
+    {
+        char* body = NULL;
+        size_t body_length = 0;
+        FILE* output = open_memstream(&body, &body_length);
+        if (output == NULL)
+        {
+            fail_message("out of memory");
+        }
+        fputs(observed, output);
+        for (long long attempt = 1; attempt <= attempts; attempt += 1)
+        {
+            seal_file(output, "fact", "attempts", run_text, attempt);
+            seal_file(output, "record", "records", run_text, attempt);
+        }
+        fclose(output);
+        const SealedRun fresh = {
+            .id = id,
+            .origin = observer_run,
+            .collected = snapshot_seconds,
+            .identity = format_alloc("%s", identity),
+            .body = body,
+        };
+        SealedRun* earlier = sealed_find(id);
+        if (earlier != NULL)
+        {
+            free(earlier->identity);
+            free(earlier->body);
+            *earlier = fresh;
+        }
+        else
+        {
+            sealed_add(fresh);
+        }
+    }
+    free(row);
+}
+
+static void write_sealed(void)
+{
+    char path[PATH_MAX];
+    format_text(path, sizeof(path), "%s/sealed", output_directory);
+    if (reader_hash[0] != 0 && sealed_count != 0)
+    {
+        bool ok = mkdir(path, 0777) == 0;
+        format_text(path, sizeof(path), "%s/sealed/evidence.tsv", output_directory);
+        FILE* file = ok ? fopen(path, "wb") : NULL;
+        ok = file != NULL;
+        if (ok)
+        {
+            fprintf(file, "# buster-nightly-evidence 1\nreader\t%s\n", reader_hash);
+            for (size_t i = 0; i < sealed_count; i += 1)
+            {
+                const SealedRun* run = &sealed_runs[i];
+                fprintf(file, "run\t%lld\t%lld\t%s\n%sdone\t%llu\n", run->origin, run->collected, run->identity, run->body, run->id);
+            }
+            fprintf(file, "end\t%zu\n", sealed_count);
+            ok = !ferror(file);
+            ok = fclose(file) == 0 && ok;
+        }
+        if (!ok)
+        {
+            fail_message("cannot write %s", path);
+        }
+    }
+}
+
+// The file's own shape: one format, one reader, each run closed by its id, and a final count that a cut file lacks.
+static bool parse_sealed(const char* data, size_t length)
+{
+    const size_t before = sealed_count;
+    char line[4096];
+    size_t offset = 0;
+    bool valid = next_line(data, length, &offset, line, sizeof(line)) && strcmp(line, "# buster-nightly-evidence 1") == 0;
+    valid = valid && next_line(data, length, &offset, line, sizeof(line)) && strncmp(line, "reader\t", 7) == 0 &&
+            strcmp(line + 7, reader_hash) == 0;
+    bool ended = false;
+    while (valid && !ended && next_line(data, length, &offset, line, sizeof(line)))
+    {
+        char tokens[4][64];
+        if (strncmp(line, "end\t", 4) == 0)
+        {
+            unsigned long long count = 0;
+            valid = parse_ull_digits(line + 4, strlen(line + 4), &count) && count == sealed_count - before && offset == length;
+            ended = true;
+        }
+        else
+        {
+            SealedRun run = { 0 };
+            valid = strncmp(line, "run\t", 4) == 0 && count_tab_tokens(line, tokens, 4) == 4 &&
+                    parse_int64_digits(tokens[1], &run.origin) && parse_int64_digits(tokens[2], &run.collected) &&
+                    parse_ull_digits(tokens[3], strlen(tokens[3]), &run.id) && sealed_find(run.id) == NULL &&
+                    run.collected > 0 && run.collected <= snapshot_seconds;
+            if (valid)
+            {
+                run.identity = format_alloc("%s", after_fields(line, 3));
+                const size_t start = offset;
+                size_t end = offset;
+                bool closed = false;
+                while (!closed && valid)
+                {
+                    end = offset;
+                    valid = next_line(data, length, &offset, line, sizeof(line));
+                    closed = valid && strncmp(line, "done\t", 5) == 0;
+                }
+                unsigned long long id = 0;
+                valid = valid && parse_ull_digits(line + 5, strlen(line + 5), &id) && id == run.id;
+                run.body = format_alloc("%.*s", (int)(end - start), data + start);
+                sealed_add(run);
+            }
+        }
+    }
+    valid = valid && ended;
+    if (!valid)
+    {
+        sealed_count = before;
+    }
+    return valid;
+}
+
+// Write a sealed run's files and rows, or with `write` false only check that they can be.
+static bool restore_run(const SealedRun* run, const char* cycle, bool write)
+{
+    unsigned long long attempts = 0;
+    unsigned long long expected = 0;
+    const char* attempt_field = after_fields(run->identity, 1);
+    bool valid = attempt_field != NULL && parse_ull_digits(attempt_field, strcspn(attempt_field, "\t"), &expected);
+    const size_t length = strlen(run->body);
+    size_t offset = 0;
+    char line[4096];
+    char path[PATH_MAX];
+    while (valid && next_line(run->body, length, &offset, line, sizeof(line)))
+    {
+        char tokens[10][64];
+        const bool fact = strncmp(line, "fact\t", 5) == 0;
+        if (strncmp(line, "attempt\t", 8) == 0)
+        {
+            unsigned long long id = 0;
+            unsigned long long number = 0;
+            valid = count_tab_tokens(line, tokens, 10) == 10 && after_fields(line, 10) == NULL &&
+                    parse_ull_digits(tokens[1], strlen(tokens[1]), &id) && id == run->id &&
+                    parse_ull_digits(tokens[2], strlen(tokens[2]), &number) && number == attempts + 1 &&
+                    strcmp(tokens[7], "complete") == 0 && strcmp(tokens[8], "present") == 0;
+            attempts += 1;
+            if (valid && write)
+            {
+                format_text(path, sizeof(path), "%s/observations.tsv", output_directory);
+                append_line(path, "%s\t%lld\t%lld\t%s\t%s\treused\t%lld\t%lld\n", line, worker_start, worker_end, worker_blocks,
+                            cycle, run->origin, run->collected);
+            }
+        }
+        else if (fact || strncmp(line, "record\t", 7) == 0)
+        {
+            const char* number_text = after_fields(line, 1);
+            const char* row = after_fields(line, 2);
+            unsigned long long number = 0;
+            valid = row != NULL && parse_ull_digits(number_text, (size_t)(row - number_text) - 1, &number) && number >= 1 &&
+                    number <= expected;
+            if (valid && write)
+            {
+                format_text(path, sizeof(path), "%s/%s/%llu-%llu.tsv", output_directory, fact ? "attempts" : "records", run->id, number);
+                append_line(path, "%s\n", row);
+            }
+        }
+        else
+        {
+            valid = false;
+        }
+    }
+    return valid && attempts == expected;
+}
+
+// Find the newest sealed evidence that an observer on main retained. All of it only saves reads: whatever goes wrong
+// here, each run is then read from the API as before.
+static void load_sealed(void)
+{
+    const ObserverScope previous = scope_set(BUSTER_OBSERVE_DATE_FIRST, BUSTER_OBSERVE_DATE_LAST, true);
+    if (observer_source_root[0] != 0 || resolve_source_root())
+    {
+        char source[PATH_MAX];
+        format_text(source, sizeof(source), "%s/tools/ci/nightly-observe.c", observer_source_root);
+        char* hash_args[] = { "git", "hash-object", source, NULL };
+        int status = 1;
+        char* hash = capture_trimmed(hash_args, NULL, NULL, &status);
+        if (status == 0 && hash != NULL && strlen(hash) == 40)
+        {
+            format_text(reader_hash, sizeof(reader_hash), "%s", hash);
+        }
+        free(hash);
+    }
+    char endpoint[PATH_MAX];
+    char path[PATH_MAX];
+    format_text(endpoint, sizeof(endpoint), "repos/%s/actions/workflows/nightly-observe.yml/runs?branch=main&per_page=20", repository_name);
+    if (reader_hash[0] != 0 && read_api("sealed-observers", endpoint, "json"))
+    {
+        format_text(path, sizeof(path), "%s/raw/sealed-observers.json", output_directory);
+        char* id_args[] = {
+            "jq", "-r",
+            ".workflow_runs[] | select(.head_repository.id == 1421805693 and .head_branch == \"main\" and .status == \"completed\" and "
+            ".path == \".github/workflows/nightly-observe.yml\" and (.event == \"schedule\" or .event == \"workflow_dispatch\")) | "
+            ".id | select(type == \"number\" and . > 0 and floor == .)",
+            path, NULL
+        };
+        int status = 1;
+        size_t length = 0;
+        char* ids = capture_argv(id_args, NULL, NULL, 1, &status, &length);
+        size_t offset = 0;
+        char run_id[64];
+        bool found = false;
+        for (int i = 0; status == 0 && !found && i < BUSTER_OBSERVE_SEALED_RUNS && next_line(ids, length, &offset, run_id, sizeof(run_id)); i += 1)
+        {
+            char key[256];
+            format_text(key, sizeof(key), "sealed-artifacts-%s", run_id);
+            format_text(endpoint, sizeof(endpoint), "repos/%s/actions/runs/%s/artifacts?", repository_name, run_id);
+            if (read_pages(key, endpoint, "artifacts"))
+            {
+                format_text(path, sizeof(path), "%s/raw/%s.json", output_directory, key);
+                char* artifact_args[] = {
+                    "jq", "-r", "--arg", "prefix", format_alloc("nightly-evidence-%s-", run_id),
+                    "[.artifacts[] | select(.expired == false and (.name | startswith($prefix)))] | sort_by(.id) | last | .id // empty",
+                    path, NULL
+                };
+                char* artifact = capture_trimmed(artifact_args, NULL, NULL, &status);
+                if (status == 0 && artifact != NULL && valid_positive_decimal(artifact))
+                {
+                    found = true;
+                    format_text(key, sizeof(key), "sealed-%s", artifact);
+                    format_text(endpoint, sizeof(endpoint), "repos/%s/actions/artifacts/%s/zip", repository_name, artifact);
+                    char archive[PATH_MAX];
+                    format_text(archive, sizeof(archive), "%s/raw/%s.zip", output_directory, key);
+                    format_text(path, sizeof(path), "%s/raw/%s.tsv", output_directory, key);
+                    size_t data_length = 0;
+                    char* data = NULL;
+                    if (read_api(key, endpoint, "zip") && read_member(archive, "evidence.tsv", path, BUSTER_OBSERVE_SEALED_LIMIT))
+                    {
+                        data = read_file_data(path, &data_length);
+                    }
+                    if (data == NULL || !parse_sealed(data, data_length))
+                    {
+                        unavailable(key, "Sealed evidence is unreadable or another collector's; every run is read again.");
+                    }
+                    free(data);
+                }
+                free(artifact);
+            }
+        }
+        free(ids);
+    }
+    scope = previous;
+}
+
+static void load_attempts(const char* run_text, const char* cycle)
+{
+    const size_t gaps_before = gap_count;
+    char* observed = NULL;
+    size_t observed_length = 0;
+    FILE* observed_lines = open_memstream(&observed, &observed_length);
+    if (observed_lines == NULL)
+    {
+        fail_message("out of memory");
+    }
     char original_path[PATH_MAX];
     format_text(original_path, sizeof(original_path), "%s/raw/run-%s.json", output_directory, run_text);
     char run_key[256];
@@ -1729,6 +1928,7 @@ static void load_attempts(const char* run_text)
     format_text(records_json, sizeof(records_json), "%s/raw/%s.json", output_directory, records_key);
     char observations_path[PATH_MAX];
     format_text(observations_path, sizeof(observations_path), "%s/observations.tsv", output_directory);
+    bool settled = true;
     for (long long attempt = 1; attempt <= latest; attempt += 1)
     {
         char attempt_key[256];
@@ -2001,9 +2201,13 @@ static void load_attempts(const char* run_text)
             format_text(jobs_status, sizeof(jobs_status), "unavailable");
             unavailable(jobs_key, "More than one native job in an attempt.");
         }
-        append_line(observations_path, "attempt\t%s\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%lld\t%s\n",
-                    run_text, attempt, run_started, job_id, native_started, native_finished, jobs_status,
-                    record_status, published, worker_start_value, worker_end_value, worker_blocks);
+        char* line = format_alloc("attempt\t%s\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%lld", run_text, attempt, run_started, job_id,
+                                  native_started, native_finished, jobs_status, record_status, published);
+        append_line(observations_path, "%s\t%lld\t%lld\t%s\t%s\tfresh\t%lld\t%lld\n", line, worker_start_value,
+                    worker_end_value, worker_blocks, cycle, observer_run, snapshot_seconds + elapsed_seconds());
+        fprintf(observed_lines, "%s\n", line);
+        settled = settled && strcmp(jobs_status, "complete") == 0 && strcmp(record_status, "present") == 0;
+        free(line);
         free(run_started);
     }
     char final_key[256];
@@ -2032,147 +2236,239 @@ static void load_attempts(const char* run_text)
             format_text(run_note_key, sizeof(run_note_key), "run-%s", run_text);
             unavailable(run_note_key, "Run identity changed or a newer rerun appeared during collection; retry the observer.");
         }
+        fflush(observed_lines);
+        if (final_valid && settled && gap_count == gaps_before)
+        {
+            seal_run(run_text, latest, final_path, observed);
+        }
     }
     }
+    fclose(observed_lines);
+    free(observed);
     free(sha);
 }
 
-static void sort_unique_lines(const char* input, const char* output)
+static NumericIdList collected_ids;
+
+static bool numeric_list_has(const NumericIdList* list, unsigned long long value)
 {
-    size_t length = 0;
-    char* data = read_file_data(input, &length);
-    if (data == NULL)
+    bool found = false;
+    for (size_t i = 0; i < list->count && !found; i += 1)
     {
-        write_text(output, "", false);
+        found = list->ids[i] == value;
     }
-    else
+    return found;
+}
+
+static bool compact_date(const char* text, char out[11])
+{
+    unsigned long long value = 0;
+    const bool valid = strlen(text) == 8 && parse_ull_digits(text, 8, &value);
+    if (valid)
     {
-    size_t line_count = 0;
-    char** lines = NULL;
-    size_t capacity = 0;
-    size_t offset = 0;
-    while (offset < length)
-    {
-        size_t end = offset;
-        while (end < length && data[end] != '\n')
-        {
-            end += 1;
-        }
-        if (end > offset)
-        {
-            if (line_count == capacity)
-            {
-                size_t next = capacity == 0 ? 16 : capacity * 2;
-                char** grown = realloc(lines, next * sizeof(char*));
-                if (grown == NULL)
-                {
-                    fail_message("out of memory");
-                }
-                lines = grown;
-                capacity = next;
-            }
-            lines[line_count++] = format_alloc("%.*s", (int)(end - offset), data + offset);
-        }
-        offset = end < length ? end + 1 : end;
+        format_text(out, 11, "%.4s-%.2s-%.2s", text, text + 4, text + 6);
     }
-    free(data);
-    for (size_t i = 0; i < line_count; i += 1)
+    return valid;
+}
+
+static void utc_date(long long instant, char out[11])
+{
+    const time_t seconds = (time_t)instant;
+    struct tm parts;
+    if (gmtime_r(&seconds, &parts) == NULL || strftime(out, 11, "%Y-%m-%d", &parts) != 10)
     {
-        for (size_t j = i + 1; j < line_count; j += 1)
-        {
-            if (strcmp(lines[j], lines[i]) < 0)
-            {
-                char* swap = lines[i];
-                lines[i] = lines[j];
-                lines[j] = swap;
-            }
-        }
-    }
-    int descriptor = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    bool ok = descriptor >= 0;
-    for (size_t i = 0; ok && i < line_count; i += 1)
-    {
-        if (i > 0 && strcmp(lines[i], lines[i - 1]) == 0)
-        {
-            continue;
-        }
-        size_t line_length = strlen(lines[i]);
-        ok = write(descriptor, lines[i], line_length) == (ssize_t)line_length &&
-             write(descriptor, "\n", 1) == 1;
-    }
-    if (descriptor >= 0)
-    {
-        ok = close(descriptor) == 0 && ok;
-    }
-    for (size_t i = 0; i < line_count; i += 1)
-    {
-        free(lines[i]);
-    }
-    free(lines);
-    if (!ok)
-    {
-        fail_message("cannot write %s", output);
-    }
+        fail_message("calendar date out of range");
     }
 }
 
-static bool line_sets_differ(const char* left_path, const char* right_path)
+// One run, for its own cycle (an unreadable date: every cycle up to `through`): sealed evidence when today's listing
+// still shows the row it was sealed with, else the API.
+static void collect_run(const char* run_text, const char* cycle, const char* through, const char* identity, long long updated)
 {
-    size_t left_length = 0;
-    size_t right_length = 0;
-    char* left = read_file_data(left_path, &left_length);
-    char* right = read_file_data(right_path, &right_length);
-    bool differs = false;
-    if (left != NULL && right != NULL)
+    unsigned long long id = 0;
+    if (parse_ull_digits(run_text, strlen(run_text), &id) && !numeric_list_has(&collected_ids, id))
     {
-        size_t left_offset = 0;
-        size_t right_offset = 0;
-        while (!differs)
+        numeric_list_add(&collected_ids, id);
+        char path[PATH_MAX];
+        format_text(path, sizeof(path), "%s/snapshot-runs.tsv", output_directory);
+        append_line(path, "%s\n", run_text);
+        const bool dated = cycle[0] != 0;
+        const ObserverScope previous = scope_set(dated ? cycle : BUSTER_OBSERVE_DATE_FIRST, dated ? cycle : through, false);
+        const SealedRun* run = sealed_find(id);
+        if (dated && run != NULL && identity != NULL && strcmp(run->identity, identity) == 0 && updated > 0 &&
+            updated <= snapshot_seconds - BUSTER_OBSERVE_SETTLED && restore_run(run, cycle, false))
         {
-            while (left_offset < left_length && left[left_offset] == '\n')
+            char sha[41] = { 0 };
+            const char* field = after_fields(identity, 2);
+            format_text(sha, sizeof(sha), "%.40s", field);
+            worker_window(sha);
+            (void)restore_run(run, cycle, true);
+        }
+        else if (!budget_exhausted())
+        {
+            load_attempts(run_text, dated ? cycle : "-");
+        }
+        else if (!dated || !gap_covers(cycle))
+        {
+            char key[128];
+            format_text(key, sizeof(key), "run-%s", run_text);
+            unavailable(key, "Attempt collection budget exhausted.");
+        }
+        scope = previous;
+    }
+}
+
+// One UTC day's dispatches and their runs. A run created that day belongs to a cycle no later than the next date,
+// since a cycle is pinned the evening before, so that bounds what an unread or malformed listing can hide.
+static void load_day(long long day, const char* through)
+{
+    char date_text[11];
+    char end_time[11];
+    utc_date(day, date_text);
+    const long long end_epoch = day + 86399 < snapshot_seconds ? day + 86399 : snapshot_seconds;
+    const long long end_second = end_epoch - day;
+    format_text(end_time, sizeof(end_time), "%02lld:%02lld:%02lld", end_second / 3600, end_second / 60 % 60, end_second % 60);
+    char first_bound[64];
+    char end_text[64];
+    char key[256];
+    char endpoint[PATH_MAX];
+    char runs_path[PATH_MAX];
+    format_text(first_bound, sizeof(first_bound), "%sT00:00:00Z", date_text);
+    format_text(end_text, sizeof(end_text), "%sT%sZ", date_text, end_time);
+    format_text(key, sizeof(key), "runs-%s", date_text);
+    format_text(endpoint, sizeof(endpoint), "repos/%s/actions/workflows/9700x.yml/runs?event=workflow_dispatch&created=%s..%s",
+                repository_name, first_bound, end_text);
+    (void)read_pages(key, endpoint, "workflow_runs");
+    format_text(runs_path, sizeof(runs_path), "%s/raw/%s.json", output_directory, key);
+    char* range_args[] = {
+        "jq", "-e", "--arg", "first", first_bound, "--arg", "last", end_text,
+        "all(.workflow_runs[]; .created_at >= $first and .created_at <= $last)", runs_path, NULL
+    };
+    if (!valid_runs(runs_path, true) || !jq_check_file(range_args))
+    {
+        unavailable(key, "Dispatch listing contains malformed, foreign or out-of-range run metadata.");
+    }
+    char* snapshot_args[] = {
+        "jq", "-c",
+        ".workflow_runs[] | select(if (.display_title | type) == \"string\" then "
+        "(.display_title | startswith(\"Nightly snapshot \")) else false end) | "
+        "select(.id | type == \"number\" and . > 0 and floor == .)",
+        runs_path, NULL
+    };
+    int status = 1;
+    size_t length = 0;
+    char* snapshots = capture_argv(snapshot_args, NULL, NULL, 0, &status, &length);
+    if (status != 0 || snapshots == NULL)
+    {
+        collection_abort(status == 0 ? 1 : status);
+    }
+    char all_path[PATH_MAX];
+    char day_path[PATH_MAX];
+    format_text(all_path, sizeof(all_path), "%s/snapshot-runs.jsonl", output_directory);
+    format_text(day_path, sizeof(day_path), "%s/raw/%s-snapshots.jsonl", output_directory, key);
+    if (!write_data(all_path, snapshots, length, true) || !write_data(day_path, snapshots, length, false))
+    {
+        fail_message("cannot write snapshot runs");
+    }
+    free(snapshots);
+    char* row_args[] = { "jq", "-r", (char*)run_row_filter, day_path, NULL };
+    char* rows = capture_argv(row_args, NULL, NULL, 0, &status, &length);
+    if (status != 0 || rows == NULL)
+    {
+        collection_abort(status == 0 ? 1 : status);
+    }
+    size_t offset = 0;
+    char line[4096];
+    while (next_line(rows, length, &offset, line, sizeof(line)))
+    {
+        char tokens[3][64];
+        char cycle[11] = { 0 };
+        long long updated = 0;
+        if (count_tab_tokens(line, tokens, 3) != 3 || !parse_int64_digits(tokens[2], &updated))
+        {
+            fail_message("cannot read a snapshot row");
+        }
+        (void)compact_date(tokens[1], cycle);
+        collect_run(tokens[0], cycle, through, after_fields(line, 3), updated);
+    }
+    free(rows);
+}
+
+// A snapshot the ledger names and no listing showed: its cycle needs the run's own evidence all the same.
+static void load_ledger_runs(void)
+{
+    char last_argument[64];
+    format_text(last_argument, sizeof(last_argument), "@%lld", snapshot_seconds);
+    char* last_args[] = { "env", "TZ=Europe/Madrid", "date", "-d", last_argument, "+%F", NULL };
+    char* last = date_value(last_args);
+    char path[PATH_MAX];
+    format_text(path, sizeof(path), "%s/ledger.tsv", output_directory);
+    size_t length = 0;
+    char* data = read_file_data(path, &length);
+    size_t offset = 0;
+    char line[4096];
+    while (next_line(data, length, &offset, line, sizeof(line)))
+    {
+        const char* id = after_fields(line, 1);
+        const char* purpose = after_fields(line, 5);
+        const char* request = after_fields(line, 6);
+        if (strncmp(line, "run\t", 4) == 0 && request != NULL && strncmp(purpose, "snapshot\t", 9) == 0)
+        {
+            char run_text[64];
+            char date[16];
+            char cycle[11] = { 0 };
+            const size_t id_length = strcspn(id, "\t");
+            const size_t date_length = strcspn(request, ".\t");
+            if (id_length < sizeof(run_text) && date_length < sizeof(date))
             {
-                left_offset += 1;
-            }
-            if (left_offset >= left_length)
-            {
-                break;
-            }
-            size_t left_end = left_offset;
-            while (left_end < left_length && left[left_end] != '\n')
-            {
-                left_end += 1;
-            }
-            while (right_offset < right_length && right[right_offset] == '\n')
-            {
-                right_offset += 1;
-            }
-            if (right_offset >= right_length)
-            {
-                differs = true;
-                break;
-            }
-            size_t right_end = right_offset;
-            while (right_end < right_length && right[right_end] != '\n')
-            {
-                right_end += 1;
-            }
-            size_t left_size = left_end - left_offset;
-            size_t right_size = right_end - right_offset;
-            int order = memcmp(left + left_offset, right + right_offset, left_size < right_size ? left_size : right_size);
-            if (left_size != right_size || order != 0)
-            {
-                differs = true;
-            }
-            else
-            {
-                left_offset = left_end;
-                right_offset = right_end;
+                format_text(run_text, sizeof(run_text), "%.*s", (int)id_length, id);
+                format_text(date, sizeof(date), "%.*s", (int)date_length, request);
+                if (valid_positive_decimal(run_text) && compact_date(date, cycle) && strcmp(cycle, since_date) >= 0 && strcmp(cycle, last) <= 0)
+                {
+                    collect_run(run_text, cycle, cycle, NULL, 0);
+                }
             }
         }
     }
-    free(left);
-    free(right);
-    return differs;
+    free(data);
+    free(last);
+}
+
+// Newest first, each day's listing with its runs: when the budget ends, what is missing is the oldest history (#6095).
+static void load_runs(void)
+{
+    char since_midnight[128];
+    format_text(since_midnight, sizeof(since_midnight), "%s 00:00:00", since_date);
+    char* date_args[] = { "date", "-u", "-d", since_midnight, "+%s", NULL };
+    char* start_text = date_value(date_args);
+    const long long first = strtoll(start_text, NULL, 10) - 86400;
+    free(start_text);
+    const long long last = snapshot_seconds / 86400 * 86400;
+    if (last < first || (last - first) / 86400 > 1024)
+    {
+        unavailable("runs", "Requested calendar span exceeds the bounded collection range.");
+    }
+    else
+    {
+        bool stopped = false;
+        for (long long day = last; day >= first && !stopped; day -= 86400)
+        {
+            char through[11];
+            utc_date(day + 86400, through);
+            const ObserverScope previous = scope_set(BUSTER_OBSERVE_DATE_FIRST, through, false);
+            stopped = budget_exhausted();
+            if (stopped)
+            {
+                unavailable("runs", "Collection budget exhausted before this and earlier days' dispatches were listed.");
+            }
+            else
+            {
+                load_day(day, through);
+            }
+            scope = previous;
+        }
+        load_ledger_runs();
+    }
 }
 
 static void new_admissions(void)
@@ -2201,7 +2497,8 @@ static void new_admissions(void)
     char* id_args[] = {
         "jq", "-r",
         ".workflow_runs[] | select(if (.display_title | type) == \"string\" then "
-        "(.display_title | startswith(\"Nightly snapshot \")) else false end) | .id",
+        "(.display_title | startswith(\"Nightly snapshot \")) else false end) | "
+        "[.id, ((.display_title | capture(\"\\\\[(?<date>[0-9]{8})\\\\.\") | .date) // \"-\")] | @tsv",
         final_path, NULL
     };
     int id_status = 1;
@@ -2212,28 +2509,23 @@ static void new_admissions(void)
         free(ids);
         collection_abort(id_status == 0 ? 1 : id_status);
     }
-    char final_tsv[PATH_MAX];
-    char collected_tsv[PATH_MAX];
-    char snapshot_tsv[PATH_MAX];
-    format_text(final_tsv, sizeof(final_tsv), "%s/raw/final-dispatches.tsv", output_directory);
-    format_text(collected_tsv, sizeof(collected_tsv), "%s/raw/collected-dispatches.tsv", output_directory);
-    format_text(snapshot_tsv, sizeof(snapshot_tsv), "%s/snapshot-runs.tsv", output_directory);
-    char* raw_ids_path = format_alloc("%s/raw/final-dispatches.raw.tsv", output_directory);
-    if (!write_data(raw_ids_path, ids, id_length, false))
+    size_t offset = 0;
+    char line[128];
+    while (next_line(ids, id_length, &offset, line, sizeof(line)))
     {
-        free(ids);
-        free(raw_ids_path);
-        fail_message("cannot write final dispatch ids");
+        char tokens[2][64];
+        unsigned long long id = 0;
+        const bool parsed = count_tab_tokens(line, tokens, 2) == 2 && parse_ull_digits(tokens[0], strlen(tokens[0]), &id);
+        if (!parsed || !numeric_list_has(&collected_ids, id))
+        {
+            char cycle[11];
+            const bool dated = parsed && compact_date(tokens[1], cycle);
+            const ObserverScope previous = scope_set(dated ? cycle : BUSTER_OBSERVE_DATE_FIRST, dated ? cycle : BUSTER_OBSERVE_DATE_LAST, false);
+            unavailable("final-dispatches", "A new snapshot appeared during collection; retry the observer.");
+            scope = previous;
+        }
     }
     free(ids);
-    sort_unique_lines(raw_ids_path, final_tsv);
-    unlink(raw_ids_path);
-    free(raw_ids_path);
-    sort_unique_lines(snapshot_tsv, collected_tsv);
-    if (line_sets_differ(final_tsv, collected_tsv))
-    {
-        unavailable("final-dispatches", "A new snapshot appeared during collection; retry the observer.");
-    }
 }
 
 static int finish_report(void)
@@ -2256,7 +2548,8 @@ static int finish_report(void)
     format_text(report_path, sizeof(report_path), "%s/report.md", output_directory);
     format_text(status_path, sizeof(status_path), "%s/status.tsv", output_directory);
     append_line(observations_path, "collection\t%lld\t%lld\t%s\n", snapshot_seconds, finished,
-                collection_complete ? "complete" : "unavailable");
+                !collection_complete ? "unavailable" : gap_count != 0 ? "partial" : "complete");
+    append_line(observations_path, "budget\t%lld\t%lld\t%lld\t%lld\n", requests_made, request_limit, elapsed_seconds(), time_limit);
     append_line(observations_path, "ledger\t%lld\t%s\t%lld\n", ledger_fetched, ledger_status, ledger_published);
     char now_text[64];
     format_text(now_text, sizeof(now_text), "%lld", finished);
@@ -2277,8 +2570,19 @@ static int finish_report(void)
     free(report);
     if (status != 0)
     {
-        fputs("::error title=Nightly full-cycle observer::A closed cycle is incomplete or its evidence is unavailable; "
-              "inspect the retained report and exact attempts.\n", stdout);
+        size_t verdict_length = 0;
+        char* verdict = read_file_data(status_path, &verdict_length);
+        char* latest = verdict != NULL ? strstr(verdict, "latest\t") : NULL;
+        if (latest != NULL)
+        {
+            latest[strcspn(latest, "\n")] = 0;
+        }
+        char tokens[3][64];
+        const bool known = latest != NULL && count_tab_tokens(latest, tokens, 3) == 3;
+        printf("::error title=Nightly full-cycle observer::Latest closed cycle %s: %s. A closed cycle is incomplete or its evidence "
+               "is unavailable; inspect the retained report and exact attempts.\n",
+               known ? tokens[1] : "unknown", known ? tokens[2] : "unavailable");
+        free(verdict);
     }
     }
     return final_status;
@@ -2287,6 +2591,8 @@ static int finish_report(void)
 static void collection_abort(int status)
 {
     char message[256];
+    collection_complete = false;
+    (void)scope_set(BUSTER_OBSERVE_DATE_FIRST, BUSTER_OBSERVE_DATE_LAST, false);
     format_text(message, sizeof(message), "Collection aborted (status %d); uncollected evidence is unavailable.", status);
     unavailable("collector", message);
     (void)finish_report();
@@ -2521,6 +2827,11 @@ int main(int argc, char** argv)
         fputs("nightly-observe: invalid first calendar date\n", stderr);
         exit(2);
     }
+    const char* run_setting = getenv("GITHUB_RUN_ID");
+    if (run_setting == NULL || !valid_positive_decimal(run_setting) || !parse_int64_digits(run_setting, &observer_run))
+    {
+        observer_run = 0;
+    }
     started_seconds = monotonic_seconds();
     char ledger_path[PATH_MAX];
     char observations_path[PATH_MAX];
@@ -2545,42 +2856,20 @@ int main(int argc, char** argv)
     truncate_file(snapshot_jsonl);
     truncate_file(snapshot_tsv);
     write_json_initial();
+    active_request_limit = request_limit;
+    active_time_limit = time_limit;
     load_ledger();
     ledger_fetched = snapshot_seconds + elapsed_seconds();
+    const long long request_reserve = request_limit / 10 < 20 ? request_limit / 10 : 20;
+    const long long time_reserve = time_limit / 10 < 60 ? time_limit / 10 : 60;
+    active_request_limit = request_limit - request_reserve;
+    active_time_limit = time_limit - time_reserve;
+    load_sealed();
     load_runs();
-    size_t snapshot_length = 0;
-    char* snapshot_data = read_file_data(snapshot_tsv, &snapshot_length);
-    if (snapshot_data != NULL)
-    {
-        size_t offset = 0;
-        while (offset < snapshot_length)
-        {
-            size_t end = offset;
-            while (end < snapshot_length && snapshot_data[end] != '\n')
-            {
-                end += 1;
-            }
-            if (end > offset)
-            {
-                char run_text[64];
-                size_t run_length = end - offset;
-                if (run_length < sizeof(run_text))
-                {
-                    memcpy(run_text, snapshot_data + offset, run_length);
-                    run_text[run_length] = 0;
-                    if (requests_made >= request_limit || elapsed_seconds() >= time_limit)
-                    {
-                        unavailable("attempts", "Attempt collection budget exhausted.");
-                        break;
-                    }
-                    load_attempts(run_text);
-                }
-            }
-            offset = end < snapshot_length ? end + 1 : end;
-        }
-    }
-    free(snapshot_data);
+    active_request_limit = request_limit;
+    active_time_limit = time_limit;
     new_admissions();
+    write_sealed();
     int result = finish_report();
     return result;
 }
