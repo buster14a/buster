@@ -4479,6 +4479,25 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
     return fits;
 }
 
+// The first atom at or after `atom` with a section name, or the atoms' count: eight at a time, a String8 being a pointer
+// and its length, which each vector's odd words are. Most links name few atoms.
+static AtomId executable_next_named(const LinkAtoms* atoms, AtomId atom)
+{
+    _Static_assert(sizeof(String8) == 16 && offsetof(String8, length) == 8, "the lengths are the odd words");
+    uint32_t lengths = 0;
+    AtomId first = atom;
+    while (lengths == 0 && first < atoms->count)
+    {
+        const uint32_t left = atoms->count - first;
+        const uint32_t words = _bzhi_u32(0xffff, 2 * (left < 8 ? left : 8));
+        const __m512i low = _mm512_maskz_loadu_epi64((__mmask8)words, atoms->section + first);
+        const __m512i high = _mm512_maskz_loadu_epi64((__mmask8)(words >> 8), atoms->section + first + 4);
+        lengths = (_mm512_test_epi64_mask(low, low) | (uint32_t)_mm512_test_epi64_mask(high, high) << 8) & 0xaaaa;
+        first += lengths != 0 ? (uint32_t)__builtin_ctz(lengths) / 2 : 8;
+    }
+    return first < atoms->count ? first : atoms->count;
+}
+
 // Lane 0 before the counts: makes each input section a __start_ or __stop_ reference bounds one run of the layout, so
 // that the two names bracket exactly its atoms, as one output section's do in GNU ld and lld; without this, the atoms
 // of a named section of a class and alignment would be one bucket's, but a non-section atom of the same bucket between
@@ -4508,7 +4527,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
     // every named section likewise.
     // A non-alloc section's atoms (#5199) are runs whatever their names.
     bool has_identifier = false;
-    for (AtomId atom = 1; !has_identifier && atom < atoms->count; atom += 1)
+    for (AtomId atom = executable_next_named(atoms, 1); !has_identifier && atom < atoms->count; atom = executable_next_named(atoms, atom + 1))
     {
         const String8 named = atoms->section[atom];
         has_identifier = named.length != 0 && atoms->size[atom] != 0 &&
@@ -4535,8 +4554,9 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         {
             executable_bound_symbols(link, sections);
         }
-        group_of[0] = 0;
-        for (AtomId atom = 1; atom < atoms->count; atom += 1)
+        // An atom without a section name is in no group, unless the link keeps its input order.
+        memset(group_of, 0, (uint64_t)atoms->count * sizeof(*group_of));
+        for (AtomId atom = link_order ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = link_order ? atom + 1 : executable_next_named(atoms, atom + 1))
         {
             String8 name = atoms->section[atom];
             const bool note = notes != 0 && executable_atom_is_note(atoms, atom);

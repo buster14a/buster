@@ -1182,7 +1182,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         const bool interpreter = strcmp(argument, "-dynamic-linker") == 0 || strcmp(argument, "--dynamic-linker") == 0 || foreign_starts_with(argument, "--dynamic-linker=");
         const bool threads = strcmp(argument, "--threads") == 0 || foreign_starts_with(argument, "--threads=");
         const bool lanes = threads || strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
-        if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
+        if (argument[0] != '-')
+        {
+            // An input's path, as most of a long command line is: no option's spelling is compared with it.
+            inputs[count] = (char*)argument;
+            count += 1;
+        }
+        else if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
         {
             if (driver->linker.shlib_undefined_given)
             {

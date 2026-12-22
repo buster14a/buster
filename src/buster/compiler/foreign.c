@@ -513,11 +513,15 @@ struct ForeignObject
 
 // ForeignObject.rare: an SHT_NOTE section (a .note.gnu.property is one); a name that starts .gnu.war (.gnu.warning's); a
 // section that is kept unallocated by its name or by a symbol in it (foreign_link_nonalloc_needed); and a definition with
-// an '@' in its name (.symver's name@VERSION).
+// an '@' in its name (.symver's name@VERSION); a .ctors or .dtors section, or one of theirs with a suffix, whose entries
+// the conversion reverses (foreign_link_reversed_section); and an input whose path has crt1 in it
+// (foreign_link_crt_object).
 #define BUSTER_FOREIGN_RARE_NOTE (1u << 0)
 #define BUSTER_FOREIGN_RARE_WARNING (1u << 1)
 #define BUSTER_FOREIGN_RARE_UNALLOCATED (1u << 2)
 #define BUSTER_FOREIGN_RARE_VERSIONED (1u << 3)
+#define BUSTER_FOREIGN_RARE_REVERSED (1u << 4)
+#define BUSTER_FOREIGN_RARE_CRT (1u << 5)
 
 // A symbol's reserved section indices as the columns and records keep them, out of every section's range (see
 // ForeignSymbols).
@@ -3472,6 +3476,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
                 matches[p] = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(1ll << p));
             }
         }
+        const uint32_t reversed = active & (matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
+        object->rare |= reversed != 0 ? BUSTER_FOREIGN_RARE_REVERSED : 0;
         if (object->lto_section == 0)
         {
             const __m512i prefix4 = _mm512_and_si512(first_bytes, _mm512_set1_epi64(0xffffffffll));
@@ -3874,6 +3880,8 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
         ImportResult read;
         bool headers = false;
         headers = foreign_headers_vector(object, &lane->arena, &read);
+        const String8 path = foreign->inputs[object->input].path;
+        object->rare |= memmem(path.pointer, path.length, "crt1", 4) != 0 ? BUSTER_FOREIGN_RARE_CRT : 0;
         if (!headers)
         {
             foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));

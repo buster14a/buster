@@ -20,6 +20,13 @@ requirements. [Command index](README.md).
   `foreign_test.c` holds its tests (`main.c` includes both;
   `./build/compiler test-foreign` runs them) and `foreign_benchmark.c`
   provides `benchmark-foreign`.
+- `ForeignObject.rare` holds which of the features few objects have an object
+  may have (`BUSTER_FOREIGN_RARE_*`: notes, `.gnu.warning`, kept unallocated
+  sections, `.symver` definitions, `.ctors`, a crt object). The vector header
+  and symbol passes, which read every section's name and every global's, set
+  the bits. Support for such a feature adds a bit there and reads only the
+  objects that have it: walks over every object's sections and names had made
+  links 1.1 to 2.4 times as long (#5842, #5955).
 - `ImportObject.executable_stack_section` preserves the first exact
   `.note.GNU-stack` section requesting `SHF_EXECINSTR` in the vector
   section pass. Foreign conversion refuses a selected requesting
