@@ -16,5 +16,5 @@ struct FaRow
 extern const FaRow fa_rows[];
 extern const unsigned int fa_row_count;
 
-// The first of a batch's units raises this one's alignment and the second does not (check.sh).
+// The first of a batch's units raises this one's alignment and the second does not (the attributes suite).
 int fa_shared(int x) FA_ALIGN(32);
