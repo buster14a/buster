@@ -5399,6 +5399,36 @@ __attribute__((cold, noinline)) static bool foreign_common_grow(ForeignCommonPoo
     return result;
 }
 
+// ForeignWinner.strong_count's top bit: the winner is a versioned definition, which only stands in.
+#define BUSTER_FOREIGN_STRONG_VERSIONED 0x80000000u
+
+// A strong definition that is versioned (`versioned`), or whose name's winner is. A versioned definition (name@VER,
+// canonicalized to its base at the records, #5025) is not a competing definition of the base name: it never displaces a
+// plain winner and is not counted, standing only as the fallback winner when no plain definition exists.
+__attribute__((cold, noinline)) static void foreign_win_versioned(ForeignWinner* winner, uint32_t symbol, uint32_t object, bool versioned)
+{
+    if (!versioned || winner->strong == 0)
+    {
+        winner->strong = symbol + 1;
+        winner->strong_object = object;
+        winner->strong_count = versioned ? BUSTER_FOREIGN_STRONG_VERSIONED : 1;
+    }
+}
+
+// The name's flags that a reference sets, a byte for each kind of reference: bit 0 of the kind is a weak one, bit 1 a
+// regular object's and bit 2 a TLS symbol's. One shift in place of a choice for each, as most of a link's records are references.
+#define BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS (BUSTER_FOREIGN_NAME_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_REFERENCED)
+#define BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS (BUSTER_FOREIGN_NAME_WEAK_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED)
+#define BUSTER_FOREIGN_REFERENCE_FLAGS                                                                      \
+    ((uint64_t)BUSTER_FOREIGN_NAME_REFERENCED |                                                             \
+     (uint64_t)BUSTER_FOREIGN_NAME_WEAK_REFERENCED << 8 |                                                   \
+     (uint64_t)(BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS | BUSTER_FOREIGN_NAME_PLAIN_REFERENCED) << 16 |       \
+     (uint64_t)(BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS | BUSTER_FOREIGN_NAME_PLAIN_REFERENCED) << 24 |         \
+     (uint64_t)(BUSTER_FOREIGN_NAME_REFERENCED | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 32 |                \
+     (uint64_t)(BUSTER_FOREIGN_NAME_WEAK_REFERENCED | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 40 |           \
+     (uint64_t)(BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 48 |         \
+     (uint64_t)(BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 56)
+
 // Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
 static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinner* winner, ForeignCommonPool* commons, const Foreign* foreign, const ForeignRound* round,
                                                                      const ForeignRecord* record, bool check_discard)
@@ -5431,23 +5461,10 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
     const bool marked = (record->tag & BUSTER_FOREIGN_TAG_MARK) != 0;
     if (class == FOREIGN_CLASS_STRONG)
     {
-        // A versioned definition (name@VER, canonicalized to its base at the records, #5025) is not a
-        // competing definition of the base name: it never displaces a plain winner and is not counted,
-        // standing only as the fallback winner (strong_count's top bit) when no plain definition exists.
-        if (marked)
+        // A versioned definition, or one that stands, is out of the way (foreign_win_versioned): few links have one.
+        if (BUSTER_UNLIKELY(marked || (winner->strong_count & BUSTER_FOREIGN_STRONG_VERSIONED) != 0))
         {
-            if (winner->strong == 0)
-            {
-                winner->strong = symbol + 1;
-                winner->strong_object = object;
-                winner->strong_count = 0x80000000u;
-            }
-        }
-        else if ((winner->strong_count & 0x80000000u) != 0)
-        {
-            winner->strong = symbol + 1;
-            winner->strong_object = object;
-            winner->strong_count = 1;
+            foreign_win_versioned(winner, symbol, object, marked);
         }
         else
         {
@@ -5497,18 +5514,18 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
     else
     {
         const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
-        uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
-        flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
         // The mark is a reference's type; a definition taken as a reference (discarded or excluded) has its own read.
-        const bool referenced = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == (uint32_t)class;
-        const bool tls_reference = referenced ? marked : ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS;
-        flags |= (uint8_t)(tls_reference ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : regular ? BUSTER_FOREIGN_NAME_PLAIN_REFERENCED : 0);
+        const bool taken = (record->tag & BUSTER_FOREIGN_TAG_CLASS) != (uint32_t)class;
+        const bool tls = BUSTER_UNLIKELY(taken) ? ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS : marked;
+        const uint32_t kind = (class != FOREIGN_CLASS_REFERENCE ? 1u : 0u) | (regular ? 2u : 0u) | (tls ? 4u : 0u);
+        const uint8_t flags = (uint8_t)(BUSTER_FOREIGN_REFERENCE_FLAGS >> (8 * kind));
         winner->common_and_flags |= flags;
     }
 }
 
-// A record folded into its entry, whose index then takes the record's length's place.
-static void foreign_fold(Foreign* foreign, ForeignRound* round, ForeignTable* table, uint32_t e, ForeignRecord* record, uint32_t index)
+// A record folded into its entry, whose index then takes the record's length's place. Inlined as foreign_entry is: left to
+// clang it became a call for each record, 5% of resolve.resolve on the 9700X, once foreign_win_record had grown (#6033).
+static inline __attribute__((always_inline)) void foreign_fold(Foreign* foreign, ForeignRound* round, ForeignTable* table, uint32_t e, ForeignRecord* record, uint32_t index)
 {
     const uint32_t tag = record->tag;
     const uint32_t object = tag >> BUSTER_FOREIGN_TAG_OBJECT_SHIFT;
@@ -8567,12 +8584,12 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     .info = winner_info,
                     .other = winner_other,
                 };
-                names->definitions[id] = winner->strong_count & 0x7fffffffu;
+                names->definitions[id] = winner->strong_count & ~BUSTER_FOREIGN_STRONG_VERSIONED;
                 names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
                 names->common_size[id] = cw != 0 ? cw->size : 0;
                 names->common_alignment[id] = cw != 0 ? cw->alignment : 0;
                 names->visibility[id] = foreign_rank_visibilities[entry->visibility];
-                names->flags[id] = (uint8_t)(wflags | ((winner->strong_count & 0x80000000u) != 0 ? BUSTER_FOREIGN_NAME_VERSIONED_ONLY : 0));
+                names->flags[id] = (uint8_t)(wflags | ((winner->strong_count & BUSTER_FOREIGN_STRONG_VERSIONED) != 0 ? BUSTER_FOREIGN_NAME_VERSIONED_ONLY : 0));
             }
         }
         if (scratch.arena != 0)
