@@ -1666,7 +1666,7 @@ The first failure is an object's verdict. In the order they are checked:
 **The gate.** `wf_gates --only objcheck` compiles SQLite, Lua, musl, c-testsuite, RAD's `raddbg_main.c` and the value
 fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,717 objects and
 12,000 functions a path. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
-function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
+function and reason: another failure fails the gate, and so does a line that no longer happens. It took 12 s in a 4-CPU
 container, 5 s of them in the checker.
 
 **Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
