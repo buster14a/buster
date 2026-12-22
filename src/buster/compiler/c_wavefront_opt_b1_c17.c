@@ -229,6 +229,14 @@ static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured)
     }
 }
 
+// The type extras of qualifiers BUSTER_WF_OPT_Q_*.
+static inline WfTyEx wf_b1d_quals_ex(uint8_t quals)
+{
+    return (WfTyEx)(((quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u) |
+                    ((quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u) |
+                    ((quals & BUSTER_WF_OPT_Q_RESTRICT) != 0u ? BUSTER_WF_TYEX_TOP_RESTRICT : 0u));
+}
+
 typedef struct WfB1dDeclSpec WfB1dDeclSpec;
 struct WfB1dDeclSpec
 {
@@ -481,7 +489,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
             }
             ds.wf_ty = wf_val_type(eng->binds[tid]);
-            ds.ex = (WfTyEx)(eng->ident_ty_extra[tid] & BUSTER_WF_IDENT_TY_MASK);
+            ds.ex = wf_ident_ex(eng, tid);
             ds.td_align = wf_bind_td_align(eng->binds[tid]);
             if (tid < fc->mc->ident_cap && (fc->mc->loc_flags[tid] & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
             {
@@ -553,8 +561,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
     }
-    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, (ds.quals & BUSTER_WF_OPT_Q_CONST) != 0u,
-                        (ds.quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u);
+    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, wf_b1d_quals_ex(ds.quals));
     // long long and signed char have the engine types of long and char.
     const bool shares = !has_explicit_ty && ((long_cnt >= 2u && !saw_double) || (saw_char && saw_signed));
     if (ds.seen && opt != NULL && shares)
@@ -618,6 +625,17 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
                 runtime = kinds[u] == WF_TOK_IDENT && !member && wf_b1d_is_local_ident(fc->mc, datas[u]) &&
                           (fc->mc->loc_flags[datas[u]] & 1u) != 0u;
             }
+            t = after - 1u;
+        }
+        else if (k == WF_TOK_KW_GENERIC && t + 1u < e && kinds[t + 1u] == WF_TOK_LPAREN)
+        {
+            // Only the association that the type picks counts (C17 6.5.1.1p3), and the evaluator reads the whole
+            // selection when that one is constant.
+            const uint32_t after = wf_group_end(kinds, t + 1u, e);
+            uint32_t next = t;
+            uint8_t cls = 0u;
+            (void)wf_eval_const_expr_typed_cold(fc->eng, t, after, &next, &cls);
+            runtime = next != after || cls == BUSTER_WF_CONST_CLS_NONE;
             t = after - 1u;
         }
         else if (k == WF_TOK_IDENT)
@@ -883,7 +901,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
         }
         wty = wf_ty_ptr(wty, 0u);
         oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
-        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_spec_ex(0u, 2u, false, 0u, (pq & BUSTER_WF_OPT_Q_CONST) != 0u, (pq & BUSTER_WF_OPT_Q_VOLATILE) != 0u));
+        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_b1d_quals_ex(pq));
     }
 
     if (p < limit && kinds[p] == WF_TOK_IDENT)
@@ -1238,7 +1256,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         {
             const uint32_t sym = mc->loc_sym[id] != UINT32_MAX ? mc->loc_sym[id] : BUSTER_WF_B1D_LOCAL_SYM - 1u;
             const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, mc->loc_wf_ty[id]) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
-            wf_bind_push(eng, id, bind, (WfTyEx)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK));
+            wf_bind_push(eng, id, bind, wf_ident_ex(eng, id));
         }
     }
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end

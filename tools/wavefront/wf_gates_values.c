@@ -135,6 +135,9 @@ struct WfVlUnit
 // fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 // function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 // function, at every tile target too.
+// fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
+// `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
+// type; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -278,10 +281,14 @@ struct WfVlUnit
 // every tile target too.
 // stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
 // every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
+// generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
+// result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
 // functions and constant expressions; at every tile target too.
 // index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
 // index, pointer and element; at every tile target too.
+// assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
+// (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -291,8 +298,8 @@ struct WfVlUnit
 // qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
 // their calls; also checked at every tile target.
 // type_quals.c covers #5959: `const` and `volatile` at every level of a pointer, and `signed char` and `long long` behind
-// one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions; also
-// checked at every tile target.
+// one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions, and
+// #6008: `restrict` there, and the qualifiers of a function type's parameters and result; also checked at every tile target.
 // func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
 // (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
 // conditional address initializers, using defined non-crashing checks only.
@@ -307,6 +314,10 @@ struct WfVlUnit
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
 // clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
 // same values; both files are checked at every tile target too.
+// vector_cast.c covers casts between a vector and an integer of its size (#6038), in both directions and with every
+// kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
+// double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
+// which clang refuses in C.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -375,6 +386,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },
     { "atomic_layout", true },
@@ -416,6 +428,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_types", true },
     { "float128", true },
     { "float_init", true },
+    { "fn_declarators", true },
     { "fn_designator", true },
     { "fn_typedef", true },
     { "fnptr_result", true },
@@ -424,6 +437,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
     { "hide_chain", true },
@@ -507,6 +521,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity_grow", false },
     { "va_opt", true },
     { "vector_arith", true },
+    { "vector_cast", true },
     { "vector_div", true },
     { "vector_divmod", true },
     { "vector_mul", true },
@@ -896,6 +911,48 @@ static const WfVlRow wf_vl_vector_invalid[] = {
     { "typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a % b; }", "vector remainder of floating-point element type is not supported", false },
 };
 
+// Casts that keep no vector's bits (#6038): another size, a pointer, a floating type, _Bool and a structure.
+#define BUSTER_WF_VL_VECTOR_CAST "a vector converts only to and from a vector or an integer of its size"
+#define BUSTER_WF_VL_V2I "typedef int V2i __attribute__((vector_size(8)));\n"
+static const WfVlRow wf_vl_vector_cast[] = {
+    { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { return (int)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(int x) { return (V2i)x; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(__int128 x) { return (V2i)x; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "double vc_bad(V2i v) { return (double)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(double x) { return (V2i)x; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "void* vc_bad(V2i v) { return (void*)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad(void* p) { return (V2i)p; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "_Bool vc_bad(V2i v) { return (_Bool)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { long long a; };\nV2i vc_bad(struct vc_s s) { return (V2i)s; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)1.5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(1.0f + 2);", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = ((V2i)(__int128)5);", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(_Bool)1;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad = (V2i)(void*)0;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef short V2s __attribute__((vector_size(4)));\nV2i vc_bad = (V2i)(V2s)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_bad = (V2i)5; return vc_bad; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_bad = (V2i)1.5; return vc_bad; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad[2] = { (V2i)5LL, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "V2i vc_bad[4] = { [1 ... 2] = (V2i)1.5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct vc_s vc_bad = { 1, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct { struct vc_s s[2]; } vc_bad = { { { 1, { 2, 3 } }, { .v = (V2i)1.5 } } };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nint vc_f(void) { static struct vc_s vc_bad = { 1, (V2i)5 }; return vc_bad.a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "struct vc_s { int a; V2i v; };\nstruct vc_s* vc_bad = &(struct vc_s){ 1, (V2i)5 };", BUSTER_WF_VL_VECTOR_CAST, false },
+    { "typedef int V8i __attribute__((vector_size(32)));\nV8i vc_bad = (V8i)(__int128)5;", BUSTER_WF_VL_VECTOR_CAST, false },
+};
+
+// Arithmetic on vectors in a static initializer, which the constant evaluator can't do lane by lane (#6038).
+#define BUSTER_WF_VL_VECTOR_STATIC "initializer element is not a compile-time constant: unsupported vector expression"
+static const WfVlRow wf_vl_vector_static[] = {
+    { BUSTER_WF_VL_V2I "V2i vc_limit = -(V2i)5LL;", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_limit = (V2i)5LL + 3;", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_limit[1] = { (V2i)5LL - (V2i)6LL };", BUSTER_WF_VL_VECTOR_STATIC, false },
+    { BUSTER_WF_VL_V2I "V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", BUSTER_WF_VL_VECTOR_STATIC, false },
+};
+
 static const WfVlRow wf_vl_atomic[] = {
     { "_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
     { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, false },
@@ -994,6 +1051,31 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { char a : 9; }; int f(struct A* p) { return p->a; }", NULL, false },
     { "struct A { short a : 17; }; int f(struct A* p) { return p->a; }", NULL, false },
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
+};
+
+static const WfVlRow wf_vl_generic_const[] = {
+    { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
+    { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, int: 1 5, default: 1), \"m\");", NULL, false },
+    { "enum { A = _Generic(x, int: y, default: 1) };", "enumerator value is not an integer constant expression", false },
+    { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "enumerator value is not an integer constant expression", false },
+    { "enum { A = _Generic(x, long: 1) };", "enumerator value is not an integer constant expression", false },
+    { "int a[_Generic(x, int: y, default: 1)];", NULL, false },
+    { "int a[_Generic(x, long: 5)];", NULL, false },
+    { "int r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
+    { "int r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "double r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
+    { "double r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "int f(int v) { switch (v) { case _Generic(x, int: y, default: 1): return 1; } return 0; }", NULL, false },
+};
+
+static const WfVlRow wf_vl_generic_deep[] = {
+    { "_Static_assert(G17(1), \"m\");", NULL, false },
+    { "enum { A = G17(1) };", NULL, false },
+    { "int a[G17(1)];", NULL, false },
+    { "int* r = G17(&x);", NULL, false },
+    { "int r = G17(1);", NULL, false },
 };
 
 static const WfVlRow wf_vl_string[] = {
@@ -1446,6 +1528,22 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
+// A declarator that wf_parse_decl_item_cold reads whole has eight levels of up to eight array dimensions each (#6041). A
+// dimension past them was dropped, and the type's size with it.
+static const WfVlRow wf_vl_declarator[] = {
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
+    { "int (*f(void))[2][1][1][1][1][1][1][3] { return 0; } _Static_assert(sizeof *f() == 24, \"\");", NULL, true },
+    { "int (*f(void))[2][1][1][1][1][1][1][1][3] { return 0; }", "more than eight array dimensions", false },
+    { "_Static_assert(sizeof(int[2][1][1][1][1][1][1][3]) == 24, \"\");", NULL, true },
+    { "int s = sizeof(int[2][1][1][1][1][1][1][1][3]);", "more than eight array dimensions", false },
+    { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
+    { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
+    { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
+    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+};
+
 static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = '\351'; break;\n    case 1: r = '\200' + 1; break;\n    case 2: r='\377'; break;\n    case 3: r = ('\351' < 0); break;\n    case 4: r = 'a\351'; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case '\351': r = 1; break;\n    case '\200': r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { '\351', '\200', 1 };\nconst int cr_raw_int[] = { '\351', '\377' };\nconst signed char cr_raw_schar = '\351';\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if '\351' == -23\n    r |= 1u;\n#endif\n#if '\200' < 0\n    r |= 2u;\n#endif\n    return r;\n}\n";
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
@@ -1461,6 +1559,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
     // shifts as C does.
+    { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
+    { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
@@ -1471,6 +1571,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
+    { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
+    // Seventeen selections in each other, one more than generic_const.c's, which clang takes.
+    { "generic_const, too deep", BUSTER_WF_VL_ROWS(wf_vl_generic_deep), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "generic selections in a constant expression nested too deeply",
+      .prefix = "int x;\n#define G(v) _Generic(x, int: v, default: 0)\n#define G4(v) G(G(G(G(v))))\n#define G17(v) G(G4(G4(G4(G4(v)))))\n" },
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
@@ -1524,6 +1629,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
+    { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
@@ -1816,6 +1922,21 @@ static void wf_vl_differential(WfFx* fx, const char* what, const char* unit, con
     }
 }
 
+// A whole program of GNU C that clang refuses: wavefront's must print what gcc's prints.
+static void wf_vl_against_gcc(WfFx* fx, const char* name, const char* src)
+{
+    if (wf_dr_run(fx, "gcc", "", "--version") == 127)
+    {
+        printf("gcc is not installed: %s.c is skipped\n", name);
+    }
+    else if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", "-std=gnu17", "-w", src, "-o", wf_dr_at(fx, "g_gcc")), name) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_dr_at(fx, "g.o")), name) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", wf_dr_at(fx, "g.o"), "-o", wf_dr_at(fx, "g_wf")), name))
+    {
+        wf_vl_same_programs(fx, name, wf_dr_at(fx, "g_gcc"), wf_dr_at(fx, "g_wf"), NULL, NULL);
+    }
+}
+
 static void wf_vl_differentials(WfFx* fx)
 {
     // The largest supported alignments: 4096, and 96 bytes of stack arguments beside a 64-byte-aligned local (#5571).
@@ -1828,18 +1949,9 @@ static void wf_vl_differentials(WfFx* fx)
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
-    // IEEE binary128 spellings clang does not accept (#5600): float128_gnu.c, built by wavefront and by gcc, must print the
-    // same values.
-    if (wf_dr_run(fx, "gcc", "", "--version") == 127)
-    {
-        printf("gcc is not installed: float128_gnu.c is skipped\n");
-    }
-    else if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", "-std=gnu17", "-w", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"), "-o", wf_dr_at(fx, "f128_gcc")), "float128_gnu, gcc") &&
-             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"), "-o", wf_dr_at(fx, "f128.o")), "float128_gnu") &&
-             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", wf_dr_at(fx, "f128.o"), "-o", wf_dr_at(fx, "f128_wf")), "float128_gnu"))
-    {
-        wf_vl_same_programs(fx, "float128_gnu, against gcc's", wf_dr_at(fx, "f128_gcc"), wf_dr_at(fx, "f128_wf"), NULL, NULL);
-    }
+    // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
+    wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
 }
 
 // ---------------------------------------------------------------------------
