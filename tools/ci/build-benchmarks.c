@@ -466,7 +466,9 @@ static bool build_wavefront_binary(const char* sysroot_argument, const char* gcc
 {
     char output[4096];
     format_text(output, sizeof(output), "%s/%s", directory, name);
-    char* command[32];
+    char* command[64];
+    // Beside the arguments: clang, the sysroot's two, -o, the output and the NULL.
+    const bool fits = count + 6 <= sizeof(command) / sizeof(command[0]);
     size_t at = 0;
     command[at++] = "clang";
     if (sysroot_argument[0] != 0)
@@ -474,15 +476,19 @@ static bool build_wavefront_binary(const char* sysroot_argument, const char* gcc
         command[at++] = (char*)sysroot_argument;
         command[at++] = (char*)gcc_argument;
     }
-    for (size_t i = 0; i < count; i += 1)
+    for (size_t i = 0; fits && i < count; i += 1)
     {
         command[at++] = arguments[i];
     }
     command[at++] = "-o";
     command[at++] = output;
     command[at] = NULL;
-    return run_argv(command, NULL, NULL, NULL, false) == 0;
+    return fits && run_argv(command, NULL, NULL, NULL, false) == 0;
 }
+
+// The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 (#5827); tools/ci/changes.c's
+// self-test keeps them in step.
+#define BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS "-march=x86-64-v4", "-maes", "-mgfni", "-mvaes", "-mavx512vbmi", "-mavx512vbmi2", "-mavx512vpopcntdq", "-mavx512bitalg", "-mavx512vnni", "-mtune=znver5"
 
 static bool build_wavefront_binaries(const char* directory)
 {
@@ -500,23 +506,23 @@ static bool build_wavefront_binaries(const char* directory)
         format_text(gcc_argument, sizeof(gcc_argument), "--gcc-toolchain=%s", gcc_toolchain);
     }
     char* driver[] = {
-        "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
+        "-O3", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
         "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
         "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
         "-fno-pie", "-static", "-Isrc", "tools/wavefront/wf_driver.c", "-lm"
     };
     char* compact[] = {
-        "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
+        "-O3", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
         "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
         "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
         "-fno-pie", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info", "-Wl,-e,wf_cc_start",
         "-Isrc", "tools/wavefront/wf_cc.c"
     };
     char* gates[] = {
-        "-O2", "-march=znver5", "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_gates.c"
+        "-O2", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_gates.c"
     };
     char* bench[] = {
-        "-O2", "-march=znver5", "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_bench.c", "-lm"
+        "-O2", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_bench.c", "-lm"
     };
     ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "buster-wf", driver,
         sizeof(driver) / sizeof(driver[0]));

@@ -423,7 +423,7 @@ enum WfTokKind
     WF_TOK_PRAGMA_PACK = 154,
     WF_TOK_RAW_BYTES = 155,
     WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
@@ -441,7 +441,7 @@ static inline uint32_t wf_source_bom_len(const uint8_t* p, uint64_t len)
     return result;
 }
 
-// The diagnostic for a stray byte that begins no C token (#5450).
+// The diagnostic for a stray byte that begins no C token (#5450). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
 {
     const char* reason = "non-ASCII character outside a literal or comment is not supported";
@@ -456,6 +456,10 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '\\')
     {
         reason = "stray '\\' in program";
+    }
+    else if (c == '"')
+    {
+        reason = "missing terminating '\"' character";
     }
     return reason;
 }
@@ -5325,8 +5329,6 @@ typedef enum WfCensusSkipArm
     WF_CSKIP_STRUCT_MEMBER_STALL,
     WF_CSKIP_STRUCT_NESTED_STALL,
     WF_CSKIP_ENUM_STALL,
-    WF_CSKIP_PARAM_BAD_TYPE,
-    WF_CSKIP_PARAM_STALL,
     WF_CSKIP_KR_PARAM_STALL,
     WF_CSKIP_CALL_ARG_STALL,
     WF_CSKIP_EXTENSION_TOK,

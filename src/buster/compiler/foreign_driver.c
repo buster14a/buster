@@ -55,6 +55,8 @@ struct ForeignDriver
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
     bool merge_strings;
+    // Why --merge-strings merged nothing (foreign_strings_refusal), or null: set by the link, for its note.
+    const char* strings_refusal;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
     bool dedup_unwind;
@@ -2139,6 +2141,16 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
+// Says that --merge-strings merged nothing, and why (#5845). A note, not a warning, which --fatal-warnings would fail
+// the link on: the output is right, only larger. The daemon repeats it when an unchanged link needs no work.
+static void foreign_driver_strings_note(const ForeignDriver* driver)
+{
+    if (driver->strings_refusal != 0)
+    {
+        fprintf(stderr, "link-foreign: note: --merge-strings left the string literals unmerged: %s\n", driver->strings_refusal);
+    }
+}
+
 // A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
 typedef struct ForeignDriverWarning ForeignDriverWarning;
 struct ForeignDriverWarning
@@ -2445,7 +2457,6 @@ typedef enum ForeignDriverStage
     FOREIGN_DRIVER_STAGE_OPEN,
     FOREIGN_DRIVER_STAGE_RESOLVE,
     FOREIGN_DRIVER_STAGE_CONVERT,
-    FOREIGN_DRIVER_STAGE_DEDUP_UNWIND,
     FOREIGN_DRIVER_STAGE_MERGE_STRINGS,
     FOREIGN_DRIVER_STAGE_WRITE,
     FOREIGN_DRIVER_STAGE_RELEASE,
@@ -2459,9 +2470,10 @@ typedef enum ForeignDriverStage
 // one per core, and slower on the cores' SMT siblings (docs/linker-scaling.md, "Complete foreign links").
 #define BUSTER_FOREIGN_DRIVER_LANES 8
 
-// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's): one, and one more per
-// BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its thread's start and stop, its stack's and arenas'
-// first pages and the waits of every sync, which its share of the link must pay for (#594).
+// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's, compressed sections counted
+// decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its
+// thread's start and stop, its stack's and arenas' first pages and the waits of every sync, which its share of the link
+// must pay for (#594).
 static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 {
     const uint64_t paid = 1 + bytes / BUSTER_FOREIGN_DRIVER_LANE_BYTES;
@@ -2523,7 +2535,6 @@ static void foreign_driver_report(uint32_t lanes, uint32_t session, uint32_t ask
         "open",
         "resolve",
         "convert",
-        "dedup-unwind",
         "merge-strings",
         "write",
         "release",
@@ -2788,6 +2799,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                     continue;
                 }
                 const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
+                const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
                 if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
                     continue;
@@ -2810,7 +2822,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 fprintf(out, " ");
                 foreign_driver_map_object(out, foreign, unit);
                 fprintf(out, "(%.*s) 0x%016llx %8llx\n", (int)input_name.length, input_name.pointer != 0 ? input_name.pointer : "",
-                        (unsigned long long)address, (unsigned long long)link->atoms.size[atom]);
+                        (unsigned long long)address, (unsigned long long)size);
             }
         }
     }
@@ -2961,7 +2973,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
-    ForeignUnwindDedupLink deduplicated = { 0 };
     uint64_t convert[FOREIGN_LINK_PHASES] = { 0 };
     LaneFlow* const active_flow = run->flow_override != 0 ? run->flow_override : &run->flow;
     // The most lanes the link takes, which its session has (one if its threads couldn't start): --lanes's, or without it
@@ -3248,7 +3259,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
-            .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .skip_local_hashes = !driver.gc,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
@@ -3308,28 +3319,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
-    if (succeeded && !driver.help && !driver.relink && driver.dedup_unwind)
-    {
-        const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
-        const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
-        succeeded = result.error == FOREIGN_LINK_ERROR_NONE || result.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
-        if (result.error == FOREIGN_LINK_ERROR_NONE)
-        {
-            converted = deduplicated.converted;
-        }
-        else if (!succeeded)
-        {
-            fprintf(stderr, "link-foreign: unwind deduplication failed (%u, object %u, section %u, offset %llu)\n",
-                    (unsigned)result.error, result.object, result.import.section, (unsigned long long)result.import.offset);
-        }
-    }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
     if (succeeded && !driver.help && driver.merge_strings)
     {
         ForeignStringsMerge merged = { 0 };
         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
-        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+        driver.strings_refusal = foreign_strings_refusal(error);
+        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || driver.strings_refusal != 0;
+        foreign_driver_strings_note(&driver);
         if (!succeeded)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
@@ -3452,6 +3448,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .has_text_base = driver.linker.has_text_base,
                 .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
+                .pool_cies = driver.dedup_unwind,
                 .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
@@ -3655,6 +3652,11 @@ static int run_foreign_link(int argc, char** argv)
             const bool all_opened = run.foreign.input_count == 0 ||
                                     run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
                                     run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
+            if (all_opened && run.object_bytes >= BUSTER_FOREIGN_DRIVER_LANE_BYTES)
+            {
+                // Every input is open, but only one lane's bytes were asked for: the whole sum chooses the session.
+                run.object_bytes = foreign_open_first(&run.foreign, (uint64_t)(run.most - 1) * BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            }
             session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
                           all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
         }

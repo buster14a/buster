@@ -859,52 +859,59 @@ static String8 runtime_section(String8 bytes, const char* name)
 #define BUSTER_RUNTIME_STATIC_KINDS (BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC) | BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC_PIE))
 #define BUSTER_RUNTIME_EXECUTABLE_KINDS (BUSTER_RUNTIME_STATIC_KINDS | BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_DYNAMIC) | BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_NO_PIE))
 
-typedef struct RuntimeLinkerName RuntimeLinkerName;
-struct RuntimeLinkerName
-{
-    const char* name;
-    uint8_t kinds;
-};
+// The names' columns' rows, a name and the kinds it is defined for. .data's start, __data_start and data_start (#4906):
+// Scrt1.o defines both in its own .data contribution, which the linker places wherever that contribution lands; as GNU
+// ld's script defines them at the section's start, binding gives a runtime's definition of either to the linker
+// (bind_data_start_linker). _TLS_MODULE_BASE_ is the gnu2 TLS descriptor module base: a local hidden TLS symbol at the
+// start of the module's TLS segment.
+#define BUSTER_RUNTIME_LINKER_NAMES(X)                                   \
+    X("_GLOBAL_OFFSET_TABLE_", BUSTER_RUNTIME_EVERY_KIND)                \
+    X("__init_array_start", BUSTER_RUNTIME_EVERY_KIND)                   \
+    X("__init_array_end", BUSTER_RUNTIME_EVERY_KIND)                     \
+    X("__fini_array_start", BUSTER_RUNTIME_EVERY_KIND)                   \
+    X("__fini_array_end", BUSTER_RUNTIME_EVERY_KIND)                     \
+    X("_DYNAMIC", BUSTER_RUNTIME_DYNAMIC_SECTION_KINDS)                  \
+    X("__ehdr_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                   \
+    X("__executable_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)             \
+    X("__preinit_array_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)          \
+    X("__preinit_array_end", BUSTER_RUNTIME_EXECUTABLE_KINDS)            \
+    X("__rela_iplt_start", BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC)) \
+    X("__rela_iplt_end", BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC))   \
+    X("_etext", BUSTER_RUNTIME_EXECUTABLE_KINDS)                         \
+    X("etext", BUSTER_RUNTIME_EXECUTABLE_KINDS)                          \
+    X("__etext", BUSTER_RUNTIME_EXECUTABLE_KINDS)                        \
+    X("_edata", BUSTER_RUNTIME_EXECUTABLE_KINDS)                         \
+    X("edata", BUSTER_RUNTIME_EXECUTABLE_KINDS)                          \
+    X("__bss_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                    \
+    X("_end", BUSTER_RUNTIME_EXECUTABLE_KINDS)                           \
+    X("end", BUSTER_RUNTIME_EXECUTABLE_KINDS)                            \
+    X("__data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                   \
+    X("data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                     \
+    X("_TLS_MODULE_BASE_", BUSTER_RUNTIME_EVERY_KIND)
 
-static const RuntimeLinkerName runtime_linker_names[] = {
-    { "_GLOBAL_OFFSET_TABLE_", BUSTER_RUNTIME_EVERY_KIND },
-    { "__init_array_start", BUSTER_RUNTIME_EVERY_KIND },
-    { "__init_array_end", BUSTER_RUNTIME_EVERY_KIND },
-    { "__fini_array_start", BUSTER_RUNTIME_EVERY_KIND },
-    { "__fini_array_end", BUSTER_RUNTIME_EVERY_KIND },
-    { "_DYNAMIC", BUSTER_RUNTIME_DYNAMIC_SECTION_KINDS },
-    { "__ehdr_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__executable_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__preinit_array_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__preinit_array_end", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__rela_iplt_start", BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC) },
-    { "__rela_iplt_end", BUSTER_RUNTIME_KIND_BIT(RUNTIME_KIND_STATIC) },
-    { "_etext", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "etext", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__etext", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "_edata", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "edata", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "__bss_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "_end", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "end", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    // The .data section's start (#4906): Scrt1.o defines both in its own .data contribution, which the linker
-    // places wherever that contribution lands; as GNU ld's script defines them at the section's start, binding
-    // gives a runtime's definition of either to the linker (bind_data_start_linker).
-    { "__data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    { "data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
-    // The gnu2 TLS descriptor module base: a local hidden TLS symbol at the start of the module's TLS segment.
-    { "_TLS_MODULE_BASE_", BUSTER_RUNTIME_EVERY_KIND },
-};
+#define BUSTER_RUNTIME_LINKER_NAME_TEXT(text, kinds) text,
+#define BUSTER_RUNTIME_LINKER_NAME_LENGTH(text, kinds) sizeof(text) - 1,
+#define BUSTER_RUNTIME_LINKER_NAME_KINDS(text, kinds) kinds,
 
-// Whether the name is one of the names the linker of a runtime of `kind` defines.
+// The columns; an entry past the last name is of no kind.
+static const char* const runtime_linker_names[] = { BUSTER_RUNTIME_LINKER_NAMES(BUSTER_RUNTIME_LINKER_NAME_TEXT) };
+static const uint8_t runtime_linker_lengths[32] = { BUSTER_RUNTIME_LINKER_NAMES(BUSTER_RUNTIME_LINKER_NAME_LENGTH) };
+static const uint8_t runtime_linker_kinds[32] = { BUSTER_RUNTIME_LINKER_NAMES(BUSTER_RUNTIME_LINKER_NAME_KINDS) };
+
+// Whether the name is one of the names the linker of a runtime of `kind` defines: every name's kind and length at once,
+// then the bytes of the few that pass. Each symbol of a link asks; measuring the names here with strlen made a link's
+// time depend, by 2%, on where the build placed their literals (#5845).
 static bool runtime_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length)
 {
+    const __m256i lengths = _mm256_loadu_si256((const __m256i*)runtime_linker_lengths);
+    const __m256i kinds = _mm256_loadu_si256((const __m256i*)runtime_linker_kinds);
+    const __mmask32 defined = _mm256_test_epi8_mask(kinds, _mm256_set1_epi8((char)BUSTER_RUNTIME_KIND_BIT(kind)));
+    uint32_t candidates = length <= UINT8_MAX ? _mm256_mask_cmpeq_epi8_mask(defined, lengths, _mm256_set1_epi8((char)length)) : 0;
     bool result = false;
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(runtime_linker_names); i += 1)
+    while (candidates != 0 && !result)
     {
-        const char* name = runtime_linker_names[i].name;
-        const bool defined = (runtime_linker_names[i].kinds & BUSTER_RUNTIME_KIND_BIT(kind)) != 0;
-        result = result || (defined && strlen(name) == length && memcmp(name, bytes, length) == 0);
+        result = memcmp(runtime_linker_names[__builtin_ctz(candidates)], bytes, length) == 0;
+        candidates &= candidates - 1;
     }
     return result;
 }

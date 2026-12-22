@@ -552,14 +552,15 @@ run on the pull requests whose paths their workflow lists, which include
 
 **The target.** `BUSTER_HOST_ARCH=vector` builds `-march=x86-64-v4 -maes
 -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg
--mavx512vnni`, exactly `host_isa.h`'s predicate, never `native` or `znver5`;
+-mavx512vnni -mtune=znver5`, exactly `host_isa.h`'s predicate, never `-march=native` or
+`-march=znver5`. `BUSTER_HOST_ARCH=znver5` builds the same flags (#5827), so the row runs what ships;
 configuring fails for a target `host_isa.h` refuses
 (`cmake/BusterSettings.cmake`; since #2924, every target without its features). `./build.sh print-host-flags` prints the host
 target, which the inventory's commands that compile for the build's host
 (`tools/ci/correctness.tests`) pass to clang and to the compiler, for every
-row. The row tests the vector
-path compiled for x86-64-v4 with generic tuning, not `znver5`'s code
-generation: the 9700X still runs native correctness of the measured `znver5`
+row. The probe is
+built with the feature flags alone, since the image's `cc` may not know the
+tuning. The 9700X still runs native correctness of the measured
 build in the nightly window.
 
 **Items.** An item is a configuration's initial and its shard: `m2` was

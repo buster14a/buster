@@ -23,8 +23,6 @@ struct_bad_type	0	refuse	struct member type parse failure skips a token; must fa
 struct_member_stall	0	refuse	struct member loop made no progress and skipped a token; must fail
 struct_nested_stall	0	refuse	nested struct member loop made no progress and skipped a token; must fail
 enum_stall	0	refuse	enum list loop made no progress and skipped a token; must fail
-param_bad_type	0	refuse	function parameter type parse failure skips a token; must fail
-param_stall	0	refuse	function parameter loop made no progress and skipped a token; must fail
 kr_param_stall	0	refuse	K&R parameter list loop made no progress and skipped a token; must fail
 call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped one; must fail
 extension_tok	0	inert	GNU __extension__ prefix inside declarations and expressions; no code effect
