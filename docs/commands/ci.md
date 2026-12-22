@@ -493,7 +493,9 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   `tools/ci/hosted-tools.lock` (`tools/ci/hosted-release.c`). They come from
   the `hosted-inputs-v1-…` cache, else the run's artifact `ARTIFACT-NAME`,
   which preparation publishes only when that cache didn't verify for it
-  (#2372). It and the offline bundle below are kept 1 day.
+  (#2372). It and the offline bundle below are kept 1 day. A job that installs
+  none of LLVM's static libraries tries the smaller `hosted-tools-v1-…` cache
+  first ([Reduced inputs](../hosted-toolchain.md#reduced-inputs-5967)).
 - **Offline inputs:** `tools/ci/hosted-offline.c`'s bundle, the run's
   companion artifact `ARTIFACT-NAME-offline`. It holds:
   - the apt closure of `setup-hosted.c`'s packages, resolved on the
