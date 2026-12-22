@@ -92,11 +92,17 @@ enum WfOptB2KernelMask
 // 3. Persistent Generation-Stamped Workspace (Zero Per-Function Malloc/Memset)
 // ---------------------------------------------------------------------------
 
+#define BUSTER_WF_B2_ISA_BMI1 1u
+#define BUSTER_WF_B2_ISA_BMI2 2u
+#define BUSTER_WF_B2_ISA_ALL (BUSTER_WF_B2_ISA_BMI1 | BUSTER_WF_B2_ISA_BMI2)
+
 typedef struct WfOptB2Work WfOptB2Work;
 struct WfOptB2Work
 {
     WfOptIrArena arena;
     size_t persist_end; // arena offset after persistent generation-stamped arrays
+    uint32_t isa;       // what K-Match may select beyond baseline x86-64 (BUSTER_WF_B2_ISA_*)
+    bool unshared_slots; // the function calls setjmp: a second return may read a slot whose value the first path was done with
 
     uint32_t* gen_bb;   // generation marks per BB (len gen_bb_cap)
     uint32_t gen_bb_cap;
@@ -115,6 +121,7 @@ static inline bool wf_b2_work_init(WfOptB2Work* w, size_t arena_bytes)
 {
     bool ok = false;
     memset(w, 0, sizeof(*w));
+    w->isa = BUSTER_WF_B2_ISA_ALL;
     if (wf_opt_ir_arena_init(&w->arena, arena_bytes))
     {
         const uint32_t bcap = 16384u;
@@ -279,6 +286,12 @@ static inline bool wf_b2_ir_is_remat(const WfOptFunc* fn, uint32_t v)
     return remat;
 }
 
+// The types whose arithmetic is several instructions or a library call.
+static inline bool wf_b2_type_is_wide(uint8_t ty)
+{
+    return ty == WF_IR_TY_I128 || ty == WF_IR_TY_F80;
+}
+
 static inline bool wf_b2_fits_i32(uint64_t u)
 {
     const int64_t s = (int64_t)u;
@@ -308,14 +321,17 @@ static inline uint8_t wf_b2_icmp_to_x86_cc(uint32_t pred)
     return pred < WF_IR_ICMP_COUNT ? tbl[pred] : 4u;
 }
 
-static inline uint8_t wf_b2_fcmp_to_x86_cc(uint32_t pred)
+// The condition after ucomis, which sets ZF, PF and CF for a NaN: a and ae are false then, b and be true. So "less"
+// must be ordered as a or ae with the operands swapped (*SWAP), and "greater" unordered as b or be (#5832).
+static inline uint8_t wf_b2_fcmp_to_x86_cc(uint32_t pred, bool* swap)
 {
     static const uint8_t tbl[WF_IR_FCMP_COUNT] = {
-        [WF_IR_FCMP_OEQ] = 4u,  [WF_IR_FCMP_ONE] = 5u,  [WF_IR_FCMP_OLT] = 2u,  [WF_IR_FCMP_OLE] = 6u,
-        [WF_IR_FCMP_OGT] = 7u,  [WF_IR_FCMP_OGE] = 3u,  [WF_IR_FCMP_ORD] = 11u, [WF_IR_FCMP_UNO] = 10u,
-        [WF_IR_FCMP_UEQ] = 4u,  [WF_IR_FCMP_UNE] = 5u,  [WF_IR_FCMP_ULT] = 2u,  [WF_IR_FCMP_ULE] = 6u,
-        [WF_IR_FCMP_UGT] = 7u,  [WF_IR_FCMP_UGE] = 3u,
+        [WF_IR_FCMP_OEQ] = BUSTER_WF_B2_CC_OEQ, [WF_IR_FCMP_ONE] = 5u,  [WF_IR_FCMP_OLT] = 7u,  [WF_IR_FCMP_OLE] = 3u,
+        [WF_IR_FCMP_OGT] = 7u,                  [WF_IR_FCMP_OGE] = 3u,  [WF_IR_FCMP_ORD] = 11u, [WF_IR_FCMP_UNO] = 10u,
+        [WF_IR_FCMP_UEQ] = 4u,                  [WF_IR_FCMP_UNE] = BUSTER_WF_B2_CC_UNE,
+        [WF_IR_FCMP_ULT] = 2u,                  [WF_IR_FCMP_ULE] = 6u,  [WF_IR_FCMP_UGT] = 2u,  [WF_IR_FCMP_UGE] = 6u,
     };
+    *swap = pred == WF_IR_FCMP_OLT || pred == WF_IR_FCMP_OLE || pred == WF_IR_FCMP_UGT || pred == WF_IR_FCMP_UGE;
     return pred < WF_IR_FCMP_COUNT ? tbl[pred] : 4u;
 }
 
@@ -342,6 +358,57 @@ static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
     return op < WF_IR_OP_COUNT ? (uint32_t)wf_ir_op_operand_count_tbl[op] : 0u;
 }
 
+// One function's columns, from its rows.
+static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn, WfOptSoAFunc* sf)
+{
+    bool ok = true;
+    const uint32_t ni = fn->inst_count;
+    const uint32_t np = (ni + 63u) & ~63u;
+    const uint32_t alloc_n = np == 0u ? 64u : np;
+    sf->base_fn = fn;
+    sf->inst_count = ni;
+    sf->inst_pad = alloc_n;
+    sf->block_count = fn->block_count;
+    sf->op = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
+    sf->ty = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
+    sf->flags = (uint16_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint16_t), 64u);
+    sf->op0 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
+    sf->op1 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
+    sf->op2 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
+    sf->imm_u64 = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint64_t), 64u);
+    sf->alias_id = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
+    sf->meta = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
+    if (sf->op == NULL || sf->ty == NULL || sf->flags == NULL || sf->op0 == NULL || sf->op1 == NULL ||
+        sf->op2 == NULL || sf->imm_u64 == NULL || sf->alias_id == NULL || sf->meta == NULL)
+    {
+        ok = false;
+    }
+    else
+    {
+        for (uint32_t i = 0u; i < ni; i += 1u)
+        {
+            const WfOptInst* const ins = &fn->insts[i];
+            const WfOptInstAux* const aux = &fn->aux[i];
+            sf->op[i] = ins->op;
+            sf->ty[i] = ins->ty;
+            sf->flags[i] = ins->flags;
+            sf->op0[i] = ins->op0;
+            sf->op1[i] = ins->op1;
+            sf->op2[i] = ins->op2;
+            sf->imm_u64[i] = aux->imm_u64;
+            sf->alias_id[i] = aux->alias_id;
+            sf->meta[i] = aux->meta;
+        }
+        for (uint32_t i = ni; i < alloc_n; i += 1u)
+        {
+            sf->op0[i] = BUSTER_WF_IR_VAL_NONE;
+            sf->op1[i] = BUSTER_WF_IR_VAL_NONE;
+            sf->op2[i] = BUSTER_WF_IR_VAL_NONE;
+        }
+    }
+    return ok;
+}
+
 // Materialize native 64B-padded SoA module from loaded WfOptModule (done once at load time before timing!).
 static inline bool wf_b2_soa_build_from_mod(const WfOptModule* mod, WfOptSoAModule* out, size_t arena_bytes)
 {
@@ -356,52 +423,7 @@ static inline bool wf_b2_soa_build_from_mod(const WfOptModule* mod, WfOptSoAModu
         ok = (out->funcs != NULL);
         for (uint32_t fi = 0u; fi < mod->func_count && ok; fi += 1u)
         {
-            const WfOptFunc* const fn = &mod->funcs[fi];
-            WfOptSoAFunc* const sf = &out->funcs[fi];
-            const uint32_t ni = fn->inst_count;
-            const uint32_t np = (ni + 63u) & ~63u;
-            const uint32_t alloc_n = np == 0u ? 64u : np;
-            sf->base_fn = fn;
-            sf->inst_count = ni;
-            sf->inst_pad = alloc_n;
-            sf->block_count = fn->block_count;
-            sf->op = (uint8_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
-            sf->ty = (uint8_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
-            sf->flags = (uint16_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint16_t), 64u);
-            sf->op0 = (uint32_t*)wf_opt_ir_arena_alloc(&out->arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-            sf->op1 = (uint32_t*)wf_opt_ir_arena_alloc(&out->arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-            sf->op2 = (uint32_t*)wf_opt_ir_arena_alloc(&out->arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-            sf->imm_u64 = (uint64_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint64_t), 64u);
-            sf->alias_id = (uint32_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-            sf->meta = (uint32_t*)wf_opt_ir_arena_zalloc(&out->arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-            if (sf->op == NULL || sf->ty == NULL || sf->flags == NULL || sf->op0 == NULL || sf->op1 == NULL ||
-                sf->op2 == NULL || sf->imm_u64 == NULL || sf->alias_id == NULL || sf->meta == NULL)
-            {
-                ok = false;
-            }
-            else
-            {
-                for (uint32_t i = 0u; i < ni; i += 1u)
-                {
-                    const WfOptInst* const ins = &fn->insts[i];
-                    const WfOptInstAux* const aux = &fn->aux[i];
-                    sf->op[i] = ins->op;
-                    sf->ty[i] = ins->ty;
-                    sf->flags[i] = ins->flags;
-                    sf->op0[i] = ins->op0;
-                    sf->op1[i] = ins->op1;
-                    sf->op2[i] = ins->op2;
-                    sf->imm_u64[i] = aux->imm_u64;
-                    sf->alias_id[i] = aux->alias_id;
-                    sf->meta[i] = aux->meta;
-                }
-                for (uint32_t i = ni; i < alloc_n; i += 1u)
-                {
-                    sf->op0[i] = BUSTER_WF_IR_VAL_NONE;
-                    sf->op1[i] = BUSTER_WF_IR_VAL_NONE;
-                    sf->op2[i] = BUSTER_WF_IR_VAL_NONE;
-                }
-            }
+            ok = wf_b2_soa_build_func(&out->arena, &mod->funcs[fi], &out->funcs[fi]);
         }
         if (!ok)
         {

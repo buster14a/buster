@@ -1902,9 +1902,22 @@ struct WfLabelDataFixup
     uint16_t label_b;
     uint8_t width;    // the element's bytes: 4 or 8
     bool is_unsigned; // a negative difference wraps
-    bool is_tls;      // data_off is in .tdata
+    bool is_tls;      // data_off is in .tdata and data_reloc_idx in its table
 };
 _Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
+
+// What a static initializer writes to: a section's bytes and its relocation table (#5850).
+typedef struct WfInitSection WfInitSection;
+struct WfInitSection
+{
+    uint8_t* sec;
+    WfObjReloc* relocs;
+    uint32_t used;
+    uint32_t cap;
+    uint32_t reloc_count;
+    uint32_t reloc_cap;
+    uint32_t reloc_max_off;
+};
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;
@@ -2097,6 +2110,7 @@ struct WfGlobalLit
     uint32_t target_ty;
     uint32_t expr_p;
     uint32_t lbrace;
+    bool in_tls; // ptr_off is in .tdata
 };
 
 // A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
@@ -2215,6 +2229,57 @@ struct WfFnJob
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint64_t kr_float_mask; // K&R float parameters whose incoming ABI value is promoted double
 };
+
+#define BUSTER_WF_ATTR_MEMOS 32u
+#define BUSTER_WF_TAIL_MEMOS 64u
+
+// An `__attribute__((...))` of up to 32 tokens and what it does to a file-scope function or typedef (#5928).
+typedef struct WfAttrMemo WfAttrMemo;
+struct WfAttrMemo
+{
+    uint32_t data[32] __attribute__((aligned(64)));
+    uint8_t kind[32];
+    uint32_t kind_mask; // the list's tokens
+    uint32_t data_mask; // the ones a value belongs to
+    uint32_t gen;
+    uint8_t len;
+    uint8_t effect; // WF_AMEMO_*
+    uint8_t vis;
+    uint8_t per_unit; // 1 for a list with a value of this unit alone: which of attr_memo_gen gen is about
+};
+
+#define BUSTER_WF_PHRASE_MEMOS 256u
+
+// What a phrase declares.
+enum WfPhraseUse
+{
+    WF_PHRASE_OTHER = 0u,
+    WF_PHRASE_FUNCTION = 1u,
+    WF_PHRASE_TYPEDEF = 2u,
+    WF_PHRASE_OBJECT = 3u, // an `extern` one
+};
+
+// The tokens of a declaration up to its first `(` or its `;`, such as `extern const char * f (` or `typedef size_t n ;`,
+// and what they say of its name (#5928). Positions count from that last token.
+// A C library's headers have some 400 of them.
+typedef struct WfPhraseMemo WfPhraseMemo;
+struct WfPhraseMemo
+{
+    uint64_t kinds;       // up to eight token kinds, 0 behind them
+    uint64_t first_bind;  // what is bound to the first name among or behind them
+    uint64_t bind[2];     // the binding of a function or typedef; the second is for a function without parameters
+    uint32_t ty;          // the type, or a function's return type
+    uint32_t around;      // the last token and the three behind it, where around_mask is set, must be these
+    uint32_t around_mask;
+    uint32_t name_at;     // the declared name
+    uint32_t params_at;   // a function's first parameter token
+    uint32_t fn_mask;     // all ones for a function
+    uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
+    uint8_t first_ex;     // ident_ty_extra of the first name
+    uint8_t ex;           // and of the declared name
+    uint8_t vis_mask;     // the bits of ident_ty_extra that a visibility goes to
+    uint8_t use;          // WF_PHRASE_*
+} __attribute__((aligned(64)));
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -2918,6 +2983,16 @@ struct WfEngine
     uint32_t text_align;
     uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
     uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
+    // The section data_sec and data_relocs do not name (#5850): .tdata, except while a thread-local object's
+    // initializer is being evaluated (wf_tls_init_swap_cold), when it is .data. Its relocation table is allocated by the
+    // first relocation. At the tail so no hot field moves.
+    WfInitSection init_other;
+    // What attribute lists do, by their tokens (c_wavefront_decl_phrase.c, #5928). An entry holds while its gen is one more
+    // than attr_memo_gen's: the first counts the times that identifiers' numbers were given anew, the second the units.
+    uint32_t attr_memo_gen[2];
+    WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
+    WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
+    WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -3020,7 +3095,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only);
+    bool c99_inline_only, bool kr_definition, uint64_t kr_float_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -4762,6 +4837,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
+#define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

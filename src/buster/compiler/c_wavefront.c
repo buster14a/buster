@@ -230,7 +230,8 @@ static bool wf_grow_data_relocs_cold(WfEngine* eng)
     bool ok = false;
     if (eng->data_reloc_cap < BUSTER_WF_MAX_DATA_RELOCS)
     {
-        uint32_t ncap = eng->data_reloc_cap * 2u;
+        // .tdata's table starts empty (#5850).
+        uint32_t ncap = eng->data_reloc_cap != 0u ? eng->data_reloc_cap * 2u : 256u;
         if (ncap > BUSTER_WF_MAX_DATA_RELOCS || ncap < eng->data_reloc_cap)
         {
             ncap = BUSTER_WF_MAX_DATA_RELOCS;
@@ -1154,8 +1155,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
-        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
-        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
+        // wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097.
+        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4098u * sizeof(uint32_t), 64u);
+        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4098u * sizeof(uint32_t), 64u);
         eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
         if (eng->lazy_tile != NULL)
         {
@@ -1165,6 +1167,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         eng->tdata_cap = 256u << 10;
         eng->tdata = (uint8_t*)wf_slab_alloc(s, eng->tdata_cap, 64u);
+        eng->init_other = (WfInitSection){
+            .sec = eng->tdata,
+            .cap = eng->tdata_cap,
+        };
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(ds, (uint64_t)eng->data_reloc_cap * sizeof(WfObjReloc), 64u);
         eng->vfs_entries = (WfVfsEntry*)wf_slab_alloc((use_dense_huge && is_large_4m) ? ds : s, (uint64_t)BUSTER_WF_MAX_VFS_HDRS * sizeof(WfVfsEntry), 64u);
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(is_batch ? &vfs_slab : ((use_dense_huge && !is_large_single && !is_unity) ? ds : s), sizeof(WfPredefSnap), 64u);
@@ -1790,6 +1796,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
                                 eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) &&
                                 eng->t1_gen < 0x7ff0u;
+    if (!persist_idents)
+    {
+        eng->attr_memo_gen[0] += 1u;
+    }
     if (!persist_idents || eng->failed || eng->snap_arenas_ptr != snap)
     {
         eng->last_pre_ent = NULL;
@@ -2197,6 +2207,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
+    eng->init_other.reloc_count = 0u;
+    eng->init_other.reloc_max_off = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
@@ -7158,6 +7170,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
+    eng->init_other.reloc_count = 0u;
+    eng->init_other.reloc_max_off = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {

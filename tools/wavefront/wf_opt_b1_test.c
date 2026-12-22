@@ -8,6 +8,8 @@
 //   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
 //   - Loop transform T1's report-only recognizer (#4967 T1.1, c_wavefront_opt_t1.c): --t1-self-test runs its shape
 //     fixtures; --t1-report (with --t1-list for one line a sum) counts strict floating sums in nests over --file/--batch.
+//   - --run-b2: --ctest's and --op-families' programs also run as B2's machine operations, which must do what the IR does
+//     (#5833, wf_opt_b2_exec.c).
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
@@ -25,6 +27,7 @@
 #include <buster/compiler/c_wavefront_opt_t1.c>
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
+#include "wf_opt_b2_exec.c"
 
 static WfEngine b1_eng;
 static WfOptCtx b1_opt;
@@ -215,7 +218,89 @@ static bool b1_find_func_by_name(const WfOptModule* mod, const char* name, uint3
     return found;
 }
 
-static bool b1_run_interp_main(const WfOptModule* mod, WfOptInterpResult* out_res)
+// Programs that B2's machine operations cannot run, and why (#5833): each must be refused with this message, and every
+// other program must do in them what it does in the IR.
+typedef struct B1B2Refusal B1B2Refusal;
+struct B1B2Refusal
+{
+    const char* name;
+    const char* why;
+};
+
+#define BUSTER_B1_TLS_REFUSAL "RIP-relative address of a thread-local object"
+static const B1B2Refusal b1_b2_refusals[] = {
+    { "static_tls_initializers", BUSTER_B1_TLS_REFUSAL },         // #5829
+    { "tls_addr", BUSTER_B1_TLS_REFUSAL },                        // #5829
+};
+
+typedef struct B1B2Tally B1B2Tally;
+struct B1B2Tally
+{
+    uint32_t matched;
+    uint32_t refused;
+    uint32_t stopped; // refused by the IR interpreter first
+    uint64_t steps;
+    uint64_t ir_ns;
+    uint64_t machine_ns;
+};
+
+static bool b1_run_b2 = false;
+static B1B2Tally b1_b2_tally;
+
+// Runs main as IR and as B2's machine operations, and leaves the IR's result in OUT_RES. False, after saying why, when
+// the operations do something else.
+static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterpVal* args, uint32_t argc, WfOptInterpResult* out_res)
+{
+    const char* why = NULL;
+    for (size_t i = 0u; i < sizeof(b1_b2_refusals) / sizeof(b1_b2_refusals[0]); i += 1u)
+    {
+        why = strcmp(name, b1_b2_refusals[i].name) == 0 ? b1_b2_refusals[i].why : why;
+    }
+    B2xPair* const pair = (B2xPair*)malloc(sizeof(B2xPair));
+    B2xCode code;
+    const bool compiled = b2x_compile(&code, mod);
+    bool ok = pair != NULL && code.outs != NULL;
+    if (ok)
+    {
+        b2x_open(pair, mod, &code, UINT64_C(1000000000));
+        const enum B2xVerdict v = b2x_run_program(pair, wf_opt_mod_find_sym(mod, "main", 4u), args, argc);
+        const bool refused = why != NULL && v == B2X_REFUSED && strstr(pair->why, why) != NULL;
+        ok = v == B2X_IR_STOPPED || (compiled && (why != NULL ? refused : v == B2X_MATCH));
+        if (!ok)
+        {
+            fprintf(stderr, "  FAIL [%s]: as B2's machine operations it %s%s: %s\n", name, compiled ? "" : "has a function that is not compiled, and ", b2x_verdict_names[v], pair->why);
+        }
+        b1_b2_tally.matched += v == B2X_MATCH ? 1u : 0u;
+        b1_b2_tally.refused += refused ? 1u : 0u;
+        b1_b2_tally.stopped += v == B2X_IR_STOPPED ? 1u : 0u;
+        b1_b2_tally.steps += pair->machine_res.steps;
+        b1_b2_tally.ir_ns += pair->ir_ns;
+        b1_b2_tally.machine_ns += pair->machine_ns;
+        *out_res = pair->ir_res;
+        memset(&pair->ir_res, 0, sizeof(pair->ir_res));
+        b2x_close(pair);
+    }
+    else
+    {
+        fprintf(stderr, "  FAIL [%s]: out of memory for its machine operations\n", name);
+    }
+    b2x_free(&code);
+    free(pair);
+    return ok;
+}
+
+static void b1_print_b2(const char* what)
+{
+    if (b1_run_b2)
+    {
+        printf("%s as B2's machine operations: %u match the IR, %u refused as expected, %u stopped in the IR (%llu operations, %.0f ms beside the IR's %.0f ms)\n", what,
+               b1_b2_tally.matched, b1_b2_tally.refused, b1_b2_tally.stopped, (unsigned long long)b1_b2_tally.steps, (double)b1_b2_tally.machine_ns / 1e6, (double)b1_b2_tally.ir_ns / 1e6);
+        memset(&b1_b2_tally, 0, sizeof(b1_b2_tally));
+    }
+}
+
+// NAME is the program's, for --run-b2's messages.
+static bool b1_run_interp_main(const WfOptModule* mod, const char* name, WfOptInterpResult* out_res)
 {
     bool ok = false;
     memset(out_res, 0, sizeof(*out_res));
@@ -238,7 +323,19 @@ static bool b1_run_interp_main(const WfOptModule* mod, WfOptInterpResult* out_re
             args[1].v.u64 = 0u;
             argc = 2u;
         }
-        ok = wf_opt_interp_run(mod, "main", args, argc, UINT64_C(1000000000), out_res);
+        if (b1_run_b2)
+        {
+            const bool same = b1_run_both(mod, name, args, argc, out_res);
+            ok = same && out_res->ok;
+            if (!same && out_res->ok)
+            {
+                snprintf(out_res->msg, sizeof(out_res->msg), "its machine operations do something else");
+            }
+        }
+        else
+        {
+            ok = wf_opt_interp_run(mod, "main", args, argc, UINT64_C(1000000000), out_res);
+        }
     }
     else
     {
@@ -415,6 +512,65 @@ static bool b1_wide_func_name_rodata_ok(const WfOptModule* mod)
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
+            // body, beside other types, and past the eighth floating argument.
+            "kr_float_params",
+            "#include <stdio.h>\n"
+            "float half(x) float x; { return x / 2; }\n"
+            "float addr(x, c) float x; int c; { float* p = &x; *p += c; return x; }\n"
+            "int skip(x, k) float x; int k; { return k; }\n"
+            "double many(a, b, c, d, e, f, g, h, i, k, j) float a, b, c, d, e, f, g, h, i, j; int k;\n"
+            "{ return a + b + c + d + e + f + g + h + i * 2 + j * 3 + k; }\n"
+            "int main(void) {\n"
+            "    float three = 3.0, x = 1.5;\n"
+            "    printf(\"%g %g %d %g\\n\", half(three), addr(x, 2), skip(x, 7),\n"
+            "           many(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, x + 8, 100, three));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1.5 3.5 7 168\n",
+        },
+        {
+            // Old-style char, short and _Bool parameters arrive as the promoted int (#5926): arguments out of the declared
+            // type's range, address taken, unnamed by the body, beside other types, and past the sixth integer argument;
+            // called directly, before the definition and through pointers. A _Bool parameter is converted, not truncated:
+            // 2 and 256 are 1 (C17 6.9.1p10), where clang and gcc keep the low bits.
+            "kr_narrow_params",
+            "#include <stdio.h>\n"
+            "int sc(c) signed char c; { return c; }\n"
+            "int uc(c) unsigned char c; { return c; }\n"
+            "int ss(s) short s; { return s; }\n"
+            "int us(s) unsigned short s; { return s; }\n"
+            "int bo(b) _Bool b; { return b; }\n"
+            "int addr(c, s) char c; short s; { char* p = &c; short* q = &s; *p += 1; *q -= 1; return c * 1000 + s; }\n"
+            "int skip(c, k) char c; int k; { return k; }\n"
+            "int mix(a, x, b, y, p, l) signed char a; float x; short b; double y; char* p; long l;\n"
+            "{ a += 1; return a + (int)(x * 2) + b + (int)y + *p + (int)l; }\n"
+            "int many(a, b, c, d, e, f, g, h) signed char a, b, c, d, e, f, g; short h;\n"
+            "{ return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8; }\n"
+            "int proto(int);\n"
+            "int later();\n"
+            "int main(void) {\n"
+            "    signed char c = -3;\n"
+            "    short s = -300;\n"
+            "    float x = 1.5;\n"
+            "    printf(\"%d %d %d %d %d\\n\", sc(3), sc(c), sc(0x1ff), uc(-1), uc(c));\n"
+            "    printf(\"%d %d %d %d %d\\n\", ss(s), ss(0x18000), us(-1), us(s), ss(c));\n"
+            "    printf(\"%d %d %d\\n\", bo(0), bo(1), proto(300));\n"
+            "    int (*old)() = sc;\n"
+            "    int (*typed)(int) = proto;\n"
+            "    int (*flag)() = bo;\n"
+            "    printf(\"%d %d %d %d\\n\", bo(2), bo(256), flag(256), flag(0));\n"
+            "    printf(\"%d %d %d %d %d\\n\", old(3), old(c), typed(300), typed(c), later(s));\n"
+            "    printf(\"%d %d %d %d\\n\", addr(4, 7), skip(c, 5), mix(c, x, s, 2.5, \"A\", 9L), many(1, 2, 3, c, 5, 6, 7, s));\n"
+            "    return 0;\n"
+            "}\n"
+            "int proto(c) char c; { return c; }\n"
+            "int later(s) unsigned short s; { return s; }\n",
+            0,
+            "3 -3 -1 255 253\n-300 -32768 65535 65236 -3\n0 1 44\n1 1 1 0\n3 -3 44 -3 65236\n5006 5 -223 -2288\n",
+        },
         {
             "atomics_full",
             "#include <stdio.h>\n"
@@ -632,6 +788,332 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "ok=1\n",
         },
+        {
+            "float_literals",
+            "#include <stdio.h>\n"
+            "static float half(void) { return 0.5f; }\n"
+            "static double times(double a, float b) { return a * b; }\n"
+            "int main(void) {\n"
+            "    float f = 2.5f, z = 0.0f, big = 1e30f;\n"
+            "    static float s = 1.25f;\n"
+            "    f += 0.25f;\n"
+            "    printf(\"%g %g %g %g %g %g %d\\n\", f, half(), times(2.0, 1.5f), s, z, big / 1e30f, f > 2.5f);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2.75 0.5 3 1.25 0 1 1\n",
+        },
+        {
+            "static_local_initializers",
+            "#include <stdio.h>\n"
+            "struct In { short x, y; };\n"
+            "struct P { int a; const char *s; struct In in[2]; double d; };\n"
+            "static int glob = 42;\n"
+            "int gg[4] = { 1, 2, 3, 4 };\n"
+            "static int inc(int x) { return x + 1; }\n"
+            "static int twice(int x) { return x * 2; }\n"
+            "static int row(int i) {\n"
+            "    static const unsigned char tab[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+            "    static const unsigned char log_2[64] = {\n"
+            "        0,1,2,2,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,\n"
+            "        6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7\n"
+            "    };\n"
+            "    static struct P ps[] = { { 1, \"one\", { { 1, 2 }, { 3, 4 } }, 1.5 }, { .a = 2, .s = \"two\", .in[1].y = 9, .d = -2.5 } };\n"
+            "    static int (*const fs[])(int) = { inc, twice, inc };\n"
+            "    static int self = 7;\n"
+            "    static int *to_self = &self;\n"
+            "    static void *me = &me;\n"
+            "    static int *into = &gg[2], *to_glob = &glob;\n"
+            "    static const float fa[3] = { 1.5f, -0.5f, 3 };\n"
+            "    static const char str[8] = \"hey\";\n"
+            "    static char open_str[] = \"unsized\";\n"
+            "    static const char *const names[] = { \"a\", \"bb\", \"ccc\" };\n"
+            "    int loc[5];\n"
+            "    static unsigned n = sizeof(loc) / sizeof(loc[0]);\n"
+            "    static long range[6] = { [1 ... 3] = 5, 9 };\n"
+            "    static int calls;\n"
+            "    { static int inner = 3; static int *p = &inner; calls += *p; }\n"
+            "    printf(\"%d %d %d %d %d %s %d %d %g %s %d %g\\n\", tab[1][i], log_2[31], log_2[32], log_2[63], ps[0].a, ps[0].s, ps[0].in[1].x,\n"
+            "           ps[0].in[1].y, ps[0].d, ps[1].s, ps[1].in[1].y, ps[1].d);\n"
+            "    printf(\"%d %d %d %d %d %g %g %s %s %d %s %u %ld %ld %d\\n\", fs[i](10), *to_self, me == (void *)&me, *into, *to_glob, fa[1], fa[2],\n"
+            "           str, open_str, (int)sizeof open_str, names[i], n, range[3], range[4], calls);\n"
+            "    return calls;\n"
+            "}\n"
+            "int main(void) { row(0); return row(1) - 6; }\n",
+            0,
+            "4 5 6 7 1 one 3 4 1.5 two 9 -2.5\n"
+            "11 7 1 3 42 -0.5 3 hey unsized 8 a 5 5 9 3\n"
+            "5 5 6 7 1 one 3 4 1.5 two 9 -2.5\n"
+            "20 7 1 3 42 -0.5 3 hey unsized 8 bb 5 5 9 6\n",
+        },
+        {
+            // The same for objects with thread storage duration (#5922): addresses of objects and functions, with offsets.
+            "static_tls_initializers",
+            "#include <stdio.h>\n"
+            "int g = 5, gg[4] = { 1, 2, 3, 4 };\n"
+            "static int nine(void) { return 9; }\n"
+            "int main(void) {\n"
+            "    static _Thread_local int *t[4] = { 0, &g, &gg[2], gg + 3 };\n"
+            "    static _Thread_local struct { int (*fn)(void); const char *s; } r[2] = { { nine, \"ab\" }, { .s = \"cd\" + 1 } };\n"
+            "    static _Thread_local int n = 3;\n"
+            "    n += 1;\n"
+            "    printf(\"%d %d %d %d %d %s %d %s %d\\n\", t[0] == 0, t[1] == &g, *t[1], *t[2], *t[3], r[0].s, r[0].fn(), r[1].s, n);\n"
+            "    return r[1].fn != 0;\n"
+            "}\n",
+            0,
+            "1 1 5 3 4 ab 9 d 4\n",
+        },
+        {
+            // Relocations of .tdata objects belong to them, not to the .data objects at the same offsets (#5850).
+            "tls_addr",
+            "#include <stdio.h>\n"
+            "int first = 1234;\n"
+            "int g = 5;\n"
+            "int *shared = &first;\n"
+            "_Thread_local int *tp = &g;\n"
+            "_Thread_local struct { const char *s; int *p; } r[2] = { { \"ab\", &first }, { \"cd\", &(int){ 7 } } };\n"
+            "int main(void) { printf(\"%d %d %d %d %s %d %s %d\\n\", first, g, *shared, *tp, r[0].s, *r[0].p, r[1].s,\n"
+            "                        *r[1].p); return 0; }\n",
+            0,
+            "1234 5 1234 5 ab 1234 cd 7\n",
+        },
+        {
+            // Tags, enumerators and typedefs that a block declares end with it.
+            "block_scope_names",
+            "#include <stdio.h>\n"
+            "struct T { char c[4]; };\n"
+            "enum E { A = 1, B = 2 };\n"
+            "static int inner(int x) {\n"
+            "    int r = sizeof(struct T) * 1000 + B;\n"
+            "    {\n"
+            "        struct T { long v[3]; } t = { { 1, 2, 3 } };\n"
+            "        enum { A = 10, B = 20, C };\n"
+            "        r += (int)sizeof t + (int)t.v[2] + A + B + C;\n"
+            "        if (x) { union T { int i; char big[40]; }; enum { B = 7 }; r += (int)sizeof(union T) + B; }\n"
+            "        r += B;\n"
+            "    }\n"
+            "    typedef short W;\n"
+            "    { typedef long W; r += (int)sizeof(W); }\n"
+            "    return r + (int)sizeof(struct T) + A + (int)sizeof(W);\n"
+            "}\n"
+            "int main(void) { printf(\"%d %d\\n\", inner(0), inner(1)); return 0; }\n",
+            0,
+            "4115 4162\n",
+        },
+        {
+            // A call through a pointer converts its arguments to the parameters' types, as a direct one does, and `*` of a function is the function.
+            "function_pointer_calls",
+            "#include <stdio.h>\n"
+            "typedef int Fn(int);\n"
+            "typedef float (*Two)(float, char);\n"
+            "struct Ops { double (*half)(float); Fn *inc; long (*wide)(long, unsigned char); };\n"
+            "static double half(float x) { return x / 2; }\n"
+            "static int inc(int x) { return x + 1; }\n"
+            "static int dec(int x) { return x - 1; }\n"
+            "static long wide(long a, unsigned char b) { return a * 10 + b; }\n"
+            "static float two(float a, char b) { return a - b; }\n"
+            "static Fn *pick(int i) { static Fn *const t[] = { inc, dec }; return t[i]; }\n"
+            "static int apply(Fn f, int x) { return f(x); }\n"
+            "static int vary(const char *f, ...) { return f[0]; }\n"
+            "int main(void) {\n"
+            "    struct Ops o = { half, inc, wide };\n"
+            "    double (*fp)(float) = half, (*arr[2])(float) = { half, &half };\n"
+            "    Fn *p = dec, **pp = &p;\n"
+            "    Two q = two;\n"
+            "    int (*v)(const char *, ...) = vary;\n"
+            "    typedef int Local(int);\n"
+            "    Local *g = inc;\n"
+            "    int i = 3;\n"
+            "    double d = 5;\n"
+            "    printf(\"%g %g %g %g\\n\", fp(i), arr[1](d), (*o.half)(7), (&half)(9));\n"
+            "    printf(\"%d %d %d %d %d\\n\", (*p)(5), (**pp)(7), (***pp)(8), (*inc)(1), (*pick(1))(30));\n"
+            "    printf(\"%ld %g %d %d %d\\n\", o.wide(i, 300), (double)q(i, 256 + 2), apply(dec, 4), v(\"a\", 1.5f, i), g(40));\n"
+            "    return p != dec || o.inc != inc;\n"
+            "}\n",
+            0,
+            "1.5 2.5 3.5 4.5\n"
+            "4 6 7 2 29\n"
+            "74 1 3 97 41\n",
+        },
+        {
+            // A bit-field as an operand promotes by its width: to int when that holds all its values (C17 6.3.1.1p2).
+            "bit_field_promotion",
+            "#include <stdio.h>\n"
+            "struct S { unsigned one : 1, three : 3, all : 32; int neg : 4; unsigned long wide : 40; unsigned char c : 2; };\n"
+            "static int t(struct S *s, int x, int c) { return (c ? s->three : x) < 0; }\n"
+            "int main(void) {\n"
+            "    struct S s = { 1, 5, 1, -3, 9, 3 };\n"
+            "    long a = -s.three, b = ~s.one, d = s.three - 6;\n"
+            "    printf(\"%ld %ld %ld %d %d\\n\", a, b, d, s.three - 6 < 0, s.three > -1);\n"
+            "    printf(\"%ld %d %g\\n\", (long)(s.all - 2), s.all > -1, (double)(s.three - 6));\n"
+            "    printf(\"%d %d %ld\\n\", t(&s, -4, 0), t(&s, -4, 1), (long)(s.wide - 10));\n"
+            "    printf(\"%d %d %d %d\\n\", s.three++, s.three, --s.c, (s.neg += 9));\n"
+            "    printf(\"%d %d\\n\", (s.three = 15) - 8 < 0, (s.three << 1) - 20 < 0);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "-5 -2 -1 1 1\n"
+            "4294967295 0 -1\n"
+            "1 0 -1\n"
+            "5 6 2 6\n"
+            "1 1\n",
+        },
+        {
+            // Universal character names, spliced lines, code units of 16 bits, braces and arrays longer or shorter than the literal.
+            "string_literal_forms",
+            "#include <stdio.h>\n"
+            "#include <wchar.h>\n"
+            "static int sum(const void *p, int n) { const unsigned char *c = p; int r = 0; for (int i = 0; i < n; i += 1) r = r * 31 % 65521 + c[i]; return r; }\n"
+            "int main(void) {\n"
+            "    char a[] = \"\\u00e9\\x41\\101\" \"z\", b[] = { \"braced\" }, c[] = { \"comma\", }, d[8] = { \"de\" }, cut[3] = \"abcdef\";\n"
+            "    wchar_t w[] = L\"a\\u00e9\";\n"
+            "    unsigned short u[] = u\"\\U0001F600x\";\n"
+            "    static const wchar_t sw[] = L\"st\";\n"
+            "    static char exact[3] = \"abc\", longer[6] = \"abc\", less[2] = \"abc\", open[] = \"abc\", nested[2][3] = { \"abc\", \"d\" };\n"
+            "    const char *spliced = \"ab\\\n"
+            "c\";\n"
+            "    printf(\"%d %d %d %d %d\\n\", (int)sizeof a, (int)sizeof b, (int)sizeof c, (int)sizeof w, (int)sizeof u);\n"
+            "    printf(\"%d %d %d %d %d\\n\", sum(a, sizeof a), sum(w, sizeof w), sum(u, sizeof u), sum(d, sizeof d), sum(cut, sizeof cut));\n"
+            "    printf(\"%s %s %s %d %d\\n\", spliced, b, c, (int)sizeof(\"x\\\n"
+            "yz\"), (int)sizeof sw);\n"
+            "    printf(\"%d %d %d\\n\", (int)sizeof u\"ab\"[0], u\"\\u00e9\"[0], U\"\\U0001F600\"[0]);\n"
+            "    printf(\"%d %d %d %d %d\\n\", (int)sizeof exact, (int)sizeof longer, (int)sizeof less, (int)sizeof open, sum(nested, sizeof nested));\n"
+            "    printf(\"%d %d %d %d\\n\", sum(exact, 3), sum(longer, 6), sum(less, 2), sum(open, 4));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "6 7 6 12 8\n"
+            "8699 29843 41812 59155 30833\n"
+            "abc braced comma 4 12\n"
+            "2 233 128512\n"
+            "3 6 2 4 37583\n"
+            "30833 7004 3105 38529\n",
+        },
+        {
+            // The current object of an initializer list after designators, left-out braces, ranges, anonymous members and GNU C's `field:`.
+            "local_initializer_lists",
+            "#include <stdio.h>\n"
+            "struct P { int x, y; };\n"
+            "struct M { char k, w; short v; };\n"
+            "struct H { int n; struct M m[2]; };\n"
+            "struct A { int a; struct { int b, c; }; union { int d; char e; }; int f; };\n"
+            "static int sum(const void *p, int n) { const unsigned char *c = p; int r = 7; for (int i = 0; i < n; i += 1) r = (r * 31 + c[i]) % 65521; return r; }\n"
+            "#define SHOW(x) printf(\"%d %d\\n\", (int)sizeof(x), sum(&x, sizeof(x)))\n"
+            "int main(void) {\n"
+            "    int s = 9;\n"
+            "    struct P one = { 5, 6 };\n"
+            "    struct P p[] = { 1, 2, 3, s, 5 }, q[] = { one, { 1 }, 7, 8, one };\n"
+            "    struct M m[] = { [2].w = s, 2, 3, 4 }, n[] = { 1, [3] = 2, 3, [1].w = 4, 5, 6 };\n"
+            "    struct H h[] = { 1, 2, 3, 4, 5, 6, 7, 8, { 9 } };\n"
+            "    struct A a = { 1, { 2, s }, { 4 }, 5 }, b = { .c = 3, .d = 4, 6 };\n"
+            "    int cube[][2][2] = { 1, 2, 3, 4, s }, r[] = { [1 ... 3] = s, 4 }, back[] = { 1, 2, 3, [1] = s };\n"
+            "    struct P reset[2] = { { 1, 2 }, { 3, 4 }, [0] = { .y = 5 } }, old = { y: 3, x: 4 };\n"
+            "    char text[2][4] = { \"ab\", \"cde\" }, over[2] = { 1, 2 };\n"
+            "    int scalar = { 3 };\n"
+            "    SHOW(p); SHOW(q); SHOW(m); SHOW(n); SHOW(h); SHOW(a); SHOW(b); SHOW(cube); SHOW(r); SHOW(back); SHOW(reset); SHOW(old); SHOW(text);\n"
+            "    printf(\"%d %d %d\\n\", ((struct P[]){ 1, 2, s })[1].x, (int)sizeof((struct P[]){ 1, 2, s }), scalar + over[1]);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "24 41518\n"
+            "32 23617\n"
+            "16 9541\n"
+            "16 60072\n"
+            "24 39642\n"
+            "20 42518\n"
+            "20 48446\n"
+            "32 39206\n"
+            "20 22990\n"
+            "12 16574\n"
+            "16 60425\n"
+            "8 7955\n"
+            "8 13424\n"
+            "9 16 5\n",
+        },
+        {
+            // GNU C's `case 1 ... 4:`.
+            "case_ranges",
+            "#include <stdio.h>\n"
+            "static int f(int v) { switch (v) { case 1 ... 4: return 10; case -3 ... -1: return 20; case 9: return 30; case 7 ... 7: return 40; default: return -1; } }\n"
+            "int main(void) { for (int i = -4; i < 11; i += 1) printf(\"%d \", f(i)); printf(\"\\n\"); return 0; }\n",
+            0,
+            "-1 20 20 20 -1 10 10 10 10 -1 -1 40 -1 30 -1 \n",
+        },
+        {
+            // _Generic tells long long from long, signed char from char and function pointers by their parameters.
+            "generic_selection",
+            "#include <stdio.h>\n"
+            "#define T(x) _Generic((x), long long: 1, long: 2, signed char: 3, char: 4, int: 5, int (*)(int): 6, long (*)(long): 7, default: 0)\n"
+            "static int f(int x) { return x; }\n"
+            "static long g(long x) { return x; }\n"
+            "int main(void) {\n"
+            "    long long ll = 1; long l = 1; signed char sc = 1; char c = 1;\n"
+            "    printf(\"%d %d %d %d %d %d %d\\n\", T(ll), T(l), T(sc), T(c), T(-sc), T(f), T(&g));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1 2 3 4 5 6 7\n",
+        },
+        {
+            // ++ and -- on _Atomic objects give the old and the new value.
+            "atomic_updates",
+            "#include <stdio.h>\n"
+            "static _Atomic int g = 100;\n"
+            "static _Atomic unsigned char c = 255;\n"
+            "int main(void) {\n"
+            "    int a = g++, b = ++g, d = g--, e = --g, f = (g += 7), h = c++, i = --c;\n"
+            "    printf(\"%d %d %d %d %d %d %d %d\\n\", a, b, d, e, f, h, i, (int)g);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "100 102 102 100 107 255 255 107\n",
+        },
+        {
+            // __builtin_expect's second argument is evaluated.
+            "builtin_expect_reads",
+            "#include <stdio.h>\n"
+            "static int calls;\n"
+            "static int hint(void) { calls += 1; return 1; }\n"
+            "static int f(int x) { return (int)__builtin_expect(x, hint()); }\n"
+            "int main(void) { int r = f(3); printf(\"%d %d\\n\", r, calls); return 0; }\n",
+            0,
+            "3 1\n",
+        },
+        {
+            // A function passed where no prototype says its type is a pointer, not a value of its return type.
+            "function_designator_args",
+            "int printf(const char* format, ...);\n"
+            "float half(float x) { return x / 2; }\n"
+            "signed char low(int n) { return (signed char)n; }\n"
+            "_Bool some(int n) { return n; }\n"
+            "double twice(double x) { return x * 2; }\n"
+            "struct wide { long a, b, c; };\n"
+            "struct wide three(int n) { struct wide w = { n, n + 1, n + 2 }; return w; }\n"
+            "int old(f, c, b, d, w) float (*f)(float); signed char (*c)(int); _Bool (*b)(int); double (*d)(double); struct wide (*w)(int);\n"
+            "{\n"
+            "    return (int)(f(9) * 2) + c(300) * 10 + b(7) * 1000 + (int)d(2.5) * 10000 + (int)w(5).c * 100000;\n"
+            "}\n"
+            "int many(int n, ...)\n"
+            "{\n"
+            "    __builtin_va_list ap;\n"
+            "    __builtin_va_start(ap, n);\n"
+            "    float (*f)(float) = __builtin_va_arg(ap, float (*)(float));\n"
+            "    signed char (*c)(int) = __builtin_va_arg(ap, signed char (*)(int));\n"
+            "    _Bool (*b)(int) = __builtin_va_arg(ap, _Bool (*)(int));\n"
+            "    double (*d)(double) = __builtin_va_arg(ap, double (*)(double));\n"
+            "    __builtin_va_end(ap);\n"
+            "    return (int)(f((float)n) * 2) + c(300) * 10 + b(n) * 1000 + (int)d(n) * 10000;\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    printf(\"%d %d\\n\", old(half, low, some, twice, three), many(3, half, low, some, twice));\n"
+            "    printf(\"%d %d\\n\", old(&half, *low, **some, &twice, three), many(4, &half, *low, some, 1 ? twice : 0));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "751449 61443\n"
+            "751449 81444\n",
+        },
     };
 
     bool ok = true;
@@ -713,7 +1195,7 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             WfOptInterpResult ir;
-            if (!b1_run_interp_main(&mod, &ir))
+            if (!b1_run_interp_main(&mod, tc->name, &ir))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: interp err=%u (%s)\n", tc->name, (unsigned)ir.err, ir.msg);
                 wf_opt_interp_result_destroy(&ir);
@@ -735,6 +1217,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_interp_result_destroy(&ir);
         }
         printf("[op_families] %u/%u PASS\n", passed, ncases);
+        b1_print_b2("op_families");
         wf_opt_ir_arena_destroy(&vscratch);
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -815,6 +1298,159 @@ static bool b1_run_float128_refusal(void)
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
+    return ok;
+}
+
+// Suite 1d: what B1 can't lower, which it must refuse rather than lower as something else (#5829). Each function whose
+// name starts with r_ holds one such construct; the ones beside them, which hold its nearest relatives, must be built.
+static bool b1_run_refusals(void)
+{
+    static const char* const src =
+        "struct __attribute__((packed)) K { unsigned a : 7; int b : 29; int c : 4; };\n"
+        "typedef int Wide __attribute__((aligned(32)));\n"
+        "typedef __float128 Q;\n"
+        "_Atomic int at;\n"
+        "_Atomic double ad;\n"
+        "void done(int *);\n"
+        "int k_near(struct K *k) { return k->a; }\n"
+        "int r_straddles(struct K *k) { return k->b; }\n"
+        "void r_straddling_store(struct K *k) { k->b = 5; }\n"
+        "int k_atomic(void) { at += 2; at--; return at |= 1; }\n"
+        "int r_atomic_mul(void) { return at *= 2; }\n"
+        "int r_atomic_shift(void) { return at <<= 2; }\n"
+        "double r_atomic_double(void) { return ad += 1; }\n"
+        "int k_attribute(void) { int x __attribute__((unused)) = 3; __attribute__((__unused__)) static int y; return x + y; }\n"
+        "int r_aligned(void) { int x __attribute__((aligned(64))) = 3; return x; }\n"
+        "int r_alignas(void) { _Alignas(64) int x = 3; return x; }\n"
+        "int r_aligned_typedef(void) { Wide x = 3; return x; }\n"
+        "int r_mode(void) { typedef int B __attribute__((mode(QI))); return sizeof(B); }\n"
+        "int r_cleanup(void) { int x __attribute__((cleanup(done))) = 3; return x; }\n"
+        "int r_auto_type(int v) { __auto_type x = v; return x; }\n"
+        "int k_vla(int n) { int a[n]; a[0] = n; return a[0]; }\n"
+        "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
+        "int r_vla_sizeof(int n) { int a[n]; return sizeof a; }\n"
+        "int r_vla_pointer(int n, void *p) { int (*q)[n] = p; return q[1][0]; }\n"
+        "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
+        "int r_proto(void) { double later(float); return later(2); }\n"
+        "int r_quad_and(Q a, Q b) { return a && b; }\n"
+        "Q r_quad_pass(Q a) { return a; }\n";
+    static const char* const refused[] = { "r_straddles",   "r_straddling_store", "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_aligned",
+                                           "r_alignas",     "r_aligned_typedef",  "r_mode",       "r_cleanup",      "r_auto_type",     "r_vla_inner",
+                                           "r_vla_sizeof",  "r_vla_pointer",      "r_proto",      "r_quad_and",     "r_quad_pass" };
+    static const char* const built[] = { "k_near", "k_atomic", "k_attribute", "k_vla", "k_proto" };
+    const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
+    const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [refusals]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("refusals", src, &mod, &ssa, &st) && st.total_fns == refused_count + built_count;
+        for (uint32_t i = 0u; i < refused_count + built_count; i += 1u)
+        {
+            const bool refuse = i < refused_count;
+            const char* const name = refuse ? refused[i] : built[i - refused_count];
+            uint32_t fi = 0u;
+            if (b1_find_func_by_name(&mod, name, &fi) == refuse)
+            {
+                fprintf(stderr, "FAIL [refusals]: %s %s\n", name, refuse ? "has an IR body" : "was refused");
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("[refusals] PASS (%u functions refused, %u beside them built)\n", refused_count, built_count);
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [refusals]: fns=%u refused=%u (want %u and %u)\n", st.total_fns, st.refused_fns,
+                    refused_count + built_count, refused_count);
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1e: every kind of object with thread storage duration has a symbol that says so (#5829), in the module and in one
+// read back from its binary form. Nothing in the IR addresses such an object as a thread's own yet, so whoever emits code
+// must refuse a function that names one.
+static bool b1_run_tls_symbols(void)
+{
+    static const char* const src =
+        "_Thread_local int t_data = 1;\n"
+        "static _Thread_local int t_zero;\n"
+        "extern _Thread_local int t_extern;\n"
+        "int g_data = 2;\n"
+        "extern int g_extern;\n"
+        "int* f(int n)\n"
+        "{\n"
+        "    static _Thread_local int t_local = 3;\n"
+        "    static int g_local = 4;\n"
+        "    t_local += t_data + t_zero + t_extern;\n"
+        "    g_local += g_data + g_extern;\n"
+        "    return n ? &t_local : &g_local;\n"
+        "}\n";
+    bool ok = false;
+    WfOptModule mod;
+    WfOptModule read;
+    WfOptSsaBuilder ssa;
+    const size_t cap = (size_t)1 << 20;
+    uint8_t* const bin = (uint8_t*)malloc(cap);
+    if (bin == NULL || !wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_mod_init(&read, UINT64_C(8) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [tls_symbols]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        size_t len = 0u;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("tls_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read);
+        // The two locals have names of B1's own, in the order of their declarations.
+        const WfOptModule* const mods[2] = { &mod, &read };
+        for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+        {
+            uint32_t named = 0u;
+            uint32_t locals = 0u;
+            for (uint32_t s = 0u; s < mods[m]->sym_count; s += 1u)
+            {
+                const WfOptSymbol* const sym = &mods[m]->syms[s];
+                const char* const name = mods[m]->str_pool + sym->name_off;
+                const bool local = sym->name_len > 9u && memcmp(name, "__wf_sloc", 9u) == 0;
+                const bool object = sym->name_len > 2u && name[1] == '_' && (name[0] == 't' || name[0] == 'g');
+                const bool want = local ? locals == 0u : name[0] == 't';
+                if (local || object)
+                {
+                    ok = ok && ((sym->flags & BUSTER_WF_IR_SYM_TLS) != 0u) == want;
+                    named += 1u;
+                    locals += local ? 1u : 0u;
+                }
+            }
+            ok = ok && named == 7u && locals == 2u;
+        }
+        if (ok)
+        {
+            printf("[tls_symbols] PASS (four thread-local objects marked, three others not, also after a binary round trip)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [tls_symbols]: an object's symbol is missing or says the wrong storage duration\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&read);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(bin);
     return ok;
 }
 
@@ -1003,7 +1639,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                 if (tc_ok && expected_refusal != WF_INTERP_OK)
                 {
                     WfOptInterpResult ir;
-                    if (b1_run_interp_main(&mod, &ir) || ir.err != expected_refusal)
+                    if (b1_run_interp_main(&mod, base, &ir) || ir.err != expected_refusal)
                     {
                         fprintf(stderr, "  FAIL [%s]: expected interp refusal err=%u, got ok=%d err=%u (%s)\n",
                                 base, (unsigned)expected_refusal, ir.ok ? 1 : 0, (unsigned)ir.err, ir.msg);
@@ -1018,7 +1654,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                 else if (tc_ok)
                 {
                     WfOptInterpResult ir;
-                    if (!b1_run_interp_main(&mod, &ir))
+                    if (!b1_run_interp_main(&mod, base, &ir))
                     {
                         const char* const ob = ir.stdout_buf != NULL ? ir.stdout_buf : "";
                         const uint32_t tail_off = ir.stdout_len > 140u ? (ir.stdout_len - 140u) : 0u;
@@ -1067,6 +1703,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
             printf("[ctest] %u/%u PASS (failed=%u, expected UB refusals=%u, insts=%llu, interp_steps=%llu, b1_ms=%.2f)\n",
                    passed, cnt, failed, refused, (unsigned long long)total_insts,
                    (unsigned long long)total_steps, (double)total_b1_ns / 1e6);
+            b1_print_b2("ctest");
             ok = (failed == 0u && (only_test != NULL || passed >= 220u));
             wf_opt_ir_arena_destroy(&vscratch);
             wf_opt_ssa_destroy(&ssa);
@@ -1590,6 +2227,10 @@ int main(int argc, char** argv)
         {
             run_op_fam = true;
         }
+        else if (strcmp(argv[i], "--run-b2") == 0)
+        {
+            b1_run_b2 = true;
+        }
         else if (strcmp(argv[i], "--ctest") == 0 && i + 1 < argc)
         {
             ctest_dir = argv[++i];
@@ -1701,6 +2342,14 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_float128_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_refusals())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_tls_symbols())
         {
             all_ok = false;
         }

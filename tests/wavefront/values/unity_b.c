@@ -115,3 +115,16 @@ extern int un_b_inh_ext_dead(int x)
 {
     return un_never_defined(x + 13);
 }
+
+// Old-style definitions kept back until un_check_kr names them still convert their promoted float parameters at
+// entry, from SSE registers and from the stack past the eighth floating argument (#5882).
+static float un_b_kr_half(x) float x; { return x / 2; }
+
+static float un_b_kr_many(a, n, b, c, d, e, f, g, h, i, j)
+float a, b, c, d, e, f, g, h, i, j;
+int n;
+{
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + n;
+}
+
+static float un_b_kr_unnamed(x) float x; { return un_never_defined((int)x); }
