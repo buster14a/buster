@@ -2880,7 +2880,8 @@ Refusing what a reader could not read showed valid programs that had been compil
 parenthesized declarators of members, locals and typedefs ([#5835](https://github.com/buster14a/buster/issues/5835):
 musl's `typedef ssize_t (cookie_read_function_t)(void *, char *, size_t);` made `size_t` signed), a typedef of an array of
 function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vectors clang's `<emmintrin.h>` names, are
-bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported.
+bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
+([#6028](https://github.com/buster14a/buster/issues/6028)).
 
 What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
 `static inline` function that nothing calls. Items past the end of a braced initializer are stepped over, as clang
@@ -2889,10 +2890,12 @@ discards them, and an attribute's own arguments are read only for the attributes
 - **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 249 invalid one-line units, each refused by clang and gcc, and
   `tokens-ok.txt` 93 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
-- **Cost** on the 9700X against `c574726`: 0.82% more user instructions on `sqlite3.c` (0.72% on `shell.c`, 0.80% on
-  Lua, 0.82% on musl, 0.13% on a hello), about half of them the pairs', and 0.1% to 1.4% fewer mispredicts. Wall time by
-  `wf_bench --pair --copies 4` at four placements: 0.995 to 1.007 on `sqlite3.c`, 1.000 to 1.009 on `shell.c`, 0.996 to
-  1.003 on Lua and 1.003 to 1.010 on musl. Asking before every statement in the production build costs another 0.28%
+- **Cost** on the 9700X against `16318df9b`: 0.89% more user instructions on `sqlite3.c` (0.76% on `shell.c`, 0.86% on
+  Lua and on musl, 0.13% on a hello), about half of them the pairs'; mispredicts are level on `sqlite3.c` and 0.7% to 1.5%
+  fewer elsewhere. Wall time by `wf_bench --pair --copies 4` at pads 0, 528, 1056 and 1584 averages 1.004 on `sqlite3.c`,
+  1.003 on `shell.c`, 1.000 on Lua and 1.004 on musl. At the shipping layout it is 1.004, 0.999, 0.996 and 0.998; the
+  highest ratio is musl's 1.014 at pad 1056. Asking before every statement in the production build costs another 0.28% of
+  `sqlite3.c`'s instructions
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5836-skipped-tokens-2026-12-22)).
 
 ## Where a `#` starts a directive (#5912)
