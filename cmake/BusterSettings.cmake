@@ -166,14 +166,16 @@ function(buster_settings_normalize)
     endif()
     # The name is clang's -march value, or `vector`, and part of the build tree's directory name.
     if(NOT arch MATCHES "^[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
-        buster_settings_fail("BUSTER_HOST_ARCH must be a -march name, such as native or znver5, or vector")
+        buster_settings_fail("BUSTER_HOST_ARCH must be a -march name, such as native, or znver5 or vector, the Zen 5 version")
     endif()
-    # The host target's flags: clang's -march=ARCH, or for `vector`, the explicit target that is exactly host_isa.h's
-    # predicate (#2033): x86-64-v4 and the predicate's features beyond it, the same on every runner, so that any CPU whose
-    # features and OS enable them all runs the executable, whatever its model. tools/ci/changes.c's self-test keeps this
-    # line, host_isa.h's predicate and the hosted vector row's probe in step; keep it on one line.
-    if(arch STREQUAL "vector")
-        set(host_flags -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni)
+    # The host target's flags: clang's -march=ARCH, or for `vector` and `znver5`, the Zen 5 version's (#5672): exactly
+    # host_isa.h's predicate (#2033), x86-64-v4 and the predicate's features beyond it, tuned for Zen 5. Any CPU that
+    # host_tier.h admits runs the executable, whatever its model, and hosted CI runs what ships. -march=znver5 is not
+    # used: it adds SSE4A, AVX-VNNI and MWAITX, which the start check doesn't ask for (#5827). tools/ci/changes.c's
+    # self-test keeps this line, host_isa.h's predicate, the hosted vector row's probe and the tools that name these
+    # flags in step; keep it on one line, the tuning last.
+    if(arch STREQUAL "vector" OR arch STREQUAL "znver5")
+        set(host_flags -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5)
     else()
         set(host_flags -march=${arch})
     endif()

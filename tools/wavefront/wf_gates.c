@@ -20,6 +20,10 @@
 #include <unistd.h>
 
 typedef struct WfGateCfg WfGateCfg;
+// The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 and vector (#5827);
+// tools/ci/changes.c's self-test keeps them in step.
+#define BUSTER_WF_ZEN5_FLAGS "-march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5"
+
 struct WfGateCfg
 {
     char repo[PATH_MAX];
@@ -52,7 +56,7 @@ struct WfGateCfg
     char ld_bin[PATH_MAX];
     bool ld_build;
     bool ld_clang;
-    // The host target the drivers and buster-ld build for (#5466): -march=znver5 by default (the 9700X's), --arch NAME
+    // The host target the drivers and buster-ld build for (#5466): BUSTER_WF_ZEN5_FLAGS by default, --arch NAME
     // for build.sh's print-host-flags with BUSTER_HOST_ARCH=NAME (vector on CI's drawn AVX-512 runners), or --host-flags.
     char host_flag_text[1024];
     char* host_flags[32];
@@ -924,6 +928,64 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     return result;
 }
 
+// The features a CPU that host_tier.h gives the Zen 5 version has, as GNU as names them (#5827): x86-64-v4 and
+// host_isa.h's predicate. nocona is x86-64 with SSE3, CMPXCHG16B and MONITOR, which is taken away. IBT is here for
+// ENDBR64 and NOTRACK alone, which every x86-64 CPU runs as no-ops. A feature may join this list only with the
+// version's flags and the start check.
+#define BUSTER_WF_HOST_ISA_AS \
+    "nocona+nomonitor+ssse3+sse4.1+sse4.2+popcnt+lahf_sahf+xsave+avx+avx2+fma+f16c+movbe+bmi+bmi2+lzcnt+aes+avx512f+avx512cd+avx512dq+" \
+    "avx512bw+avx512vl+gfni+vaes+avx512vbmi+avx512_vbmi2+avx512_vpopcntdq+avx512_bitalg+avx512_vnni+ibt"
+
+// A linked executable holds no instruction outside those features, so that a CPU the start check admits can't end in
+// SIGILL. GNU as knows each instruction's feature and refuses one that -march doesn't name, so the disassembly's
+// distinct instructions, with branch targets and no-op padding's prefixes taken off, are assembled again. glibc and
+// libgcc, in the same static executable, ask the CPU themselves before their own such code (the RTM string functions,
+// XSAVEC in the lazy binder, the shadow stack in the unwinder): their functions with any have names that start with an
+// underscore, which C reserves for them and the engine's don't, but for the two __wrap_ functions. Five instructions
+// that -march=znver5 adds end the list: as must refuse each, or this check would pass whatever it was given.
+static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
+{
+    char* argv_isa[] = {
+        "/bin/sh", "-c",
+        "export LC_ALL=C\n"
+        "objdump -d --no-show-raw-insn \"$1\" > \"$2.dis\" || exit 1\n"
+        "awk -F'\\t' -v source=\"$2.s\" '\n"
+        "    /^[0-9a-f]+ <.*>:$/ { name = $0; sub(/^[^<]*</, \"\", name); sub(/>:$/, \"\", name); next }\n"
+        "    NF >= 2 {\n"
+        "        text = $2; sub(/[ ]*[#<].*$/, \"\", text); sub(/ +$/, \"\", text)\n"
+        "        while (sub(/^(data16|cs|addr32) +/, \"\", text)) { }\n"
+        "        if (text ~ /(^| )(j[a-z,]+|call[qw]?|loop[a-z]*|xbegin) +[0-9a-f]+$/) { sub(/[0-9a-f]+$/, \".\", text) }\n"
+        "        if (text == \"\") { next }\n"
+        "        if (!(text in line)) { line[text] = ++count; print text > source }\n"
+        "        if (!((text, name) in seen)) { seen[text, name] = 1; print line[text] \"\\t\" name \"\\t\" text }\n"
+        "    }\n"
+        "    END { printf \"insertq %%xmm0,%%xmm1\\n{vex} vpdpwssd %%ymm0,%%ymm1,%%ymm2\\nmwaitx %%eax,%%ecx,%%ebx\\nprefetchw (%%rax)\\n\" > source\n"
+        "          printf \"vpmadd52luq %%zmm0,%%zmm1,%%zmm2\\n\" > source }\n"
+        "' \"$2.dis\" > \"$2.functions\" || exit 1\n"
+        "test -s \"$2.functions\" || { echo 'no code' > \"$2\"; exit 1; }\n"
+        "as --64 -march=" BUSTER_WF_HOST_ISA_AS " -o /dev/null \"$2.s\" 2> \"$2.as\"\n"
+        "sed -n 's/^.*\\.s:\\([0-9][0-9]*\\): Error: .*$/\\1/p' \"$2.as\" | sort -u > \"$2.refused\"\n"
+        "last=$(wc -l < \"$2.s\")\n"
+        "for back in 0 1 2 3 4; do\n"
+        "    grep -qx \"$((last - back))\" \"$2.refused\" || { echo \"as took '$(sed -n \"$((last - back))p\" \"$2.s\")', which the features don't hold:\"; head -n 3 \"$2.as\"; }\n"
+        "done > \"$2\"\n"
+        "awk -F'\\t' 'NR == FNR { refused[$1] = 1; next } ($1 in refused) && ($2 !~ /^_/ || $2 ~ /^__wrap_/) { print $2 \": \" $3 }' \"$2.refused\" \"$2.functions\" >> \"$2\"\n"
+        "test ! -s \"$2\"",
+        "sh", (char*)exe, (char*)report, NULL,
+    };
+    const bool result = wf_run_proc(argv_isa, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (result)
+    {
+        printf("  [build] %s holds no instruction outside the features its start check asks for PASS\n", name);
+    }
+    else
+    {
+        fprintf(stderr, "[build] FAIL: %s holds instructions that host_tier.h's start check doesn't ask the CPU for (#5827):\n", name);
+        wf_print_file_tail(report, 4096u);
+    }
+    return result;
+}
+
 // The executable itself on CPUs that lack its instructions: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
 // (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction, so each run must end in
 // the refusal that names its case and exit status 1. Where qemu-x86_64 isn't installed the run is skipped, and says
@@ -1046,7 +1108,10 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
             char report[PATH_MAX + 32];
             snprintf(log, sizeof(log), "%s/buster_ld_start.log", cfg->tmp_dir);
             snprintf(report, sizeof(report), "%s/buster_ld.start", cfg->tmp_dir);
-            result = wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) && wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
+            char isa[PATH_MAX + 32];
+            snprintf(isa, sizeof(isa), "%s/buster_ld.isa", cfg->tmp_dir);
+            result = wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) && wf_host_isa_linked(cfg, "buster-ld", cfg->ld_bin, isa, log) &&
+                     wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
         }
     }
     return result;
@@ -1072,6 +1137,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char opt_cc_obj[PATH_MAX];
     char opt_cc_undef[PATH_MAX];
     char opt_cc_start[PATH_MAX];
+    char cc_isa[PATH_MAX];
+    char opt_cc_isa[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(wf_inc, sizeof(wf_inc), "-I%s/tools/wavefront", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/tools/wavefront/wf_driver.c", cfg->repo);
@@ -1087,6 +1154,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
     snprintf(cc_start, sizeof(cc_start), "%s/wf_cc.start", cfg->tmp_dir);
     snprintf(opt_cc_start, sizeof(opt_cc_start), "%s/wf_opt_cc.start", cfg->tmp_dir);
+    snprintf(cc_isa, sizeof(cc_isa), "%s/wf_cc.isa", cfg->tmp_dir);
+    snprintf(opt_cc_isa, sizeof(opt_cc_isa), "%s/wf_opt_cc.isa", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
     snprintf(opt_cc_undef, sizeof(opt_cc_undef), "%s/wf_opt_cc.undef", cfg->tmp_dir);
 
@@ -1500,6 +1569,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             wf_print_file_tail(log[1], 4096u);
             result = false;
         }
+        else if (!wf_host_isa_linked(cfg, "buster-wf-cc", cfg->wf_cc_bin, cc_isa, log[1]))
+        {
+            result = false;
+        }
         else if (!wf_host_start_emulated(cfg, "buster-wf-cc", cfg->wf_cc_bin, cc_start, log[1]))
         {
             result = false;
@@ -1532,6 +1605,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-opt (no -lm) link failed:\n");
             wf_print_file_tail(log[6], 4096u);
+            result = false;
+        }
+        else if (!wf_host_isa_linked(cfg, "buster-wf-opt", cfg->wf_opt_cc_bin, opt_cc_isa, log[6]))
+        {
             result = false;
         }
         else if (!wf_host_start_emulated(cfg, "buster-wf-opt", cfg->wf_opt_cc_bin, opt_cc_start, log[6]))
@@ -4924,7 +5001,7 @@ static bool wf_gate_tsan(const WfGateCfg* cfg)
 
 // The host target's flags (#5466): --host-flags as given, --arch NAME as build.sh's print-host-flags gives
 // BUSTER_HOST_ARCH=NAME (vector: x86-64-v4 and the extensions host_isa.h's predicate names, which every drawn AVX-512
-// runner has), or the 9700X's -march=znver5 by default, without build.sh.
+// runner has, tuned for Zen 5), or the same flags by default, without build.sh.
 static bool wf_host_target(WfGateCfg* cfg, const char* arch, const char* flags)
 {
     bool result = true;
@@ -4948,7 +5025,7 @@ static bool wf_host_target(WfGateCfg* cfg, const char* arch, const char* flags)
     }
     else
     {
-        snprintf(cfg->host_flag_text, sizeof(cfg->host_flag_text), "-march=znver5");
+        snprintf(cfg->host_flag_text, sizeof(cfg->host_flag_text), "%s", BUSTER_WF_ZEN5_FLAGS);
     }
     if (result)
     {

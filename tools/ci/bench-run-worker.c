@@ -26,6 +26,9 @@
 #include <unistd.h>
 #include "../performance/core.c"
 
+// The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 (#5827); tools/ci/changes.c's
+// self-test keeps them in step.
+#define BENCH_ZEN5_FLAGS "-march=x86-64-v4", "-maes", "-mgfni", "-mvaes", "-mavx512vbmi", "-mavx512vbmi2", "-mavx512vpopcntdq", "-mavx512bitalg", "-mavx512vnni", "-mtune=znver5"
 #define BUSTER_BENCH_WORKER_PATH 4096u
 
 typedef struct GlueText GlueText;
@@ -1221,7 +1224,7 @@ static bool bench_inner_prepare(const char* control, const char* work, const Ben
     char source_path[BUSTER_BENCH_WORKER_PATH];
     result = result && glue_format_path(include, sizeof(include), "%s/src/buster/compiler/host_isa.h", control) &&
              glue_format_path(source_path, sizeof(source_path), "%s/src", control) &&
-             glue_command((char*[]) { "clang", "-march=znver5", "-I", source_path, "-E", "-include", include, "-x", "c", "/dev/null", "-o", "/dev/null", NULL }, NULL, NULL);
+             glue_command((char*[]) { "clang", BENCH_ZEN5_FLAGS, "-I", source_path, "-E", "-include", include, "-x", "c", "/dev/null", "-o", "/dev/null", NULL }, NULL, NULL);
     (void)host_file;
     (void)request;
     return result;

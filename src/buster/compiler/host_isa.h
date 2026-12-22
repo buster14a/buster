@@ -11,6 +11,6 @@
       defined(__AVX512VNNI__) && defined(__GFNI__) && defined(__VAES__) && defined(__AES__) && defined(__BMI__) && \
       defined(__BMI2__) && defined(__LZCNT__) && defined(__POPCNT__) && defined(__AVX2__) && defined(__SSSE3__) && \
       defined(__SSE4_1__) && defined(__XSAVE__))
-#error "buster's host needs AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, GFNI, VAES, AES, BMI, BMI2, LZCNT, POPCNT and XSAVE: build with BUSTER_HOST_ARCH=native on such a CPU, znver5 or vector"
+#error "buster's host needs AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, GFNI, VAES, AES, BMI, BMI2, LZCNT, POPCNT and XSAVE: build with BUSTER_HOST_ARCH=native on such a CPU, or znver5 or vector, the Zen 5 version"
 #endif
 #include <immintrin.h>

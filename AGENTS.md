@@ -124,7 +124,8 @@ the instruction set of every program it generates. Keep host ISA, generated-code
 ISA, and output ABI separate. The host needs the complete AVX-512 feature set
 `host_isa.h` names; a build for any other target stops there (#2924). `native`
 is the default, `znver5` selects approved benchmark builds and `vector` is CI's
-explicit target. A shipped executable picks its version of the engine once, at
+explicit target: both are the Zen 5 version's flags, those features tuned for
+Zen 5, never `-march=znver5` (#5827). A shipped executable picks its version of the engine once, at
 start, from CPUID and XCR0 (`host_tier.h`): the Zen 5 version, or an
 x86-64-v3 version that
 [#5672](https://github.com/buster14a/buster/issues/5672) is building (until

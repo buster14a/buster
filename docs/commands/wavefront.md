@@ -204,12 +204,19 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
-clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
+clang -O3 -g "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
+clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
+
+`zen5` is the Zen 5 version's flags ([#5827](https://github.com/buster14a/buster/issues/5827)): `-march=x86-64-v4`,
+`host_isa.h`'s other features and `-mtune=znver5`, `cmake/BusterSettings.cmake`'s for `BUSTER_HOST_ARCH=znver5` and
+`vector` alike. Never ship a `-march=znver5` build: clang puts SSE4A, AVX-VNNI and MWAITX in it, which the start check
+([below](#start-up-a-compile-ends-before-glibc-starts-4961)) doesn't ask for, so Zen 4 and Intel's AVX-512 CPUs would
+pass the check and then die with SIGILL.
 
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
@@ -231,7 +238,7 @@ changes: a removed one fails the build, but one whose meaning changes fails noth
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
-and `wf_bench` for `znver5` alongside the Release compiler and `buster-ld` on
+and `wf_bench` with the Zen 5 version's flags alongside the Release compiler and `buster-ld` on
 the 9700X; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
 binaries for its campaign consumers (#5469). The 9700X campaign runs `wf_gates`
 natively in `benchmark-prepare` and measures `wf_bench` on the pinned corpora in
@@ -349,7 +356,8 @@ about 2,100 cycles.
   `wf_cc_start_c` (and `main` in a link without `-Wl,-e,wf_cc_start`), is baseline x86-64 on general registers
   (`BUSTER_HOST_BASELINE`, `src/buster/compiler/host_tier.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
   and selects the engine's version: the Zen 5 version where the CPU and the OS have `host_isa.h`'s features (Zen 4
-  and Intel's AVX-512 CPUs from Ice Lake on too), the x86-64-v3 version otherwise. A build holds the Zen 5 version
+  and Intel's AVX-512 CPUs from Ice Lake on too, since the version is built with those features and no others), the
+  x86-64-v3 version otherwise. A build holds the Zen 5 version
   alone until #5672's later steps, so an x86-64-v3 CPU, or an OS or hypervisor that hides AVX-512's state, gets
   `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
@@ -359,7 +367,9 @@ about 2,100 cycles.
   instructions an older CPU lacks); a link without that entry checks in `main`. `wf_gates`' build gate disassembles
   each static driver's `.text.buster_host_start` and `main`, and the linked `buster-ld`'s entry, `main` and
   `host_tier.h` functions, and fails on a vector or mask register, a
-  general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
+  general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. It also assembles
+  each linked executable's disassembly again with GNU `as` and `-march=` those features alone, and fails on an
+  instruction `as` refuses outside glibc's and libgcc's own functions, which ask the CPU themselves (#5827). Where
   `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
   which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
   and exit 1 (without QEMU the gate prints a note that it didn't, unless `--require-qemu` makes the missing emulator
@@ -529,8 +539,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   Both honor pre-set `MSAN_OPTIONS`/`TSAN_OPTIONS` (CI's `tools/ci/sanitizers.c configure` fatal policy and report
   audit).
   `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
-  CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither keeps the 9700X's
-  `-march=znver5`. `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and
+  CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither builds the Zen 5 version's
+  flags, which are `vector`'s too. The `build` gate fails for flags with more features than those, such as
+  `--host-flags -march=znver5`, or `--arch native` on a Zen 5 (#5827). `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and
   musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at `5b0d5f6`), each
   fetched through its pin. The Lua scripts default to `tests/wavefront/lua`. The RAD Debugger's tree is `--rad`'s
   `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the
@@ -1282,7 +1293,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
   #4967 T1.1):**
   ```sh
-  clang -std=c17 -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc -Itools/wavefront \
+  clang -std=c17 -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc -Itools/wavefront \
       tools/wavefront/wf_opt_b1_test.c -o build/wf_opt_b1_test -lm
   ./build/wf_opt_b1_test --t1-self-test
   ./build/wf_opt_b1_test --file tests/wavefront/opt_bench/track2_plain.c --t1-list
@@ -1581,8 +1592,9 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
     non-page-aligned warm sections.
 
   ```sh
+  mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
   for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -O3 "${zen5[@]}" -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
     clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
   done
   build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
@@ -1612,7 +1624,7 @@ build/wf_memtrace --self-test
 
 Everything after `--` is the compile's own command line. The first command traces it and prints the report; `--report`
 prints the report of an existing trace again (other `--top`, `--all-rows`, `--src-bytes N`). `--work DIR` (default
-`build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default `-march=znver5`) select the
+`build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default the Zen 5 version's) select the
 toolchain. An unknown option fails. `--self-test` runs the report on a made-up trace and checks its figures and its
 refusals; it needs no Pin, and CI's `Clang Static Analyzer` job runs it and compiles the stage-marked driver
 (`-fsyntax-only`), so an engine rename the tracer depends on fails there.

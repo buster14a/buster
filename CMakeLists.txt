@@ -63,7 +63,7 @@ endforeach()
 
 # The settings, which build.sh takes from its environment variables of the same names (docs/commands/build.md). An
 # empty value is the default, but for BUSTER_DEBUG_INFO and BUSTER_LINKER.
-set(BUSTER_HOST_ARCH native CACHE STRING "The host ISA: clang's -march with AVX-512 and host_isa.h's extensions (native, znver5, ...), or vector")
+set(BUSTER_HOST_ARCH native CACHE STRING "The host ISA: clang's -march with AVX-512 and host_isa.h's extensions (native, ...), or znver5 or vector, the Zen 5 version's flags")
 set(BUSTER_DEBUG_INFO 1 CACHE STRING "1: Release has -g; 0: Release has no debug information")
 set(BUSTER_LINKER auto CACHE STRING "auto, system, wild, mold, lld, bfd or an absolute path")
 set(BUSTER_BUILD_DEFINES "" CACHE STRING "Arguments every unit's compile adds, split on whitespace")
