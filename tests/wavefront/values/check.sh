@@ -71,6 +71,14 @@
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
 # engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
 # literals' elements, plain and wide, by subscript, dereference and offset (#5860).
+# tls_addr.c (#5850) initializes thread-local objects at file and block scope from address constants: objects, string
+# literals, functions, compound literals and labels, in scalars, arrays and structures. It prints them beside the .data
+# objects at the same offsets, in two threads; it is checked at every tile target too. The tls_addr checks also want
+# every such relocation in .rela.tdata with none in .rela.data, in a batch as well, and an address of a thread-local
+# object refused.
+# tls_label.c (#5850, #5857) has label tables, thread-local and shared, whose relocations have the same indexes in their
+# sections' tables, and replaces elements of each: addresses by null, another label or a difference, and back. It is
+# checked at every tile target, and with tls_addr.c through buster-wf-opt -O2, whose functions fall back to this lowering.
 # label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
 # unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
 # past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. The check below
@@ -394,6 +402,8 @@ switch_table
 t1l_pp
 tag_scope
 tiles
+tls_addr
+tls_label
 two_phase
 ucn
 uint_fold
@@ -487,6 +497,8 @@ switch_table
 t1l_pp
 tag_scope
 tiles
+tls_addr
+tls_label
 two_phase
 unity
 va_opt
@@ -1190,6 +1202,35 @@ if command -v readelf > /dev/null 2>&1; then
         bad=$((bad + 1))
     fi
 fi
+# A thread-local object's address constants are relocations against .tdata, and none against .data (#5850), also in a
+# batch whose earlier unit had some.
+cat > "$out/tls_rela.c" <<'EOF'
+int tr_x = 5;
+int* tr_f(void) { static _Thread_local int* t[] = { &tr_x }; return t[0]; }
+EOF
+printf 'int tr_n = 1;\n_Thread_local int tr_t = 2;\n' > "$out/tls_none.c"
+if (cd "$out" && rm -f tls_rela.o tls_none.o && "$cc" -c -w tls_rela.c tls_none.c); then
+    if command -v readelf > /dev/null 2>&1; then
+        readelf -Wr "$out/tls_rela.o" > "$out/tls_rela.txt"
+        if ! grep -q "'\.rela\.tdata' .* contains 1 entry" "$out/tls_rela.txt" || grep -q "'\.rela\.data'" "$out/tls_rela.txt" ||
+           readelf -Wr "$out/tls_none.o" | grep -q "'\.rela\.t\{0,1\}data'"; then
+            echo "tls_addr: a thread-local object's relocation is not in .rela.tdata alone"
+            cat "$out/tls_rela.txt"
+            bad=$((bad + 1))
+        fi
+    fi
+else
+    echo "tls_addr: the batch did not compile"
+    bad=$((bad + 1))
+fi
+for tls_unit in tls_addr tls_label; do
+    if ! "$cc" --wf-opt -O2 -c -w "$here/$tls_unit.c" -o "$out/$tls_unit-opt.o" ||
+       ! "$clang" -pthread "$out/$tls_unit-main.o" "$out/$tls_unit-opt.o" -o "$out/$tls_unit-opt" ||
+       ! "$out/$tls_unit-opt" > "$out/$tls_unit-opt.txt" || ! cmp -s "$out/$tls_unit-clang.txt" "$out/$tls_unit-opt.txt"; then
+        echo "$tls_unit: --wf-opt -O2 failed or its values differ from clang's"
+        bad=$((bad + 1))
+    fi
+done
 if command -v objdump > /dev/null 2>&1; then
     objdump -d --no-show-raw-insn "$out/callee_save-wf.o" > "$out/callee_save.dis"
     for spec in cs_use0_big:0 cs_use0_med:0 cs_use1_big:1 cs_use1_med:1 cs_use2_big:2 cs_use2_med:2 cs_use3_big:3 cs_use3_med:3 cs_use4_big:4 cs_use5_big:5 cs_multi_ret_zero:0 cs_variadic_odd:0 cs_cmpxchg16b_zero:0 cs_cpuid_zero:0 cs_borderline_mops:5 cs_flushed_large_frame:5 cs_flushed_small_frame:5; do
@@ -1445,6 +1486,9 @@ int x = (int)(long)&"XY"[1];
 const char* p = &("XY"[0] + 1);
 const char* p = &+"XY"[1];
 const char* p = &"XY"[arr[0]];
+_Thread_local int t; _Thread_local int* p = &t;
+_Thread_local int t[2]; _Thread_local int* p = t;
+_Thread_local int t[2]; int* p = t + 1;
 UNITS
 if [ "$addr_refused" -ne "$addr_nrefuse" ]; then bad=$((bad + 1)); fi
 # GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.

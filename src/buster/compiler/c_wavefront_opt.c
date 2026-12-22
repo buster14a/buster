@@ -3914,7 +3914,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only)
+    bool c99_inline_only, uint64_t kr_float_mask)
 {
     bool ok = false;
     WfOptCtx* const opt = eng->opt;
@@ -4078,6 +4078,7 @@ static bool wf_opt_capture_fn_cold(
                 .fp_contract = opt->cur_fp_contract,
                 .fenv_access = opt->cur_fenv_access,
                 .pad0 = { 0u, 0u, 0u },
+                .kr_float_mask = kr_float_mask,
             };
 
             opt->stats.captured_fns += 1u;
@@ -4102,15 +4103,16 @@ static bool wf_opt_capture_fn_cold(
 // 8. Unit Finalization: Fallback Compatibility Contract & In-Place Replay (Opt-1.2/1.4)
 // ---------------------------------------------------------------------------
 
-// Record deduplicated referenced symbols from relocs[r0..r1) and data_relocs[dr0..dr1) for a fallback function
+// Record deduplicated referenced symbols from relocs[r0..r1), data_relocs[dr0..dr1) and .tdata's [tr0..tr1) for a fallback function
 // in O(N) via a generation stamp, so M3 dead-internal elimination retains every internal function referenced.
-static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t r0, uint32_t r1, uint32_t dr0, uint32_t dr1)
+static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t r0, uint32_t r1, uint32_t dr0, uint32_t dr1,
+                                        uint32_t tr0, uint32_t tr1)
 {
     WfOptCtx* const opt = eng->opt;
     WfOptUnitStore* const s = &opt->store;
     const uint32_t off = s->fallback_ref_used;
     uint32_t cnt = 0u;
-    if (r0 < r1 || dr0 < dr1)
+    if (r0 < r1 || dr0 < dr1 || tr0 < tr1)
     {
         opt->sym_seen_cur += 1u;
         if (BUSTER_UNLIKELY(opt->sym_seen_cur == 0u))
@@ -4134,6 +4136,16 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
         for (uint32_t di = dr0; di < dr1; di += 1u)
         {
             const uint32_t sym = eng->data_relocs[di].sym_idx;
+            if (sym != 0u && sym < scap && sgen[sym] != gen && off + cnt < s->fallback_ref_cap)
+            {
+                sgen[sym] = gen;
+                s->fallback_refs[off + cnt] = sym;
+                cnt += 1u;
+            }
+        }
+        for (uint32_t ti = tr0; ti < tr1; ti += 1u)
+        {
+            const uint32_t sym = eng->init_other.relocs[ti].sym_idx;
             if (sym != 0u && sym < scap && sgen[sym] != gen && off + cnt < s->fallback_ref_cap)
             {
                 sgen[sym] = gen;
@@ -4256,12 +4268,14 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         }
         const uint32_t r0 = eng->reloc_count;
         const uint32_t dr0 = eng->data_reloc_count;
+        const uint32_t tr0 = eng->init_other.reloc_count;
         const uint8_t saved_pack = eng->pragma_pack;
         eng->pragma_pack = fn->pragma_pack;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
         opt->emitting_fallback = true;
-        eng->cur_param_kr_float_mask = 0u;
+        eng->cur_param_kr_float_mask = fn->kr_float_mask;
         wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+        eng->cur_param_kr_float_mask = 0u;
         opt->emitting_fallback = false;
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
         {
@@ -4271,7 +4285,8 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         eng->fn_is_variadic = false;
         eng->decl_is_weak = false;
         tile->dyn_line_count = 0u;
-        wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count);
+        wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count, tr0,
+                                    eng->init_other.reloc_count);
     }
 }
 
