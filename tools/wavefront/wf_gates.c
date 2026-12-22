@@ -2186,7 +2186,7 @@ static bool wf_gate_self_t3(const WfGateCfg* cfg)
 }
 
 // B2's checker rejects every seeded fault (#5834) in one IR dump: BIN is the test, plain or sanitized, and ALL asks for a
-// site of every class. The report goes to LOG.
+// site of every class, as only tests/wavefront/opt_b2/faults.c promises. The report goes to LOG.
 static pid_t wf_b2_faults_start(const WfGateCfg* cfg, const char* bin, const char* wfir, bool all, const char* log, const char* const* env, uint32_t env_count)
 {
     char* av[] = { (char*)bin, "--dump", (char*)wfir, all ? "--every-fault" : "--faults", NULL };
@@ -3414,7 +3414,7 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
             }
             else
             {
-                const pid_t faults = wf_b2_faults_start(cfg, cfg->wf_opt_b2_test_bin, sql_wfir, true, fault_log, NULL, 0u);
+                const pid_t faults = wf_b2_faults_start(cfg, cfg->wf_opt_b2_test_bin, sql_wfir, false, fault_log, NULL, 0u);
                 char exec_log[PATH_MAX];
                 snprintf(exec_log, sizeof(exec_log), "%s/sqlite_b2_exec.log", cfg->tmp_dir);
                 char* av_exec[] = { (char*)cfg->wf_opt_b2_test_bin, "--exec", "--dump", sql_wfir, NULL };
@@ -4720,6 +4720,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "cl_elide",
                                 "compact_encode",
                                 "cond",
+                                "decl_phrase",
                                 "def_burst",
                                 "dense",
                                 "elide",

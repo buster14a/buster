@@ -87,7 +87,6 @@ enum WfOptIrOperandRule
     WF_IR_OT_I64 = 7,
     WF_IR_OT_I128 = 8,
     WF_IR_OT_AGG = 9,
-    WF_IR_OT_I32_OR_I64 = 10,
     WF_IR_OT_INT_OR_PTR = 11,
     WF_IR_OT_MASK_OR_I64 = 12,
     WF_IR_OT_STORED_VALUE = 13,
@@ -193,7 +192,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(PTRTOINT, "ptrtoint", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(INTTOPTR, "inttoptr", 1u, WF_IR_RT_PTR, BUSTER_WF_IR_OT1(WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(BITCAST, "bitcast", 1u, WF_IR_RT_BITS, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_BITS_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(PTRADD, "ptradd", 2u, WF_IR_RT_PTR, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_I32_OR_I64), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(PTRADD, "ptradd", 2u, WF_IR_RT_PTR, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_I64), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(LOAD, "load", 1u, WF_IR_RT_LOAD, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_B2_VROOT) \
     BUSTER_WF_IR_OP(STORE, "store", 2u, WF_IR_RT_VOID, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_VOLATILE | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(MEMCPY, "memcpy", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_PTR, WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
@@ -355,6 +354,76 @@ struct WfOptInstAux
 };
 _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 bytes");
 
+// WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
+// x86-64 wants the number of vector registers used in al.
+#define BUSTER_WF_IR_CALL_MAYBE_VARIADIC UINT32_C(1)
+
+// System V leaves the upper bits of an argument narrower than 32 bits open, but clang's callees and callers read 32 bits of
+// it, extended as its C type is. Bit 8 + k of a call's meta says that the k-th narrow argument extends with its sign (at
+// most the first six are in registers), and bit 0 of a RET's that its value does; without the bit they extend with zeros,
+// and a wider one has no bit.
+#define BUSTER_WF_IR_CALL_SIGNED_SHIFT 8u
+#define BUSTER_WF_IR_CALL_SIGNED_MASK UINT32_C(0x3F)
+#define BUSTER_WF_IR_RET_SIGNED UINT32_C(1)
+
+// How System V x86-64 passes and returns an aggregate (psABI 3.2.3): the classes of its one or two eightbytes, or as a
+// whole. PAD is a first eightbyte that holds nothing but padding, which takes no register. The meta of a PARAM, a RET or
+// a VA_ARG of an aggregate has the class from bit 8 on. A call's meta has, from bit 14 on, 1 + the const_pool index of
+// its descriptors, or 0 without any: the return value's when that is an aggregate, then one for each aggregate argument
+// in order, with the size in lo and the class in hi.
+enum WfOptAbiClass
+{
+    WF_IR_ABI_NONE = 0,
+    WF_IR_ABI_EMPTY = 1,
+    WF_IR_ABI_MEMORY = 2,
+    WF_IR_ABI_X87 = 3, // memory as an argument, st(0) as a return value
+    WF_IR_ABI_INT = 4,
+    WF_IR_ABI_INT_INT = 5,
+    WF_IR_ABI_SSE = 6,
+    WF_IR_ABI_SSE_SSE = 7,
+    WF_IR_ABI_INT_SSE = 8,
+    WF_IR_ABI_SSE_INT = 9,
+    WF_IR_ABI_PAD_INT = 10,
+    WF_IR_ABI_PAD_SSE = 11,
+    WF_IR_ABI_VEC16 = 12, // one vector register
+    WF_IR_ABI_MEMORY16 = 13, // memory, at a multiple of 16
+    WF_IR_ABI_COUNT = 14,
+};
+#define BUSTER_WF_IR_ABI_SHIFT 8u
+#define BUSTER_WF_IR_CALL_ABI_SHIFT 14u
+
+// The class of each eightbyte of a class that takes registers: 0 none, 1 a general register, 2 a vector register, and 3 the
+// whole 16 bytes in one vector register.
+static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
+{
+    static const uint8_t parts[WF_IR_ABI_COUNT][2] = {
+        [WF_IR_ABI_INT] = { 1u, 0u },     [WF_IR_ABI_INT_INT] = { 1u, 1u }, [WF_IR_ABI_SSE] = { 2u, 0u },
+        [WF_IR_ABI_SSE_SSE] = { 2u, 2u }, [WF_IR_ABI_INT_SSE] = { 1u, 2u }, [WF_IR_ABI_SSE_INT] = { 2u, 1u },
+        [WF_IR_ABI_PAD_INT] = { 0u, 1u }, [WF_IR_ABI_PAD_SSE] = { 0u, 2u }, [WF_IR_ABI_VEC16] = { 3u, 0u },
+    };
+    return cls < WF_IR_ABI_COUNT && part < 2u ? parts[cls][part] : 0u;
+}
+
+// Whether an argument of class CLS fits the registers left after GPRS and XMMS are taken, in part or not at all; then
+// *GPRS and *XMMS count its own as well.
+static inline bool wf_ir_abi_takes_regs(uint8_t cls, uint32_t* gprs, uint32_t* xmms)
+{
+    const uint8_t a = wf_ir_abi_part(cls, 0u);
+    const uint8_t b = wf_ir_abi_part(cls, 1u);
+    const uint32_t g = (a == 1u ? 1u : 0u) + (b == 1u ? 1u : 0u);
+    const uint32_t x = (a > 1u ? 1u : 0u) + (b > 1u ? 1u : 0u);
+    const bool fits = g + x != 0u && *gprs + g <= 6u && *xmms + x <= 8u;
+    *gprs += fits ? g : 0u;
+    *xmms += fits ? x : 0u;
+    return fits;
+}
+
+// The types whose register has undefined bits above them.
+static inline bool wf_ir_type_is_narrow(uint8_t ty)
+{
+    return ty >= WF_IR_TY_I1 && ty <= WF_IR_TY_I16;
+}
+
 static inline uint64_t wf_ir_aux_pack(uint32_t lo, uint32_t hi)
 {
     return (uint64_t)lo | ((uint64_t)hi << 32);
@@ -482,6 +551,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_FN_HAS_INDIRECT_BR (UINT32_C(1) << 5)
 #define BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB (UINT32_C(1) << 6)
 #define BUSTER_WF_IR_FN_RETURNS_AGG (UINT32_C(1) << 7)
+#define BUSTER_WF_IR_FN_RETURNS_IN_MEMORY (UINT32_C(1) << 8) // through an address the caller passes first
 
 typedef struct WfOptFunc WfOptFunc;
 struct WfOptFunc
@@ -534,6 +604,19 @@ struct WfOptFunc
     uint32_t const_pool_count;
     uint32_t const_pool_cap;
 };
+
+// How many aggregates a call returns and passes.
+static inline uint32_t wf_ir_call_agg_count(const WfOptFunc* fn, const WfOptInst* inst, const WfOptInstAux* aux)
+{
+    const uint32_t off = (uint32_t)aux->imm_u64;
+    const uint32_t cnt = (uint32_t)(aux->imm_u64 >> 32);
+    uint32_t count = inst->ty == WF_IR_TY_AGG ? 1u : 0u;
+    for (uint32_t k = 0u; k < cnt && off + k < fn->call_arg_count; k += 1u)
+    {
+        count += fn->call_args[off + k] < fn->inst_count && fn->insts[fn->call_args[off + k]].ty == WF_IR_TY_AGG ? 1u : 0u;
+    }
+    return count;
+}
 
 // ---------------------------------------------------------------------------
 // 4. Persistent Generation-Stamped IR Arena & Module Container
