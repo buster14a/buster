@@ -601,7 +601,7 @@ static const ForeignLiteralsTestEntries foreign_literals_test_entries[] = {
 static const char foreign_literals_test_entries_row[] =
     ".set WIDTH,%u\n.set ALIGN,%u\n.set LENGTH,%u\n.set STRIDE,%u\n.macro entries\n.section %s,\"%s\",@progbits,%u\n.balign ALIGN\n.endm\n"
     ".macro group\n.section grouped,\"%s\",@progbits,%u\n.balign ALIGN\n.endm\n.macro partial\n.section .rodata.partial,\"%s\",@progbits,%u\n.endm\n"
-    ".macro open\n.section .rodata.open,\"%s\",@progbits,%u\n.endm\n"
+    ".macro open\n.section .rodata.open,\"%s\",@progbits,%u\n.endm\n.macro tagged\n.section tagged,\"%s\",@progbits,%u\n.balign ALIGN\nvalue 1\n.endm\n"
     ".macro refer place\n.quad %s+\\place\n.endm\n.macro near place\nlea %s+\\place(%%rip),%%rdi\n.endm\n.macro value number\n.balign ALIGN\n%s.endm\n";
 
 static const char foreign_literals_test_entries_macros[] =
@@ -631,14 +631,14 @@ static const char* const foreign_literals_test_entries_merged[] = {
 
 // What a map can't say, whose section keeps its bytes beside the merged ones: PC-relative references through the section's
 // symbol, a symbol of two entries, and one at the section's end. And sections that stay as they are: a __start_ group's,
-// one that isn't a whole number of entries, and one of strings whose last character isn't zero.
+// one that isn't a whole number of entries, one of strings whose last character isn't zero, and one with a name of its own.
 static const char* const foreign_literals_test_entries_kept[] = {
     "entries\nvalue 4\nvalue 2\nvalue 1\nvalue 3\n.data\n.balign 8\npointers_b:\nrefer 0\nrefer STRIDE\nrefer 2*STRIDE\nrefer 3*STRIDE\ngroup\nvalue 1\npartial\n"
-    "partial_b:\n.fill WIDTH-1,1,7\nopen\n.fill WIDTH,1,7\nopen_b:\n.fill WIDTH,1,7\nbegin _start\ncall check_a\nmov pointers_b(%rip),%rdi\nis 4\nmov pointers_b+8(%rip),%rdi\nis 2\nmov pointers_b+16(%rip),%rdi\nis 1\n"
+    "partial_b:\n.fill WIDTH-1,1,7\nopen\n.fill WIDTH,1,7\nopen_b:\n.fill WIDTH,1,7\ntagged\nbegin _start\ncall check_a\nmov pointers_b(%rip),%rdi\nis 4\nmov pointers_b+8(%rip),%rdi\nis 2\nmov pointers_b+16(%rip),%rdi\nis 1\n"
     "mov pointers_b+24(%rip),%rdi\nis 3\nlea __stop_grouped(%rip),%rax\nlea __start_grouped(%rip),%rdi\nsub %rdi,%rax\ncmp $(STRIDE+LENGTH),%rax\njne failed\nis 1\n"
     "lea __start_grouped+STRIDE(%rip),%rdi\nis 1\ncmpb $7,partial_b+WIDTH-2(%rip)\njne failed\ncmpb $7,open_b+WIDTH-1(%rip)\njne failed\nfinish\n",
     "entries\nvalue 1\nvalue 2\n.balign ALIGN\n.globl pair\n.type pair,@object\npair:\nvalue 3\nvalue 4\n.size pair,STRIDE+LENGTH\nend_a:\ngroup\nvalue 1\npartial\n"
-    "partial_a:\n.fill WIDTH-1,1,7\nbegin check_a\nnear 0\nis 1\nnear STRIDE\nis 2\nnear 3*STRIDE\nis 4\nlea pair(%rip),%rdi\nis 3\nlea pair+STRIDE(%rip),%rdi\nis 4\n"
+    "partial_a:\n.fill WIDTH-1,1,7\ntagged\nbegin check_a\nnear 0\nis 1\nnear STRIDE\nis 2\nnear 3*STRIDE\nis 4\nlea pair(%rip),%rdi\nis 3\nlea pair+STRIDE(%rip),%rdi\nis 4\n"
     "lea end_a(%rip),%rdi\nsub $LENGTH,%rdi\nis 4\ncmpb $7,partial_a+WIDTH-2(%rip)\njne failed\nret\n",
 };
 
@@ -709,7 +709,7 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
         bool ready = macros != 0;
         if (ready)
         {
-            const int written = snprintf(macros, room, foreign_literals_test_entries_row, row->size, row->alignment, length, stride, row->section, flags, row->size, flags, row->size, flags, row->size, flags, row->size,
+            const int written = snprintf(macros, room, foreign_literals_test_entries_row, row->size, row->alignment, length, stride, row->section, flags, row->size, flags, row->size, flags, row->size, flags, row->size, flags, row->size,
                                          row->section, row->section, row->strings ? ".fill 3,WIDTH,\\number\n.fill 1,WIDTH,0\n" : ".fill WIDTH/2,2,\\number\n");
             ready = written > 0 && (uint64_t)written + sizeof(foreign_literals_test_entries_macros) <= room;
             if (ready)
@@ -754,8 +754,8 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const Elf64_Shdr* data = executable_test_section(&image, ".rodata");
                 for (uint32_t number = 1; number <= 4; number += 1)
                 {
-                    // One is in the pool, and one in a kept section's copy; the group has entry 1 twice.
-                    const uint32_t wanted = !kept ? 1 : number == 1 ? 4 : 2;
+                    // One is in the pool, and one in a kept section's copy; the group and the named section have entry 1 twice.
+                    const uint32_t wanted = !kept ? 1 : number == 1 && !collected ? 6 : number == 1 ? 4 : 2;
                     foreign_test_expect(tally, foreign_literals_test_entries_count(merged, data, row, number) == wanted, "an entry is kept as often as it must be", name);
                 }
                 // 4,504 of the entries are distinct, and one more where zeros fill up to the next. The pool's last has none after it,
@@ -763,6 +763,9 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const uint64_t distinct = 4504 + (stride > length ? 1 : 0);
                 const uint64_t bytes = ((distinct - 1) * stride + length + row->alignment - 1) / row->alignment * row->alignment;
                 foreign_test_expect(tally, kept || (data != 0 && all != 0 && all->sh_size > data->sh_size && data->sh_size == bytes), "the pool has each entry once", name);
+                const Elf64_Shdr* named = executable_test_section(&before, "tagged");
+                const Elf64_Shdr* still_named = executable_test_section(&image, "tagged");
+                foreign_test_expect(tally, !kept || collected || (named != 0 && still_named != 0 && named->sh_size == still_named->sh_size), "a section with a name of its own is whole", name);
                 foreign_test_expect(tally, kept || foreign_literals_test_entries_debug(merged, &image, row), "debug information has its merged entries' addresses", name);
             }
             else
