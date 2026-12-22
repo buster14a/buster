@@ -1854,6 +1854,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
+  against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -1909,7 +1911,7 @@ A call that stays in the unit keeps both sides on one convention and compiles: `
 So does passing a pointer to such a type. Without AVX nothing is refused, and 8- and 16-byte vectors follow the psABI on every
 target. `buster-wf-cc` ignores `-march` and has none of this code. `wf_opt_check_wide_functions_cold` (`c_wavefront_opt.c`)
 decides linkage and address-taking from the finished unit's symbols and relocations. `wf_opt_test`'s `wide_vector_abi` cases
-cover each refusal and each accepted form, on four targets and at two levels.
+cover each refusal and each accepted form, on four targets and at two levels, and `opt_exec/wide_local.c` runs what is accepted.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 
