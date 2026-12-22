@@ -532,6 +532,7 @@ static int main_install(int argc, char** argv)
     char member_ldlld[512];
     char member_config[512];
     char member_dwarf[512];
+    char member_objdump[512];
     char member_readobj[512];
     char member_symbolizer[512];
     char member_split[512];
@@ -549,6 +550,7 @@ static int main_install(int argc, char** argv)
     format_text(member_ldlld, sizeof(member_ldlld), "%s/bin/ld.lld", archive);
     format_text(member_config, sizeof(member_config), "%s/bin/llvm-config", archive);
     format_text(member_dwarf, sizeof(member_dwarf), "%s/bin/llvm-dwarfdump", archive);
+    format_text(member_objdump, sizeof(member_objdump), "%s/bin/llvm-objdump", archive);
     format_text(member_readobj, sizeof(member_readobj), "%s/bin/llvm-readobj", archive);
     format_text(member_symbolizer, sizeof(member_symbolizer), "%s/bin/llvm-symbolizer", archive);
     format_text(member_split, sizeof(member_split), "%s/bin/llvm-split", archive);
@@ -580,6 +582,7 @@ static int main_install(int argc, char** argv)
     tar_arguments[tar_count++] = member_ldlld;
     tar_arguments[tar_count++] = member_config;
     tar_arguments[tar_count++] = member_dwarf;
+    tar_arguments[tar_count++] = member_objdump;
     tar_arguments[tar_count++] = member_readobj;
     tar_arguments[tar_count++] = member_symbolizer;
     tar_arguments[tar_count++] = member_split;
@@ -614,7 +617,7 @@ static int main_install(int argc, char** argv)
     char* config_arguments[] = { config_path, "--version", NULL };
     verify_expected(clang_path, clang_arguments, version);
     verify_expected(config_path, config_arguments, version);
-    static const char* const tools[] = { "llvm-split", "llvm-nm", "llvm-objcopy" };
+    static const char* const tools[] = { "llvm-objdump", "llvm-split", "llvm-nm", "llvm-objcopy" };
     for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); i += 1)
     {
         char path[PATH_MAX];

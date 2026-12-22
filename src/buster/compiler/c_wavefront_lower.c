@@ -29846,6 +29846,12 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
             {
                 const uint32_t n32 = (uint32_t)needed;
                 memcpy(eng->text + patch_off, &n32, 4u);
+#if BUSTER_WF_ENABLE_TRACE
+                if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
+                {
+                    eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_FRAME, fn_start_lbl, n32);
+                }
+#endif
             }
         }
     }
