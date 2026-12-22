@@ -4261,6 +4261,10 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         eng->carry_paren = 0u;
         wf_structure_tile(eng);
 
+        if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
+        {
+            wf_place_aligned_fn_cold(eng, fn->name_id);
+        }
         const uint32_t r0 = eng->reloc_count;
         const uint32_t dr0 = eng->data_reloc_count;
         const uint32_t tr0 = eng->init_other.reloc_count;

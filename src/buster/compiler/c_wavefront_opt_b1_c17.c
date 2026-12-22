@@ -1865,6 +1865,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     wty = wf_val_type(b);
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
+                if (BUSTER_UNLIKELY(is_alignof && fc->eng->fn_align_count != 0u))
+                {
+                    sz = wf_expr_fn_align_cold(fc->eng, kinds, datas, p, e, sz);
+                }
             }
             else if (p < e && kinds[p] == WF_TOK_STAR && p + 1u < e && kinds[p + 1u] == WF_TOK_IDENT && p + 2u == e)
             {
