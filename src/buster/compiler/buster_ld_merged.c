@@ -170,13 +170,14 @@ static uint32_t daemon_frame_runs(const ExecutableCaptureCie* cies, uint32_t cie
 #define BUSTER_LD_MAX_PATCH_STRINGS 64u
 
 // A string that an edit changes: merged section `section`'s, `length` bytes and a NUL, at `place` of the pool, where `bytes`
-// go.
+// go, whose first other letter is `changed`.
 typedef struct DaemonString DaemonString;
 struct DaemonString
 {
     uint32_t section;
     uint32_t place;
     uint32_t length;
+    uint32_t changed;
     const uint8_t* bytes;
 };
 
@@ -211,6 +212,7 @@ static bool daemon_changed_strings(const ForeignLiterals* literals, uint32_t s, 
                         .section = s,
                         .place = foreign_literals_place(literals, s, new_bytes, (uint32_t)start, &started),
                         .length = (uint32_t)(done - 1 - start),
+                        .changed = (uint32_t)(byte - start),
                         .bytes = new_bytes + start,
                     };
                     *count += 1;
@@ -232,49 +234,67 @@ static uint32_t daemon_literal_pool(const ForeignLiterals* literals, uint32_t s)
     return pool;
 }
 
-// Whether a single string of the pool's sections is at `place`, 16 of their maps' strings a compare. False for a pool whose
-// places need wide maps, of 32 MB or more, whose edits are linked in full.
-static bool daemon_string_is_alone(const ForeignLiterals* literals, uint32_t pool, uint32_t place)
+// How many of `count` words of maps, strings or not, have `place` as a string's, 16 a compare.
+static uint64_t daemon_count_places(const uint32_t* strings, uint64_t count, uint32_t place)
 {
     const __m512i wanted = _mm512_set1_epi32((int32_t)place);
     const __m512i mask = _mm512_set1_epi32((int32_t)BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK);
-    uint32_t found = 0;
-    bool compact = true;
-    for (uint32_t s = literals->pool_begin[pool]; compact && found < 2 && s < literals->pool_begin[pool + 1]; s += 1)
+    uint64_t result = 0;
+    for (uint64_t i = 0; i < count; i += 16)
     {
-        const uint32_t* strings = literals->maps[s].compact_strings;
-        const uint32_t count = literals->sections[s].count;
-        compact = strings != 0;
-        for (uint32_t i = 0; compact && i < count; i += 16)
-        {
-            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - i < 16 ? count - i : 16);
-            const __m512i group = _mm512_maskz_loadu_epi32(lanes, strings + i);
-            found += (uint32_t)__builtin_popcount(_mm512_mask_cmpeq_epi32_mask(lanes, _mm512_and_si512(group, mask), wanted));
-        }
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - i < 16 ? (uint32_t)(count - i) : 16);
+        const __m512i group = _mm512_maskz_loadu_epi32(lanes, strings + i);
+        result += (uint64_t)__builtin_popcount(_mm512_mask_cmpeq_epi32_mask(lanes, _mm512_and_si512(group, mask), wanted));
     }
-    return compact && found == 1;
+    return result;
 }
 
-// Whether a pool's `size` bytes have a string of `length` bytes, at least one: each place after a NUL whose string has the
-// first and the last of `bytes` and ends where that does, 64 places at a time.
-static bool daemon_pool_has(const uint8_t* pool, uint64_t size, const uint8_t* bytes, uint32_t length)
+// Whether a single string of the pool's sections is at `place`, where one is. The sections' maps are one after another in
+// the link's arena, so all of them are read as one, without their sections, which 512 objects make many of. What is
+// between two maps, zeros, may look like another string, which only a count by sections tells. False for a pool whose
+// places need wide maps, of 32 MB or more, whose edits are linked in full.
+static bool daemon_string_is_alone(const ForeignLiterals* literals, uint32_t pool, uint32_t place)
 {
+    const uint32_t first = literals->pool_begin[pool];
+    const uint32_t last = literals->pool_begin[pool + 1] - 1;
+    const uint32_t* begin = literals->maps[first].compact_strings;
+    const uint32_t* end = literals->maps[last].compact_strings;
+    const bool compact = begin != 0 && end >= begin;
+    uint64_t found = compact ? daemon_count_places(begin, (uint64_t)(end - begin) + literals->sections[last].count, place) : 0;
+    if (found > 1)
+    {
+        found = 0;
+        for (uint32_t s = first; s <= last; s += 1)
+        {
+            found += daemon_count_places(literals->maps[s].compact_strings, literals->sections[s].count, place);
+        }
+    }
+    return found == 1;
+}
+
+// Whether a pool's `size` bytes have the string that `string` changes to: of 64 places at a time, those after a NUL whose
+// string ends where it would and has the letter that changed there, and of these the ones with all its letters. Many of a
+// program's strings begin, end and are as long alike, but rarely have that letter in its place, so that few blocks of 64
+// take the branch: 123,000 cycles for the 1.7 MB pool of 512 objects, where the first and the last letter took 610,000.
+static bool daemon_pool_has(const uint8_t* pool, uint64_t size, const DaemonString* string)
+{
+    const uint8_t* bytes = string->bytes;
+    const uint32_t length = string->length;
+    const __m512i letter = _mm512_set1_epi8((int8_t)bytes[string->changed]);
     bool result = size > length && memcmp(pool, bytes, (uint64_t)length + 1) == 0;
-    const __m512i first = _mm512_set1_epi8((int8_t)bytes[0]);
-    const __m512i last = _mm512_set1_epi8((int8_t)bytes[length - 1]);
     for (uint64_t at = 1; !result && at + length < size; at += 64)
     {
         const uint64_t left = size - length - at;
         const __mmask64 lanes = _bzhi_u64(~0ull, left < 64 ? (uint32_t)left : 64);
         const __m512i before = _mm512_maskz_loadu_epi8(lanes, pool + at - 1);
         const __m512i after = _mm512_maskz_loadu_epi8(lanes, pool + at + length);
-        uint64_t starts = _mm512_mask_testn_epi8_mask(lanes, before, before) & _mm512_mask_testn_epi8_mask(lanes, after, after);
-        starts = _mm512_mask_cmpeq_epi8_mask(starts, _mm512_maskz_loadu_epi8(lanes, pool + at), first);
-        starts = _mm512_mask_cmpeq_epi8_mask(starts, _mm512_maskz_loadu_epi8(lanes, pool + at + length - 1), last);
-        for (; !result && starts != 0; starts &= starts - 1)
+        const __m512i changed = _mm512_maskz_loadu_epi8(lanes, pool + at + string->changed);
+        uint64_t starts = _mm512_mask_testn_epi8_mask(lanes, before, before) & _mm512_mask_testn_epi8_mask(lanes, after, after) & _mm512_mask_cmpeq_epi8_mask(lanes, changed, letter);
+        for (uint32_t i = 0; starts != 0 && i < length; i += 1)
         {
-            result = memcmp(pool + at + (uint64_t)__builtin_ctzll(starts), bytes, length) == 0;
+            starts = _mm512_mask_cmpeq_epi8_mask(starts, _mm512_maskz_loadu_epi8(lanes, pool + at + i), _mm512_set1_epi8((int8_t)bytes[i]));
         }
+        result = starts != 0;
     }
     return result;
 }
@@ -289,7 +309,7 @@ static bool daemon_strings_stay(const ForeignLiterals* literals, const DaemonStr
         const DaemonString* string = &strings[i];
         const uint32_t pool = daemon_literal_pool(literals, string->section);
         const ForeignDebugStringPool* merged = literals->pools[pool];
-        result = daemon_string_is_alone(literals, pool, string->place) && !daemon_pool_has(merged->merged, merged->merged_bytes, string->bytes, string->length);
+        result = daemon_string_is_alone(literals, pool, string->place) && !daemon_pool_has(merged->merged, merged->merged_bytes, string);
         for (uint32_t j = 0; result && j < i; j += 1)
         {
             const bool same = strings[j].length == string->length && memcmp(strings[j].bytes, string->bytes, string->length) == 0;

@@ -1033,6 +1033,7 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "a string's letter", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
     { "a string's letter", "-no-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
     { "a string's letter", "-shared", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string much like the other unit's", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "seat" } }, { .texts = { "sand", "send", "lent" } } }, { { .texts = { "sent" } } } },
     { "both units' strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "x", "", DAEMON_TEST_LONG "z" } }, { .texts = { DAEMON_TEST_LONG "?-", "yy", "" } } },
       { { .texts = { "w", "", "A" DAEMON_TEST_LONG } }, { .texts = { DAEMON_TEST_LONG "!+", "vv", "" } } } },
     { "aligned strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "aligned", "at", "eight" }, .alignment = 8 }, { .texts = { "the other", "too", "yes" }, .alignment = 8 } },
