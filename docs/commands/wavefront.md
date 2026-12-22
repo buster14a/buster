@@ -1372,6 +1372,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```sh
   ./build/wf_opt_b2_test --exec                       # generated functions, then seeded faults (1.5 s)
   ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
+  ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function's IR and operations, and what differs
   ./build/wf_opt_b1_test --op-families --run-b2
   ./build/wf_opt_b1_test --ctest "$C/c-testsuite/tests/single-exec" --run-b2
   ```

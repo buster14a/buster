@@ -896,10 +896,10 @@ int main(int argc, char** argv)
         fprintf(stderr, "wf_opt_b2_test: --faults and --every-fault take only --dump and --quiet\n");
         arg_ok = false;
     }
-    if (arg_ok && do_exec && (do_faults || do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
+    if (arg_ok && do_exec && (do_faults || do_self_test || do_verify || load_only || (only_fn != NULL && dump_path != NULL) || dump_mop_path != NULL ||
                               iters != 1u || kernel_mask != WF_B2_K_ALL))
     {
-        fprintf(stderr, "wf_opt_b2_test: --exec takes only --dump, --inputs and --quiet\n");
+        fprintf(stderr, "wf_opt_b2_test: --exec takes only --dump or --only-fn, --inputs and --quiet\n");
         arg_ok = false;
     }
     if (arg_ok && !do_exec && exec_inputs != BUSTER_B2X_RUN_CAP)
@@ -928,7 +928,8 @@ int main(int argc, char** argv)
                         "[--dump-enc OUT.wfenc] [--quiet]\n"
                         "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
                         "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n"
-                        "       wf_opt_b2_test --exec [--dump <file.wfir>] [--inputs 1..1000]\n");
+                        "       wf_opt_b2_test --exec [--dump <file.wfir>] [--inputs 1..1000]\n"
+                        "       wf_opt_b2_test --exec --only-fn NAME\n");
         arg_ok = false;
     }
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
@@ -978,6 +979,10 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet)) ? 0 : 1;
+    }
+    else if (arg_ok && do_exec && only_fn != NULL)
+    {
+        rc = b2x_show(only_fn) ? 0 : 1;
     }
     else if (arg_ok && do_exec && dump_path == NULL)
     {

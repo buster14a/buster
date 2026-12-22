@@ -878,6 +878,76 @@ static bool b2x_covers(const WfB2iShapes* ran, const WfOptModule* mod)
     return ok && missing == 0u;
 }
 
+static void b2x_print_ops(const WfOptB2FuncOut* out, const WfOptPhysMop* ops, const WfOptPhysCert* certs, uint32_t count)
+{
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &ops[k];
+        const uint8_t regs[4] = { pm->dst_reg, pm->src0_reg, pm->src1_reg, pm->idx_reg };
+        printf("  %-12s width %-2u cc/scale %02x flags %02x regs", wf_b2i_op_name(pm->op), pm->width, pm->cc_scale, pm->flags);
+        for (uint32_t r = 0u; r < 4u; r += 1u)
+        {
+            printf(regs[r] == BUSTER_WF_B2_REG_NONE ? "  -" : " %2u", regs[r]);
+        }
+        printf(" disp %d imm %d", pm->disp, pm->imm32);
+        if (certs[k].vmop != BUSTER_WF_B2_VMOP_NONE)
+        {
+            printf(" ; %%%u", out->vmops[certs[k].vmop].ir_id);
+        }
+        printf("\n");
+    }
+}
+
+// Prints function NAME's IR and machine operations, runs it and says what differs. True when the function matches.
+static bool b2x_show(const char* name)
+{
+    B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
+    const bool ok = s != NULL && b2x_suite_open(s);
+    const B2xCase* c = NULL;
+    enum B2xVerdict v = B2X_GIVEN_UP;
+    for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
+    {
+        c = strcmp(s->gen.cases[i].name, name) == 0 ? &s->gen.cases[i] : c;
+    }
+    if (c == NULL)
+    {
+        fprintf(stderr, "[exec] FAIL: no generated function is called %s\n", name);
+    }
+    else
+    {
+        const uint32_t fi = s->mod.syms[b2x_symbol(s, name)].func_idx;
+        const WfOptFunc* const fn = &s->mod.funcs[fi];
+        const WfOptB2FuncOut* const out = &s->code.outs[fi];
+        const size_t cap = (size_t)1u << 20;
+        char* const text = (char*)malloc(cap);
+        size_t len = 0u;
+        uint64_t runs = 0u;
+        if (text != NULL && wf_opt_print_func_ir(&s->mod, fi, text, cap, &len))
+        {
+            printf("%.*s", (int)len, text);
+        }
+        free(text);
+        for (uint32_t b = 0u; b < fn->block_count && out->pmops != NULL; b += 1u)
+        {
+            printf("bb%u:\n", b);
+            b2x_print_ops(out, out->pmops + out->bb_pmop_off[b], out->pcerts + out->bb_pmop_off[b], out->bb_pmop_cnt[b]);
+            for (uint32_t e = fn->blocks[b].succ_off; e < fn->blocks[b].succ_off + fn->blocks[b].succ_count && out->edge_mop_count != 0u; e += 1u)
+            {
+                printf(" to bb%u:\n", fn->succs[e]);
+                b2x_print_ops(out, out->edge_mops + out->edge_mop_off[e], out->edge_certs + out->edge_mop_off[e], out->edge_mop_cnt[e]);
+            }
+        }
+        v = b2x_run_case(s, c, BUSTER_B2X_RUN_CAP, NULL, &runs);
+        printf("[exec] %s %s after %llu inputs%s%s\n", name, b2x_verdict_names[v], (unsigned long long)runs, s->pair.why[0] != '\0' ? ": " : "", s->pair.why);
+    }
+    if (s != NULL)
+    {
+        b2x_suite_close(s);
+    }
+    free(s);
+    return v == B2X_MATCH;
+}
+
 // Runs every generated function as machine operations and as IR over INPUTS inputs at most, then, with FAULTS, the seeded
 // faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
 static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faults)
