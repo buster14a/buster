@@ -1414,9 +1414,11 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     for (uint32_t i = 0u; i < nld; i += 1u)
     {
         const WfLabelDataFixup lf = eng->label_data_fixups[i];
-        if (lf.data_reloc_idx < eng->data_reloc_count)
+        WfObjReloc* const table = lf.is_tls ? eng->init_other.relocs : eng->data_relocs;
+        const uint32_t table_count = lf.is_tls ? eng->init_other.reloc_count : eng->data_reloc_count;
+        if (lf.data_reloc_idx < table_count)
         {
-            eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
+            table[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
         }
     }
 #if BUSTER_WF_ENABLE_TRACE
@@ -2514,6 +2516,17 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* 
     }
 }
 
+// .rela.tdata: the address constants of thread-local objects (#5850).
+BUSTER_WF_COLD
+static void wf_write_tdata_relas_cold(const WfEngine* eng, Elf64_Rela* relas)
+{
+    for (uint32_t i = 0u; i < eng->init_other.reloc_count; i += 1u)
+    {
+        const WfObjReloc* const r = &eng->init_other.relocs[i];
+        relas[i] = wf_extra_rela(eng, r, r->offset);
+    }
+}
+
 // Attribute `weak` on any declaration of a name (#5572): its global symbols are bound STB_WEAK, defined or not, as
 // clang binds a name one of whose declarations is weak; on a static one it fails, as in clang.
 BUSTER_WF_COLD
@@ -2563,6 +2576,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 
         static const char shstrtab[] =
             "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
+        static const char tdata_rela_name[] = ".rela.tdata";
         static const char comment[] = "buster wavefront";
 
         // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
@@ -2671,6 +2685,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh_layout.sh_frame = sh_count++;
             eh_layout.sh_rela = sh_count++;
         }
+        const uint32_t ntrel = eng->init_other.reloc_count;
+        const bool has_trel = ntrel != 0u;
+        const uint32_t sh_trel = has_trel ? sh_count++ : 0u;
         const uint32_t sh_extra = sh_count;
         sh_count += xl != NULL ? xl->sh_count : 0u;
 
@@ -2682,7 +2699,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
         const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
         const uint32_t data_rela_size = kept_drel * (uint32_t)sizeof(Elf64_Rela);
-        eh_layout.frame_off = (data_rela_off + data_rela_size + 7u) & ~7u;
+        const uint32_t tdata_rela_off = data_rela_off + data_rela_size;
+        const uint32_t tdata_rela_size = ntrel * (uint32_t)sizeof(Elf64_Rela);
+        eh_layout.frame_off = (tdata_rela_off + tdata_rela_size + 7u) & ~7u;
         const uint32_t eh_frame_slack = eh_layout.fdes != 0u ? BUSTER_WF_EH_FDE_SLACK : 0u;
         eh_layout.rela_off = (eh_layout.frame_off + eh_layout.frame_size + eh_frame_slack + 7u) & ~7u;
         eh_layout.rela_size = eh_layout.fdes * (uint32_t)sizeof(Elf64_Rela);
@@ -2695,7 +2714,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t shstrtab_base_size = (eh_layout.fdes != 0u)
             ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
             : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
-        const uint32_t shstrtab_size = shstrtab_base_size + (xl != NULL ? xl->names_size : 0u);
+        const uint32_t shstrtab_std_size = shstrtab_base_size + (has_trel ? (uint32_t)sizeof(tdata_rela_name) : 0u);
+        const uint32_t shstrtab_size = shstrtab_std_size + (xl != NULL ? xl->names_size : 0u);
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
@@ -2917,6 +2937,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                     }
 
+                    if (BUSTER_UNLIKELY(has_trel))
+                    {
+                        wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
+                        memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
+                    }
+
                     if (eh_layout.fdes != 0u)
                     {
                         const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
@@ -2964,13 +2990,17 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         sh[eh_layout.sh_frame] = (Elf64_Shdr){ .sh_name = 112, .sh_type = SHT_X86_64_UNWIND, .sh_flags = SHF_ALLOC, .sh_offset = eh_layout.frame_off, .sh_size = eh_layout.frame_size, .sh_addralign = 8 };
                         sh[eh_layout.sh_rela] = (Elf64_Shdr){ .sh_name = 122, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = eh_layout.rela_off, .sh_size = eh_layout.rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = eh_layout.sh_frame, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
                     }
+                    if (BUSTER_UNLIKELY(has_trel))
+                    {
+                        sh[sh_trel] = (Elf64_Shdr){ .sh_name = shstrtab_base_size, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = tdata_rela_off, .sh_size = tdata_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = sh_tdata, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                    }
                     if (BUSTER_UNLIKELY(xl != NULL))
                     {
                         if (extra_off > eh_layout.rela_off + eh_layout.rela_size)
                         {
                             memset(out + eh_layout.rela_off + eh_layout.rela_size, 0, extra_off - (eh_layout.rela_off + eh_layout.rela_size));
                         }
-                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_base_size, shstrtab_base_size, sh, sh_extra,
+                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_std_size, shstrtab_std_size, sh, sh_extra,
                                             (Elf64_Sym*)(out + symtab_off));
                         wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
                     }
