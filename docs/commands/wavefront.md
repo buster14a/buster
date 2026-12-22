@@ -982,6 +982,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
     that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
     968- and 2000-term `?:` chains, all of which clang compiles.
+  - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
+    `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
+    lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a
+    primary expression or compound literal with its postfix operators. The warm shortcuts for `sizeof (name)` and
+    `sizeof (T)` take only operands that end at the `)`.
   - `index_first.c` ([#5982](https://github.com/buster14a/buster/issues/5982)): `E1[E2]` with the pointer in `E2`,
     `(i + 1)[p]`. The index is evaluated first, into the register the pointer path loads its base into, so a computed
     index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
