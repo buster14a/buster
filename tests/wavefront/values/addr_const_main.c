@@ -90,6 +90,21 @@ extern long ac_lazy_s1;
 extern long ac_lazy_s2;
 extern long ac_lazy_s3;
 extern int* ac_lazy_t4;
+extern const char* ac_str[];
+extern const int ac_nstr;
+extern void* ac_str_vp;
+extern uintptr_t ac_str_int;
+extern _Bool ac_str_bool;
+extern int ac_str_not;
+extern struct AcOp ac_str_op;
+extern const __WCHAR_TYPE__* ac_wstr[6];
+extern const unsigned short* ac_u16[3];
+extern const __CHAR32_TYPE__* ac_u32[3];
+extern const char* ac_wbytes;
+extern const short* ac_sbytes;
+extern int* ac_str_val;
+extern int* ac_str_val2;
+const char* ac_str_local(int i);
 int ac_call(int i, int x);
 long ac_static(int i);
 extern const struct AcSelf ac_self;
@@ -121,5 +136,23 @@ int main(void)
     printf("lazy %ld %ld %d %ld %ld %ld %ld\n", (long)(ac_lazy_t1 - ac_arr), (long)(ac_lazy_t2 - ac_arr), ac_lazy_t3, ac_lazy_s1, ac_lazy_s2,
            ac_lazy_s3, (long)(ac_lazy_t4 - ac_arr));
     printf("self %ld %ld %ld\n", ac_bytes(ac_self.self, &ac_self), ac_self_local(0), ac_self_local(1));
+    for (int i = 0; i < ac_nstr; i += 1)
+    {
+        printf("str %d %s\n", i, ac_str[i]);
+    }
+    for (int i = 0; i < 7; i += 1)
+    {
+        printf("str local %d %s\n", i, ac_str_local(i));
+    }
+    printf("str cast %s %s %d %d %s\n", (const char*)ac_str_vp, (const char*)ac_str_int, ac_str_bool, ac_str_not, ac_str_op.name);
+    for (int i = 0; i < 6; i += 1)
+    {
+        printf("wide %d %d %d %d\n", i, (int)ac_wstr[i][0], (int)ac_wstr[i][1], (int)((uintptr_t)ac_wstr[i] % sizeof(ac_wstr[i][0])));
+    }
+    for (int i = 0; i < 3; i += 1)
+    {
+        printf("u16 u32 %d %d %d %d %d\n", i, ac_u16[i][0], ac_u16[i][1], (int)ac_u32[i][0], (int)ac_u32[i][1]);
+    }
+    printf("scaled %d %d %ld %ld\n", ac_wbytes[0], *(const char*)ac_sbytes, (long)(ac_str_val - ac_arr), (long)(ac_str_val2 - ac_arr));
     return 0;
 }

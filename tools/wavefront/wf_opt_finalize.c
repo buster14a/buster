@@ -432,10 +432,14 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
     const uint8_t w32 = wf_fin_w32(w);
     const uint8_t src_width = wf_b2_unpack_cc(pm->cc_scale);
     const uint32_t imm = (uint32_t)pm->imm32;
+    // The operation K-Match selected, whose values say what the registers hold; NULL for one the allocator added.
+    const WfOptMop* const m = cert->vmop != BUSTER_WF_B2_VMOP_NONE ? &f->out->vmops[cert->vmop] : NULL;
+    const uint8_t src0_ty = m != NULL ? wf_fin_val_ty(fn, m->v_src0) : (uint8_t)WF_IR_TY_VOID;
+    const uint32_t made = m != NULL ? m->v_dst : cert->val;
     const bool rip = (pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u;
-    const bool src_f32 = wf_fin_val_ty(fn, cert->src0_val) == WF_IR_TY_F32;
+    const bool src_f32 = src0_ty == WF_IR_TY_F32;
     // K-Match leaves a 32-bit constant in disp, and rematerializing one leaves it in imm32.
-    const int32_t constant = cert->kind == WF_CERT_REMAT ? pm->imm32 : pm->disp;
+    const int32_t constant = m == NULL ? pm->imm32 : pm->disp;
     WfCorpusEncInsn* in;
     if (w == 16u && ((pm->op >= WF_MOP2_ADD_RR && pm->op <= WF_MOP2_TEST_RI) || pm->op == WF_MOP2_SEXT_RR || pm->op == WF_MOP2_SEXT_RM))
     {
@@ -493,7 +497,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             case WF_MOP2_LEA_RIP:
                 in = wf_fin_put(f, WF_ENC_LEA, 8u, dst, 0u);
-                if (cert->dst_val < fn->inst_count && fn->insts[cert->dst_val].op == WF_IR_OP_BLOCKADDR)
+                if (made < fn->inst_count && fn->insts[made].op == WF_IR_OP_BLOCKADDR)
                 {
                     in->flags = BUSTER_WF_CORPUS_ENC_F_MEM | BUSTER_WF_CORPUS_ENC_F_RIP | BUSTER_WF_CORPUS_ENC_F_LABEL;
                     in->rm = BUSTER_WF_CORPUS_REG_NONE;
@@ -619,7 +623,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
             case WF_MOP2_FPEXT_RR:
             case WF_MOP2_FPEXT_RM:
                 wf_fin_convert(f, pm, w == 8u ? WF_ENC_VCVTSS2SD : WF_ENC_VCVTSD2SS, 16u, true);
-                if (w > 8u || (pm->op == WF_MOP2_FPTRUNC && wf_fin_val_ty(fn, cert->src0_val) != WF_IR_TY_F64))
+                if (w > 8u || (pm->op == WF_MOP2_FPTRUNC && src0_ty != WF_IR_TY_F64))
                 {
                     wf_fin_fail(f, "a long double conversion", pm->op);
                 }
@@ -697,7 +701,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 const bool cas = pm->op == WF_MOP2_ATOMIC_CAS;
                 const bool add = !cas && (kind == WF_IR_RMW_ADD || kind == WF_IR_RMW_SUB);
                 const uint8_t value = cas ? s2 : s1;
-                const uint8_t width = pm->op == WF_MOP2_ATOMIC_STORE ? wf_b2_type_width(wf_fin_val_ty(fn, cert->src1_val)) : w;
+                const uint8_t width = pm->op == WF_MOP2_ATOMIC_STORE ? wf_b2_type_width(wf_fin_val_ty(fn, m != NULL ? m->v_src1 : BUSTER_WF_IR_VAL_NONE)) : w;
                 WfOptPhysMop at = { .op = pm->op };
                 if (!cas && kind == WF_IR_RMW_SUB)
                 {
