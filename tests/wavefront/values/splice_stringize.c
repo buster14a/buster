@@ -200,6 +200,21 @@ const char ss_char_quote[] = T('\
 + '\\
 ''\
  -);
+const char ss_char_ident[] = T(x\
+'a'\
+y\
+ 'b'\
+ z);
+const char ss_char_char[] = T('a'\
+'b'\
+ u'c'\
+'\377'\
+ L'd''e' 'f');
+const char ss_char_number[] = T(1u\
+'a'\
+ 1.5\
+'b' 2\
+ 'c' 07'd');
 const char ss_stray[] = T(@\
  b @\
 c b\

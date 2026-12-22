@@ -5841,10 +5841,10 @@ static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, u
 // 4. Token Spelling, # Stringification, and ## Token Pasting
 // ---------------------------------------------------------------------------
 
-// The spelling of the literal that starts at eng->src[off], copied to dst (#5448): a character constant, prefix and
-// escapes included, or a pp-number (C17 6.4.8), whose exponent may take a sign. Returns its length, at most cap.
+// The offset past the literal that starts at eng->src[off] (#5448): a character constant, prefix and escapes included,
+// or a pp-number (C17 6.4.8), whose exponent may take a sign.
 BUSTER_WF_COLD
-static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+static uint64_t wf_pp_lit_src_end_cold(const WfEngine* eng, uint32_t off)
 {
     const uint8_t* const src = eng->src;
     const uint64_t lim = eng->src_arena_cap;
@@ -5876,9 +5876,16 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
             end += 1u;
         }
     }
-    const uint64_t n = end - off;
+    return end;
+}
+
+// The spelling of the literal that starts at eng->src[off], copied to dst. Returns its length, at most cap.
+BUSTER_WF_COLD
+static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+{
+    const uint64_t n = wf_pp_lit_src_end_cold(eng, off) - off;
     const uint32_t cp = n < cap ? (uint32_t)n : cap;
-    wf_copy_small_16(dst, src + off, cp);
+    wf_copy_small_16(dst, eng->src + off, cp);
     return cp;
 }
 
@@ -16392,6 +16399,15 @@ static inline bool wf_pp_is_gap_byte(uint8_t b)
     return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/';
 }
 
+// Whether a token of kind k and data d is a number or a character constant that records where it is spelled (#5448),
+// at *off.
+static inline bool wf_pp_lit_src_off(const WfEngine* eng, uint8_t k, uint32_t d, uint32_t* off)
+{
+    *off = d;
+    return k == WF_TOK_SPELL || (k == WF_TOK_INT64 && d < eng->i64_count && wf_lit_src_get(eng, eng->i64_src, d, off)) ||
+           (k == WF_TOK_FLOAT && d < eng->f64_count && wf_lit_src_get(eng, eng->f64_src, d, off));
+}
+
 // Whether white space separates token ti from the one before it in the current file, as `#` spells it. The splices
 // between them are deleted first (phase 2, #5893), so `+\` LF `b` has none and `+\` LF ` b` has. plen is the length of
 // a string literal's encoding prefix, which stands before the quote its data names.
@@ -16400,12 +16416,15 @@ static inline uint8_t wf_pp_space_flag_at(
 {
     const uint8_t ck = kinds[ti];
     const uint8_t pk = kinds[ti - 1u];
-    const uint32_t cur = datas[ti] - plen;
+    uint32_t cur_pos = 0u;
+    const bool cur_lit = wf_pp_lit_src_off(eng, ck, datas[ti], &cur_pos);
+    const uint32_t cur = cur_pos - plen;
     const bool cur_stray = ck == WF_TOK_STRAY;
     const bool cur_off = cur_stray ? (cur > 0u && cur < eng->src_arena_used)
-                                   : ((ck == WF_TOK_STR || (ck >= WF_TOK_LPAREN && ck <= WF_TOK_INC)) &&
+                                   : ((cur_lit || ck == WF_TOK_STR || (ck >= WF_TOK_LPAREN && ck <= WF_TOK_INC)) &&
                                       cur > eng->cur_src_start && cur < eng->cur_src_end);
-    const uint32_t prev_pos = datas[ti - 1u];
+    uint32_t prev_pos = 0u;
+    const bool prev_lit = wf_pp_lit_src_off(eng, pk, datas[ti - 1u], &prev_pos);
     uint64_t prev_end = 0u;
     uint64_t prev_lim = eng->cur_src_end;
     bool prev_off = false;
@@ -16421,9 +16440,9 @@ static inline uint8_t wf_pp_space_flag_at(
         prev_lim = eng->src_arena_used;
         prev_off = prev_pos < eng->src_arena_used && prev_end <= eng->src_arena_used;
     }
-    else if (pk == WF_TOK_STR && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
+    else if ((prev_lit || pk == WF_TOK_STR) && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
     {
-        prev_end = wf_scan_string(eng->src, prev_pos, eng->cur_src_end);
+        prev_end = prev_lit ? wf_pp_lit_src_end_cold(eng, prev_pos) : wf_scan_string(eng->src, prev_pos, eng->cur_src_end);
         prev_off = prev_end < eng->cur_src_end;
     }
     // Past the splices behind the token, which may have moved there from inside it (#5312, #5775).

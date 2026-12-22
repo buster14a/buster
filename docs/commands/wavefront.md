@@ -1990,7 +1990,9 @@ include-guard scan (`wf_pp_detect_guard_cold`) does the same.
 `#` spells its operand after phase 2 (#5893), so the stringizers delete the splices themselves; the source isn't
 written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `wf_pp_str_joined_cold`, 64 bytes a step.
 `wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
-(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. A `#define` body with
+(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. It knows where a
+punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
+two tokens without a known place always have one, since they can't touch. A `#define` body with
 splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
 the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
 (the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
