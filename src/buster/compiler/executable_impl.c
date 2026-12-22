@@ -4554,9 +4554,11 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         {
             executable_bound_symbols(link, sections);
         }
-        // An atom without a section name is in no group, unless the link keeps its input order.
+        // An atom without a section name is in no group, unless the link keeps its input order. Anything else that groups
+        // atoms by more than their names has to visit every atom too.
+        const bool every_atom = link_order;
         memset(group_of, 0, (uint64_t)atoms->count * sizeof(*group_of));
-        for (AtomId atom = link_order ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = link_order ? atom + 1 : executable_next_named(atoms, atom + 1))
+        for (AtomId atom = every_atom ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = every_atom ? atom + 1 : executable_next_named(atoms, atom + 1))
         {
             String8 name = atoms->section[atom];
             const bool note = notes != 0 && executable_atom_is_note(atoms, atom);
