@@ -26079,6 +26079,31 @@ static void wf_cleanup_fn_end_cold(WfEngine* eng)
     eng->cleanup_fn_active = false;
 }
 
+// A function definition at block scope (C17 6.9p1, #5858), which GNU C takes as a nested function. params is the `(` of
+// a declarator's parameter list, after a token past that list and limit the declaration's `;`. The declarator defines a
+// function when a body follows it, or when declarations follow an identifier list (`int g(i) int i; { ... }`).
+BUSTER_WF_PRESERVE_COLD
+static void wf_local_fn_def_check_cold(WfEngine* eng, uint32_t params, uint32_t after, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const pdepths = tile->paren_depth;
+    uint32_t p = after;
+    while (p + 1u < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM) && kinds[p + 1u] == WF_TOK_LPAREN)
+    {
+        p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 2u, limit, pdepths[p + 1u]) + 1u;
+    }
+    if (p < limit && kinds[p] != WF_TOK_COMMA)
+    {
+        const bool ident_list = kinds[params + 1u] == WF_TOK_IDENT &&
+                                wf_bind_sym_kind(eng->binds[tile->data[params + 1u]]) != WF_SYM_TYPEDEF;
+        if ((kinds[p] == WF_TOK_LBRACE || ident_list) && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "function definition is not allowed here");
+        }
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
     WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, uint8_t base_ex, bool is_static, bool is_extern, bool is_tls)
@@ -26132,6 +26157,14 @@ static uint32_t wf_lower_local_decl_loop_cold(
         uint32_t vid = 0u;
         bool is_fp = false;
         bool is_ptr_to_arr = false;
+        // The parameter list of a function that returns a pointer to a function or an array, `(*f(int))(int)`.
+        uint32_t fp_params = 0u;
+        if (p + 3u < stmt_semi && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_RPAREN &&
+            kinds[p + 3u] == WF_TOK_LPAREN)
+        {
+            const uint32_t close = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 4u, stmt_semi, pdepths[p + 3u]);
+            wf_local_fn_def_check_cold(eng, p + 3u, close + 1u, stmt_semi);
+        }
         if (p + 2u < stmt_semi && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_STAR)
             {
                 is_fp = true;
@@ -26163,6 +26196,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (p < stmt_semi && kinds[p] == WF_TOK_IDENT)
                 {
                     vid = datas[p++];
+                    fp_params = p < stmt_semi && kinds[p] == WF_TOK_LPAREN ? p : 0u;
                 }
                 uint32_t fp_dims[8];
                 uint32_t fp_nd = 0u;
@@ -26279,6 +26313,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     }
                 }
                 BUSTER_UNUSED(fp_unsized);
+                if (fp_params != 0u)
+                {
+                    wf_local_fn_def_check_cold(eng, fp_params, p, stmt_semi);
+                }
             }
             else if (p < stmt_semi && kinds[p] == WF_TOK_IDENT)
             {
@@ -26314,6 +26352,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             wf_set_bind(eng, vid, fb);
                         }
                     }
+                    const uint32_t params = p;
                     uint32_t pd = 1u;
                     p += 1u;
                     while (p < stmt_semi && pd > 0u)
@@ -26328,6 +26367,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         }
                         p += 1u;
                     }
+                    wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
                     {
                         wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
@@ -26884,7 +26924,9 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
                     if (p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
                     {
                         // `typedef int Fn(int);` names the function type (#5598), as at file scope.
+                        const uint32_t params = p;
                         ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, stmt_semi, &p));
+                        wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     }
                     if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
                     {
