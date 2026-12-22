@@ -19,7 +19,7 @@
 #define BUSTER_WF_AI_MAX_DEPTH 8u
 // Only a body of one statement and at most this many tokens is expanded, unless there is nothing to call: the compiler
 // lowers it again at each call, and longer ones spend little of their time in the call.
-#define BUSTER_WF_AI_MAX_TOKENS 48u
+#define BUSTER_WF_AI_MAX_TOKENS 32u
 // Nested calls multiply: BLAKE3's portable rounds hold 56 copies of one function. One outermost call expands this many
 // body tokens at most, then calls.
 #define BUSTER_WF_AI_MAX_CALL_TOKENS 256u
@@ -939,6 +939,12 @@ static WfExprOut wf_eval_always_inline_call_cold(
     }
     if (result.cc != 0u)
     {
+        if (ok && (st->fns[fi].flags & WF_AI_REFUSE) != 0u)
+        {
+            // Its other calls needn't come here.
+            wf_set_bind(eng, id, eng->binds[id] & ~BUSTER_WF_FUNC_ALWAYS_INLINE_BIT);
+            bv &= ~BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
+        }
         if (((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u)
         {
             wf_materialize_fn_proto_cold(eng, id);

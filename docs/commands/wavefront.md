@@ -543,7 +543,7 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   parameter's type is bound as it is, if nothing in the caller takes its address. A vector's elements can be addressed
   without a mark, so a vector is bound so only for a body that can reach no memory: no pointer parameter, no global and
   no call but builtins and other such functions.
-- **What is expanded:** a body of at most one statement and 48 tokens, and any body of a C17 inline definition, which has
+- **What is expanded:** a body of at most one statement and 32 tokens, and any body of a C17 inline definition, which has
   nothing to call. The compiler lowers a body again at each call, which is nearly all that an expansion costs it: with
   statements and 96 tokens, `lnk.c` took 2.6% longer to compile and radbin ran no faster. 88% of the calls that radbin
   executes are to bodies of one `return`.
