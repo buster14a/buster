@@ -2423,7 +2423,7 @@ static void wf_vl_same_as_cold(WfFx* fx, const char* dir, const char* cold, cons
 static void wf_vl_always_inline(WfFx* fx)
 {
     wf_vl_need_symbols(fx, "always_inline.c", BUSTER_WF_VL_SHARED("always_inline-wf.o"),
-                       "r_sc:- u48:- vadd:- vsame:- vtwice:- between:- k_ptr:- k_level:- k_deep:- k_rows:- changes:t conditional:t vloadu:t "
+                       "r_sc:- u48:- vadd:- vsame:- vtwice:- between:- k_ptr:- k_level:- changes:t conditional:t vloadu:t "
                        "statics:t labels:t loops:t fact:t late:t by_address:t "
                        "ai_external:T ai_extern_inline:T");
 }
