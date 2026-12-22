@@ -4894,6 +4894,12 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
     const uint32_t scls = is_st ? wf_sysv_struct_class(eng, arg_ty) : 0u;
     const uint8_t ap_reg = (dst_reg == WF_REG_R11) ? WF_REG_RCX : dst_reg;
 
+#if BUSTER_WF_OPT
+    if (is_st && wf_opt_avx_target(eng))
+    {
+        wf_opt_wide_va_arg_cold(eng, arg_ty);
+    }
+#endif
     if (is_st)
     {
         const int32_t st_sz = sz > 0u ? (int32_t)((sz + 7u) & ~7u) : 8;
@@ -7930,6 +7936,13 @@ static WfVal wf_emit_call_full_cold(
                 ret_cls = wf_sysv_struct_info_cold(eng, rty, &ret_st_sz);
             }
         }
+#if BUSTER_WF_OPT
+        const uint32_t wide_fn_id = is_indirect ? 0u : fn_id;
+        if (ret_is_struct && wf_opt_avx_target(eng))
+        {
+            wf_opt_wide_call_cold(eng, wide_fn_id, fb, rty);
+        }
+#endif
         const bool ret_is_x87 = ret_is_struct && (ret_cls == WF_SYSV_X87 || ret_cls == WF_SYSV_X87_PAIR);
         const bool use_sret = ret_is_struct && ret_cls == WF_SYSV_MEMORY;
 
@@ -8073,6 +8086,12 @@ static WfVal wf_emit_call_full_cold(
 
             const bool is_ld = wf_ty_is_ldouble(aty);
             const bool is_st = ((aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(aty) || is_ld;
+#if BUSTER_WF_OPT
+            if (is_st && wf_opt_avx_target(eng))
+            {
+                wf_opt_wide_call_cold(eng, wide_fn_id, fb, aty);
+            }
+#endif
             if (is_st)
             {
                 wf_call_full_struct_arg_cold(eng, av, aty, is_leaf_ident || a + 1u == nargs, a,

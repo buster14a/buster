@@ -1167,6 +1167,93 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             }
         }
     }
+    // Vectors wider than 16 bytes by value with an AVX target (#5849): whatever could cross to another compiler's object is
+    // refused by name, at every level, and what stays inside the unit compiles. Without AVX nothing is refused.
+    {
+        const char* const types = "typedef int v16 __attribute__((vector_size(16)));\ntypedef int v32 __attribute__((vector_size(32)));\n"
+                                  "typedef double v64 __attribute__((vector_size(64)));\n";
+        typedef struct WfOptWideCase WfOptWideCase;
+        struct WfOptWideCase
+        {
+            const char* src;
+            const char* want; // what the refusal says, or NULL
+        };
+        static const WfOptWideCase wide_cases[] = {
+            { "v32 g(v32 a) { return a + a; }",
+              "'g' passes or returns a 32-byte vector (8 x 32-bit integer)" },
+            { "v32 g(void) { v32 a = {0}; return a; }",
+              "'g' passes or returns a 32-byte" },
+            { "int g(int k, v64 a) { return a[k]; }",
+              "'g' passes or returns a 64-byte vector (8 x double)" },
+            { "struct S { int k; struct { v32 a[2]; } b[1]; }; int g(struct S s) { return s.k; }",
+              "'g' passes or returns a struct or union with a 32-byte" },
+            { "union U { int k; v32 a; }; union U g(void) { union U u = {1}; return u; }",
+              "'g' passes or returns a struct or union with a 32-byte" },
+            { "int g(a, k) v32 a; int k; { return a[k]; }",
+              "'g' passes or returns a 32-byte" },
+            { "__attribute__((weak, visibility(\"hidden\"))) v32 g(v32 a) { return a; }",
+              "'g' passes or returns a 32-byte" },
+            { "inline v32 g(v32 a) { return a; } extern v32 g(v32);",
+              "'g' passes or returns a 32-byte" },
+            { "inline v32 g(v32 a) { return a; } int f(void) { v32 a = {0}; return g(a)[0]; }",
+              "'g' is called and passes or returns a 32-byte" },
+            { "v32 h(v32) __asm__(\"other\"); int f(void) { v32 a = {0}; return h(a)[0]; }",
+              "'h' is called and passes or returns a 32-byte" },
+            { "int f(void) { extern v32 h(void); return h()[0]; }",
+              "'h' is called and passes or returns a 32-byte" },
+            { "int h(); int f(void) { v32 a = {0}; return h(1, a); }",
+              "'h' is called and passes or returns a 32-byte" },
+            { "int h(int, ...); int f(void) { v32 a = {0}; return h(1, a); }",
+              "'h' is called and passes or returns a 32-byte" },
+            { "int f(v32 (*p)(void)) { return p()[0]; }",
+              "a call through a pointer passes or returns a 32-byte" },
+            { "struct O { int (*f)(v32); }; int f(struct O* o) { v32 a = {0}; return o->f(a); }",
+              "a call through a pointer passes or returns a 32-byte" },
+            { "int f(__builtin_va_list a) { return __builtin_va_arg(a, v32)[0]; }",
+              "va_arg reads a 32-byte" },
+            { "static v32 g(v32 a) { return a; } v32 (*t[])(v32) = { 0, g };",
+              "'g' has its address taken and passes or returns a 32-byte" },
+            { "static v32 g(v32 a) { return a; } _Thread_local v32 (*t)(v32) = g;",
+              "'g' has its address taken and passes or returns a 32-byte" },
+            { "static inline v32 g(v32 a) { return a; } void h(v32 (*)(v32)); void f(void) { h(g); }",
+              "'g' has its address taken and passes or returns a 32-byte" },
+            { "static int g(a) v32 a; { return a[0]; } void h(int (*)()); void f(void) { h(&g); }",
+              "'g' has its address taken and passes or returns a 32-byte" },
+            { "static int g(a) v32 a; { return a[0]; } int (*p)() = g;",
+              "'g' has its address taken and passes or returns a 32-byte" },
+            { "static v32 g(v32 a) { return a; } v32 h(v32) __attribute__((alias(\"g\")));",
+              "'h' is an alias that passes or returns a 32-byte" },
+            { "static v32 g(v32); int f(int k) { v32 a = {k}; return g(a)[0]; } static v32 g(v32 a) { return (a + a); }", NULL },
+            { "static v32 g(v32); int f(int k) { v32 a = {k}; return g(a)[0]; } v32 g(v32 a) { return a; }", NULL },
+            { "static inline struct S { int k; v32 a; } g(struct S s) { return s; } int f(struct S* s) { return g(*s).k; }", NULL },
+            { "extern __inline __attribute__((__gnu_inline__, __always_inline__)) v32 g(v32 a) { return a; } int f(void) { v32 a = {1}; return g(a)[0]; }", NULL },
+            { "static int g(a) v32 a; { return a[0]; } int f(int k) { v32 a = {k}; return g(a); }", NULL },
+            { "v32 h(v32); extern v32 (*p)(v32); static inline v32 g(v32 a) { return h(a); } int f(void) { return sizeof(h((v32){0})); }", NULL },
+            { "v32* g(v32* a, v64* b) { return (*b)[0] > 0 ? a : 0; } int f(v32* a, v64* b) { return (*g(a, b))[0]; }", NULL },
+            { "struct N { v32* p; v32 (*q)[2]; long k[3]; }; struct N g(struct N n) { return n; } int f(struct N* n) { return (int)g(*n).k[1]; }", NULL },
+            { "v16 g(v16 a) { return a; } v16 (*p)(v16) = g; int f(void) { v16 a = {1}; return p(a)[0]; }", NULL },
+        };
+        static const uint8_t wide_archs[4] = { WF_OPT_ARCH_X86_64, WF_OPT_ARCH_V3, WF_OPT_ARCH_V4, WF_OPT_ARCH_ZNVER5 };
+        for (uint32_t wi = 0u; wi < 8u * (uint32_t)(sizeof(wide_cases) / sizeof(wide_cases[0])); wi += 1u)
+        {
+            const WfOptWideCase wc = wide_cases[wi >> 3u];
+            const uint32_t arch = wi & 3u;
+            WfOptCfg wide_cfg = wf_opt_test_default_cfg();
+            wide_cfg.arch = wide_archs[arch];
+            wide_cfg.opt_level = (wi & 4u) != 0u ? WF_OPT_O2 : WF_OPT_O0;
+            char src[768];
+            snprintf(src, sizeof(src), "%s%s\n", types, wc.src);
+            const char* const want = arch != 0u ? wc.want : NULL;
+            const bool compiled = wf_opt_test_compile_mem(src, &wide_cfg, 0u);
+            const char* const reason = t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)";
+            if (compiled != (want == NULL) || (want != NULL && strstr(reason, want) == NULL))
+            {
+                fprintf(stderr, "FAIL [wide_vector_abi arch %u level %u]: compiled=%d reason='%s' want '%s' for: %s\n", arch, (wi >> 2u) & 1u,
+                        compiled ? 1 : 0, reason, want != NULL ? want : "(compiles)", wc.src);
+                ok = false;
+            }
+        }
+    }
     // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
     // while supported -O0 builtins stay accepted.
     {

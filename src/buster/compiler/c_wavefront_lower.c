@@ -30945,6 +30945,12 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->cur_fn_name_id = fn_id;
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
+#if BUSTER_WF_OPT
+    if (has_special_params && wf_opt_avx_target(eng))
+    {
+        wf_opt_wide_definition_cold(eng, fn_id, ret_type, nparams, is_static);
+    }
+#endif
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
         eng->goto_label_count = 0u;

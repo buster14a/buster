@@ -636,6 +636,287 @@ static bool wf_opt_check_fallback_compat(const WfOptCfg* cfg, const char** out_r
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// 2b. Vectors wider than 16 bytes with an AVX target (#5849)
+// ---------------------------------------------------------------------------
+
+// The psABI passes and returns them in ymm and zmm registers once the target has AVX, and clang's and gcc's code expects
+// memory arguments and results at their own alignment. The lowering does neither: it passes them in memory at 16-byte
+// alignment. Both sides of a call agree on that when the whole of it is in this unit, as with <immintrin.h>'s static inline
+// functions. What can cross to another object is refused: a definition with external linkage, a call of a function that the
+// unit doesn't define with internal linkage or through a pointer, va_arg, and a function with internal linkage whose
+// address is taken or that a global name aliases.
+static inline bool wf_opt_avx_target(const WfEngine* eng)
+{
+    return eng->opt != NULL && (eng->opt->cfg.isa_mask & (BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX512F)) != 0u && eng->vec_type_count != 0u;
+}
+
+// The vector wider than 16 bytes that TY is, or holds in a member at any depth, or 0.
+BUSTER_WF_COLD
+static uint32_t wf_opt_wide_vector_cold(WfEngine* eng, uint32_t ty)
+{
+    uint32_t stack[64]; // the next member of each open struct
+    uint32_t depth = 0u;
+    uint32_t result = 0u;
+    uint32_t item = ty;
+    bool have_item = true;
+    while (result == 0u && (have_item || depth > 0u))
+    {
+        if (have_item)
+        {
+            have_item = false;
+            while ((item & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(item) != 0u && wf_ty_arr_id(item) <= eng->arr_count)
+            {
+                item = eng->arr_info[wf_ty_arr_id(item)].elem_type;
+            }
+            const uint32_t sid = (item & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if ((item & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid != 0u &&
+                sid <= eng->struct_count)
+            {
+                wf_ensure_struct_parsed(eng, sid);
+                const WfStructInfo* const si = &eng->structs[sid];
+                if (si->size > 16u && si->is_vector)
+                {
+                    result = item;
+                }
+                else if (si->size > 16u && si->first_field != 0u && depth < 64u)
+                {
+                    stack[depth] = si->first_field;
+                    depth += 1u;
+                }
+            }
+        }
+        else
+        {
+            const uint32_t field = stack[depth - 1u];
+            if (field == 0u)
+            {
+                depth -= 1u;
+            }
+            else
+            {
+                const WfStructField* const sf = &eng->struct_fields[field];
+                stack[depth - 1u] = sf->next_field;
+                item = sf->field_type;
+                have_item = !wf_ty_is_bitfield(item);
+            }
+        }
+    }
+    return result;
+}
+
+// Fails for TY, which is or holds the wide vector VEC: WHAT says what is done with it, after the function's name if it has one.
+BUSTER_WF_COLD
+static void wf_opt_fail_wide_cold(WfEngine* eng, uint32_t fn_id, const char* what, uint32_t ty, uint32_t vec)
+{
+    if (!eng->failed)
+    {
+        const uint32_t bytes = wf_type_byte_size(eng, vec);
+        const uint32_t elem = wf_vec_elem_ty(eng, vec);
+        const uint32_t elem_bytes = wf_type_byte_size(eng, elem);
+        char name[80] = { 0 };
+        char kind[32];
+        if (fn_id != 0u)
+        {
+            const uint32_t length = eng->ident_str_len[fn_id] < 64u ? eng->ident_str_len[fn_id] : 64u;
+            snprintf(name, sizeof(name), "'%.*s' ", (int)length, (const char*)wf_ident_ptr(eng, fn_id));
+        }
+        if (wf_ty_is_float(elem))
+        {
+            snprintf(kind, sizeof(kind), "%s", wf_ty_is_f64(elem) ? "double" : "float");
+        }
+        else
+        {
+            snprintf(kind, sizeof(kind), "%u-bit integer", elem_bytes * 8u);
+        }
+        snprintf(eng->fail_text, sizeof(eng->fail_text),
+                 "%s%s %s%u-byte vector (%u x %s) by value: --wf-opt doesn't follow the AVX calling convention of vectors wider than 16 bytes",
+                 name, what, ty == vec ? "a " : "a struct or union with a ", bytes, elem_bytes != 0u ? bytes / elem_bytes : 0u, kind);
+        wf_fail_cold(eng, eng->fail_text);
+    }
+}
+
+// Adds FN_ID, which passes or returns TY, to a list of *COUNT functions unless it is there; false when the list is full.
+BUSTER_WF_COLD
+static bool wf_opt_wide_note_cold(WfOptWideFn* list, uint32_t* count, uint32_t fn_id, uint32_t ty)
+{
+    bool known = false;
+    for (uint32_t i = 0u; i < *count && !known; i += 1u)
+    {
+        known = list[i].ident_id == fn_id;
+    }
+    if (!known && *count < BUSTER_WF_OPT_MAX_WIDE_FNS)
+    {
+        list[*count] = (WfOptWideFn){
+            .ident_id = fn_id,
+            .ty = ty,
+        };
+        *count += 1u;
+        known = true;
+    }
+    return known;
+}
+
+// A call passes or returns TY. FN_ID is the function it names, bound to FN_BIND, or 0 for a call through a pointer.
+BUSTER_WF_COLD
+static void wf_opt_wide_call_cold(WfEngine* eng, uint32_t fn_id, WfBind fn_bind, uint32_t ty)
+{
+    const uint32_t vec = wf_opt_wide_vector_cold(eng, ty);
+    if (vec != 0u && fn_id == 0u)
+    {
+        wf_opt_fail_wide_cold(eng, 0u, "a call through a pointer passes or returns", ty, vec);
+    }
+    else if (vec != 0u && !(wf_bind_sym_kind(fn_bind) == WF_SYM_FUNC && wf_bind_fn_is_static(fn_bind)))
+    {
+        // A gnu_inline function gets its own local copy, which the end of the unit shows.
+        if (!wf_opt_wide_note_cold(eng->opt->wide_calls, &eng->opt->wide_call_count, fn_id, ty))
+        {
+            wf_opt_fail_wide_cold(eng, fn_id, "is called and passes or returns", ty, vec);
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_opt_wide_va_arg_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t vec = wf_opt_wide_vector_cold(eng, ty);
+    if (vec != 0u)
+    {
+        wf_opt_fail_wide_cold(eng, 0u, "va_arg reads", ty, vec);
+    }
+}
+
+// The type by which the function FN_ID passes or returns a wide vector, or 0; *VEC is the vector.
+BUSTER_WF_COLD
+static uint32_t wf_opt_wide_function_type_cold(WfEngine* eng, uint32_t fn_id, uint32_t* vec)
+{
+    const WfBind bind = eng->binds[fn_id];
+    const uint32_t sig_idx = wf_bind_fn_sig(bind);
+    uint32_t ty = wf_val_type(bind);
+    *vec = wf_opt_wide_vector_cold(eng, ty);
+    if (*vec == 0u && sig_idx != 0u && sig_idx <= eng->fn_sig_count)
+    {
+        const WfFnSig* const sig = &eng->fn_sigs[sig_idx];
+        for (uint32_t a = 0u; a < sig->nparams && *vec == 0u; a += 1u)
+        {
+            ty = wf_fn_sig_param_type(eng, sig, a);
+            *vec = wf_opt_wide_vector_cold(eng, ty);
+        }
+    }
+    for (uint32_t i = 0u; i < eng->opt->wide_old_style_count && *vec == 0u; i += 1u)
+    {
+        if (eng->opt->wide_old_style[i].ident_id == fn_id)
+        {
+            ty = eng->opt->wide_old_style[i].ty;
+            *vec = wf_opt_wide_vector_cold(eng, ty);
+        }
+    }
+    return *vec != 0u ? ty : 0u;
+}
+
+// The function FN_ID is being defined; its parameters' types are in cur_param_types.
+BUSTER_WF_COLD
+static void wf_opt_wide_definition_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_type, uint32_t nparams, bool is_static)
+{
+    uint32_t ty = ret_type;
+    uint32_t vec = wf_opt_wide_vector_cold(eng, ty);
+    for (uint32_t a = 0u; a < nparams && vec == 0u; a += 1u)
+    {
+        ty = eng->cur_param_types[a];
+        vec = wf_opt_wide_vector_cold(eng, ty);
+    }
+    if (vec != 0u)
+    {
+        uint32_t bound_vec = 0u;
+        const bool old_style = is_static && wf_opt_wide_function_type_cold(eng, fn_id, &bound_vec) == 0u;
+        if (!is_static || (old_style && !wf_opt_wide_note_cold(eng->opt->wide_old_style, &eng->opt->wide_old_style_count, fn_id, ty)))
+        {
+            wf_opt_fail_wide_cold(eng, fn_id, "passes or returns", ty, vec);
+        }
+    }
+}
+
+// Whether a relocation other than a call's names a symbol that MARKS holds MARK for; *SYM is that symbol.
+BUSTER_WF_COLD
+static bool wf_opt_wide_address_cold(const WfObjReloc* relocs, uint32_t count, const uint32_t* marks, uint32_t mark_count, uint32_t mark, uint32_t* sym)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        const uint32_t s = relocs[i].sym_idx;
+        found = relocs[i].type != R_X86_64_PLT32 && s < mark_count && marks[s] == mark;
+        *sym = found ? s : *sym;
+    }
+    return found;
+}
+
+// The whole unit is lowered, so its functions' linkage is final and its relocations say whose address is taken.
+BUSTER_WF_COLD
+static void wf_opt_check_wide_functions_cold(WfEngine* eng)
+{
+    WfOptCtx* const opt = eng->opt;
+    for (uint32_t i = 0u; i < opt->wide_call_count && !eng->failed; i += 1u)
+    {
+        const WfOptWideFn call = opt->wide_calls[i];
+        const uint32_t sym = eng->ident_sym_idx[call.ident_id];
+        if (sym != 0u && eng->syms[sym].bind != STB_LOCAL)
+        {
+            wf_opt_fail_wide_cold(eng, call.ident_id, "is called and passes or returns", call.ty, wf_opt_wide_vector_cold(eng, call.ty));
+        }
+    }
+    for (uint32_t i = 0u; i < eng->sym_alias_count && !eng->failed; i += 1u)
+    {
+        const WfSymAlias* const alias = &eng->sym_aliases[i];
+        uint32_t vec = 0u;
+        if (alias->kind == BUSTER_WF_ALIAS_FUNC && alias->bind != STB_LOCAL && wf_bind_sym_kind(eng->binds[alias->alias_id]) == WF_SYM_FUNC)
+        {
+            const uint32_t ty = wf_opt_wide_function_type_cold(eng, alias->alias_id, &vec);
+            if (ty != 0u)
+            {
+                wf_opt_fail_wide_cold(eng, alias->alias_id, "is an alias that passes or returns", ty, vec);
+            }
+        }
+    }
+
+    opt->sym_seen_cur += 1u;
+    if (BUSTER_UNLIKELY(opt->sym_seen_cur == 0u))
+    {
+        memset(opt->sym_seen_gen, 0, (size_t)opt->sym_seen_cap * sizeof(uint32_t));
+        opt->sym_seen_cur = 1u;
+    }
+    const uint32_t mark = opt->sym_seen_cur;
+    bool any = false;
+    for (uint32_t id = 1u; id <= eng->ident_count && !eng->failed; id += 1u)
+    {
+        const uint32_t sym = eng->ident_sym_idx[id];
+        if (sym != 0u && sym < opt->sym_seen_cap && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
+            (eng->syms[sym].bind == STB_LOCAL || wf_bind_fn_is_static(eng->binds[id])))
+        {
+            uint32_t vec = 0u;
+            if (wf_opt_wide_function_type_cold(eng, id, &vec) != 0u)
+            {
+                opt->sym_seen_gen[sym] = mark;
+                any = true;
+            }
+        }
+    }
+    uint32_t taken = 0u;
+    if (any && (wf_opt_wide_address_cold(eng->relocs, eng->reloc_count, opt->sym_seen_gen, opt->sym_seen_cap, mark, &taken) ||
+                wf_opt_wide_address_cold(eng->tls_relocs, eng->tls_reloc_count, opt->sym_seen_gen, opt->sym_seen_cap, mark, &taken) ||
+                wf_opt_wide_address_cold(eng->data_relocs, eng->data_reloc_count, opt->sym_seen_gen, opt->sym_seen_cap, mark, &taken) ||
+                wf_opt_wide_address_cold(eng->init_other.relocs, eng->init_other.reloc_count, opt->sym_seen_gen, opt->sym_seen_cap, mark, &taken)))
+    {
+        uint32_t id = 1u;
+        while (id < eng->ident_count && !(eng->ident_sym_idx[id] == taken && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC))
+        {
+            id += 1u;
+        }
+        uint32_t vec = 0u;
+        const uint32_t ty = wf_opt_wide_function_type_cold(eng, id, &vec);
+        wf_opt_fail_wide_cold(eng, id, "has its address taken and passes or returns", ty, vec);
+    }
+}
+
 static inline bool wf_opt_fn_in_bisect(const WfOptCfg* cfg, uint32_t fn_index)
 {
     return !cfg->bisect_active || (fn_index >= cfg->bisect_lo && fn_index <= cfg->bisect_hi);
@@ -944,6 +1225,8 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
         opt->unit_finished = false;
         opt->emitting_fallback = false;
         opt->fallback_diag[0] = '\0';
+        opt->wide_call_count = 0u;
+        opt->wide_old_style_count = 0u;
         if (opt->capture_active)
         {
             // Promote packed token store to 2 MB THP on large single-TU compiles (>= 1 MB source) to cut minor faults.
