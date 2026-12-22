@@ -807,9 +807,19 @@ static bool enc_write_object(const char* path, const EncStream* s, const EncOutp
     return ok;
 }
 
+// Whether branch A, longer than LLVM's, has to be: rel8 doesn't reach its target in this object. The two forms that
+// enc_no_longer allows for lie between the two and make it a byte or more further. A forward target moves with the branch's
+// end when the branch gets shorter, and a backward one doesn't.
+static bool enc_out_of_reach(const WfObjInsn* a)
+{
+    const int64_t target = (int64_t)strtoull(a->operands, NULL, 16);
+    const int64_t from = (int64_t)a->addr + (target > (int64_t)a->addr ? (int64_t)a->size : 2);
+    return a->mnemonic[0] == 'j' && (target - from < -128 || target - from > 127);
+}
+
 // The judge accepts any encoding of an instruction, so this checks the lengths: no instruction is longer than LLVM's,
 // but for two forms that the encoder leaves out, each a byte shorter: xchg with %rax (B2 swaps registers 65 times in
-// sqlite3.c) and a shift by one.
+// sqlite3.c) and a shift by one, and the branches that these put out of rel8's reach.
 static bool enc_no_longer(const WfObj* ours, const WfObj* llvm)
 {
     const WfObjInsn* const a = (const WfObjInsn*)ours->insns.data;
@@ -819,7 +829,7 @@ static bool enc_no_longer(const WfObj* ours, const WfObj* llvm)
     {
         const char* const m = a[i].mnemonic;
         const bool leaves = strncmp(m, "xchg", 4u) == 0 || strncmp(m, "sh", 2u) == 0 || strncmp(m, "sar", 3u) == 0;
-        ok = a[i].size <= b[i].size + (leaves ? 1u : 0u);
+        ok = a[i].size <= b[i].size + (leaves ? 1u : 0u) || enc_out_of_reach(&a[i]);
         if (!ok)
         {
             fprintf(stderr, "'%s %s' at %#lx takes %u bytes, and LLVM's at %#lx %u\n", m, a[i].operands, (unsigned long)a[i].addr,
