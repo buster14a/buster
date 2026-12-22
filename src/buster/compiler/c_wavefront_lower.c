@@ -844,6 +844,7 @@ static void wf_structure_tile(WfEngine* eng)
     uint64_t rb_underflow = 0u;
     uint64_t pair_before = 0u;
     uint64_t pair_bad = 0u;
+    uint64_t pair_last = 0u;
     const __m512i v_all_ones = _mm512_set1_epi8(-1);
 
     const uint32_t full_end = count & ~63u;
@@ -913,10 +914,11 @@ static void wf_structure_tile(WfEngine* eng)
         tile->rparen_mask[w] = (uint64_t)mp_r;
         tile->rparen_p0_mask[w] = (uint64_t)mp_r & m_p0;
         prev_val = m_val >> 63;
-        // The tile's last token has no neighbour yet: the next tile starts with it.
-        const uint64_t last = (uint64_t)(i + 64u == count) << 63;
-        pair_bad |= wf_pair_scan(vk, _mm512_loadu_si512((const void*)(kinds + i + 1u)), &pair_before) & ~last;
+        pair_bad |= pair_last;
+        pair_last = wf_pair_scan(vk, _mm512_loadu_si512((const void*)(kinds + i + 1u)), &pair_before);
     }
+    // The tile's last token has no neighbour yet: the next tile starts with it.
+    pair_bad |= pair_last & ~((uint64_t)(i == count) << 63);
     eng->carry_brace = cb;
     eng->carry_paren = cp;
     wf_paren_depth_check(eng, lp_min, rp_underflow, i);
