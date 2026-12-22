@@ -11,7 +11,8 @@
 
 #define BUSTER_WF_AI_MAX_FNS 4095u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
-#define BUSTER_WF_AI_MAX_SLOTS 262144u
+#define BUSTER_WF_AI_MAX_SLOTS 131072u
+#define BUSTER_WF_AI_MAX_DEFS 65535u
 #define BUSTER_WF_AI_MAX_DEPTH 8u
 // A longer body is called: its call is a small part of its time and its copies would be a large part of the text. These
 // two limits keep a program's text within 1% of what it is with calls, and fast ones as fast as with 512 and 1,024.
@@ -68,24 +69,26 @@ struct WfAlwaysInline
     uint32_t fn_tokens;
     uint32_t depth;
     uint32_t active[BUSTER_WF_AI_MAX_DEPTH];
+    // A unit calls few of the functions its headers define, so a call finds its function by a look through these names,
+    // and the table of all definitions is read once a function.
+    uint32_t fn_names[BUSTER_WF_AI_MAX_FNS + 17u] __attribute__((aligned(64)));
+    uint16_t slots[BUSTER_WF_AI_MAX_SLOTS]; // by name: the definition's index plus one
     WfAlwaysInlineFn fns[BUSTER_WF_AI_MAX_FNS];
     uint32_t param_ids[BUSTER_WF_AI_MAX_PARAMS];
     uint32_t param_types[BUSTER_WF_AI_MAX_PARAMS];
-    // By name: the definition's index plus one, and above bit 20 the function's index in fns plus one once it is read.
-    uint32_t slots[BUSTER_WF_AI_MAX_SLOTS];
 };
 
 static inline uint32_t wf_ai_hash(uint32_t name_id)
 {
-    return (name_id * UINT32_C(0x9E3779B1)) >> 14;
+    return (name_id * UINT32_C(0x9E3779B1)) >> 15;
 }
 
 // The slot of name_id, or the free one it would take.
-static uint32_t* wf_ai_slot(const WfEngine* eng, WfAlwaysInline* st, uint32_t name_id)
+static uint16_t* wf_ai_slot(const WfEngine* eng, WfAlwaysInline* st, uint32_t name_id)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
     uint32_t at = wf_ai_hash(name_id) & st->slot_mask;
-    while (st->slots[at] != 0u && defs[(st->slots[at] & 0xfffffu) - 1u].name_id != name_id)
+    while (st->slots[at] != 0u && defs[st->slots[at] - 1u].name_id != name_id)
     {
         at = (at + 1u) & st->slot_mask;
     }
@@ -99,12 +102,14 @@ static bool wf_ai_index_cold(const WfEngine* eng, WfAlwaysInline* st)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
     const uint32_t count = eng->inl_def_count;
-    const bool fits = count < BUSTER_WF_AI_MAX_SLOTS / 2u;
+    const bool fits = count < BUSTER_WF_AI_MAX_DEFS;
     if (fits && (st->slot_mask == 0u || st->used + (count - st->indexed) > st->slot_mask / 2u))
     {
         const uint32_t need = count * 2u < 256u ? 256u : count * 2u;
         const uint32_t size = UINT32_C(1) << (32u - _lzcnt_u32(need - 1u));
-        memset(st->slots, 0, (size_t)size * sizeof(uint32_t));
+        const size_t bytes = (size_t)size * sizeof(uint16_t);
+        (void)madvise((void*)((uintptr_t)st->slots & ~(uintptr_t)4095u), bytes, BUSTER_WF_MADV_POPULATE_WRITE);
+        memset(st->slots, 0, bytes);
         st->slot_mask = size - 1u;
         st->used = 0u;
         st->indexed = 0u;
@@ -112,21 +117,13 @@ static bool wf_ai_index_cold(const WfEngine* eng, WfAlwaysInline* st)
     if (fits)
     {
         // One at a time: an insertion's place depends on those before it.
-        const uint32_t first = st->indexed;
-        for (uint32_t i = first; i < count; i += 1u)
+        for (uint32_t i = st->indexed; i < count; i += 1u)
         {
             if ((defs[i].inl_flags & BUSTER_WF_INL_ALWAYS) != 0u)
             {
-                uint32_t* const slot = wf_ai_slot(eng, st, defs[i].name_id);
+                uint16_t* const slot = wf_ai_slot(eng, st, defs[i].name_id);
                 st->used += *slot == 0u ? 1u : 0u;
-                *slot = i + 1u;
-            }
-        }
-        if (first == 0u)
-        {
-            for (uint32_t f = 0u; f < st->fn_count; f += 1u)
-            {
-                *wf_ai_slot(eng, st, defs[st->fns[f].def].name_id) |= (f + 1u) << 20;
+                *slot = (uint16_t)(i + 1u);
             }
         }
         st->indexed = count;
@@ -347,7 +344,7 @@ static uint32_t wf_ai_read_fn_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t d
     const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + def_idx;
     const uint32_t index = st->fn_count++;
     WfAlwaysInlineFn* const f = &st->fns[index];
-    *wf_ai_slot(eng, st, d->name_id) |= (index + 1u) << 20;
+    st->fn_names[index] = d->name_id;
     *f = (WfAlwaysInlineFn){ .def = def_idx, .param_off = st->param_used, .flags = WF_AI_REFUSE };
     const uint32_t ret = d->ret_ty;
     const uint32_t saved_used = eng->lazy_tile_used;
@@ -408,35 +405,35 @@ static uint32_t wf_ai_read_fn_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t d
 // tables are full.
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok)
 {
-    uint32_t result = 0u;
-    *ok = eng->inl_def_count != 0u && (st->indexed == eng->inl_def_count || wf_ai_index_cold(eng, st));
-    if (*ok)
+    const uint32_t count = st->fn_count;
+    uint32_t result = count;
+    for (uint32_t i = 0u; i < count && result == count; i += 16u)
+    {
+        const uint32_t same = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)(st->fn_names + i)), _mm512_set1_epi32((int)name_id));
+        result = same != 0u && i + _tzcnt_u32(same) < count ? i + _tzcnt_u32(same) : result;
+    }
+    *ok = result < count;
+    if (!*ok && eng->inl_def_count != 0u && count < BUSTER_WF_AI_MAX_FNS &&
+        (st->indexed == eng->inl_def_count || wf_ai_index_cold(eng, st)))
     {
         const uint32_t slot = *wf_ai_slot(eng, st, name_id);
-        *ok = slot != 0u && ((slot >> 20) != 0u || st->fn_count < BUSTER_WF_AI_MAX_FNS);
+        *ok = slot != 0u;
         if (*ok)
         {
-            if ((slot >> 20) != 0u)
+            const uint32_t saved_undo = eng->undo_count;
+            const uint32_t saved_tag_undo = eng->tag_undo_count;
+            const uint16_t saved_scope = eng->local_scope_depth;
+            WfBind* const saved_locals = eng->lazy_saved_locals;
+            if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                result = (slot >> 20) - 1u;
+                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
             }
-            else
+            eng->local_scope_depth = 0u;
+            result = wf_ai_read_fn_cold(eng, st, slot - 1u);
+            eng->local_scope_depth = saved_scope;
+            if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                const uint32_t saved_undo = eng->undo_count;
-                const uint32_t saved_tag_undo = eng->tag_undo_count;
-                const uint16_t saved_scope = eng->local_scope_depth;
-                WfBind* const saved_locals = eng->lazy_saved_locals;
-                if (saved_undo != 0u || saved_tag_undo != 0u)
-                {
-                    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-                }
-                eng->local_scope_depth = 0u;
-                result = wf_ai_read_fn_cold(eng, st, (slot & 0xfffffu) - 1u);
-                eng->local_scope_depth = saved_scope;
-                if (saved_undo != 0u || saved_tag_undo != 0u)
-                {
-                    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-                }
+                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
             }
         }
     }
@@ -455,7 +452,7 @@ static WfAlwaysInline* wf_ai_state_cold(WfEngine* eng)
     WfAlwaysInline* const st = eng->always_inline;
     if (st != NULL && st->unit != eng->always_inline_unit)
     {
-        memset(st, 0, offsetof(WfAlwaysInline, fns));
+        memset(st, 0, offsetof(WfAlwaysInline, fn_names));
         st->unit = eng->always_inline_unit;
     }
     return st;
@@ -693,20 +690,22 @@ static WfVal wf_ai_returned_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t ds
     return result;
 }
 
-// Lowers the statements of the placed body from s to e, with the control state of the statement around the call kept.
+// Lowers the statements of the placed body from s to e, with the control state of the statement around the call kept: the
+// frames the body may write, of which a token opens one at most, behind the body's own.
 BUSTER_WF_COLD
 static void wf_ai_statements_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
-    memcpy(saved_ctrl, eng->ctrl, sizeof(saved_ctrl));
-    memcpy(saved_cont, eng->ctrl_cont_lbl, sizeof(saved_cont));
+    const uint32_t frames = e - s + 2u < BUSTER_WF_MAX_CONTROL ? e - s + 2u : BUSTER_WF_MAX_CONTROL;
+    memcpy(saved_ctrl, eng->ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
+    memcpy(saved_cont, eng->ctrl_cont_lbl, (size_t)frames * sizeof(saved_cont[0]));
     const uint32_t saved_body_end = eng->fn_body_end;
     eng->fn_body_end = e;
     wf_lower_function_body_fast(eng, eng->tile, s, e);
     eng->fn_body_end = saved_body_end;
-    memcpy(eng->ctrl, saved_ctrl, sizeof(saved_ctrl));
-    memcpy(eng->ctrl_cont_lbl, saved_cont, sizeof(saved_cont));
+    memcpy(eng->ctrl, saved_ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
+    memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)frames * sizeof(saved_cont[0]));
 }
 
 // A body that returns early: its returns leave their value as a called function's do and jump behind the body, where
