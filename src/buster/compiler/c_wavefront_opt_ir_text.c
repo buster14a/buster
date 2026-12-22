@@ -284,7 +284,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 break;
             case WF_IR_OP_FCONST:
                 wf_ir_out_str(ob, " ", 1u);
-                if (inst->ty == WF_IR_TY_F80)
+                if (wf_ir_fconst_is_pooled(inst->ty))
                 {
                     const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
                     const uint64_t lo = cidx < fn->const_pool_count ? fn->const_pool[cidx].lo : 0u;
@@ -470,6 +470,23 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_val(ob, inst->op1);
                 }
                 break;
+            case WF_IR_OP_VEC_UN:
+            case WF_IR_OP_VEC_BIN:
+            {
+                const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_cstr(ob, what < WF_VEC_COUNT ? wf_ir_vec_names[what] : "badinsn");
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                if (inst->op == WF_IR_OP_VEC_BIN)
+                {
+                    wf_ir_out_cstr(ob, ", ");
+                    wf_ir_out_val(ob, inst->op1);
+                }
+                wf_ir_out_cstr(ob, " imm ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
+                break;
+            }
             case WF_IR_OP_VEXTRACT_LANE:
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_val(ob, inst->op0);
@@ -1698,12 +1715,12 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         body_ok = false;
                         break;
                     }
-                    if (inst->ty == WF_IR_TY_F80)
+                    if (wf_ir_fconst_is_pooled(inst->ty))
                     {
                         uint64_t hi = 0u;
                         if (!wf_ir_read_u64(lx, &hi) || tmp.const_pool_count >= tmp.const_pool_cap)
                         {
-                            wf_ir_lex_err(lx, "expected second hex word for f80 constant");
+                            wf_ir_lex_err(lx, "expected second hex word for a constant of 16 bytes");
                             body_ok = false;
                             break;
                         }
@@ -2119,6 +2136,37 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     }
                     inst->op1 = two ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
                     aux->imm_u64 = wf_ir_aux_pack(insn, 0u);
+                    break;
+                }
+                case WF_IR_OP_VEC_UN:
+                case WF_IR_OP_VEC_BIN:
+                {
+                    const char* name = NULL;
+                    uint32_t name_len = 0u;
+                    const bool named = wf_ir_read_word(lx, &name, &name_len);
+                    uint32_t what = 0u;
+                    uint64_t imm = 0u;
+                    while (named && what < WF_VEC_COUNT &&
+                           (strlen(wf_ir_vec_names[what]) != name_len || memcmp(wf_ir_vec_names[what], name, name_len) != 0))
+                    {
+                        what += 1u;
+                    }
+                    inst->op0 = named ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    const bool two = inst->op == WF_IR_OP_VEC_BIN;
+                    if (!named || what == WF_VEC_COUNT || (two && !wf_ir_consume_ch(lx, ',')))
+                    {
+                        wf_ir_lex_err(lx, "expected a vector operation and its operands");
+                        body_ok = false;
+                        break;
+                    }
+                    inst->op1 = two ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    if (!wf_ir_consume_kw(lx, "imm") || !wf_ir_read_u64(lx, &imm) || imm > UINT8_MAX)
+                    {
+                        wf_ir_lex_err(lx, "expected a vector operation's immediate");
+                        body_ok = false;
+                        break;
+                    }
+                    aux->imm_u64 = wf_ir_aux_pack(wf_ir_vec_pack(what, (uint32_t)imm), 0u);
                     break;
                 }
                 case WF_IR_OP_VEXTRACT_LANE:

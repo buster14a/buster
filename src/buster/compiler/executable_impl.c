@@ -9468,6 +9468,45 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
     return fits ? shared : 0;
 }
 
+// The CIEs of the atoms that lost one to the pool, for a capture: the runs of an atom are one after another and share
+// them. False if the arena can't hold them; without a pool there are none.
+static bool executable_capture_cies(ExecutableCapture* capture, const ExecutableFramePool* pool, const ExecutablePiece* pieces, uint32_t atom_count)
+{
+    uint32_t* begin = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(capture->arena, uint32_t, (uint64_t)atom_count + 1) : 0;
+    ExecutableCaptureCie* cies = 0;
+    bool result = pool == 0 || begin != 0;
+    if (begin != 0)
+    {
+        memset(begin, 0, ((uint64_t)atom_count + 1) * sizeof(*begin));
+        for (uint64_t r = 0; r < pool->piece_count; r += 1)
+        {
+            begin[pieces[pool->piece + r].atom + 1] = pool->runs[r].cie_count;
+        }
+        for (uint32_t atom = 0; atom < atom_count; atom += 1)
+        {
+            begin[atom + 1] += begin[atom];
+        }
+        cies = BUSTER_ARENA_PUSH_ARRAY(capture->arena, ExecutableCaptureCie, (uint64_t)begin[atom_count] + 1);
+        result = cies != 0;
+    }
+    for (uint64_t r = 0; cies != 0 && r < pool->piece_count; r += 1)
+    {
+        const ExecutableFrameRun* run = &pool->runs[r];
+        for (uint32_t c = 0; c < run->cie_count; c += 1)
+        {
+            cies[begin[pieces[pool->piece + r].atom] + c] = (ExecutableCaptureCie){
+                .offset = run->cies[c].offset,
+                .length = run->cies[c].length,
+                .place = pool->places[run->cies[c].id],
+                .dropped = run->cies[c].dropped,
+            };
+        }
+    }
+    capture->cie_begin = begin;
+    capture->cies = cies;
+    return result;
+}
+
 static void executable_capture_write(const Link* link, const ExecutableOptions* options, const ExecutableLayout* layout, const ExecutableShared* shared,
                                      const ExecutableSymbols* selected, const ExecutableDynamicTotals* totals, uint32_t lanes, bool checked)
 {
@@ -9528,6 +9567,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->selected_symbol_ids = selected->count != 0 && selected->ids != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, selected->count) : 0;
         capture->symbol_symtab_index = link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
         capture->atom_kept_sizes = shared->frame_pool != 0 && link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
+        const bool cies = executable_capture_cies(capture, shared->frame_pool, shared->pieces, link->atoms.count);
 
         const bool ok = capture->section_offsets != 0 && capture->section_addresses != 0 && capture->section_sizes != 0 &&
                         capture->section_indices != 0 && capture->chunk_boundaries != 0 &&
@@ -9543,7 +9583,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                         (shared->relaxable_bits == 0 || shared->words_per_lane == 0 || capture->relaxable_bits != 0) &&
                         (selected->count == 0 || selected->ids == 0 || capture->selected_symbol_ids != 0) &&
                         (link->symbols.count == 0 || capture->symbol_symtab_index != 0) &&
-                        (shared->frame_pool == 0 || link->atoms.count == 0 || capture->atom_kept_sizes != 0);
+                        (shared->frame_pool == 0 || link->atoms.count == 0 || capture->atom_kept_sizes != 0) && cies;
         if (ok)
         {
             for (uint32_t s = 0; s < EXECUTABLE_SECTION_COUNT; s += 1)
