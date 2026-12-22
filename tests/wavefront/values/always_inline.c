@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Calls of always_inline functions, which are expanded where they stand (#5830): parameters and results of every kind of
-// type, the names that the caller and the body share, arguments the body changes or takes the address of, and bodies that
-// stay calls (a static object, a label, a switch, a loop, an early return, recursion). R gives each call three places:
-// alone, right of a call whose result is live, and as an argument beside another. always_inline_main.c prints each line.
+// type, the names that the caller and the body share, and arguments the body changes or takes the address of. R gives each
+// call three places: alone, right of a call whose result is live, and as an argument beside another. always_inline_main.c
+// prints each line. AI functions are static here, and those of one statement are expanded. always_inline_needed.c makes
+// them C17 inline definitions without an external one, so that every one of them is. KEPT functions are always called.
 #include <stdarg.h>
 #include <stddef.h>
 #include <string.h>
 
-#define AI static inline __attribute__((always_inline))
+#define KEPT static inline __attribute__((always_inline))
+#ifdef AI_NEEDED
+#define AI inline __attribute__((always_inline))
+#else
+#define AI KEPT
+#endif
 
 typedef struct { char c[3]; } S3;
 typedef struct { int a, b; } S8;
@@ -61,8 +67,8 @@ AI _Bool r_bp(const void* x) { return x; }
 AI float r_f(double x) { return x; }
 AI double r_d(float x) { return x; }
 AI int r_fi(double x) { return x; }
-AI long double r_ld(double x) { return x; }
-AI __int128 r_128(long x) { return (__int128)x << 60; }
+KEPT long double r_ld(double x) { return x; }
+KEPT __int128 r_128(long x) { return (__int128)x << 60; }
 AI En r_e(int x) { return x; }
 AI const char* r_str(void) { return "expanded"; }
 AI int r_const(void) { return 42; }
@@ -285,18 +291,18 @@ int ai_parameters(int x)
 }
 
 // Bodies that stay calls.
-AI int statics(int x) { static int n; n += x; return n; }
-AI int labels(int x) { if (x > 3) goto out; x *= 2; out: return x + 1; }
-AI int switches(int x) { int r = 0; switch (x) { case 1: r = 5; break; case 2: r = 6; default: r += 7; } return r; }
+KEPT int statics(int x) { static int n; n += x; return n; }
+KEPT int labels(int x) { if (x > 3) goto out; x *= 2; out: return x + 1; }
+KEPT int switches(int x) { int r = 0; switch (x) { case 1: r = 5; break; case 2: r = 6; default: r += 7; } return r; }
 AI int early(int x) { if (x < 3) return -x; return x * 2; }
 AI int loops(int x) { int r = 0; for (int i = 0; i < x; i++) r += i; return r; }
-AI int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }
-AI int odd(int n);
-AI int even(int n) { return n == 0 ? 1 : odd(n - 1); }
-AI int odd(int n) { return n == 0 ? 0 : even(n - 1); }
-AI int named(void) { return (int)strlen(__func__) + __func__[0]; }
-AI int variadic(int n, ...) { va_list ap; va_start(ap, n); const int r = va_arg(ap, int) * n; va_end(ap); return r; }
-AI int by_address(int x) { return x ^ 85; }
+KEPT int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }
+KEPT int odd(int n);
+KEPT int even(int n) { return n == 0 ? 1 : odd(n - 1); }
+KEPT int odd(int n) { return n == 0 ? 0 : even(n - 1); }
+KEPT int named(void) { return (int)strlen(__func__) + __func__[0]; }
+KEPT int variadic(int n, ...) { va_list ap; va_start(ap, n); const int r = va_arg(ap, int) * n; va_end(ap); return r; }
+KEPT int by_address(int x) { return x ^ 85; }
 
 int ai_calls(int x)
 {
@@ -334,10 +340,10 @@ int ai_deep(int a, int b)
 }
 
 // Defined behind a caller, declared before it with and without the attribute.
-AI int late(int x);
+KEPT int late(int x);
 static int late_attribute(int x) __attribute__((always_inline));
 int ai_early_caller(int x) { return late(x) + late_attribute(x); }
-AI int late(int x) { return x * 2 + 1; }
+KEPT int late(int x) { return x * 2 + 1; }
 static int late_attribute(int x) { return x * 5; }
 int ai_late_caller(int x) { return late(x) + late_attribute(x); }
 static int __attribute__((always_inline)) between(int x) { return x - 2; }

@@ -279,8 +279,9 @@ struct WfVlUnit
 // stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
 // every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
-// results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_c99.c has C17 inline
-// definitions without an external one, so its program links only if every call is expanded. Both at every tile target.
+// results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
+// inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
+// programs link only if every call is expanded. All at every tile target.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
 // functions and constant expressions; at every tile target too.
 // index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
@@ -375,6 +376,7 @@ struct WfVlUnit
 static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
+    { "always_inline_needed", true },
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
@@ -2363,7 +2365,8 @@ static void wf_vl_same_as_cold(WfFx* fx, const char* dir, const char* cold, cons
 static void wf_vl_always_inline(WfFx* fx)
 {
     wf_vl_need_symbols(fx, "always_inline.c", BUSTER_WF_VL_SHARED("always_inline-wf.o"),
-                       "r_sc:- p_mix:- u48:- vadd:- vloadu:- nested:- changes:- conditional:- between:- statics:t labels:t loops:t fact:t late:t by_address:t k_ptr:- k_level:- k_deep:- k_rows:- k_returns:- vsnap:- vsame:- vtwice:- "
+                       "r_sc:- u48:- vadd:- vsame:- vtwice:- between:- k_ptr:- k_level:- k_deep:- k_rows:- changes:t conditional:t vloadu:t "
+                       "statics:t labels:t loops:t fact:t late:t by_address:t "
                        "ai_external:T ai_extern_inline:T");
 }
 

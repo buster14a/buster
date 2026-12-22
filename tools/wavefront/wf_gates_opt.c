@@ -255,7 +255,7 @@ struct WfOptFallback
 };
 
 // The fixtures whose programs need calls expanded that the optimizing path doesn't expand yet (#6080).
-static const char* const wf_opt_unlinked[] = { "always_inline_c99" };
+static const char* const wf_opt_unlinked[] = { "always_inline_c99", "always_inline_needed" };
 
 static bool wf_opt_is_unlinked(const char* name, size_t len)
 {
