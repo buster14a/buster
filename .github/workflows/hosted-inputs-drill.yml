@@ -18,10 +18,6 @@ on:
       - tools/ci/hosted-offline.c
       - tools/ci/hosts-down.c
       - tools/ci/setup-hosted.c
-      - tools/ci/fetch-wavefront.sh
-      - tools/ci/fetch-corpus.sh
-      - tools/ci/fetch-c-testsuite.sh
-      - tools/ci/fetch-raddebugger.sh
       - tools/ci/fetch-pinned.c
       - tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
@@ -397,7 +393,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$BUSTER_HOSTED_SET" = wavefront && test "$BUSTER_CI_OFFLINE" = 1
-          bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
           pkg-config --cflags freetype2 x11 xext xfixes xrandr gl egl
           qemu-x86_64 --version | head -n 1
           test ! -e "$(dirname "$(command -v clang)")/../lib/libLLVMSupport.a"

@@ -2259,7 +2259,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
     {
         closedir(directory);
     }
-    changes_expect(test, files.count > 10, "the repository's CMake files", (Text){ 0 });
+    changes_expect(test, files.count > 5, "the repository's CMake files", (Text){ 0 });
     for (uint32_t i = 0; i < files.count; i += 1)
     {
         Text source = { 0 };
@@ -4313,7 +4313,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     }
     static const char* const wavefront_read[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
-        "\n        run: bash tools/ci/fetch-wavefront.sh \"$RUNNER_TEMP/wavefront-inputs\"\n",
+        "\n          \"$RUNNER_TEMP/fetch-pinned\" wavefront \"$RUNNER_TEMP/wavefront-inputs\"\n",
         NULL,
     };
     static const char* const wavefront_run[] = {

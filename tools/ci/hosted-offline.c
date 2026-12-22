@@ -2724,10 +2724,10 @@ static char* manifest_runner(const char* manifest)
     return result;
 }
 
-static bool has_fetch_wavefront_script(const char* directory)
+static bool has_fetch_source(const char* directory)
 {
     char path[PATH_MAX];
-    format_text(path, sizeof(path), "%s/fetch-wavefront.sh", directory);
+    format_text(path, sizeof(path), "%s/fetch-pinned.c", directory);
     return regular_not_link(path);
 }
 
@@ -2741,7 +2741,7 @@ static void resolve_script_directory(void)
         {
             char candidate[PATH_MAX];
             format_text(candidate, sizeof(candidate), "%s/tools/ci", configured);
-            if (has_fetch_wavefront_script(candidate))
+            if (has_fetch_source(candidate))
             {
                 format_text(script_directory, sizeof(script_directory), "%s", candidate);
                 found = true;
@@ -2758,7 +2758,7 @@ static void resolve_script_directory(void)
                 if (slash != NULL)
                 {
                     *slash = 0;
-                    if (has_fetch_wavefront_script(executable))
+                    if (has_fetch_source(executable))
                     {
                         format_text(script_directory, sizeof(script_directory), "%s", executable);
                         found = true;
@@ -2771,7 +2771,7 @@ static void resolve_script_directory(void)
         {
             char candidate[PATH_MAX];
             format_text(candidate, sizeof(candidate), "%s/tools/ci", current);
-            if (has_fetch_wavefront_script(candidate))
+            if (has_fetch_source(candidate))
             {
                 format_text(script_directory, sizeof(script_directory), "%s", candidate);
                 found = true;
@@ -2779,7 +2779,7 @@ static void resolve_script_directory(void)
         }
         if (!found)
         {
-            die("can't find tools/ci/fetch-wavefront.sh");
+            die("can't find tools/ci/fetch-pinned.c");
         }
     }
 }
@@ -2787,8 +2787,7 @@ static void resolve_script_directory(void)
 static void compute_ci_key(char hex[17])
 {
     static const char* const scripts[] = {
-        "fetch-wavefront.sh", "fetch-corpus.sh", "fetch-c-testsuite.sh", "fetch-raddebugger.sh", "fetch-pinned.c",
-        "cached-download.c"
+        "fetch-pinned.c", "cached-download.c"
     };
     resolve_script_directory();
     PerfSha256 hash = perf_sha256_start();
@@ -2808,7 +2807,7 @@ static void compute_ci_key(char hex[17])
     }
     if (!ok)
     {
-        die("can't read the wavefront fetch scripts");
+        die("can't read the wavefront corpora's fetcher");
     }
     char full[65];
     perf_sha256_finish(&hash, full);
@@ -2857,11 +2856,23 @@ static void print_indented_file(const char* path)
     }
 }
 
-static int run_fetch_wavefront(const char* cache, const char* offline, const char* destination, const char* log_path)
+// Builds the wavefront corpora's fetcher, tools/ci/fetch-pinned.c, into `tool`.
+static void build_fetcher(const char* tool)
 {
     resolve_script_directory();
-    char script[PATH_MAX];
-    format_text(script, sizeof(script), "%s/fetch-wavefront.sh", script_directory);
+    char source[PATH_MAX];
+    format_text(source, sizeof(source), "%s/fetch-pinned.c", script_directory);
+    char* arguments[] = {
+        "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", source, "-o", (char*)tool, NULL
+    };
+    if (run_argv_io(arguments, NULL, NULL, NULL, false, NULL) != 0)
+    {
+        die("can't build %s", source);
+    }
+}
+
+static int run_fetch_wavefront(const char* tool, const char* cache, const char* offline, const char* destination, const char* log_path)
+{
     int descriptor = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     int result = 1;
     if (descriptor < 0)
@@ -2882,7 +2893,7 @@ static int run_fetch_wavefront(const char* cache, const char* offline, const cha
         }
         if (ok)
         {
-            char* arguments[] = { "bash", script, (char*)destination, NULL };
+            char* arguments[] = { (char*)tool, "wavefront", (char*)destination, NULL };
             execvp(arguments[0], arguments);
         }
         _exit(127);
@@ -2944,6 +2955,9 @@ static void prepare_ci(const char* root)
     {
         die("can't make temporary directory");
     }
+    char tool[PATH_MAX];
+    format_text(tool, sizeof(tool), "%s/fetch-pinned", temporary);
+    build_fetcher(tool);
     char read_directory[PATH_MAX];
     char read_log[PATH_MAX];
     char fetch_directory[PATH_MAX];
@@ -2952,7 +2966,7 @@ static void prepare_ci(const char* root)
     format_text(read_log, sizeof(read_log), "%s/read.log", temporary);
     format_text(fetch_directory, sizeof(fetch_directory), "%s/fetch", temporary);
     format_text(fetch_log, sizeof(fetch_log), "%s/fetch.log", temporary);
-    if (run_fetch_wavefront(cache, "1", read_directory, read_log) == 0)
+    if (run_fetch_wavefront(tool, cache, "1", read_directory, read_log) == 0)
     {
         log_line("input=wavefront-corpora source=cache");
         format_text(ci_source_value, sizeof(ci_source_value), "%s", "cache");
@@ -2970,8 +2984,8 @@ static void prepare_ci(const char* root)
         {
             (void)remove_tree(read_directory);
             (void)remove_tree(fetch_directory);
-            int fetch_status = run_fetch_wavefront(cache, "0", fetch_directory, fetch_log);
-            int read_status = fetch_status == 0 ? run_fetch_wavefront(cache, "1", read_directory, read_log) : 1;
+            int fetch_status = run_fetch_wavefront(tool, cache, "0", fetch_directory, fetch_log);
+            int read_status = fetch_status == 0 ? run_fetch_wavefront(tool, cache, "1", read_directory, read_log) : 1;
             if (fetch_status == 0 && read_status == 0)
             {
                 acquired = true;

@@ -2230,7 +2230,7 @@ before the queue's last job on 22 December 2026). Together with the linker pool'
 apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
 
 ```sh
-bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+"$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
 # w1; w2 has --only build,opt,san
 wf_gates --except opt,san --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
@@ -2257,7 +2257,7 @@ Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s 
 main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
-directory the corpora `fetch-wavefront.sh` reads through their pins (the
+directory the corpora `fetch-pinned wavefront` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
@@ -2271,7 +2271,7 @@ are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's 
 `Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
 candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
 
-On the 9700X, `benchmark-prepare` stages `fetch-wavefront.sh`'s input layout into the immutable campaign directory
+On the 9700X, `benchmark-prepare` stages `fetch-pinned wavefront`'s input layout into the immutable campaign directory
 from the runner's verified cache (reusing `/var/lib/buster-9700x/corpora/preprocessor-391e729af658` as the corpus
 when present) and runs `./build/wf_gates --inputs <campaign>/wavefront-inputs` with the default `znver5` target before
 any benchmark can start. Those native jobs run the Zen 5 version and don't need `qemu-user`; they don't pass

@@ -1180,20 +1180,20 @@ jobs:
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
 
       - name: Stage pinned Wavefront corpora for native gates and benchmark
-        # fetch-wavefront.sh's layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
+        # tools/ci/fetch-pinned.c's `wavefront` layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
         # verified cache holds the archives and mirrors; reuse the 9700X's pinned corpus rather than extracting a copy,
         # and keep the staged directory in the immutable campaign directory for the benchmark blocks.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
         shell: campaign-step {0}
         run: |
           inputs="$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"
+          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
           rm -rf -- "$inputs"
-          if [ -d /var/lib/buster-9700x/corpora/preprocessor-391e729af658 ]; then
-              BUSTER_WAVEFRONT_CORPUS_SOURCE=/var/lib/buster-9700x/corpora/preprocessor-391e729af658 \
-                  bash tools/ci/fetch-wavefront.sh "$inputs"
-          else
-              bash tools/ci/fetch-wavefront.sh "$inputs"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          if [ -d "$corpus" ]; then
+              export BUSTER_WAVEFRONT_CORPUS_SOURCE="$corpus"
           fi
+          "$RUNNER_TEMP/fetch-pinned" wavefront "$inputs"
 
       - name: Run native wavefront gates before benchmarks
         id: native_wavefront

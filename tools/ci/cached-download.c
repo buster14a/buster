@@ -57,7 +57,7 @@ static int status_code(int raw)
     return result;
 }
 
-static int run_argv(char** arguments)
+static int run_download(char** arguments)
 {
     int result = 1;
     pid_t child = fork();
@@ -170,7 +170,7 @@ static int download_file(const char* url, const char* digest, const char* output
     arguments[count++] = "--output";
     arguments[count++] = (char*)output;
     arguments[count] = NULL;
-    int status = run_argv(arguments);
+    int status = run_download(arguments);
     if (status == 0 && !verify_digest(output, digest))
     {
         fprintf(stderr, "cached-download: %s does not match its SHA-256 %s\n", url, digest);
@@ -222,17 +222,6 @@ static bool copy_file(const char* source, const char* destination)
         ok = close(output) == 0 && ok;
     }
     return ok;
-}
-
-static bool valid_digest(const char* digest)
-{
-    bool valid = strlen(digest) == 64;
-    for (size_t i = 0; valid && i < 64; i += 1)
-    {
-        char c = digest[i];
-        valid = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    }
-    return valid;
 }
 
 static void install_signal_handlers(void)
@@ -313,70 +302,84 @@ static void run_cached(const char* cache, const char* url, const char* digest, c
     close(lock);
 }
 
-int main(int argc, char** argv)
+// Downloads `url` into `output`, through BUSTER_CI_CACHE where it is set, or takes the prepared copy alone with
+// BUSTER_CI_OFFLINE=1: 0 where `output` then matches `digest`. It may end the process instead, with a status above 0.
+static int cached_download(const char* url, const char* digest, const char* output)
 {
     int result = 0;
-    if (argc < 4)
+    const char* cache_value = getenv("BUSTER_CI_CACHE");
+    const char* cache = cache_value != NULL ? cache_value : "";
+    const char* offline_value = getenv("BUSTER_CI_OFFLINE");
+    const char* offline_text = offline_value != NULL && offline_value[0] != 0 ? offline_value : "0";
+    bool offline = strcmp(offline_text, "1") == 0;
+    bool arguments_valid = strcmp(offline_text, "0") == 0 || offline;
+    if (!arguments_valid)
     {
-        fputs("usage: cached-download URL SHA256 OUTPUT\n", stderr);
+        fprintf(stderr, "cached-download: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n", offline_text);
         result = 1;
     }
-    else if (!valid_digest(argv[2]))
+    else if (offline && cache[0] == 0)
     {
+        fputs("cached-download: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n", stderr);
         result = 1;
     }
-    else
+    else if (offline)
     {
-        const char* cache_value = getenv("BUSTER_CI_CACHE");
-        const char* cache = cache_value != NULL ? cache_value : "";
-        const char* offline_value = getenv("BUSTER_CI_OFFLINE");
-        const char* offline_text = offline_value != NULL && offline_value[0] != 0 ? offline_value : "0";
-        bool offline = strcmp(offline_text, "1") == 0;
-        bool arguments_valid = strcmp(offline_text, "0") == 0 || offline;
-        if (!arguments_valid)
+        char cached[PATH_MAX];
+        format_text(cached, sizeof(cached), "%s/downloads/%s", cache, digest);
+        if (!verify_digest(cached, digest))
         {
-            fprintf(stderr, "cached-download: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n", offline_text);
+            fprintf(stderr,
+                    "cached-download: the prepared bundle has no copy of %s matching its SHA-256 %s, and BUSTER_CI_OFFLINE forbids downloading it\n",
+                    url, digest);
             result = 1;
         }
-        else if (offline && cache[0] == 0)
+        else if (!copy_file(cached, output) || !verify_digest(output, digest))
         {
-            fputs("cached-download: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n", stderr);
             result = 1;
-        }
-        else if (offline)
-        {
-            char cached[PATH_MAX];
-            format_text(cached, sizeof(cached), "%s/downloads/%s", cache, argv[2]);
-            if (!verify_digest(cached, argv[2]))
-            {
-                fprintf(stderr,
-                        "cached-download: the prepared bundle has no copy of %s matching its SHA-256 %s, and BUSTER_CI_OFFLINE forbids downloading it\n",
-                        argv[1], argv[2]);
-                result = 1;
-            }
-            else if (!copy_file(cached, argv[3]) || !verify_digest(argv[3], argv[2]))
-            {
-                result = 1;
-            }
-            else
-            {
-                printf("cached-download: using the prepared copy of %s\n", argv[1]);
-            }
-        }
-        else if (cache[0] != 0)
-        {
-            install_signal_handlers();
-            run_cached(cache, argv[1], argv[2], argv[3]);
         }
         else
         {
-            install_signal_handlers();
-            int status = download_file(argv[1], argv[2], argv[3]);
-            if (status != 0)
-            {
-                result = status;
-            }
+            printf("cached-download: using the prepared copy of %s\n", url);
         }
+    }
+    else if (cache[0] != 0)
+    {
+        install_signal_handlers();
+        run_cached(cache, url, digest, output);
+    }
+    else
+    {
+        install_signal_handlers();
+        result = download_file(url, digest, output);
     }
     return result;
 }
+
+// tools/ci/fetch-pinned.c includes this file without its command.
+#ifndef BUSTER_CACHED_DOWNLOAD_NO_MAIN
+static bool valid_digest(const char* digest)
+{
+    bool valid = strlen(digest) == 64;
+    for (size_t i = 0; valid && i < 64; i += 1)
+    {
+        char c = digest[i];
+        valid = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    }
+    return valid;
+}
+
+int main(int argc, char** argv)
+{
+    int result = 1;
+    if (argc < 4)
+    {
+        fputs("usage: cached-download URL SHA256 OUTPUT\n", stderr);
+    }
+    else if (valid_digest(argv[2]))
+    {
+        result = cached_download(argv[1], argv[2], argv[3]);
+    }
+    return result;
+}
+#endif
