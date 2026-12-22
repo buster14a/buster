@@ -76,4 +76,27 @@ this. The bytes don't depend on the lanes.
 
 ## Measurements
 
-@@MEASUREMENTS@@
+On the Ryzen 7 9700X, ms for a whole link, with 95% intervals:
+
+| Input | Lanes | Default | `--merge-strings` adds |
+| --- | --- | ---: | ---: |
+| 512 C objects, `-O2` | one | 43.5 | 2.2 [2.1, 2.3] |
+|  | default | 17.2 | 1.0 [1.0, 1.1] |
+| 512 C objects, `-O2 -g` | one | 67.0 | 2.5 [2.2, 2.8] |
+|  | default | 26.4 | 1.0 [0.9, 1.2] |
+| buster's 45 objects, static, `-g` | one | 57.2 | 4.5 [3.7, 5.1] |
+|  | default | 26.8 | 1.2 [1.1, 1.4] |
+| 128 C++ objects, `-O2` | one | 29.2 | 0.2 [0.1, 0.2] |
+|  | default | 10.5 | 0.2 [0.1, 0.2] |
+| 128 C++ objects, `-O2 -g` | one | 157.6 | 0.3 [−0.8, 1.2] |
+|  | default | 53.3 | 0.4 [0.2, 0.6] |
+
+The strings then take what they take in LLD's output, but for 4 bytes and 1 in
+buster's: 1,662,507 in the C programs. Default links stayed within 1% of the
+ones before the change.
+
+The debug sections share the kernel, and their part of it must not change for
+the literals. An alignment in the one-lane function made it 1 to 2% slower for
+them, even as a constant 0, so an aligned pool takes the path of several lanes
+on one lane too. The record has the
+[runs, the two slower builds and the checks](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-literals-5898-2026-12-22).
