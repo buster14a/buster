@@ -350,6 +350,24 @@ static uint32_t wf_sink_arg_end(const uint8_t* kinds, uint32_t p, uint32_t limit
     return end;
 }
 
+// The type of the expression from S to E as a value, which nothing evaluates.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
+{
+    WfEngine* const eng = wf_sink_fc(sink)->eng;
+    wf_b1d_ensure_structured(eng, &sink->structured);
+    const uint32_t binds = eng->undo_count;
+    const uint32_t tags = eng->tag_undo_count;
+    WfTyEx ex = 0u;
+    const uint32_t ty = wf_infer_generic_type_cold(eng, s, e, &ex);
+    wf_bind_pop_to(eng, binds);
+    if (tags < eng->tag_undo_count)
+    {
+        wf_tag_pop_to(eng, tags);
+    }
+    return wf_ty_strip_bitfield(ty);
+}
+
 // A builtin on vectors, as wf_sink_named_builtin has the others. Their immediates are constant expressions.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t len, uint32_t* p_io, WfB1Val* out)
@@ -364,7 +382,7 @@ static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t
         uint8_t insn;
     };
     static const WfSinkVectorRow rows[] = {
-        { "shufflevector", WF_B1_VB_ANY, 3u, 2u, 0u },
+        { "shufflevector", WF_B1_VB_PICK, 3u, 2u, 0u },
         { "nondeterministic_value", WF_B1_VB_ANY, 1u, 0u, 0u },
         { "ia32_pmuludq128", WF_B1_VB_TWO, 2u, 0u, WF_VEC_PMULUDQ },
         { "ia32_pshufb128", WF_B1_VB_TWO, 2u, 0u, WF_VEC_PSHUFB },
@@ -399,14 +417,22 @@ static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t
     WfB1Val args[4] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
     int32_t picks[64];
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
-    const bool shuffles = row == &rows[0];
+    const bool shuffles = row != NULL && row->what == WF_B1_VB_PICK;
+    const bool any = row != NULL && row->what == WF_B1_VB_ANY;
+    uint32_t any_ty = 0u;
     int64_t imm = 0;
     uint32_t n = 0u;
     uint32_t p = *p_io;
     bool more = row != NULL && p < limit && kinds[p] == WF_TOK_LPAREN;
     while (more && p + 1u < limit && kinds[p + 1u] != WF_TOK_RPAREN && wf_b1_ok(fc))
     {
-        if (row->imm != 0u && (n == row->imm || (shuffles && n > 1u)))
+        if (any)
+        {
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            any_ty = wf_sink_unevaluated_type(sink, p + 1u, end);
+            p = end;
+        }
+        else if (row->imm != 0u && (n == row->imm || (shuffles && n > 1u)))
         {
             const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
             uint32_t next = p + 1u;
@@ -439,7 +465,9 @@ static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t
     }
     else if (found)
     {
-        *out = shuffles ? wf_b1_vec_shufflevector(fc, args[0], args[1], picks, n - 2u) : wf_b1_vec_builtin(fc, row->what, row->insn, args, (uint32_t)imm);
+        *out = shuffles ? wf_b1_vec_shufflevector(fc, args[0], args[1], picks, n - 2u)
+               : any    ? wf_b1_vec_any(fc, any_ty)
+                        : wf_b1_vec_builtin(fc, row->what, row->insn, args, (uint32_t)imm);
     }
     return found;
 }

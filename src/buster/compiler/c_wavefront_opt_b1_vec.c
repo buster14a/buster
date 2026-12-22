@@ -1135,8 +1135,34 @@ enum WfB1VecBuiltin
     WF_B1_VB_PERMUTE,   // vpermi2b
     WF_B1_VB_BLEND,     // the second's bytes where the first has a bit, and the third's
     WF_B1_VB_LOAD,      // the bytes at the first where the third has a bit, and the second's
-    WF_B1_VB_ANY,       // the first's type, and any value
+    WF_B1_VB_PICK,      // __builtin_shufflevector
+    WF_B1_VB_ANY,       // any value of the argument's type, which isn't evaluated
 };
+
+// Zero, as any value of type WTY.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_vec_any(WfB1FnCtx* fc, uint32_t wty)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (!wf_ty_is_vector(fc->eng, wty))
+    {
+        const uint32_t int_ty = wf_ty_scalar(2u, false);
+        res = wf_b1_make_rval(wf_b1_convert_id(fc, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u), int_ty, wty), wty, 0u);
+    }
+    else
+    {
+        const WfB1VecTy t = wf_b1_vec_ty(fc, wty);
+        const uint32_t ptr = wf_b1_vec_open(fc, &t);
+        const uint32_t n = t.size < 16u ? t.size : 16u;
+        const uint32_t zero = wf_b1_vec_const(fc, 0u, 0u);
+        for (uint32_t off = 0u; off < t.size && ptr != BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc); off += n)
+        {
+            wf_b1_vec_store(fc, ptr, off, n, zero);
+        }
+        res = wf_b1_vec_close(ptr, zero, wty);
+    }
+    return res;
+}
 
 // The instruction of x86.sys that WORD names, on a block with the COUNT words at WORDS. The block's address.
 BUSTER_WF_COLD
@@ -1170,11 +1196,7 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
     const bool vector = wf_ty_is_vector(fc->eng, wty);
     const uint32_t size = vector ? wf_type_byte_size(fc->eng, wty) : 0u;
     WfB1Val res = wf_b1_v_none();
-    if (what == WF_B1_VB_ANY && !vector)
-    {
-        res = wf_b1_make_rval(wf_b1_materialize_rval(fc, args[0]), wty, 0u);
-    }
-    else if (!vector || (what != WF_B1_VB_ANY && size != bytes && (what != WF_B1_VB_MASK || size != 32u)))
+    if (!vector || (size != bytes && (what != WF_B1_VB_MASK || size != 32u)))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin's argument that is no vector of its size");
     }
@@ -1285,18 +1307,8 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
                 res = wf_b1_vec_close(words[3], none, wty);
                 break;
             }
-            case WF_B1_VB_ANY:
-            {
-                const uint32_t ptr = wf_b1_vec_open(fc, &t);
-                const uint32_t n = size < 16u ? size : 16u;
-                const uint32_t zero = wf_b1_vec_const(fc, 0u, 0u);
-                for (uint32_t off = 0u; off < size && ptr != none && wf_b1_ok(fc); off += n)
-                {
-                    wf_b1_vec_store(fc, ptr, off, n, zero);
-                }
-                res = wf_b1_vec_close(ptr, zero, wty);
-                break;
-            }
+            case WF_B1_VB_PICK:
+            case WF_B1_VB_ANY: wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin without operands of its size"); break;
         }
     }
     return res;

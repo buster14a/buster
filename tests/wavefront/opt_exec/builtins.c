@@ -163,6 +163,51 @@ static __attribute__((noinline)) void shuffles_any(const void* p)
     printf("any %d %d %d %d %d\n", some[1] == b[2], some[3] == b[0], more[0] == b[3], more[3] == b[0], number - number);
 }
 
+static int calls;
+static int count_call(void)
+{
+    return ++calls;
+}
+
+static I16 count_vector_call(void)
+{
+    calls++;
+    return (I16){ 1, 2, 3, 4 };
+}
+
+// __builtin_nondeterministic_value takes its argument's type and doesn't evaluate it: what it would change stays as it was. The
+// results may be anything, so none is printed.
+static __attribute__((noinline)) void unevaluated(const void* p)
+{
+    int n = 0;
+    signed char c = 1;
+    unsigned short s = 2;
+    U64 u = 3;
+    float f = 4;
+    double g = 5;
+    long double h = 6;
+    _Bool b = 1;
+    I16 v = { 7, 8 };
+    Q32 w = { 9, 10 };
+    C4 small = { 11 };
+    const Q32* at = &w;
+    const int from_int = __builtin_nondeterministic_value(n++), from_call = __builtin_nondeterministic_value(count_call());
+    const signed char from_char = __builtin_nondeterministic_value((n += 2, c));
+    const unsigned short from_short = __builtin_nondeterministic_value(s++);
+    const U64 from_long = __builtin_nondeterministic_value(u += 7);
+    const float from_float = __builtin_nondeterministic_value(f++);
+    const double from_double = __builtin_nondeterministic_value(g *= 2);
+    const long double from_long_double = __builtin_nondeterministic_value(h -= 1);
+    const _Bool from_bool = __builtin_nondeterministic_value(b = n > 100);
+    const I16 from_vector = __builtin_nondeterministic_value((v[1]++, v)), from_vector_call = __builtin_nondeterministic_value(count_vector_call());
+    const Q32 from_wide = __builtin_nondeterministic_value((w[3] = 5, w)), from_place = __builtin_nondeterministic_value(*at++);
+    const C4 from_small = __builtin_nondeterministic_value(({ int inner = n++; small[0] = (char)inner; small; }));
+    const I16 half = SHUFFLE(*(const I16*)p, __builtin_nondeterministic_value((n++, v)), 0, 1, -1, -1);
+    (void)from_int, (void)from_call, (void)from_char, (void)from_short, (void)from_long, (void)from_float, (void)from_double, (void)from_long_double, (void)from_bool;
+    (void)from_vector, (void)from_vector_call, (void)from_wide, (void)from_place, (void)from_small;
+    printf("unevaluated %d %d %d %d %d %g %g %g %d %d %d %d %d %d\n", n, calls, c, s, (int)u, f, g, (double)h, b, v[1], (int)w[3], small[0], at == &w, half[1] == (*(const I16*)p)[1]);
+}
+
 static __attribute__((noinline)) void baseline(const void* p, const void* q, int count)
 {
     const I16 a = *(const I16*)p, b = *(const I16*)q;
@@ -298,6 +343,7 @@ int main(void)
         shuffles_resize(x, y);
         line("shuffles");
         shuffles_any(x);
+        unevaluated(y);
         baseline(x, i % 5 == 0 ? x : y, counts[i & 7]);
         line(" baseline");
         if (has_ssse3)
