@@ -2909,6 +2909,39 @@ typedef struct WfGenericFrame
 // Generic selections nested in each other's result expressions; a constant expression with more is refused.
 #define BUSTER_WF_GENERIC_FRAMES 16u
 
+// The operands and the operators that wait in a constant expression. C17 5.2.4.1 asks for 63 levels of parentheses, each of
+// which can hold several; an expression with more than this is refused, never read without them (#6079).
+#define BUSTER_WF_CONST_STACK 256u
+
+BUSTER_WF_COLD
+static uint32_t wf_const_push_op_cold(WfEngine* eng, uint32_t* ostack, uint32_t osp, uint32_t op)
+{
+    if (osp < BUSTER_WF_CONST_STACK)
+    {
+        ostack[osp++] = op;
+    }
+    else
+    {
+        wf_fail_cold(eng, "constant expression nested too deeply");
+    }
+    return osp;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_const_push_value_cold(WfEngine* eng, int64_t* vstack, uint8_t* tstack, uint32_t vsp, int64_t value, uint32_t ty)
+{
+    if (vsp < BUSTER_WF_CONST_STACK)
+    {
+        tstack[vsp] = (uint8_t)ty;
+        vstack[vsp++] = value;
+    }
+    else
+    {
+        wf_fail_cold(eng, "constant expression nested too deeply");
+    }
+    return vsp;
+}
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 // out_cls, when non-NULL, receives the result's type class (int, unsigned int, long, unsigned long) as
 // wf_const_class() encodes it, or BUSTER_WF_CONST_CLS_NONE.
@@ -2917,9 +2950,9 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    int64_t vstack[32];
-    uint8_t tstack[32];
-    uint32_t ostack[32];
+    int64_t vstack[BUSTER_WF_CONST_STACK];
+    uint8_t tstack[BUSTER_WF_CONST_STACK];
+    uint32_t ostack[BUSTER_WF_CONST_STACK];
     uint32_t vsp = 0u;
     uint32_t osp = 0u;
     uint32_t depth = 0u;
@@ -3124,14 +3157,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     {
                         const uint32_t conv = (cty & BUSTER_WF_TY_SIZE_MASK) | ((cty & BUSTER_WF_TY_UNSIGNED) != 0u ? 4u : 0u) |
                                               (wf_ty_is_bool(cty) ? 8u : 0u) | 16u;
-                        if (osp < 32u)
-                        {
-                            ostack[osp++] = (depth << 20) | 0xd0100u | (conv << 9) | (uint32_t)WF_TOK_LPAREN;
-                        }
-                        else
-                        {
-                            wf_fail_cold(eng, "constant expression nested too deeply to convert a cast");
-                        }
+                        osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0xd0100u | (conv << 9) | (uint32_t)WF_TOK_LPAREN);
                     }
                     continue;
                 }
@@ -3141,19 +3167,13 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             if (k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_BITNOT || k == WF_TOK_LNOT)
             {
-                if (osp < 32u)
-                {
-                    ostack[osp++] = (depth << 20) | 0xd0100u | (uint32_t)k;
-                }
+                osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0xd0100u | (uint32_t)k);
                 p += 1u;
                 continue;
             }
             if (k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG)
             {
-                if (osp < 32u)
-                {
-                    ostack[osp++] = (depth << 20) | 0xd0100u | (uint32_t)k;
-                }
+                osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0xd0100u | (uint32_t)k);
                 p += 1u;
                 continue;
             }
@@ -3433,26 +3453,19 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
         }
         if (is_tern_colon)
         {
-            if (vsp < 32u)
-            {
-                tstack[vsp] = (uint8_t)vty;
-                vstack[vsp++] = vtop;
-            }
+            vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
             if (osp > 0u)
             {
                 ostack[osp - 1u] = push_op;
             }
             continue;
         }
-        for (uint32_t copies = is_elvis ? 2u : 1u; copies > 0u && vsp < 32u; copies -= 1u)
+        vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
+        if (is_elvis)
         {
-            tstack[vsp] = (uint8_t)vty;
-            vstack[vsp++] = vtop;
+            vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
         }
-        if (osp < 32u)
-        {
-            ostack[osp++] = push_op & ~UINT32_C(0x8000);
-        }
+        osp = wf_const_push_op_cold(eng, ostack, osp, push_op & ~UINT32_C(0x8000));
     }
     if (gsp > 0u)
     {

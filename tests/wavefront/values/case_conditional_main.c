@@ -10,6 +10,7 @@ int cc_parentheses(int i);
 int cc_ranges(int i);
 int cc_omitted(int i);
 int cc_constants(int i);
+int cc_deep(int i);
 int cc_labels(int i);
 int cc_places(int i);
 
@@ -27,6 +28,7 @@ int main(void)
         {"cc_ranges", cc_ranges},
         {"cc_omitted", cc_omitted},
         {"cc_constants", cc_constants},
+        {"cc_deep", cc_deep},
         {"cc_labels", cc_labels},
         {"cc_places", cc_places},
     };

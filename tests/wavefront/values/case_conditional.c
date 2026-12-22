@@ -85,6 +85,32 @@ _Alignas(0 ?: 64) char or_aligned[3];
 int or_array[8 ?: 3] = {[0 ?: 6] = 4};
 int or_static = 3 - 3 ?: 1 + 1;
 
+// 63 levels of parentheses (C17 5.2.4.1), and as many conditional operators in a row or in each other.
+#define ADD_7(x) 1 + (1 + (1 + (1 + (1 + (1 + (1 + (x)))))))
+#define ADD_21(x) ADD_7(ADD_7(ADD_7(x)))
+#define OR_7(x) (0 ?: (0 ?: (0 ?: (0 ?: (0 ?: (0 ?: (0 ?: x)))))))
+#define OR_21(x) OR_7(OR_7(OR_7(x)))
+#define ELSE_7(x) 0 ? 1 : 0 ? 2 : 0 ? 3 : 0 ? 4 : 0 ? 5 : 0 ? 6 : 0 ? 7 : x
+#define ELSE_21(x) ELSE_7(ELSE_7(ELSE_7(x)))
+#define THEN_7(x) 1 ? 1 ? 1 ? 1 ? 1 ? 1 ? 1 ? x : 1 : 2 : 3 : 4 : 5 : 6 : 7
+#define THEN_21(x) THEN_7(THEN_7(THEN_7(x)))
+#define TWICE_7(x) 1 + (2 ?: 1 + (2 ?: 1 + (2 ?: 1 + (2 ?: 1 + (2 ?: 1 + (2 ?: 1 + (2 ?: x)))))))
+enum { DEEP_ADD = ADD_21(ADD_21(ADD_21(5))), DEEP_OR = 7 - OR_21(OR_21(OR_21(5))), DEEP_ELSE = ELSE_21(ELSE_21(ELSE_21(8))) };
+enum { DEEP_THEN = THEN_21(THEN_21(THEN_21(9))), DEEP_TWICE = TWICE_7(TWICE_7(TWICE_7(TWICE_7(TWICE_7(TWICE_7(4)))))) };
+
+int cc_deep(int i)
+{
+    switch (i)
+    {
+        case ADD_21(ADD_21(ADD_21(-60))): return DEEP_ADD;
+        case OR_21(OR_21(OR_21(4))): return DEEP_OR;
+        case ELSE_21(ELSE_21(ELSE_21(5))): return DEEP_ELSE;
+        case THEN_21(THEN_21(THEN_21(6))): return DEEP_THEN;
+        case TWICE_7(TWICE_7(TWICE_7(7))) + 4: return DEEP_TWICE;
+    }
+    return -1;
+}
+
 int cc_constants(int i)
 {
     static int local = 7 ?: 1;
