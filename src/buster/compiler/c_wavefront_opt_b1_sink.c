@@ -2231,31 +2231,28 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
 {
     bool handled = false;
     const uint32_t esz = (arr_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_elem_size(fc->eng, arr_wty) : 0u;
-    if (esz != 0u)
+    uint32_t p = *p_io;
+    if (esz != 0u && wf_init_whole_str_cold(fc->eng, *p_io, limit, arr_wty, &p))
     {
-        uint32_t p = wf_init_str_pos(fc->eng, *p_io, limit, wf_ty_deref_ext(fc->eng, arr_wty), false);
         const uint32_t parens = p - *p_io;
-        if (p < limit && kinds[p] == WF_TOK_STR)
+        uint32_t slen = 0u;
+        bool is_wide = false;
+        const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, &is_wide);
+        if (sym != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc))
         {
-            uint32_t slen = 0u;
-            bool is_wide = false;
-            const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, &is_wide);
-            if (sym != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc))
+            const uint32_t arr_sz = wf_type_byte_size(fc->eng, arr_wty);
+            const uint32_t cp_sz = (arr_sz != 0u && arr_sz < slen) ? arr_sz : slen;
+            const uint32_t sptr = wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, wf_ir_aux_pack(sym, 0u));
+            const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)cp_sz);
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, dst_ptr, sptr, csz, 0u, 0u,
+                                     wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(esz), 0u));
+            if (arr_sz > cp_sz)
             {
-                const uint32_t arr_sz = wf_type_byte_size(fc->eng, arr_wty);
-                const uint32_t cp_sz = (arr_sz != 0u && arr_sz < slen) ? arr_sz : slen;
-                const uint32_t sptr = wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, wf_ir_aux_pack(sym, 0u));
-                const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)cp_sz);
-                (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, dst_ptr, sptr, csz, 0u, 0u,
-                                         wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(esz), 0u));
-                if (arr_sz > cp_sz)
-                {
-                    const uint32_t rem_p = wf_b1_emit_ptradd_const(fc, dst_ptr, (int64_t)cp_sz);
-                    wf_sink_zero_mem(fc, rem_p, arr_sz - cp_sz, 1u);
-                }
-                *p_io = p + parens;
-                handled = true;
+                const uint32_t rem_p = wf_b1_emit_ptradd_const(fc, dst_ptr, (int64_t)cp_sz);
+                wf_sink_zero_mem(fc, rem_p, arr_sz - cp_sz, 1u);
             }
+            *p_io = p + parens;
+            handled = true;
         }
     }
     return handled;

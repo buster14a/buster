@@ -776,7 +776,8 @@ static bool b1_run_op_families(bool dump_ir)
             "    const char *t = S(\"xyz\"), *u[2] = { S(\"ab\"), S(\"cd\") + 1 }; \\\n"
             "    char v[] = { S(\"xyz\")[1], *S(\"ab\"), 0 }; \\\n"
             "    const char *w = (char[]){ S(\"xyz\") }, *x = (char[8]){ S(\"xyz\"), }; \\\n"
-            "    printf(\"%s %s %s %d %s %s %s\\n\", t, u[0], u[1], (int)sizeof v, v, w, x); \\\n"
+            "    struct M y = { S(\"xyz\")[2], S(\"ab\")[1], 'c', 0, 0, 0, 0, 0, 5 }; \\\n"
+            "    printf(\"%s %s %s %d %s %s %s %s %d\\n\", t, u[0], u[1], (int)sizeof v, v, w, x, y.s, y.n); \\\n"
             "}\n"
             "FORMS(paren, P)\n"
             "FORMS(bare, B)\n"
@@ -787,9 +788,9 @@ static bool b1_run_op_families(bool dump_ir)
             "}\n",
             0,
             "xyz 5 2 xyz 5 ab 6 xyz 7 ab cd\n"
-            "xyz ab d 3 ya xyz xyz\n"
+            "xyz ab d 3 ya xyz xyz zbc 5\n"
             "xyz 5 2 xyz 5 ab 6 xyz 7 ab cd\n"
-            "xyz ab d 3 ya xyz xyz\n",
+            "xyz ab d 3 ya xyz xyz zbc 5\n",
         },
         {
             // Relocations of .tdata objects belong to them, not to the .data objects at the same offsets (#5850).
