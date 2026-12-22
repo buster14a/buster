@@ -594,18 +594,16 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
 // The required diagnostics (#5564) from the optimizing driver: -O0's lowering, which has the checks, sees every body first.
 static bool wf_opt_diagnostics(const WfGateCfg* cfg)
 {
-    char script[PATH_MAX], log[PATH_MAX];
-    snprintf(script, sizeof(script), "%s/tests/wavefront/diag/required.sh", cfg->repo);
+    char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/opt_required.log", cfg->tmp_dir);
-    char* av[] = { "/bin/sh", script, (char*)cfg->wf_opt_cc_bin, (char*)cfg->clang_bin, "-O2", NULL };
-    const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "required", cfg->wf_opt_cc_bin, "-O2", log, 120u)) == 0;
     if (ok)
     {
         printf("  [self] required diagnostics (#5564) from buster-wf-opt -O2, as from buster-wf-cc PASS\n");
     }
     else
     {
-        fprintf(stderr, "[self] FAIL: tests/wavefront/diag/required.sh with buster-wf-opt -O2:\n");
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture required with buster-wf-opt -O2:\n");
         wf_print_file_tail(log, 4096u);
     }
     return ok;

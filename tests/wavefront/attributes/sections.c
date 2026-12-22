@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The sections attributes add (#5572): constructors and destructors with and without priorities, and section(...)
-// on read-only, writable, zero, .bss.*-named, .rodata.*-named and relocated objects. check.sh compares each added
+// on read-only, writable, zero, .bss.*-named, .rodata.*-named and relocated objects. the suite compares each added
 // section's name, type and flags with clang's.
 
 __attribute__((constructor(101))) static void as_a(void)
