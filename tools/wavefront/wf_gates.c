@@ -1149,7 +1149,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "san",
     "opt,sqlite",
     "san",
-    "objcheck",
+    "objcheck,csmith",
 };
 static const char* const wf_gate_names[] = {
     "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "msan", "tsan", "csmith",

@@ -8,15 +8,16 @@
 //   wf_opt_diff bisect --test COMMAND [options] -- ARGS...   the function at fault in a unit of a larger program
 //   wf_opt_diff self-test [options]                          planted faults must be found, and named, in time
 //
-// Options: --wf-opt BIN and --wf-cc BIN (the drivers), --clang BIN, --csmith BIN, --csmith-include DIR, --known FILE,
-// --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when nothing is wrong).
+// Options: --wf-opt BIN and --wf-cc BIN (the drivers), --objcheck BIN (wf_objcheck, #5837), --clang BIN, --csmith BIN,
+// --csmith-include DIR, --known FILE, --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when
+// nothing is wrong).
 //
 // A program's answer is its exit status and what it prints. clang gives it at -O0 and at -O2, and where the two differ, or
 // the program doesn't end in time, the program is left out and counted. buster-wf-cc and buster-wf-opt at -O1, -O2 and -O3
 // must give the same answer. buster-wf-opt has --opt-strict and --opt-verify, so a function that takes -O0's code is a failure
 // too, and so is one whose IR, selection or allocation a verifier rejects. A level whose object is another's byte for byte
-// isn't run again. Before a wrong answer counts, clang's sanitizers run the program,
-// and one that they stop is left out.
+// isn't run again. With --objcheck the object of a right program must be well formed too. Before a wrong answer counts, clang's
+// sanitizers run the program, and one that they stop is left out.
 //
 // A wrong program is searched for its function (diff_bisect): --bisect-fn=0..K gives the optimizer the first K + 1 functions and
 // -O0's lowering the rest, so the search ends at the least K whose answer is that of the whole program optimized, after at most
@@ -68,6 +69,7 @@ struct DiffCfg
     const char* fault_name; // --fault NAME INDEX: the self-test's faulty compiler (diff_faulty_cc)
     const char* fault_index;
     const char* wf_cc;
+    const char* objcheck;
     const char* clang;
     const char* csmith;
     const char* csmith_include;
@@ -375,6 +377,7 @@ typedef enum DiffVerdict
     DIFF_RIGHT,
     DIFF_WRONG,   // another answer than clang's
     DIFF_REFUSED, // doesn't compile, or a function takes -O0's code
+    DIFF_MALFORMED, // the right answer from an object that the object checker rejects
     DIFF_NOT_RUN,
 } DiffVerdict;
 
@@ -465,6 +468,21 @@ static void diff_last_line(const char* log, char* out, size_t cap)
     }
 }
 
+// The first line of LOG, without the path before its first ": ", for a report.
+static void diff_first_line(const char* log, char* out, size_t cap)
+{
+    char line[512] = "";
+    FILE* const file = fopen(log, "r");
+    const bool read = file != NULL && fgets(line, sizeof(line), file) != NULL;
+    line[strcspn(line, "\n")] = '\0';
+    const char* const message = strstr(line, ": ");
+    snprintf(out, cap, "%.150s", !read ? "the object checker says nothing" : message != NULL ? message + 2 : line);
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+}
+
 // What clang says of UNIT: its answer, in ANSWER and *STATUS, or why the program is left out.
 static DiffLeftOut diff_reference(const DiffCfg* cfg, const char* unit, const char* dir, const char* answer, int* status)
 {
@@ -540,6 +558,15 @@ static DiffVerdict diff_answers(const DiffCfg* cfg, const char* object, const ch
         else if (verdict == DIFF_WRONG)
         {
             snprintf(reason, cap, "it prints something else");
+        }
+        else if (cfg->objcheck != NULL)
+        {
+            char* argv[] = { (char*)cfg->objcheck, "--jobs", "1", (char*)object, NULL };
+            if (diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) != 0)
+            {
+                verdict = DIFF_MALFORMED;
+                diff_first_line(log, reason, cap);
+            }
         }
     }
     return verdict;
@@ -649,7 +676,7 @@ static bool diff_is_wrong(const DiffCase* c)
     bool wrong = false;
     for (uint32_t k = 0u; k < DIFF_COMPILERS && c->left_out == DIFF_USED; k += 1u)
     {
-        wrong = wrong || c->verdict[k] == DIFF_WRONG || c->verdict[k] == DIFF_REFUSED;
+        wrong = wrong || c->verdict[k] == DIFF_WRONG || c->verdict[k] == DIFF_REFUSED || c->verdict[k] == DIFF_MALFORMED;
     }
     return wrong;
 }
@@ -773,6 +800,7 @@ struct DiffTotals
     uint32_t right[DIFF_COMPILERS];
     uint32_t wrong[DIFF_COMPILERS];
     uint32_t refused[DIFF_COMPILERS];
+    uint32_t malformed[DIFF_COMPILERS];
     uint32_t known;
     uint32_t failures; // that nothing allows
     uint32_t stale;    // known failures that are right
@@ -788,10 +816,11 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
     {
         const DiffVerdict v = c->verdict[k];
         DiffKnown* const entry = diff_find_known(known, known_count, name, diff_compiler_names[k]);
-        const bool bad = v == DIFF_WRONG || (v == DIFF_REFUSED && !cfg->allow_refusals);
+        const bool bad = v == DIFF_WRONG || v == DIFF_MALFORMED || (v == DIFF_REFUSED && !cfg->allow_refusals);
         totals->right[k] += v == DIFF_RIGHT ? 1u : 0u;
         totals->wrong[k] += v == DIFF_WRONG ? 1u : 0u;
         totals->refused[k] += v == DIFF_REFUSED ? 1u : 0u;
+        totals->malformed[k] += v == DIFF_MALFORMED ? 1u : 0u;
         if (entry != NULL && v != DIFF_NOT_RUN)
         {
             entry->seen = true;
@@ -804,7 +833,7 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
         else if (bad)
         {
             totals->failures += 1u;
-            printf("  FAIL %s: %s is %s: %s\n", name, diff_compiler_names[k], v == DIFF_WRONG ? "wrong" : "refused", c->reason[k]);
+            printf("  FAIL %s: %s is %s: %s\n", name, diff_compiler_names[k], v == DIFF_WRONG ? "wrong" : v == DIFF_REFUSED ? "refused" : "malformed", c->reason[k]);
         }
     }
     if (c->left_out == DIFF_USED && (c->culprit.found || c->culprit.why[0] != '\0'))
@@ -848,7 +877,12 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
     printf("\n");
     for (uint32_t k = 0u; k < DIFF_COMPILERS; k += 1u)
     {
-        printf("  %s: %u right, %u wrong, %u refused\n", diff_compiler_names[k], totals.right[k], totals.wrong[k], totals.refused[k]);
+        printf("  %s: %u right, %u wrong, %u refused", diff_compiler_names[k], totals.right[k], totals.wrong[k], totals.refused[k]);
+        if (cfg->objcheck != NULL)
+        {
+            printf(", %u malformed", totals.malformed[k]);
+        }
+        printf("\n");
     }
     printf("  %u known failures, %u new, %u listed that are right%s\n", totals.known, totals.failures, totals.stale, lost != 0u ? ", and some programs were never judged" : "");
     // A run in which the optimizer, or clang, answers for few programs says nothing.
@@ -1036,7 +1070,7 @@ struct DiffCheck
     uint32_t functions; // of a generated program that is searched, or 0
     const char* unit;   // else a program that is judged
     const char* known;  // the text of --known, or NULL
-    int status;
+    int status;         // of a judged program: 0 or 1, and 2 or 3 the same with an object checker that rejects everything
     const char* says;
 };
 
@@ -1070,6 +1104,9 @@ static const DiffCheck diff_checks[] = {
       "_Thread_local int t;\nint g(void) { return t; }\nint main(void) { return g(); }\n", NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: a thread-local object" },
     { "a program that doesn't end", NULL, NULL, 0u, "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n", NULL, 1,
       "1 programs, 0 compared with clang's answers, 1 left out: no end in time" },
+    { "an object that the checker rejects", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, NULL, 3, "O2: 0 right, 0 wrong, 0 refused, 1 malformed" },
+    { "a rejected object that is known", NULL, NULL, 0u, BUSTER_DIFF_PLAIN "int second(void) { return 1; }\n", "unit.c\tO1\t#1\nunit.c\tO2\t#1\nunit.c\tO3\t#1\n", 3,
+      "3 known failures, 0 new, 0 listed that are right" },
     { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "1 left out: no program" },
     { "a wrong program that is undefined", "f0", "0", 0u,
       BUSTER_DIFF_PRELUDE "int main(int argc, char** argv)\n{\n    int big = 2147483647;\n    volatile int sum = big + argc;\n    (void)argv;\n"
@@ -1104,6 +1141,11 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
         argv[n++] = (char*)c->fault;
         argv[n++] = (char*)c->index;
     }
+    if (c->status > 1)
+    {
+        argv[n++] = "--objcheck";
+        argv[n++] = "/bin/false";
+    }
     if (c->known != NULL)
     {
         ok = ok && diff_write(known, c->known, strlen(c->known));
@@ -1132,10 +1174,10 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     uint32_t steps = 0u;
     const char* const in = text != NULL ? strstr(text, "', in ") : NULL;
     const bool counted = c->functions == 0u || c->status != 0 || (in != NULL && sscanf(in, "', in %u steps", &steps) == 1 && steps <= diff_log2_ceil(c->functions));
-    ok = ok && status == c->status && text != NULL && strstr(text, c->says) != NULL && counted;
+    ok = ok && status == (c->status & 1) && text != NULL && strstr(text, c->says) != NULL && counted;
     if (!ok)
     {
-        fprintf(stderr, "wf_opt_diff self-test: FAIL: %s: status %d and not %d, and it must say \"%s\"%s:\n%s\n", c->what, status, c->status, c->says,
+        fprintf(stderr, "wf_opt_diff self-test: FAIL: %s: status %d and not %d, and it must say \"%s\"%s:\n%s\n", c->what, status, c->status & 1, c->says,
                 counted ? "" : " in at most ceil(log2(functions)) steps", text != NULL ? text : "");
     }
     free(text);
@@ -1257,6 +1299,10 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         {
             cfg->wf_cc = value;
         }
+        else if (strcmp(a, "--objcheck") == 0)
+        {
+            cfg->objcheck = value;
+        }
         else if (strcmp(a, "--clang") == 0)
         {
             cfg->clang = value;
@@ -1335,8 +1381,8 @@ int main(int argc, char** argv)
         if (cfg.wf_opt[0] == NULL || length <= 0 || !(csmith || units || bisect || self_test))
         {
             fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
-                            "       --wf-opt BIN [--wf-cc BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR] [--known FILE]\n"
-                            "       [--allow-refusals] [--jobs N] [--dir DIR]\n");
+                            "       --wf-opt BIN [--wf-cc BIN] [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
+                            "       [--known FILE] [--allow-refusals] [--jobs N] [--dir DIR]\n");
         }
         else if (!cfg.keep_dir && (snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_opt_diff.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp") < 0 || mkdtemp(cfg.dir) == NULL))
         {

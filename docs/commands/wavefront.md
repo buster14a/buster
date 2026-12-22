@@ -1845,7 +1845,7 @@ clang's, and names the function that a wrong one is wrong in.
 ```sh
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_diff.c -o build/wf_opt_diff
 # Csmith's programs for the seeds 1 to 1000 (Ubuntu: apt install csmith libcsmith-dev)
-build/wf_opt_diff csmith --seeds 1..1000 --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt
+build/wf_opt_diff csmith --seeds 1..1000 --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
 build/wf_opt_diff units --wf-opt build/buster-wf-opt a.c b.c    # given programs
 # A unit of a larger program: COMMAND ends with 0 when the program with the object $OBJECT is right
 build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJECT"' -- -O2 -c unit.c
@@ -1857,6 +1857,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   its programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
+- **`--objcheck BIN`** also puts each object through [the object checker](#the-object-checker-wf_objcheck-5837). Together with
+  `--opt-verify` that is the optimizing path's certificate (`wf_opt_cert` in #5524): the allocation against the IR, then the
+  object's bytes.
 - **A wrong program** first goes through clang's sanitizers, and is left out if one stops it.
 - **The search** runs the program with the first K functions optimized and the rest from `-O0`'s lowering, and halves the range:
   at most `ceil(log2(functions))` programs, after one with nothing optimized and one with everything. It names the function

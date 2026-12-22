@@ -1157,8 +1157,8 @@ static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count
 
 #define BUSTER_WF_CSMITH_SEEDS "1..160"
 
-// Generated programs against clang (#5524): buster-wf-cc, and buster-wf-opt at each level with --opt-strict and --opt-verify. The
-// programs are Csmith's for fixed seeds, so a run repeats, and a failure that is known has a line in csmith_known.tsv. Csmith
+// Generated programs against clang (#5524): buster-wf-cc, and buster-wf-opt at each level with --opt-strict and --opt-verify, and
+// their objects through wf_objcheck (#5837). The programs are Csmith's for fixed seeds, so a run repeats, and a failure that is known has a line in csmith_known.tsv. Csmith
 // is on the PATH (Ubuntu's csmith and libcsmith-dev), and only --only csmith runs the gate.
 static bool wf_gate_csmith(const WfGateCfg* cfg)
 {
@@ -1166,12 +1166,12 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
     snprintf(known, sizeof(known), "%s/tests/wavefront/opt_exec/csmith_known.tsv", cfg->repo);
     snprintf(log, sizeof(log), "%s/csmith.log", cfg->tmp_dir);
     snprintf(dir, sizeof(dir), "%s/csmith", cfg->tmp_dir);
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 19u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
     if (ok)
     {
         char* av[] = {
-            bin, "csmith", "--seeds", BUSTER_WF_CSMITH_SEEDS, "--wf-cc", (char*)cfg->wf_cc_bin, "--wf-opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin,
-            "--known", known, "--dir", dir, NULL,
+            bin, "csmith", "--seeds", BUSTER_WF_CSMITH_SEEDS, "--wf-cc", (char*)cfg->wf_cc_bin, "--wf-opt", (char*)cfg->wf_opt_cc_bin,
+            "--objcheck", (char*)cfg->wf_objcheck_bin, "--clang", (char*)cfg->clang_bin, "--known", known, "--dir", dir, NULL,
         };
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0;
         if (ok)
