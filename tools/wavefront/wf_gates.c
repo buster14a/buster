@@ -136,6 +136,22 @@ static bool wf_write_text(const char* path, const char* text)
     return result;
 }
 
+// Whether the file at PATH, read up to 64 KiB, holds NEEDLE.
+static bool wf_file_has(const char* path, const char* needle)
+{
+    bool found = false;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        static char buf[65537];
+        const size_t n = fread(buf, 1u, sizeof(buf) - 1u, fp);
+        buf[n] = '\0';
+        found = strstr(buf, needle) != NULL;
+        fclose(fp);
+    }
+    return found;
+}
+
 static bool wf_files_equal(const char* a, const char* b)
 {
     const int fa = open(a, O_RDONLY);
@@ -682,7 +698,7 @@ static bool wf_gate_listed(const WfGateCfg* cfg, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it. The msan and tsan gates (#5467) run only
-// where the list names them: `all` is the nine gates every pull request runs, and they are the merge queue's items.
+// where the list names them: `all` is the ten gates every pull request runs, and they are the merge queue's items.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
     const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0;
@@ -1089,6 +1105,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[0][k++] = "-Wall";
     av[0][k++] = "-Wextra";
     av[0][k++] = "-Werror";
+    av[0][k++] = "-mllvm";
+    av[0][k++] = "-enable-ipra";
     av[0][k++] = src_inc;
     av[0][k++] = drv_c;
     av[0][k++] = "-o";
@@ -1103,6 +1121,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[1][k++] = "-Wall";
     av[1][k++] = "-Wextra";
     av[1][k++] = "-Werror";
+    av[1][k++] = "-mllvm";
+    av[1][k++] = "-enable-ipra";
     av[1][k++] = src_inc;
     av[1][k++] = "-c";
     av[1][k++] = cc_c;
@@ -1183,6 +1203,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[6][k++] = "-Wall";
     av[6][k++] = "-Wextra";
     av[6][k++] = "-Werror";
+    av[6][k++] = "-mllvm";
+    av[6][k++] = "-enable-ipra";
     av[6][k++] = src_inc;
     av[6][k++] = "-c";
     av[6][k++] = opt_cc_c;
@@ -2765,6 +2787,43 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
         "INSERT INTO boxes VALUES(1,0.0,10.0,0.0,10.0),(2,5.0,15.0,5.0,15.0);\n"
         "SELECT id FROM boxes WHERE maxX >= 8.0 AND minY <= 6.0 ORDER BY id;\n"
         "SELECT printf('%.6f', sqrt(2.0)), printf('%.6f', sin(1.0)), json_extract('{\"a\":[10,20,30]}', '$.a[2]');\n");
+    // cli14 keeps loadable extensions (#5794: SQLite's unixDlSym casts dlsym through a nested function-pointer type the
+    // engine once dropped): a clang-built extension registers wf_answer(), which the shell loads and calls.
+    char ext_c[PATH_MAX], ext_so[PATH_MAX], ext_load[PATH_MAX * 2 + 64];
+    snprintf(ext_c, sizeof(ext_c), "%s/wfext.c", cfg->tmp_dir);
+    snprintf(ext_so, sizeof(ext_so), "%s/wfext.so", cfg->tmp_dir);
+    snprintf(ext_load, sizeof(ext_load), ".load %s/wfext\nSELECT wf_answer(), wf_answer(20);\n", cfg->tmp_dir);
+    wf_write_text(ext_c,
+        "#include <sqlite3ext.h>\n"
+        "SQLITE_EXTENSION_INIT1\n"
+        "static void wf_answer(sqlite3_context* ctx, int argc, sqlite3_value** argv)\n"
+        "{\n"
+        "    sqlite3_result_int(ctx, argc == 1 ? sqlite3_value_int(argv[0]) * 2 + 1 : 42);\n"
+        "}\n"
+        "int sqlite3_wfext_init(sqlite3* db, char** err, const sqlite3_api_routines* api)\n"
+        "{\n"
+        "    SQLITE_EXTENSION_INIT2(api);\n"
+        "    (void)err;\n"
+        "    return sqlite3_create_function(db, \"wf_answer\", -1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, 0, wf_answer, 0, 0);\n"
+        "}\n");
+    {
+        FILE* const fp = fopen(ext_sql, "ab");
+        if (fp != NULL)
+        {
+            fputs(ext_load, fp);
+            fclose(fp);
+        }
+    }
+    {
+        char* av_ext[] = { (char*)cfg->clang_bin, "-O0", "-w", "-shared", "-fPIC", sql_inc, ext_c, "-o", ext_so, NULL };
+        if (wf_run_proc(av_ext, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+        {
+            fprintf(stderr, "[sqlite] FAIL: the loadable extension did not build\n");
+            wf_print_file_tail(log, 2048u);
+            result = false;
+            done = true;
+        }
+    }
 
     for (uint32_t mode = 0u; !done && mode < 2u; mode += 1u)
     {
@@ -2783,7 +2842,10 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
         const char* extra[20];
         uint32_t ne = 0u;
         extra[ne++] = "-DSQLITE_THREADSAFE=0";
-        extra[ne++] = "-DSQLITE_OMIT_LOAD_EXTENSION";
+        if (mode == 0u)
+        {
+            extra[ne++] = "-DSQLITE_OMIT_LOAD_EXTENSION";
+        }
         if (mode == 1u)
         {
             extra[ne++] = "-DSQLITE_ENABLE_FTS4";
@@ -2856,6 +2918,14 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 done = true;
                 break;
             }
+            if (mode == 1u && !wf_file_has(out_wf, "42|41"))
+            {
+                fprintf(stderr, "[sqlite] FAIL: cli14 did not load the extension and call wf_answer() (#5794)\n");
+                wf_print_file_tail(out_wf, 2048u);
+                result = false;
+                done = true;
+                break;
+            }
         }
     }
     if (!done)
@@ -2894,7 +2964,7 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
             }
             else
             {
-                printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA+WFMOP1 verified incl. sqlite3VdbeExec/yy_reduce)\n");
+                printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON, loadable extension wf_answer()) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA+WFMOP1 verified incl. sqlite3VdbeExec/yy_reduce)\n");
                 result = true;
             }
         }
@@ -4210,6 +4280,293 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
     return result;
 }
 
+// Runs one trace-build skip census against its reviewed list and logs the census report and any mismatch lines.
+static bool wf_skip_census_run(const WfGateCfg* cfg, const char* tag, char* const* av)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/skip_%s.log", cfg->tmp_dir, tag);
+    bool result = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+    if (!result)
+    {
+        fprintf(stderr, "[skip] FAIL: %s skip census differs from its reviewed list:\n", tag);
+        wf_print_file_tail(log, 4096u);
+    }
+    return result;
+}
+
+// Gate 9: C3 skip census (#5715). The four corpora with frozen or self-contained headers must match their reviewed
+// TSV lists exactly; RAD's host/GUI headers are not pinned by fetch-wavefront.sh, so its counts are a record
+// observation, not a gate input.
+static bool wf_gate_skip(const WfGateCfg* cfg)
+{
+    bool result = true;
+    char clang_inc[PATH_MAX], sys_inc[PATH_MAX];
+    char expect[PATH_MAX];
+    snprintf(clang_inc, sizeof(clang_inc), "%s/headers/usr/lib/clang/23/include", cfg->corpus);
+    snprintf(sys_inc, sizeof(sys_inc), "%s/headers/usr/include", cfg->corpus);
+
+    // SQLite 3.53.2 amalgamation under the frozen headers.
+    if (result)
+    {
+        char sql_inc[PATH_MAX], sql_c[PATH_MAX];
+        snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
+        snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
+        snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/sqlite.tsv", cfg->repo);
+        char* av[32];
+        uint32_t k = 0u;
+        av[k++] = (char*)cfg->wf_bin;
+        av[k++] = "-c";
+        av[k++] = sql_c;
+        av[k++] = "--census";
+        av[k++] = "--census-skip-expect";
+        av[k++] = expect;
+        av[k++] = "--no-write";
+        av[k++] = "-w";
+        av[k++] = "-nostdinc";
+        av[k++] = "-isystem";
+        av[k++] = clang_inc;
+        av[k++] = "-isystem";
+        av[k++] = sys_inc;
+        av[k++] = sql_inc;
+        av[k++] = "-DSQLITE_THREADSAFE=0";
+        av[k++] = "-DSQLITE_OMIT_LOAD_EXTENSION";
+        av[k] = NULL;
+        result = wf_skip_census_run(cfg, "sqlite", av);
+    }
+
+    // Lua 5.4.8's 33 units under the frozen headers.
+    if (result)
+    {
+        char* files[128];
+        uint32_t cnt = 0u;
+        DIR* const d = opendir(cfg->lua_src);
+        if (d == NULL)
+        {
+            fprintf(stderr, "[skip] FAIL: cannot open %s\n", cfg->lua_src);
+            result = false;
+        }
+        else
+        {
+            struct dirent* de = NULL;
+            uint32_t found = 0u;
+            while ((de = readdir(d)) != NULL)
+            {
+                const size_t n = strlen(de->d_name);
+                if (n > 2u && strcmp(de->d_name + n - 2u, ".c") == 0 && strcmp(de->d_name, "luac.c") != 0)
+                {
+                    char full[PATH_MAX];
+                    snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
+                    found += 1u;
+                    if (cnt < 128u)
+                    {
+                        files[cnt++] = strdup(full);
+                    }
+                }
+            }
+            closedir(d);
+            qsort(files, cnt, sizeof(char*), wf_cmp_strptr);
+            if (found > 128u)
+            {
+                fprintf(stderr, "[skip] FAIL: too many Lua units: %u (limit 128)\n", found);
+                result = false;
+            }
+            else if (cnt < 33u)
+            {
+                fprintf(stderr, "[skip] FAIL: expected 33 Lua units, found %u\n", cnt);
+                result = false;
+            }
+            else
+            {
+                char* av[15u + 128u + 1u];
+                uint32_t k = 0u;
+                snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/lua.tsv", cfg->repo);
+                av[k++] = (char*)cfg->wf_bin;
+                av[k++] = "-c";
+                av[k++] = "--census";
+                av[k++] = "--census-skip-expect";
+                av[k++] = expect;
+                av[k++] = "--no-write";
+                av[k++] = "-w";
+                av[k++] = "-std=gnu99";
+                av[k++] = "-DLUA_COMPAT_5_3";
+                av[k++] = "-DLUA_USE_LINUX";
+                av[k++] = "-nostdinc";
+                av[k++] = "-isystem";
+                av[k++] = clang_inc;
+                av[k++] = "-isystem";
+                av[k++] = sys_inc;
+                if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
+                {
+                    fprintf(stderr, "[skip] FAIL: Lua argument list overflow (%u files)\n", cnt);
+                    result = false;
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        av[k++] = files[i];
+                    }
+                    av[k] = NULL;
+                    result = wf_skip_census_run(cfg, "lua", av);
+                }
+            }
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                free(files[i]);
+            }
+        }
+    }
+
+    // c-testsuite's 220 single-exec units under the frozen headers.
+    if (result)
+    {
+        char* files[512];
+        uint32_t cnt = 0u;
+        DIR* const d = opendir(cfg->ctest);
+        if (d == NULL)
+        {
+            fprintf(stderr, "[skip] FAIL: cannot open %s\n", cfg->ctest);
+            result = false;
+        }
+        else
+        {
+            struct dirent* de = NULL;
+            uint32_t found = 0u;
+            while ((de = readdir(d)) != NULL)
+            {
+                const size_t n = strlen(de->d_name);
+                if (n > 2u && de->d_name[0] >= '0' && de->d_name[0] <= '9' &&
+                    strcmp(de->d_name + n - 2u, ".c") == 0)
+                {
+                    char full[PATH_MAX];
+                    snprintf(full, sizeof(full), "%s/%s", cfg->ctest, de->d_name);
+                    found += 1u;
+                    if (cnt < 512u)
+                    {
+                        files[cnt++] = strdup(full);
+                    }
+                }
+            }
+            closedir(d);
+            qsort(files, cnt, sizeof(char*), wf_cmp_strptr);
+            if (found > 512u)
+            {
+                fprintf(stderr, "[skip] FAIL: too many c-testsuite units: %u (limit 512)\n", found);
+                result = false;
+            }
+            else if (cnt < 220u)
+            {
+                fprintf(stderr, "[skip] FAIL: expected >=220 c-testsuite units, found %u\n", cnt);
+                result = false;
+            }
+            else
+            {
+                char* av[13u + 512u + 1u];
+                uint32_t k = 0u;
+                snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/ctest.tsv", cfg->repo);
+                av[k++] = (char*)cfg->wf_bin;
+                av[k++] = "-c";
+                av[k++] = "--census";
+                av[k++] = "--census-skip-expect";
+                av[k++] = expect;
+                av[k++] = "--no-write";
+                av[k++] = "-w";
+                av[k++] = "-nostdinc";
+                av[k++] = "-isystem";
+                av[k++] = clang_inc;
+                av[k++] = "-isystem";
+                av[k++] = sys_inc;
+                if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
+                {
+                    fprintf(stderr, "[skip] FAIL: c-testsuite argument list overflow (%u files)\n", cnt);
+                    result = false;
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        av[k++] = files[i];
+                    }
+                    av[k] = NULL;
+                    result = wf_skip_census_run(cfg, "ctest", av);
+                }
+            }
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                free(files[i]);
+            }
+        }
+    }
+
+    // musl 1.2.5's 1,336 unique-basename units; its headers are self-contained in the corpus.
+    if (result)
+    {
+        char* files[2048];
+        const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
+        if (cnt < 1300u)
+        {
+            fprintf(stderr, "[skip] FAIL: expected >=1300 musl units, found %u\n", cnt);
+            result = false;
+        }
+        else
+        {
+            char i0[PATH_MAX], i1[PATH_MAX], i2[PATH_MAX], i3[PATH_MAX], i4[PATH_MAX], i5[PATH_MAX], i6[PATH_MAX];
+            snprintf(i0, sizeof(i0), "-I%s/libc/musl/arch/x86_64", cfg->corpus);
+            snprintf(i1, sizeof(i1), "-I%s/libc/musl/arch/generic", cfg->corpus);
+            snprintf(i2, sizeof(i2), "-I%s/musl-generated/obj/src/internal", cfg->corpus);
+            snprintf(i3, sizeof(i3), "-I%s/libc/musl/src/include", cfg->corpus);
+            snprintf(i4, sizeof(i4), "-I%s/libc/musl/src/internal", cfg->corpus);
+            snprintf(i5, sizeof(i5), "-I%s/musl-generated/obj/include", cfg->corpus);
+            snprintf(i6, sizeof(i6), "-I%s/libc/musl/include", cfg->corpus);
+            char* av[18u + 2048u + 1u];
+            uint32_t k = 0u;
+            snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/musl.tsv", cfg->repo);
+            av[k++] = (char*)cfg->wf_bin;
+            av[k++] = "-c";
+            av[k++] = "--census";
+            av[k++] = "--census-skip-expect";
+            av[k++] = expect;
+            av[k++] = "--no-write";
+            av[k++] = "-w";
+            av[k++] = "-std=c99";
+            av[k++] = "-nostdinc";
+            av[k++] = "-ffreestanding";
+            av[k++] = "-D_XOPEN_SOURCE=700";
+            av[k++] = i0;
+            av[k++] = i1;
+            av[k++] = i2;
+            av[k++] = i3;
+            av[k++] = i4;
+            av[k++] = i5;
+            av[k++] = i6;
+            if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
+            {
+                fprintf(stderr, "[skip] FAIL: musl argument list overflow (%u files)\n", cnt);
+                result = false;
+            }
+            else
+            {
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    av[k++] = files[i];
+                }
+                av[k] = NULL;
+                result = wf_skip_census_run(cfg, "musl", av);
+            }
+        }
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            free(files[i]);
+        }
+    }
+
+    if (result)
+    {
+        printf("  [skip] SQLite, Lua, musl and c-testsuite skip censuses match the reviewed lists\n");
+    }
+    return result;
+}
+
 static bool wf_gate_san(const WfGateCfg* cfg)
 {
     // LeakSanitizer too (#5467): the drivers leave by exit_group, where c_wavefront_sys.h checks first under ASan, so
@@ -4592,24 +4949,28 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     const bool tile = wf_gate_selected(cfg, "tile");
     const bool san = wf_gate_selected(cfg, "san") || wf_gate_selected(cfg, "msan");
     const bool tsan = wf_gate_selected(cfg, "tsan");
+    const bool skip = wf_gate_selected(cfg, "skip");
     const bool rad = wf_gate_selected(cfg, "rad") || tile || san || tsan;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
+    static const char* const skip_lists[4] = { "sqlite", "lua", "musl", "ctest" };
     struct
     {
         bool needed;
         const char* what;
         const char* dir;
         const char* file;
-    } need[6] = {
-        { tile || san || tsan || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
-        { san || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
-        { san || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
-        { tile || san || tsan || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
+    } need[8] = {
+        { tile || san || tsan || skip || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
+        { san || skip || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
+        { san || skip || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
+        { tile || san || tsan || skip || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
         { wf_gate_selected(cfg, "lua"), "the Lua scripts (--lua-scripts)", cfg->lua_scripts, NULL },
         { rad, "the RAD Debugger (--rad)", cfg->rad_root, NULL },
+        { skip, "frozen clang headers (--corpus)", cfg->corpus, "headers/usr/lib/clang/23/include/stdarg.h" },
+        { skip, "frozen system headers (--corpus)", cfg->corpus, "headers/usr/include/stdio.h" },
     };
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+    for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         if (need[i].needed)
         {
@@ -4627,6 +4988,15 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
         if (!wf_path_exists(path))
         {
             fprintf(stderr, "fatal: the Lua script %s is missing\n", path);
+            result = false;
+        }
+    }
+    for (uint32_t i = 0u; result && skip && i < 4u; i += 1u)
+    {
+        snprintf(path, sizeof(path), "%s/tests/wavefront/skip_census/%s.tsv", cfg->repo, skip_lists[i]);
+        if (!wf_path_exists(path))
+        {
+            fprintf(stderr, "fatal: missing input, the C3 reviewed skip list: no %s\n", path);
             result = false;
         }
     }
@@ -4758,13 +5128,13 @@ int main(int argc, char** argv)
         }
     }
     // Each name --only lists is a gate's or `all`: a misspelt one would otherwise run nothing and pass.
-    static const char* const gate_names[12] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "san", "msan", "tsan" };
+    static const char* const gate_names[13] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "san", "msan", "tsan" };
     for (const char* p = cfg.only; !usage && p != NULL && *p != '\0';)
     {
         const char* const comma = strchr(p, ',');
         const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
         bool known = false;
-        for (uint32_t g = 0u; g < 12u && !known; g += 1u)
+        for (uint32_t g = 0u; g < 13u && !known; g += 1u)
         {
             known = strlen(gate_names[g]) == len && memcmp(gate_names[g], p, len) == 0;
         }
@@ -4847,7 +5217,7 @@ int main(int argc, char** argv)
         {
             const char* name;
             bool (*fn)(const WfGateCfg*);
-        } gates[11] = {
+        } gates[12] = {
             { "build", wf_gate_build },
             { "self", wf_gate_self },
             { "tile", wf_gate_tile },
@@ -4856,13 +5226,14 @@ int main(int argc, char** argv)
             { "lua", wf_gate_lua },
             { "musl", wf_gate_musl },
             { "rad", wf_gate_rad },
+            { "skip", wf_gate_skip },
             { "san", wf_gate_san },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
         };
 
         bool all_ok = true;
-        for (uint32_t g = 0u; g < 11u; g += 1u)
+        for (uint32_t g = 0u; g < 12u; g += 1u)
         {
             if (g > 0u && !wf_gate_selected(&cfg, gates[g].name))
             {

@@ -29,37 +29,123 @@ static bool wf_verify_is_pow2_or_zero(uint32_t v)
     return v == 0u || (v & (v - 1u)) == 0u;
 }
 
+static bool wf_verify_op_has_trait(uint8_t op, uint32_t trait)
+{
+    bool has = false;
+    if (op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & trait) != 0u)
+    {
+        has = true;
+    }
+    return has;
+}
+
 static bool wf_verify_op_allows_int_wrap_flags(uint8_t op, uint8_t ty)
 {
-    return wf_ir_type_is_int(ty) &&
-           (op == WF_IR_OP_ADD || op == WF_IR_OP_SUB || op == WF_IR_OP_MUL || op == WF_IR_OP_SHL || op == WF_IR_OP_NEG);
+    bool allowed = false;
+    if (wf_ir_type_is_int(ty) && wf_verify_op_has_trait(op, WF_IR_TR_INT_WRAP))
+    {
+        allowed = true;
+    }
+    return allowed;
 }
 
 static bool wf_verify_op_allows_exact(uint8_t op)
 {
-    return op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR;
+    return wf_verify_op_has_trait(op, WF_IR_TR_EXACT);
 }
 
 static bool wf_verify_op_allows_volatile(uint8_t op)
 {
-    return op == WF_IR_OP_LOAD || op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE ||
-           op == WF_IR_OP_MEMSET || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_AGG_STORE ||
-           op == WF_IR_OP_ATOMIC_LOAD || op == WF_IR_OP_ATOMIC_STORE || op == WF_IR_OP_ATOMIC_RMW ||
-           op == WF_IR_OP_ATOMIC_CAS || op == WF_IR_OP_INLINE_ASM;
+    return wf_verify_op_has_trait(op, WF_IR_TR_VOLATILE);
 }
 
 static bool wf_verify_op_allows_fp_flags(uint8_t op)
 {
-    return op == WF_IR_OP_FADD || op == WF_IR_OP_FSUB || op == WF_IR_OP_FMUL || op == WF_IR_OP_FDIV ||
-           op == WF_IR_OP_FNEG || op == WF_IR_OP_FMA || op == WF_IR_OP_FCMP || op == WF_IR_OP_FPTRUNC ||
-           op == WF_IR_OP_FPEXT || op == WF_IR_OP_SITOFP || op == WF_IR_OP_UITOFP || op == WF_IR_OP_FPTOSI ||
-           op == WF_IR_OP_FPTOUI;
+    return wf_verify_op_has_trait(op, WF_IR_TR_FP_FLAGS);
 }
 
 static bool wf_verify_op_is_atomic(uint8_t op)
 {
-    return op == WF_IR_OP_ATOMIC_LOAD || op == WF_IR_OP_ATOMIC_STORE || op == WF_IR_OP_ATOMIC_RMW ||
-           op == WF_IR_OP_ATOMIC_CAS || op == WF_IR_OP_FENCE;
+    return wf_verify_op_has_trait(op, WF_IR_TR_ATOMIC);
+}
+
+static bool wf_verify_op_allows_atomic_weak(uint8_t op)
+{
+    return wf_verify_op_has_trait(op, WF_IR_TR_ATOMIC_WEAK);
+}
+
+static bool wf_verify_result_type_ok(uint8_t rule, uint8_t ty)
+{
+    bool ok = true;
+    switch (rule)
+    {
+        case WF_IR_RT_NONE: ok = true; break;
+        case WF_IR_RT_VOID: ok = (ty == WF_IR_TY_VOID); break;
+        case WF_IR_RT_NONVOID: ok = (ty != WF_IR_TY_VOID); break;
+        case WF_IR_RT_INT: ok = wf_ir_type_is_int(ty); break;
+        case WF_IR_RT_INT_MASK: ok = wf_ir_type_is_int(ty) || wf_ir_type_is_mask(ty); break;
+        case WF_IR_RT_ICONST:
+            ok = wf_ir_type_is_int(ty) || wf_ir_type_is_mask(ty) || ty == WF_IR_TY_PTR;
+            break;
+        case WF_IR_RT_FP: ok = wf_ir_type_is_fp(ty); break;
+        case WF_IR_RT_PTR: ok = (ty == WF_IR_TY_PTR); break;
+        case WF_IR_RT_I1: ok = (ty == WF_IR_TY_I1); break;
+        case WF_IR_RT_I64: ok = (ty == WF_IR_TY_I64); break;
+        case WF_IR_RT_I128: ok = (ty == WF_IR_TY_I128); break;
+        case WF_IR_RT_AGG: ok = (ty == WF_IR_TY_AGG); break;
+        case WF_IR_RT_VEC: ok = wf_ir_type_is_vec(ty); break;
+        case WF_IR_RT_LOAD: ok = (ty != WF_IR_TY_VOID && ty != WF_IR_TY_AGG); break;
+        case WF_IR_RT_ATOMIC:
+            ok = (ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64 ||
+                  ty == WF_IR_TY_PTR);
+            break;
+        case WF_IR_RT_BITS: ok = wf_ir_type_bits(ty) != 0u; break;
+        default: ok = false; break;
+    }
+    return ok;
+}
+
+static bool wf_verify_operand_type_ok(uint8_t rule, uint8_t ty, uint8_t result_ty, uint8_t op0_ty)
+{
+    bool ok = true;
+    switch (rule)
+    {
+        case WF_IR_OT_NONE: ok = true; break;
+        case WF_IR_OT_SAME_RESULT: ok = (ty == result_ty); break;
+        case WF_IR_OT_SAME_OP0: ok = (ty == op0_ty); break;
+        case WF_IR_OT_INT: ok = wf_ir_type_is_int(ty); break;
+        case WF_IR_OT_FP: ok = wf_ir_type_is_fp(ty); break;
+        case WF_IR_OT_PTR: ok = (ty == WF_IR_TY_PTR); break;
+        case WF_IR_OT_I1: ok = (ty == WF_IR_TY_I1); break;
+        case WF_IR_OT_I64: ok = (ty == WF_IR_TY_I64); break;
+        case WF_IR_OT_I128: ok = (ty == WF_IR_TY_I128); break;
+        case WF_IR_OT_AGG: ok = (ty == WF_IR_TY_AGG); break;
+        case WF_IR_OT_I32_OR_I64: ok = (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64); break;
+        case WF_IR_OT_INT_OR_PTR: ok = wf_ir_type_is_int(ty) || ty == WF_IR_TY_PTR; break;
+        case WF_IR_OT_MASK_OR_I64: ok = wf_ir_type_is_mask(ty) || ty == WF_IR_TY_I64; break;
+        case WF_IR_OT_STORED_VALUE: ok = (ty != WF_IR_TY_VOID && ty != WF_IR_TY_AGG); break;
+        case WF_IR_OT_ATOMIC_VALUE:
+            ok = (ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64 ||
+                  ty == WF_IR_TY_PTR);
+            break;
+        case WF_IR_OT_NONZERO_BYTES: ok = wf_ir_type_bytes(ty) != 0u; break;
+        case WF_IR_OT_INT_WIDER_RESULT:
+            ok = wf_ir_type_is_int(ty) && wf_ir_type_bits(ty) > wf_ir_type_bits(result_ty);
+            break;
+        case WF_IR_OT_INT_NARROWER_RESULT:
+            ok = wf_ir_type_is_int(ty) && wf_ir_type_bits(ty) < wf_ir_type_bits(result_ty);
+            break;
+        case WF_IR_OT_FP_WIDER_RESULT:
+            ok = wf_ir_type_is_fp(ty) && wf_ir_type_bits(ty) > wf_ir_type_bits(result_ty);
+            break;
+        case WF_IR_OT_FP_NARROWER_RESULT:
+            ok = wf_ir_type_is_fp(ty) && wf_ir_type_bits(ty) < wf_ir_type_bits(result_ty);
+            break;
+        case WF_IR_OT_SAME_BITS_RESULT: ok = wf_ir_type_bits(ty) == wf_ir_type_bits(result_ty); break;
+        case WF_IR_OT_VEC: ok = wf_ir_type_is_vec(ty); break;
+        default: ok = false; break;
+    }
+    return ok;
 }
 
 static void wf_verify_check_use_dom(WfOptVerifyResult* res, const WfOptFunc* fn, const WfOptDomTree* dt,
@@ -254,7 +340,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         {
             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "FP contract/fast/fenv flag on non-FP op");
         }
-        else if ((fl & BUSTER_WF_IR_F_ATOMIC_WEAK) != 0u && op != WF_IR_OP_ATOMIC_CAS)
+        else if ((fl & BUSTER_WF_IR_F_ATOMIC_WEAK) != 0u && !wf_verify_op_allows_atomic_weak(op))
         {
             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "atomic weak flag only valid on atomic.cas");
         }
@@ -281,20 +367,36 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         }
     }
 
-    // 2. Operand dominance and per-opcode type checking
+    // 2. Table-driven dominance, operand/result-type rules, then the special per-opcode checks (#5679).
+    if (res->ok)
+    {
+        const uint32_t nops = op < WF_IR_OP_COUNT ? (uint32_t)wf_ir_op_operand_count_tbl[op] : 0u;
+        const uint8_t rrule = op < WF_IR_OP_COUNT ? wf_ir_op_result_tbl[op] : (uint8_t)WF_IR_RT_NONE;
+        const uint32_t orules = op < WF_IR_OP_COUNT ? wf_ir_op_operand_tbl[op] : 0u;
+        const uint32_t vals[3] = { inst->op0, inst->op1, inst->op2 };
+        for (uint32_t k = 0u; k < nops && res->ok; k += 1u)
+        {
+            wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, vals[k]);
+        }
+        if (res->ok && !wf_verify_result_type_ok(rrule, ty))
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "result type violates opcode rule");
+        }
+        for (uint32_t k = 0u; k < nops && res->ok; k += 1u)
+        {
+            const uint8_t orule = (uint8_t)((orules >> (8u * k)) & 0xFFu);
+            const uint8_t oty = fn->insts[vals[k]].ty;
+            const uint8_t op0ty = fn->insts[inst->op0].ty;
+            if (!wf_verify_operand_type_ok(orule, oty, ty, op0ty))
+            {
+                wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "operand type violates opcode rule");
+            }
+        }
+    }
     if (res->ok)
     {
         switch (op)
         {
-            case WF_IR_OP_NOP:
-            case WF_IR_OP_FENCE:
-            case WF_IR_OP_UNREACHABLE:
-            case WF_IR_OP_INLINE_ASM:
-                if (ty != WF_IR_TY_VOID)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "void op has non-void result type");
-                }
-                break;
             case WF_IR_OP_PARAM:
                 if (bb != 0u)
                 {
@@ -313,38 +415,20 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     }
                 }
                 break;
-            case WF_IR_OP_ICONST:
-                if (!wf_ir_type_is_int(ty) && !wf_ir_type_is_mask(ty) && ty != WF_IR_TY_PTR)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "iconst requires integer/mask/ptr type");
-                }
-                break;
             case WF_IR_OP_FCONST:
-                if (!wf_ir_type_is_fp(ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fconst requires f32/f64/f80 type");
-                }
-                else if (ty == WF_IR_TY_F80 && wf_ir_aux_lo(aux->imm_u64) >= fn->const_pool_count)
+                if (res->ok && ty == WF_IR_TY_F80 && wf_ir_aux_lo(aux->imm_u64) >= fn->const_pool_count)
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "f80 const pool index out of range");
                 }
                 break;
             case WF_IR_OP_SYMADDR:
-                if (ty != WF_IR_TY_PTR)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "symaddr must produce ptr");
-                }
-                else if (wf_ir_aux_lo(aux->imm_u64) >= mod->sym_count)
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) >= mod->sym_count)
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_SYMBOL, fi, bb, iid, "symaddr references out-of-range symbol");
                 }
                 break;
             case WF_IR_OP_BLOCKADDR:
-                if (ty != WF_IR_TY_PTR)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "blockaddr must produce ptr");
-                }
-                else if (wf_ir_aux_lo(aux->imm_u64) >= fn->block_count)
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) >= fn->block_count)
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_CFG_EDGE, fi, bb, iid, "blockaddr target BB out of range");
                 }
@@ -358,22 +442,9 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "dynamic alloca size must be i64");
                     }
                 }
-                if (res->ok)
+                if (res->ok && !wf_verify_is_pow2_or_zero(wf_ir_aux_hi(aux->imm_u64)))
                 {
-                    if (ty != WF_IR_TY_PTR)
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "alloca must produce ptr");
-                    }
-                    else if (!wf_verify_is_pow2_or_zero(wf_ir_aux_hi(aux->imm_u64)))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "alloca align must be power of two");
-                    }
-                }
-                break;
-            case WF_IR_OP_UNDEF:
-                if (ty == WF_IR_TY_VOID)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "undef cannot have void type");
+                    wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "alloca align must be power of two");
                 }
                 break;
             case WF_IR_OP_PHI2:
@@ -455,323 +526,67 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             }
-            case WF_IR_OP_ADD:
-            case WF_IR_OP_SUB:
-            case WF_IR_OP_MUL:
-            case WF_IR_OP_SDIV:
-            case WF_IR_OP_UDIV:
-            case WF_IR_OP_SREM:
-            case WF_IR_OP_UREM:
-            case WF_IR_OP_AND:
-            case WF_IR_OP_OR:
-            case WF_IR_OP_XOR:
-            case WF_IR_OP_SHL:
-            case WF_IR_OP_LSHR:
-            case WF_IR_OP_ASHR:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && ((!wf_ir_type_is_int(ty) && !wf_ir_type_is_mask(ty)) ||
-                                fn->insts[inst->op0].ty != ty || fn->insts[inst->op1].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "integer binop type mismatch");
-                }
-                break;
-            case WF_IR_OP_NEG:
-            case WF_IR_OP_NOT:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && ((!wf_ir_type_is_int(ty) && !wf_ir_type_is_mask(ty)) || fn->insts[inst->op0].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "integer unop type mismatch");
-                }
-                break;
-            case WF_IR_OP_I128_MAKE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (ty != WF_IR_TY_I128 || fn->insts[inst->op0].ty != WF_IR_TY_I64 ||
-                                fn->insts[inst->op1].ty != WF_IR_TY_I64))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "i128.make requires (i64, i64) -> i128");
-                }
-                break;
-            case WF_IR_OP_I128_LO:
-            case WF_IR_OP_I128_HI:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_I64 || fn->insts[inst->op0].ty != WF_IR_TY_I128))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "i128.lo/hi requires i128 -> i64");
-                }
-                break;
-            case WF_IR_OP_FADD:
-            case WF_IR_OP_FSUB:
-            case WF_IR_OP_FMUL:
-            case WF_IR_OP_FDIV:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || fn->insts[inst->op0].ty != ty || fn->insts[inst->op1].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "FP binop type mismatch");
-                }
-                break;
-            case WF_IR_OP_FNEG:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || fn->insts[inst->op0].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fneg type mismatch");
-                }
-                break;
-            case WF_IR_OP_FMA:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || fn->insts[inst->op0].ty != ty ||
-                                fn->insts[inst->op1].ty != ty || fn->insts[inst->op2].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fma operand/result type mismatch");
-                }
-                break;
             case WF_IR_OP_ICMP:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok)
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) >= WF_IR_ICMP_COUNT)
                 {
-                    const uint8_t t0 = fn->insts[inst->op0].ty;
-                    if (ty != WF_IR_TY_I1 || wf_ir_aux_lo(aux->imm_u64) >= WF_IR_ICMP_COUNT ||
-                        fn->insts[inst->op1].ty != t0 || (!wf_ir_type_is_int(t0) && t0 != WF_IR_TY_PTR))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "icmp type or predicate mismatch");
-                    }
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "icmp predicate out of range");
                 }
                 break;
             case WF_IR_OP_FCMP:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok)
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) >= WF_IR_FCMP_COUNT)
                 {
-                    const uint8_t t0 = fn->insts[inst->op0].ty;
-                    if (ty != WF_IR_TY_I1 || wf_ir_aux_lo(aux->imm_u64) >= WF_IR_FCMP_COUNT ||
-                        fn->insts[inst->op1].ty != t0 || !wf_ir_type_is_fp(t0))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fcmp type or predicate mismatch");
-                    }
-                }
-                break;
-            case WF_IR_OP_SELECT:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
-                if (res->ok && (ty == WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_I1 ||
-                                fn->insts[inst->op1].ty != ty || fn->insts[inst->op2].ty != ty))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "select operand/result type mismatch");
-                }
-                break;
-            case WF_IR_OP_TRUNC:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_int(ty) || !wf_ir_type_is_int(fn->insts[inst->op0].ty) ||
-                                wf_ir_type_bits(ty) >= wf_ir_type_bits(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "trunc requires narrower integer result");
-                }
-                break;
-            case WF_IR_OP_ZEXT:
-            case WF_IR_OP_SEXT:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_int(ty) || !wf_ir_type_is_int(fn->insts[inst->op0].ty) ||
-                                wf_ir_type_bits(ty) <= wf_ir_type_bits(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "zext/sext requires wider integer result");
-                }
-                break;
-            case WF_IR_OP_FPTRUNC:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || !wf_ir_type_is_fp(fn->insts[inst->op0].ty) ||
-                                wf_ir_type_bits(ty) >= wf_ir_type_bits(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fptrunc requires narrower FP result");
-                }
-                break;
-            case WF_IR_OP_FPEXT:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || !wf_ir_type_is_fp(fn->insts[inst->op0].ty) ||
-                                wf_ir_type_bits(ty) <= wf_ir_type_bits(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fpext requires wider FP result");
-                }
-                break;
-            case WF_IR_OP_SITOFP:
-            case WF_IR_OP_UITOFP:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_fp(ty) || !wf_ir_type_is_int(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "sitofp/uitofp requires int -> fp");
-                }
-                break;
-            case WF_IR_OP_FPTOSI:
-            case WF_IR_OP_FPTOUI:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_int(ty) || !wf_ir_type_is_fp(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fptosi/fptoui requires fp -> int");
-                }
-                break;
-            case WF_IR_OP_PTRTOINT:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_int(ty) || fn->insts[inst->op0].ty != WF_IR_TY_PTR))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "ptrtoint requires ptr -> int");
-                }
-                break;
-            case WF_IR_OP_INTTOPTR:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_PTR || !wf_ir_type_is_int(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "inttoptr requires int -> ptr");
-                }
-                break;
-            case WF_IR_OP_BITCAST:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (wf_ir_type_bits(ty) == 0u || wf_ir_type_bits(ty) != wf_ir_type_bits(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "bitcast requires equal bit widths");
-                }
-                break;
-            case WF_IR_OP_PTRADD:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (ty != WF_IR_TY_PTR || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                (fn->insts[inst->op1].ty != WF_IR_TY_I64 && fn->insts[inst->op1].ty != WF_IR_TY_I32)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "ptradd requires (ptr, i32/i64) -> ptr");
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fcmp predicate out of range");
                 }
                 break;
             case WF_IR_OP_LOAD:
             case WF_IR_OP_ATOMIC_LOAD:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok)
+                if (res->ok && !wf_verify_is_pow2_or_zero(wf_ir_meta_lo(aux->meta)))
                 {
-                    if (ty == WF_IR_TY_VOID || ty == WF_IR_TY_AGG || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                        !wf_verify_is_pow2_or_zero(wf_ir_meta_lo(aux->meta)))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "load requires ptr and scalar/vec type");
-                    }
-                    else if (op == WF_IR_OP_ATOMIC_LOAD &&
-                             !(ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 ||
-                               ty == WF_IR_TY_I64 || ty == WF_IR_TY_PTR))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "atomic.load requires i8/i16/i32/i64/ptr");
-                    }
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "load align must be power of two");
                 }
                 break;
             case WF_IR_OP_STORE:
             case WF_IR_OP_ATOMIC_STORE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok)
+                if (res->ok && !wf_verify_is_pow2_or_zero(wf_ir_meta_lo(aux->meta)))
                 {
-                    const uint8_t vty = fn->insts[inst->op1].ty;
-                    if (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                        vty == WF_IR_TY_VOID || vty == WF_IR_TY_AGG ||
-                        !wf_verify_is_pow2_or_zero(wf_ir_meta_lo(aux->meta)))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "store requires (ptr, scalar/vec) -> void");
-                    }
-                    else if (op == WF_IR_OP_ATOMIC_STORE &&
-                             !(vty == WF_IR_TY_I8 || vty == WF_IR_TY_I16 || vty == WF_IR_TY_I32 ||
-                               vty == WF_IR_TY_I64 || vty == WF_IR_TY_PTR))
-                    {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "atomic.store requires i8/i16/i32/i64/ptr");
-                    }
-                }
-                break;
-            case WF_IR_OP_MEMCPY:
-            case WF_IR_OP_MEMMOVE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                fn->insts[inst->op1].ty != WF_IR_TY_PTR || !wf_ir_type_is_int(fn->insts[inst->op2].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "memcpy/memmove requires (ptr, ptr, int)");
-                }
-                break;
-            case WF_IR_OP_MEMSET:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                !wf_ir_type_is_int(fn->insts[inst->op1].ty) || !wf_ir_type_is_int(fn->insts[inst->op2].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "memset requires (ptr, int, int)");
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "store align must be power of two");
                 }
                 break;
             case WF_IR_OP_AGG_LOAD:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_AGG || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                wf_ir_aux_lo(aux->imm_u64) == 0u))
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) == 0u)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.load requires ptr, size > 0 -> agg");
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.load requires size > 0");
                 }
                 break;
             case WF_IR_OP_AGG_STORE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                fn->insts[inst->op1].ty != WF_IR_TY_AGG || wf_ir_aux_lo(aux->imm_u64) == 0u))
+                if (res->ok && wf_ir_aux_lo(aux->imm_u64) == 0u)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store requires (ptr, agg, size > 0)");
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store requires size > 0");
                 }
                 break;
             case WF_IR_OP_ATOMIC_RMW:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (wf_ir_aux_lo(aux->imm_u64) >= WF_IR_RMW_COUNT ||
-                                fn->insts[inst->op0].ty != WF_IR_TY_PTR || fn->insts[inst->op1].ty != ty ||
-                                !(ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 ||
-                                  ty == WF_IR_TY_I64 || (ty == WF_IR_TY_PTR && wf_ir_aux_lo(aux->imm_u64) == WF_IR_RMW_XCHG))))
+                if (res->ok)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "atomic.rmw operand/type mismatch");
-                }
-                break;
-            case WF_IR_OP_ATOMIC_CAS:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
-                if (res->ok && (fn->insts[inst->op0].ty != WF_IR_TY_PTR || fn->insts[inst->op1].ty != ty ||
-                                fn->insts[inst->op2].ty != ty ||
-                                !(ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 ||
-                                  ty == WF_IR_TY_I64 || ty == WF_IR_TY_PTR)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "atomic.cas requires (ptr, T, T) -> T");
+                    const uint32_t subop = wf_ir_aux_lo(aux->imm_u64);
+                    if (subop >= WF_IR_RMW_COUNT || (ty == WF_IR_TY_PTR && subop != WF_IR_RMW_XCHG))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "atomic.rmw operand/type mismatch");
+                    }
                 }
                 break;
             case WF_IR_OP_LOAD_ALIGNED_PAGE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op2);
                 if (res->ok)
                 {
                     const uint32_t blk_b = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t elem_b = wf_ir_aux_hi(aux->imm_u64);
-                    const uint8_t mty = fn->insts[inst->op1].ty;
-                    if (!wf_ir_type_is_vec(ty) || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                        (!wf_ir_type_is_mask(mty) && mty != WF_IR_TY_I64) || fn->insts[inst->op2].ty != ty ||
-                        blk_b != wf_ir_type_bytes(ty) ||
-                        !(elem_b == 1u || elem_b == 2u || elem_b == 4u || elem_b == 8u))
+                    if (blk_b != wf_ir_type_bytes(ty) || !(elem_b == 1u || elem_b == 2u || elem_b == 4u || elem_b == 8u))
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid,
-                                       "load.aligned_page requires (ptr, mask, vec) matching block/elem sizes");
+                                       "load.aligned_page requires matching block/elem sizes");
                     }
                 }
                 break;
-            case WF_IR_OP_VBROADCAST:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (!wf_ir_type_is_vec(ty) || wf_ir_type_bytes(fn->insts[inst->op0].ty) == 0u))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "vbroadcast requires scalar -> vec");
-                }
-                break;
             case WF_IR_OP_VEXTRACT_LANE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
                 if (res->ok)
                 {
                     const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
@@ -785,14 +600,12 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             case WF_IR_OP_VINSERT_LANE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
                 if (res->ok)
                 {
                     const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
-                    if (!wf_ir_type_is_vec(ty) || fn->insts[inst->op0].ty != ty || elem == 0u ||
-                        wf_ir_type_bytes(fn->insts[inst->op1].ty) != elem || (lane + 1u) * elem > wf_ir_type_bytes(ty))
+                    if (elem == 0u || wf_ir_type_bytes(fn->insts[inst->op1].ty) != elem ||
+                        (lane + 1u) * elem > wf_ir_type_bytes(ty))
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "vinsert lane/elem mismatch");
                     }
@@ -844,52 +657,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             }
-            case WF_IR_OP_VA_START:
-            case WF_IR_OP_VA_END:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "va_start/va_end requires ptr -> void");
-                }
-                break;
-            case WF_IR_OP_VA_COPY:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op1);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR ||
-                                fn->insts[inst->op1].ty != WF_IR_TY_PTR))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "va_copy requires (ptr, ptr) -> void");
-                }
-                break;
-            case WF_IR_OP_VA_ARG:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty == WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "va_arg requires ptr -> non-void");
-                }
-                break;
-            case WF_IR_OP_BR:
-                if (ty != WF_IR_TY_VOID)
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "br must be void");
-                }
-                break;
-            case WF_IR_OP_COND_BR:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_I1))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "cond_br requires i1 condition");
-                }
-                break;
-            case WF_IR_OP_BR_TABLE:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                if (res->ok && (ty != WF_IR_TY_VOID || !wf_ir_type_is_int(fn->insts[inst->op0].ty)))
-                {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "br_table requires integer index");
-                }
-                break;
             case WF_IR_OP_INDIRECT_BR:
-                wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
                 if (res->ok)
                 {
                     const uint32_t off = wf_ir_aux_lo(aux->imm_u64);

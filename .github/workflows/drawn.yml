@@ -13,7 +13,7 @@ name: Drawn AVX-512 job
 # jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
 # (9700x.yml's two items, fl1 running the expanded linker campaigns and fw1 the Wavefront C17 fuzzer) and `wavefront`
 # (9700x.yml's wavefront gates: w1,
-# that runs tools/wavefront/wf_gates.c's nine gates, #5466; and, where the caller's `configurations` adds them, m1 and
+# that runs tools/wavefront/wf_gates.c's ten gates, #5466; and, where the caller's `configurations` adds them, m1 and
 # t1, its MemorySanitizer and ThreadSanitizer gates, #5467). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
 # `actions: read`, which the draws' job reads need.
@@ -439,7 +439,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # --- The wavefront gates (9700x.yml): tools/wavefront/wf_gates.c's nine gates (#5466), its sanitizer gates (#5467) ---
+      # --- The wavefront gates (9700x.yml): tools/wavefront/wf_gates.c's ten gates (#5466), its sanitizer gates (#5467) ---
       # On this AVX-512 runner, for the explicit vector target (build.sh's print-host-flags), with Ubuntu's headers for the
       # RAD Debugger, and the gates' executables linked by buster-ld built from this tree beside the drivers: build
       # (buster-wf, the static buster-wf-cc and its glibc allowlist, the ASan+UBSan driver with the label check,

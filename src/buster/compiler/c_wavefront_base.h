@@ -406,20 +406,26 @@ enum WfTokKind
     // stringizing, pasting and macro expansion treating them as identifiers, while expressions parse them as unary.
     WF_TOK_KW_REAL = 142,
     WF_TOK_KW_IMAG = 143,
-    WF_TOK_KW_LAST = 143,
-    WF_TOK_MACRO_IDENT = 144,
-    WF_TOK_PP_PARAM = 145,
-    WF_TOK_PP_PASTE = 146,
-    WF_TOK_PP_STR = 147,
-    WF_TOK_PP_PLACEMARKER = 148,
-    WF_TOK_PP_EMPTY = 149,
-    WF_TOK_PP_NUMBER = 150,
-    WF_TOK_PRAGMA_PACK = 151,
-    WF_TOK_RAW_BYTES = 152,
-    WF_TOK_PRAGMA_OP = 153, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 154, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
-    WF_TOK_PP_VA_OPT_OPEN = 155, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 156, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    // Ordinary floating-point sign bit builtins (#5565): <math.h>'s signbit expands to these through its
+    // type-generic selection. Recognizing them in the keyword range keeps macro stringizing and pasting treating
+    // them as identifiers, while lowering evaluates the argument once and keeps clang's int result.
+    WF_TOK_KW_BUILTIN_SIGNBIT = 144,
+    WF_TOK_KW_BUILTIN_SIGNBITF = 145,
+    WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    WF_TOK_KW_LAST = 146,
+    WF_TOK_MACRO_IDENT = 147,
+    WF_TOK_PP_PARAM = 148,
+    WF_TOK_PP_PASTE = 149,
+    WF_TOK_PP_STR = 150,
+    WF_TOK_PP_PLACEMARKER = 151,
+    WF_TOK_PP_EMPTY = 152,
+    WF_TOK_PP_NUMBER = 153,
+    WF_TOK_PRAGMA_PACK = 154,
+    WF_TOK_RAW_BYTES = 155,
+    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -2259,10 +2265,6 @@ struct WfEngine
     // A unity unit (three `#include "x.c"` lines in its first 64 KiB) emits a plain static function only once
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
-    // A function typedef has been bound in this engine's life (#5740, wf_bind_typedef_cold): only then do
-    // declarations look for one among their specifiers. Never cleared, so it holds across batch units and preamble
-    // restores.
-    bool seen_fn_typedef;
     bool unity_checked;
     bool inl_store_huge;
     uint32_t unit_text_start;
@@ -2371,7 +2373,7 @@ struct WfEngine
     uint32_t tbss_used;
     bool decl_is_tls;
     bool decl_is_packed;
-    bool elf_direct_data;  // File consumer permits writev from data_sec.
+    bool elf_direct_data;  // File consumer permits writev from section slabs.
     uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
     uint8_t* elf_out;
     uint32_t elf_out_cap;
@@ -4429,6 +4431,7 @@ struct WfPreSticky
     uint32_t hwm_asm_str_top;
     uint32_t hwm_hdr_ang;
     uint32_t sticky_src_hwm;
+    uint32_t sticky_f64_src_hwm;
     uint32_t sticky_bloom_adds;
     uint32_t undo_bind_cnt;
     uint32_t undo_proto_cnt;
@@ -4644,13 +4647,17 @@ static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val)
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
 static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
 {
+    WfPrePool* const pool = eng->pre_pool;
+    if (eng->last_pre_ent != NULL && pool != NULL && eng->f64_count > pool->sticky.sticky_f64_src_hwm)
+    {
+        pool->sticky.sticky_f64_src_hwm = eng->f64_count;
+    }
     if ((!saved_has_line && eng->pp_has_line_macros) || eng->failed)
     {
         eng->pre_mac_dirty = true;
     }
     else if (eng->src_arena_used != saved_src_used)
     {
-        WfPrePool* const pool = eng->pre_pool;
         if (eng->last_pre_ent != NULL && pool != NULL &&
             saved_src_used >= BUSTER_WF_PRE_SRC_BASE &&
             eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE + (16u << 20))
@@ -5190,6 +5197,47 @@ typedef enum WfCensusDirKind
     WF_CDIR_COUNT = 12,
 } WfCensusDirKind;
 
+// C3 (#5715): every lowerer arm that consumes tokens without emitting either records its inert tokens here or fails. The
+// trace build counts tokens and invocations by arm; a gate matches the corpora's counts against the reviewed list.
+typedef enum WfCensusSkipArm
+{
+    WF_CSKIP_FILE_SEMI = 0,
+    WF_CSKIP_FILE_EXTENSION,
+    WF_CSKIP_FILE_STATIC_ASSERT,
+    WF_CSKIP_FILE_PRAGMA_PACK,
+    WF_CSKIP_FILE_BAD_TYPE,
+    WF_CSKIP_FILE_UNPARSED_DECL,
+    WF_CSKIP_FILE_DECL_TAIL,
+    WF_CSKIP_FILE_TYPEDEF_STALL,
+    WF_CSKIP_STMT_SEMI,
+    WF_CSKIP_STMT_ASSERT_VOID0,
+    WF_CSKIP_STMT_EXTENSION,
+    WF_CSKIP_STMT_STATIC_ASSERT,
+    WF_CSKIP_STMT_PRAGMA_PACK,
+    WF_CSKIP_STMT_EXPR_STALL,
+    WF_CSKIP_LOCAL_BAD_TYPE,
+    WF_CSKIP_LOCAL_DECL_STALL,
+    WF_CSKIP_LOCAL_TYPEDEF_STALL,
+    WF_CSKIP_STRUCT_SEMI,
+    WF_CSKIP_STRUCT_BAD_TYPE,
+    WF_CSKIP_STRUCT_MEMBER_STALL,
+    WF_CSKIP_STRUCT_NESTED_STALL,
+    WF_CSKIP_ENUM_STALL,
+    WF_CSKIP_PARAM_BAD_TYPE,
+    WF_CSKIP_PARAM_STALL,
+    WF_CSKIP_KR_PARAM_STALL,
+    WF_CSKIP_CALL_ARG_STALL,
+    WF_CSKIP_EXTENSION_TOK,
+    WF_CSKIP_ATTR_TOK,
+    WF_CSKIP_ASM_TOK,
+    WF_CSKIP_INIT_EXCESS_ARRAY,
+    WF_CSKIP_INIT_EXCESS_STRUCT,
+    WF_CSKIP_INIT_EXCESS_SCALAR,
+    WF_CSKIP_INIT_LOCAL_STALL,
+    WF_CSKIP_INIT_GLOBAL_STALL,
+    WF_CSKIP_COUNT,
+} WfCensusSkipArm;
+
 typedef enum WfRecEvKind
 {
     WF_REV_LEAF = 0,
@@ -5285,6 +5333,8 @@ struct WfCensus
     uint64_t dir_lines[WF_CDIR_COUNT];
     uint64_t skip_group_bytes;
     uint64_t skip_group_lines;
+    uint64_t skip_toks[WF_CSKIP_COUNT];
+    uint64_t skip_hits[WF_CSKIP_COUNT];
 
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
@@ -5615,6 +5665,21 @@ static inline void wf_census_dir(WfEngine* eng, uint32_t dir_kind)
 #else
     BUSTER_UNUSED(eng);
     BUSTER_UNUSED(dir_kind);
+#endif
+}
+
+static inline void wf_census_skip(WfEngine* eng, uint32_t arm, uint32_t toks)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL && toks != 0u))
+    {
+        eng->census->skip_toks[arm] += toks;
+        eng->census->skip_hits[arm] += 1u;
+    }
+#else
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(arm);
+    BUSTER_UNUSED(toks);
 #endif
 }
 

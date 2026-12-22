@@ -141,6 +141,43 @@ done
 echo "batch macro isolation fixtures: $mbad of 8 comparisons differ from alone"
 [ "$mbad" -eq 0 ]
 
+# A restored preamble keeps the source spelling of a header macro's long-double literal (#5448, #5611):
+# stringizing an ordinary header macro written as 1.2500L must keep 1.2500L, not reformat the value.
+mkdir -p "$out/ldstr/batch" "$out/ldstr/alone"
+cat > "$out/ldstr/ldstr.h" <<'EOF'
+#ifndef LDSTR_H
+#define LDSTR_H
+#define LDSTR1(x) #x
+#define LDSTR(x) LDSTR1(x)
+#define LDSTR_LIT 1.2500L
+#endif
+EOF
+i=1
+while [ "$i" -le 4 ]; do
+    cat > "$out/ldstr/u$i.c" <<EOF
+#include "ldstr.h"
+const double ldstr_fresh_u$i = 2.5 + 0.125 * $i;
+const char* ldstr_u$i(void) { return LDSTR(LDSTR_LIT); }
+EOF
+    i=$((i + 1))
+done
+(cd "$out/ldstr/batch" && "$cc" -c -w "-I$out/ldstr" --preamble-stats "$out/ldstr/u1.c" "$out/ldstr/u2.c" "$out/ldstr/u3.c" "$out/ldstr/u4.c" 2> stats.txt)
+grep -q 'restored=[1-9]' "$out/ldstr/batch/stats.txt" || { echo "ldstr: the batch restored no preamble"; exit 1; }
+ldsbad=0
+for i in 1 2 3 4; do
+    (cd "$out/ldstr/alone" && "$cc" -c -w "-I$out/ldstr" "$out/ldstr/u$i.c")
+    if ! cmp -s "$out/ldstr/batch/u$i.o" "$out/ldstr/alone/u$i.o"; then
+        echo "preamble long-double spelling differs from alone: u$i.c"
+        ldsbad=$((ldsbad + 1))
+    fi
+    if ! grep -aqF '1.2500L' "$out/ldstr/batch/u$i.o"; then
+        echo "preamble long-double spelling lost 1.2500L: u$i.c"
+        ldsbad=$((ldsbad + 1))
+    fi
+done
+echo "preamble long-double spelling fixtures: $ldsbad failures"
+[ "$ldsbad" -eq 0 ]
+
 # Baked header-segment replay & validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2):
 # exercises contiguous full-run (>32 macros) & multi-run vector copy, bitmask-AND overlap fallback,
 # has_pdep ident_mac_ver bumping, k0/k1/k2 & multi-word must_not_be_macro pass/fail on both seg 0

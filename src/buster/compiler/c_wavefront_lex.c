@@ -2391,8 +2391,6 @@ static inline __attribute__((always_inline)) __m512i wf_skip_events(__m512i cur,
     return _mm512_and_si512(a, _mm512_xor_si512(b, _mm512_set1_epi8(8 | 16)));
 }
 
-// Look one byte ahead so both bytes of a delimiter live in the same lane,
-// including a pair starting at byte 63. The source has BUSTER_WF_SRC_PAD
 BUSTER_WF_PRESERVE_COLD
 static void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool invalidate, bool underflow)
 {
@@ -2567,6 +2565,252 @@ static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint
     return cond_ok;
 }
 
+// Where a skip knows its text's state: `pos` lies outside comments and literals, `first` when only whitespace and
+// comments stand before it on its logical line. `settled` is outside comments too, at `pos` or behind it, and every '#'
+// before it has been taken or lies in a comment or a literal.
+typedef struct WfSkipLex
+{
+    uint64_t pos;
+    uint64_t settled;
+    bool first;
+} WfSkipLex;
+
+// Lexes on to `to`, comments and literals whole, and returns whether what stands there is its line's first token. A quote
+// ends with its line unless a splice continues it. When `to` lies inside a comment or a literal, `pos` ends behind it.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_skip_lex_to_cold(const uint8_t* src, uint64_t len, uint64_t to, WfSkipLex* lex)
+{
+    uint64_t p = wf_after_splices(src, lex->pos);
+    bool first = lex->first;
+    while (p < to)
+    {
+        const uint8_t c = src[p];
+        const uint64_t n = wf_after_splices(src, p + 1u);
+        if (c == '/' && src[n] == '*')
+        {
+            uint64_t r = wf_after_splices(src, n + 1u);
+            while (r < len && !(src[r] == '*' && src[wf_after_splices(src, r + 1u)] == '/'))
+            {
+                r = wf_after_splices(src, r + 1u);
+            }
+            p = r < len ? wf_after_splices(src, wf_after_splices(src, r + 1u) + 1u) : len;
+        }
+        else if (c == '/' && src[n] == '/')
+        {
+            while (p < len && src[p] != '\n')
+            {
+                p = wf_after_splices(src, p + 1u);
+            }
+        }
+        else if (c == '"' || c == '\'')
+        {
+            bool closed = false;
+            p = n;
+            while (!closed && p < len && src[p] != '\n')
+            {
+                closed = src[p] == c;
+                const uint64_t after = wf_after_splices(src, p + 1u);
+                p = (src[p] == '\\' && src[after] != '\n') ? wf_after_splices(src, after + 1u) : after;
+            }
+            first = false;
+        }
+        else
+        {
+            const bool blank = c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
+            first = c == '\n' || (blank && first);
+            p = n;
+        }
+    }
+    lex->pos = p;
+    lex->settled = p;
+    lex->first = first;
+    return p == to && first;
+}
+
+// Whether a splice stands between one of the stars at `at` and a slash: a comment delimiter that no byte pair shows.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_skip_star_spliced_cold(const uint8_t* src, uint64_t stars, uint64_t at)
+{
+    bool found = false;
+    for (; stars != 0u && !found; stars &= stars - 1u)
+    {
+        const uint64_t star = at + (uint64_t)_tzcnt_u64(stars);
+        const uint64_t next = wf_after_splices(src, star + 1u);
+        uint64_t before = star;
+        while (src[before - 1u] == '\n' && src[before - 2u - (uint64_t)(src[before - 2u] == '\r')] == '\\')
+        {
+            before -= 2u + (uint64_t)(src[before - 2u] == '\r');
+        }
+        found = (next != star + 1u && src[next] == '/') || (before != star && src[before - 1u] == '/');
+    }
+    return found;
+}
+
+// The position behind the block comment that is open at `from`, or `len`.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_skip_comment_end_cold(const uint8_t* src, uint64_t len, uint64_t from)
+{
+    const __m512i vstar = _mm512_set1_epi8('*');
+    const __m512i vslash = _mm512_set1_epi8('/');
+    const __m512i vbackslash = _mm512_set1_epi8('\\');
+    uint64_t result = len;
+    bool closed = false;
+    for (uint64_t p = from; p < len && !closed; p += 64u)
+    {
+        const __mmask64 star = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + p)), vstar);
+        const __m512i after = _mm512_loadu_si512((const void*)(src + p + 1u));
+        uint64_t ends = (uint64_t)_kor_mask64(_mm512_mask_cmpeq_epi8_mask(star, after, vslash), _mm512_mask_cmpeq_epi8_mask(star, after, vbackslash));
+        for (; ends != 0u && !closed; ends &= ends - 1u)
+        {
+            const uint64_t slash = wf_after_splices(src, p + (uint64_t)_tzcnt_u64(ends) + 1u);
+            closed = src[slash] == '/' && slash < len;
+            result = closed ? wf_after_splices(src, slash + 1u) : len;
+        }
+    }
+    return result;
+}
+
+// Whether the '#' at hash_pos, first on its unspliced line, lies outside block comments. The nearest comment delimiter
+// before it decides: after a close it does, after an open it doesn't, unless a quote or a line comment on the open's
+// line may hide it, or its slash belongs to another delimiter: then the text is lexed. The comment that holds the '#'
+// is settled to its end, so that the next '#' in it takes no look back.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_skip_outside_comment_cold(const uint8_t* src, uint64_t len, uint64_t hash_pos, WfSkipLex* lex)
+{
+    const __m512i vslash = _mm512_set1_epi8('/');
+    const __m512i vbackslash = _mm512_set1_epi8('\\');
+    const uint64_t from = lex->settled;
+    bool outside = true;
+    bool done = false;
+    uint64_t p = hash_pos;
+    while (p > from && !done)
+    {
+        const uint64_t at = p - from > 64u ? p - 64u : from;
+        const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), (uint32_t)(p - at));
+        const __mmask64 star = _mm512_mask_cmpeq_epi8_mask(in, _mm512_loadu_si512((const void*)(src + at)), _mm512_set1_epi8('*'));
+        // A star at `from` has no slash before it in this text.
+        const uint64_t opens = (uint64_t)_mm512_mask_cmpeq_epi8_mask(star, _mm512_loadu_si512((const void*)(src + at - 1u)), vslash) & ~(uint64_t)(at == from);
+        const __m512i after = _mm512_loadu_si512((const void*)(src + at + 1u));
+        const uint64_t closes = (uint64_t)_mm512_mask_cmpeq_epi8_mask(star, after, vslash);
+        const __mmask64 splices = _kor_mask64(_mm512_cmpeq_epi8_mask(after, vbackslash), _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 3u)), vbackslash));
+        if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(splices, splices)) && wf_skip_star_spliced_cold(src, (uint64_t)star, at))
+        {
+            outside = wf_skip_lex_to_cold(src, len, hash_pos, lex);
+            done = true;
+        }
+        else if ((opens | closes) != 0u)
+        {
+            const uint32_t b = 63u - (uint32_t)_lzcnt_u64(opens | closes);
+            if (((opens >> b) & 1u) != 0u)
+            {
+                // The open's line up to its slash, when it lies in the 64 bytes before that.
+                const uint64_t slash = at + b - 1u;
+                const uint64_t w = slash - from > 64u ? slash - 64u : from;
+                const __m512i v = _mm512_loadu_si512((const void*)(src + w));
+                const uint64_t before = _bzhi_u64(~UINT64_C(0), (uint32_t)(slash - w));
+                const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & before;
+                const uint64_t line = nl != 0u ? before & ~(~UINT64_C(0) >> _lzcnt_u64(nl)) : before;
+                const uint64_t hides = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\'')) |
+                                       (uint64_t)_mm512_cmpeq_epi8_mask(v, vslash);
+                const uint64_t ends = nl != 0u ? w + (63u - (uint32_t)_lzcnt_u64(nl)) : from;
+                const bool known = (nl != 0u || w == from) && (hides & line) == 0u && ((closes >> b) & 1u) == 0u && src[slash - 1u] != '*' &&
+                                   (nl == 0u || ((src[ends - 1u] & 0xAEu) != 0x0Cu));
+                if (known)
+                {
+                    // The open may itself lie in a comment, so its line doesn't tell what comes first behind the close.
+                    lex->settled = wf_skip_comment_end_cold(src, len, hash_pos);
+                    outside = false;
+                }
+                else
+                {
+                    outside = wf_skip_lex_to_cold(src, len, hash_pos, lex);
+                }
+            }
+            done = true;
+        }
+        p = at;
+    }
+    return outside;
+}
+
+// The position of the name behind the '#' at hash_pos when that may be a conditional directive's, else 0. `name` is the
+// first byte behind it that is no blank. Every '#' that wf_warp_inactive_if's own test doesn't settle comes here:
+// indented ones, those behind a comment or a splice, a comment, a splice, a form feed or a vertical tab before the name
+// (phase 3 turns a comment into whitespace and counts both as horizontal whitespace), comments nearby.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_skip_hash_name_cold(WfEngine* eng, const uint8_t* src, uint64_t len, uint64_t hash_pos, uint64_t name, WfSkipLex* lex)
+{
+    uint64_t result = 0u;
+    if (lex->settled <= hash_pos)
+    {
+        uint64_t start = hash_pos;
+        while (src[start - 1u] == ' ' || src[start - 1u] == '\t')
+        {
+            start -= 1u;
+        }
+        const uint8_t before = src[start - 1u];
+        const bool spliced = wf_newline_escaped(src, 0u, start);
+        bool directive = false;
+        if (before == '\n' && !spliced)
+        {
+            directive = wf_skip_outside_comment_cold(src, len, hash_pos, lex);
+        }
+        else if (spliced || before == '/' || before == '\v' || before == '\f')
+        {
+            directive = wf_skip_lex_to_cold(src, len, hash_pos, lex);
+        }
+        if (directive)
+        {
+            lex->pos = hash_pos;
+            lex->settled = hash_pos;
+            lex->first = false;
+            bool unclosed = false;
+            const uint64_t q = wf_skip_hash_gap_cold(src, name, len, &unclosed);
+            const uint8_t c = src[q];
+            if (BUSTER_UNLIKELY(unclosed))
+            {
+                wf_fail_cold(eng, "unterminated comment");
+            }
+            result = (c == 'e' || c == 'i' || c == '\\') ? q : 0u;
+        }
+    }
+    return result;
+}
+
+// Whether the text between `from`, which lies outside comments, and `to`, a line's start, may leave `to` inside a block
+// comment: not without a '*' beside a slash, nor when the last such '*' closes one and opens none.
+static inline __attribute__((always_inline)) bool wf_skip_maybe_in_comment(const uint8_t* src, uint64_t from, uint64_t to)
+{
+    const __m512i vstar = _mm512_set1_epi8('*');
+    bool maybe = false;
+    uint64_t p = to;
+    while (p > from)
+    {
+        const uint64_t at = p - from > 64u ? p - 64u : from;
+        const uint64_t stars = _bzhi_u64((uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at)), vstar), (uint32_t)(p - at));
+        p = at;
+        if (stars != 0u)
+        {
+            const __m512i vslash = _mm512_set1_epi8('/');
+            const __m512i vbackslash = _mm512_set1_epi8('\\');
+            const __m512i next = _mm512_loadu_si512((const void*)(src + at + 1u));
+            const __mmask64 slashes = _kor_mask64(_mm512_cmpeq_epi8_mask(next, vslash), _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), vslash));
+            // A splice may stand between the two: a backslash behind the star, or two or three bytes before it.
+            const __mmask64 splices = _kor_mask64(_mm512_cmpeq_epi8_mask(next, vbackslash),
+                                                  _kor_mask64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 2u)), vbackslash),
+                                                              _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 3u)), vbackslash)));
+            const uint64_t delimiters = stars & (uint64_t)_kor_mask64(slashes, splices);
+            if (delimiters != 0u)
+            {
+                const uint64_t star = at + (63u - (uint32_t)_lzcnt_u64(delimiters));
+                maybe = src[star + 1u] != '/' || src[star - 1u] == '/' || src[star - 2u] == '\\' || src[star - 3u] == '\\';
+                p = from;
+            }
+        }
+    }
+    return maybe;
+}
+
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
@@ -2575,8 +2819,6 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     const bool allow_elif_else = mode == 1u;
     const uint8_t* const restrict src = eng->src;
     const uint64_t start_pos = pos;
-    WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(pos);
-    bool splice_check = false;
     uint32_t nest = 0u;
     // pp_skip_else bit n: the group n levels into the skip has had its #else (#5294); level 0 is the group being
     // skipped, which has when its taken arm ended at an #else. Deeper groups keep theirs in pp_skip_deep.
@@ -2591,171 +2833,69 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             wf_cond_else_misplaced_cold(eng, mode, true);
         }
     }
-    bool in_bc = false;
+    // A '#' matters only when it starts a line, names a conditional directive and lies outside comments. Everything but
+    // the '#' itself is looked at only then: comments before it, back to the last place known to lie outside one. The
+    // source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
+    WfSkipLex lex = {
+        .pos = pos,
+        .settled = pos,
+        .first = src[pos - 1u] == '\n',
+    };
     bool done = false;
-    const __m512i vslash = _mm512_set1_epi8('/');
-    const __m512i vstar = _mm512_set1_epi8('*');
-    const __m512i vnl = _mm512_set1_epi8('\n');
-    const __m512i vbs = _mm512_set1_epi8('\\');
-
     while (pos < len && !done)
     {
-        if (BUSTER_UNLIKELY(in_bc))
+        const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        const __mmask64 digraph = _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')), _mm512_loadu_si512((const void*)(src + pos + 1u)),
+                                                              _mm512_set1_epi8(':'));
+        uint64_t hashes = (uint64_t)_kor_mask64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')), digraph);
+        const uint64_t base = pos;
+        pos += 64u;
+        while (hashes != 0u && !done)
         {
-            uint64_t bc_pos = pos;
-            pos = len;
-            while (bc_pos < len)
-            {
-                const uint8_t* const b = src + bc_pos;
-                const __mmask64 s0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b), vstar);
-                const __mmask64 s1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b + 64u), vstar);
-                const uint64_t lo = _mm512_mask_cmpeq_epi8_mask(s0, _mm512_loadu_si512(b + 1u), vslash);
-                const uint64_t hi = _mm512_mask_cmpeq_epi8_mask(s1, _mm512_loadu_si512(b + 65u), vslash);
-                if ((lo | hi) == 0u)
-                {
-                    bc_pos += 128u;
-                    continue;
-                }
-                const uint32_t off = lo != 0u ? (uint32_t)_tzcnt_u64(lo) : 64u + (uint32_t)_tzcnt_u64(hi);
-                pos = bc_pos + off + 2u;
-                in_bc = false;
-                break;
-            }
-            continue;
-        }
-
-        const __m512i cur = _mm512_loadu_si512(src + pos);
-        const __m512i next = _mm512_loadu_si512(src + pos + 1u);
-        const __m512i flags = wf_skip_events(cur, next);
-        const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
-        const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
-        const uint64_t pairs = opens | closes;
-        const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
-        // A delimiter at lane 63 can overlap one in the next vector.
-        const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
-        if (BUSTER_LIKELY((overlaps | stops) == 0u))
-        {
-            in_bc = (opens > closes);
-            pos += 64u;
-            continue;
-        }
-
-        // Consume two bytes per matched pair. This distinguishes /*/ from
-        // /**/ and never treats the closing slash as a second opener.
-        const uint64_t line_stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 16));
-        const uint64_t events = opens | stops;
-        uint64_t remaining = UINT64_MAX;
-        bool jumped = false;
-        while (!done)
-        {
-            const uint64_t ev = (in_bc ? closes : events) & remaining;
-            if (ev == 0u)
+            const uint64_t hpos = base + (uint64_t)_tzcnt_u64(hashes);
+            hashes &= hashes - 1u;
+            if (BUSTER_UNLIKELY(hpos >= len))
             {
                 break;
             }
-            const uint32_t b = (uint32_t)__builtin_ctzll(ev);
-            const uint64_t hpos = pos + b;
-            if (in_bc || ((opens >> b) & 1u) != 0u)
+            uint64_t q = hpos + 1u + (uint64_t)(src[hpos] == '%');
+            while (src[q] == ' ' || src[q] == '\t')
             {
-                in_bc = !in_bc;
-                if (b >= 62u)
+                q += 1u;
+            }
+            const uint8_t c0 = src[q];
+            const uint8_t c1 = src[q + 1u];
+            // A backslash may start a splice in the name (#5308), which the last branch below joins.
+            const bool named = (c0 == 'i' && (c1 == 'f' || c1 == '\\')) || (c0 == 'e' && (c1 == 'n' || c1 == 'l' || c1 == '\\'));
+            const bool gap = c0 == '/' || c0 == '\\' || c0 == '\v' || c0 == '\f';
+            if (!named && BUSTER_LIKELY(!gap))
+            {
+                continue;
+            }
+            const bool plain = named && src[hpos - 1u] == '\n' && src[hpos - 2u] != '\\' && (src[hpos - 2u] != '\r' || src[hpos - 3u] != '\\') && lex.settled <= hpos;
+            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
+            {
+                q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
+                if (BUSTER_UNLIKELY(eng->failed))
                 {
-                    pos = hpos + 2u;
-                    jumped = true;
+                    pos = len;
+                    done = true;
                     break;
                 }
-                remaining = UINT64_MAX << (b + 2u);
-                continue;
-            }
-            if (((line_stops >> b) & 1u) != 0u)
-            {
-                // A quote or // rules out a directive for the rest of
-                // this line. A slash or splice can extend it past LF.
-                const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(cur, vnl);
-                const uint64_t bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, vbs);
-                const uint64_t slash = _mm512_cmpeq_epi8_mask(cur, vslash);
-                const uint32_t after_off = b + 1u + (uint32_t)(src[hpos] == '/');
-                const uint64_t nl_after = (after_off < 64u) ? (nl & (~UINT64_C(0) << after_off)) : 0u;
-                if (nl_after != 0u)
+                if (q == 0u)
                 {
-                    const uint32_t nb = (uint32_t)__builtin_ctzll(nl_after);
-                    const uint64_t between = ((UINT64_C(1) << nb) - 1u) & (~UINT64_C(0) << after_off);
-                    const uint64_t check_sp = (src[hpos] == '/') ? bs : ((uint64_t)slash | bs);
-                    if ((check_sp & between) == 0u)
+                    if (lex.settled >= pos)
                     {
-                        if (nb == 63u)
-                        {
-                            pos += 64u;
-                            jumped = true;
-                            break;
-                        }
-                        remaining = UINT64_MAX << (nb + 1u);
-                        continue;
-                    }
-                }
-                pos = (src[hpos] == '/') ? wf_warp_line(src, hpos + 2u, len) : wf_warp_directive_line(src, hpos, len);
-                jumped = true;
-                break;
-            }
-            remaining = ev & (ev - 1u);
-            uint64_t q = hpos + 1u;
-            uint8_t c0 = src[q];
-            // A backslash may start a splice in the name (#5308), which the last branch below joins. A '%:' (#5303)
-            // has its name after the ':'. A comment or form feed/vertical tab between '#' and the name is skipped
-            // cold: phase 3 turns a comment into whitespace and counts both as horizontal whitespace.
-            if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
-            {
-                bool gap = c0 == '\v' || c0 == '\f' || c0 == '/' || c0 == '\\';
-                if (!gap)
-                {
-                    if (c0 != ' ' && c0 != '\t')
-                    {
-                        if (!(c0 == ':' && src[hpos] == '%'))
-                        {
-                            continue;
-                        }
-                        q += 1u;
-                    }
-                    while (q < len && (src[q] == ' ' || src[q] == '\t'))
-                    {
-                        q += 1u;
-                    }
-                    c0 = src[q];
-                    gap = c0 == '\v' || c0 == '\f' || c0 == '/' || c0 == '\\';
-                }
-                if (gap)
-                {
-                    bool unclosed = false;
-                    q = wf_skip_hash_gap_cold(src, q, len, &unclosed);
-                    if (BUSTER_UNLIKELY(unclosed))
-                    {
-                        wf_fail_cold(eng, "unterminated comment");
-                        pos = len;
-                        done = true;
-                        jumped = true;
+                        // The rest of these 64 bytes, and maybe more, lies in the comment or literal around this '#'.
+                        pos = lex.settled;
                         break;
                     }
-                    c0 = src[q];
-                }
-                if (c0 != 'e' && c0 != 'i' && c0 != '\\')
-                {
                     continue;
                 }
             }
-            const uint32_t hash_class = wf_skip_hash_class(src, 0u, hpos);
-            if (hash_class == 0u)
-            {
-                continue;
-            }
-            if (BUSTER_UNLIKELY(hash_class == 2u && skip_line.accept != hpos))
-            {
-                // Decided between blocks, so the event loop keeps its registers: the scan resumes at this '#' if
-                // it starts a directive (accept), else just past it.
-                pos = hpos;
-                splice_check = true;
-                jumped = true;
-                break;
-            }
+            lex.pos = hpos;
+            lex.settled = hpos;
+            lex.first = false;
             uint16_t d2 = 0u;
             if (q + 1u < len)
             {
@@ -2797,7 +2937,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 else if (wf_splice_skip_name_cold(eng, q, hpos))
                 {
                     pos = hpos;
-                    jumped = true;
+                    lex.first = true;
                     break;
                 }
             }
@@ -2864,34 +3004,25 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     }
                     else
                     {
-                        jumped = true;
+                        lex.pos = pos;
+                        lex.settled = pos;
+                        lex.first = true;
                         break;
                     }
                 }
                 else if (wf_splice_skip_name_cold(eng, q, hpos))
                 {
                     pos = hpos;
-                    jumped = true;
+                    lex.first = true;
                     break;
                 }
             }
             else if (wf_splice_skip_name_cold(eng, q, hpos))
             {
                 pos = hpos;
-                jumped = true;
+                lex.first = true;
                 break;
             }
-        }
-        if (BUSTER_UNLIKELY(splice_check))
-        {
-            splice_check = false;
-            const bool directive = wf_skip_hash_after_splice_cold(src, pos, &skip_line);
-            skip_line.accept = directive ? pos : UINT64_MAX;
-            pos += directive ? 0u : 1u;
-        }
-        if (!done && !jumped)
-        {
-            pos += 64u;
         }
     }
     if (__builtin_expect(!done, 0))

@@ -160,22 +160,33 @@ static const char* const wf_ir_type_names[WF_IR_TY_COUNT] = {
 };
 
 static const char* const wf_ir_op_names[WF_IR_OP_COUNT] = {
-    "invalid", "nop", "param", "iconst", "fconst", "symaddr", "blockaddr", "alloca", "undef",
-    "phi2", "phi",
-    "add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
-    "and", "or", "xor", "shl", "lshr", "ashr", "neg", "not",
-    "i128.make", "i128.lo", "i128.hi",
-    "fadd", "fsub", "fmul", "fdiv", "fneg", "fma",
-    "icmp", "fcmp", "select",
-    "trunc", "zext", "sext", "fptrunc", "fpext",
-    "sitofp", "uitofp", "fptosi", "fptoui", "ptrtoint", "inttoptr", "bitcast",
-    "ptradd", "load", "store", "memcpy", "memmove", "memset", "agg.load", "agg.store",
-    "atomic.load", "atomic.store", "atomic.rmw", "atomic.cas", "fence",
-    "load.aligned_page", "vbroadcast", "vextract", "vinsert",
-    "call", "call.ind", "call.helper", "inline_asm",
-    "va_start", "va_arg", "va_copy", "va_end",
-    "br", "cond_br", "br_table", "indirect_br", "ret", "unreachable",
-    "ssa.read",
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = text,
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
+};
+
+static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(traits),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
+};
+
+static const uint8_t wf_ir_op_result_tbl[WF_IR_OP_COUNT] = {
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint8_t)(rt),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
+};
+
+static const uint32_t wf_ir_op_operand_tbl[WF_IR_OP_COUNT] = {
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(ot),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
+};
+
+static const uint8_t wf_ir_op_operand_count_tbl[WF_IR_OP_COUNT] = {
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint8_t)(nops),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
 
 static const char* const wf_ir_icmp_names[WF_IR_ICMP_COUNT] = {
@@ -271,24 +282,39 @@ static bool wf_ir_type_is_mask(uint8_t ty)
 
 static bool wf_ir_op_is_terminator(uint8_t op)
 {
-    return op >= WF_IR_OP_BR && op <= WF_IR_OP_UNREACHABLE;
+    bool terminator = false;
+    if (op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & WF_IR_TR_TERMINATOR) != 0u)
+    {
+        terminator = true;
+    }
+    return terminator;
 }
 
 static bool wf_ir_op_is_phi(uint8_t op)
 {
-    return op == WF_IR_OP_PHI2 || op == WF_IR_OP_PHI;
+    bool phi = false;
+    if (op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & WF_IR_TR_PHI) != 0u)
+    {
+        phi = true;
+    }
+    return phi;
 }
 
 static bool wf_ir_op_is_divrem(uint8_t op)
 {
-    return (uint32_t)(op - WF_IR_OP_SDIV) <= (uint32_t)(WF_IR_OP_UREM - WF_IR_OP_SDIV);
+    bool divrem = false;
+    if (op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & WF_IR_TR_DIVREM) != 0u)
+    {
+        divrem = true;
+    }
+    return divrem;
 }
 
 static bool wf_ir_inst_is_nonleaf_call(const WfOptInst* inst)
 {
     bool nonleaf = false;
-    if (inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_IND ||
-        inst->op == WF_IR_OP_CALL_HELPER || inst->op == WF_IR_OP_INLINE_ASM)
+    const uint32_t traits = inst->op < WF_IR_OP_COUNT ? wf_ir_op_traits[inst->op] : 0u;
+    if ((traits & WF_IR_TR_NONLEAF_CALL) != 0u)
     {
         nonleaf = true;
     }
@@ -296,8 +322,7 @@ static bool wf_ir_inst_is_nonleaf_call(const WfOptInst* inst)
     {
         nonleaf = true;
     }
-    else if (inst->ty == WF_IR_TY_I128 &&
-             (wf_ir_op_is_divrem(inst->op) || inst->op == WF_IR_OP_FPTOSI || inst->op == WF_IR_OP_FPTOUI))
+    else if (inst->ty == WF_IR_TY_I128 && (traits & WF_IR_TR_I128_HELPER) != 0u)
     {
         // 128-bit division/remainder and fp -> i128 lower to __divti3/__udivti3/__modti3/__umodti3 and
         // __fix*fti/__fixuns*fti runtime calls on x86-64 (#5787). i128 -> fp carries the flag from B1.
@@ -1580,13 +1605,10 @@ static void wf_opt_ssa_destroy(WfOptSsaBuilder* b)
 
 // Non-zero for ops requiring wf_opt_ssa_note_special_cold (PARAM, CALL*, INLINE_ASM, INDIRECT_BR, BLOCKADDR).
 static const uint8_t wf_ir_op_special_tbl[WF_IR_OP_COUNT] = {
-    [WF_IR_OP_PARAM] = 1u,
-    [WF_IR_OP_CALL] = 1u,
-    [WF_IR_OP_CALL_IND] = 1u,
-    [WF_IR_OP_CALL_HELPER] = 1u,
-    [WF_IR_OP_INLINE_ASM] = 1u,
-    [WF_IR_OP_INDIRECT_BR] = 1u,
-    [WF_IR_OP_BLOCKADDR] = 1u,
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) \
+    [WF_IR_OP_##name] = (((uint32_t)(traits) & WF_IR_TR_SPECIAL) != 0u ? 1u : 0u),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
 
 // Shared 64-byte zero dummy backing empty per-function auxiliary arrays (zero arena waste!).
@@ -1594,88 +1616,14 @@ static uint64_t wf_opt_empty_tbl[8];
 
 // bit 0: remap op0; bit 1: also remap op1 & op2 (branchless!); bit 3: nonleaf call; bit 4: blockaddr; bit 5: ind_br.
 static const uint8_t wf_ir_op_remap_tbl[WF_IR_OP_COUNT] = {
-    [WF_IR_OP_INVALID] = 0x00u,
-    [WF_IR_OP_NOP] = 0x00u,
-    [WF_IR_OP_PARAM] = 0x00u,
-    [WF_IR_OP_ICONST] = 0x00u,
-    [WF_IR_OP_FCONST] = 0x00u,
-    [WF_IR_OP_SYMADDR] = 0x00u,
-    [WF_IR_OP_BLOCKADDR] = 0x10u,
-    [WF_IR_OP_ALLOCA] = 0x03u,
-    [WF_IR_OP_UNDEF] = 0x00u,
-    [WF_IR_OP_PHI2] = 0x00u,
-    [WF_IR_OP_PHI] = 0x00u,
-    [WF_IR_OP_ADD] = 0x03u,
-    [WF_IR_OP_SUB] = 0x03u,
-    [WF_IR_OP_MUL] = 0x03u,
-    [WF_IR_OP_SDIV] = 0x03u,
-    [WF_IR_OP_UDIV] = 0x03u,
-    [WF_IR_OP_SREM] = 0x03u,
-    [WF_IR_OP_UREM] = 0x03u,
-    [WF_IR_OP_AND] = 0x03u,
-    [WF_IR_OP_OR] = 0x03u,
-    [WF_IR_OP_XOR] = 0x03u,
-    [WF_IR_OP_SHL] = 0x03u,
-    [WF_IR_OP_LSHR] = 0x03u,
-    [WF_IR_OP_ASHR] = 0x03u,
-    [WF_IR_OP_NEG] = 0x03u,
-    [WF_IR_OP_NOT] = 0x03u,
-    [WF_IR_OP_I128_MAKE] = 0x03u,
-    [WF_IR_OP_I128_LO] = 0x03u,
-    [WF_IR_OP_I128_HI] = 0x03u,
-    [WF_IR_OP_FADD] = 0x03u,
-    [WF_IR_OP_FSUB] = 0x03u,
-    [WF_IR_OP_FMUL] = 0x03u,
-    [WF_IR_OP_FDIV] = 0x03u,
-    [WF_IR_OP_FNEG] = 0x03u,
-    [WF_IR_OP_FMA] = 0x03u,
-    [WF_IR_OP_ICMP] = 0x03u,
-    [WF_IR_OP_FCMP] = 0x03u,
-    [WF_IR_OP_SELECT] = 0x03u,
-    [WF_IR_OP_TRUNC] = 0x03u,
-    [WF_IR_OP_ZEXT] = 0x03u,
-    [WF_IR_OP_SEXT] = 0x03u,
-    [WF_IR_OP_FPTRUNC] = 0x03u,
-    [WF_IR_OP_FPEXT] = 0x03u,
-    [WF_IR_OP_SITOFP] = 0x03u,
-    [WF_IR_OP_UITOFP] = 0x03u,
-    [WF_IR_OP_FPTOSI] = 0x03u,
-    [WF_IR_OP_FPTOUI] = 0x03u,
-    [WF_IR_OP_PTRTOINT] = 0x03u,
-    [WF_IR_OP_INTTOPTR] = 0x03u,
-    [WF_IR_OP_BITCAST] = 0x03u,
-    [WF_IR_OP_PTRADD] = 0x03u,
-    [WF_IR_OP_LOAD] = 0x03u,
-    [WF_IR_OP_STORE] = 0x03u,
-    [WF_IR_OP_MEMCPY] = 0x03u,
-    [WF_IR_OP_MEMMOVE] = 0x03u,
-    [WF_IR_OP_MEMSET] = 0x03u,
-    [WF_IR_OP_AGG_LOAD] = 0x03u,
-    [WF_IR_OP_AGG_STORE] = 0x03u,
-    [WF_IR_OP_ATOMIC_LOAD] = 0x03u,
-    [WF_IR_OP_ATOMIC_STORE] = 0x03u,
-    [WF_IR_OP_ATOMIC_RMW] = 0x03u,
-    [WF_IR_OP_ATOMIC_CAS] = 0x03u,
-    [WF_IR_OP_FENCE] = 0x00u,
-    [WF_IR_OP_LOAD_ALIGNED_PAGE] = 0x03u,
-    [WF_IR_OP_VBROADCAST] = 0x03u,
-    [WF_IR_OP_VEXTRACT_LANE] = 0x03u,
-    [WF_IR_OP_VINSERT_LANE] = 0x03u,
-    [WF_IR_OP_CALL] = 0x08u,
-    [WF_IR_OP_CALL_IND] = 0x0Bu,
-    [WF_IR_OP_CALL_HELPER] = 0x08u,
-    [WF_IR_OP_INLINE_ASM] = 0x08u,
-    [WF_IR_OP_VA_START] = 0x03u,
-    [WF_IR_OP_VA_ARG] = 0x03u,
-    [WF_IR_OP_VA_COPY] = 0x03u,
-    [WF_IR_OP_VA_END] = 0x03u,
-    [WF_IR_OP_BR] = 0x00u,
-    [WF_IR_OP_COND_BR] = 0x01u,
-    [WF_IR_OP_BR_TABLE] = 0x01u,
-    [WF_IR_OP_INDIRECT_BR] = 0x23u,
-    [WF_IR_OP_RET] = 0x03u,
-    [WF_IR_OP_UNREACHABLE] = 0x00u,
-    [WF_IR_OP_SSA_READ] = 0x00u,
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits)                                                       \
+    [WF_IR_OP_##name] = (uint8_t)((((uint32_t)(traits) & WF_IR_TR_REMAP_OP0) != 0u ? 0x01u : 0u) |             \
+                                  (((uint32_t)(traits) & WF_IR_TR_REMAP_OP12) != 0u ? 0x02u : 0u) |            \
+                                  (((uint32_t)(traits) & WF_IR_TR_NONLEAF_CALL) != 0u ? 0x08u : 0u) |         \
+                                  (((uint32_t)(traits) & WF_IR_TR_BLOCKADDR) != 0u ? 0x10u : 0u) |            \
+                                  (((uint32_t)(traits) & WF_IR_TR_INDIRECT_BR) != 0u ? 0x20u : 0u)),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
 
 // Branchless unified operand remapper using id_map[0..nd-1] = draft, id_map[nd..nd+nr-1] = reads, id_map[sentinel] = NONE!

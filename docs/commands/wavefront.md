@@ -53,10 +53,10 @@ layouts and placements with clang, and `unwind.c`'s
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
-| `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-baked-predefs` |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
-| `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
+| `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 8/8 op-families (`i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, verifies exact liveness / SSA value-flow / fold-legality / physical-register & parallel-phi-edge certificates (`record_certs=false` vs `true` bit-identity), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it), and exports deterministic `WFMOP1` dumps for #5525 (`Opt-10` / B4) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
@@ -204,9 +204,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
-clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -216,7 +216,9 @@ CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
 it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
-and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
+and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465). The engine builds with
+`-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
+does not assume the trampoline clobbers nothing (#5746).
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
@@ -233,6 +235,21 @@ not change. `-Wl,-e,wf_cc_start` enters the driver at its own symbol, before gli
 ([below](#start-up-a-compile-ends-before-glibc-starts-4961)); without it the program starts as any other does and
 compiles the same objects.
 
+**The compiler's text in one 2 MiB file-backed page is NO-GO (#5723).** The candidate linked the same objects with
+one RX segment at a 2 MiB boundary and padding to 2 MiB (`-Wl,-z,noseparate-code -Wl,-z,max-page-size=0x200000` and a
+`.rodata.zzpad` section), collapsing the first 2 MiB in the page cache with `MADV_COLLAPSE`. Whole-core cycles per
+compile from four fresh copies of each arm on all ten corpora showed the gains are concentrated in the small units
+(`int x;` −20.7%, `hello` −6.6%, the other eight −0.4% to −1.5%) and that the uncollapsed padded fallback is slower
+than stock (`hello` +0.53%, `lua` +0.43%, `shell.c` +0.12%, `sqlite3.c` +0.12%), failing the gate's fallback
+condition; a protection-preserving `separate-code` layout with an RX `.text` tail pad was slower on `hello` (+1.33%)
+and `lua` (+0.44%) and kept smaller gains. Collapse is not free: `MADV_COLLAPSE` costs ~1.29 M cycles per file
+(+1.28 M in paired install-helper runs), asking again per process when already collapsed costs ~4.6 K cycles a
+compile (+1.6% on collapsed `int x;`), and a first self-request compile on a fresh page-cache-warm file costs +1.16 M
+cycles (break-even 14–18 fresh compiles on `int x;` and `hello`, 0.8–10.9 on the large corpora). The `#5723` link also
+drops `-z separate-code` into one RX segment (ELF headers and `.rodata` executable). The production build and its
+segment protections are left unchanged; keep the stock layout
+([record](https://github.com/buster14a/buster-performance/tree/3c24e9126901ae245cdc1e55b62113069a684632/docs/measurements/wavefront-5723-text-hugepage-break-even-2026-12-21)).
+
 ## Single-threaded throughput
 
 The normal drivers select the SIMD paths automatically. The lexer packs runs of complete,
@@ -247,8 +264,8 @@ single-TU and unity compiles targeting regular `tmpfs` files, the file drivers r
 chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
 and ELF tail tables emit straight into the destination file without an anonymous output
 buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
-FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
-`writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
+FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.data` and
+`.tdata` sections straight to `writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
 `ftruncate`) the driver sets its times with `utimensat(fd, NULL, NULL, 0)`; otherwise make, ninja and
 `buster-ld --daemon` would take the rewritten object for the old one (#5399). The in-memory driver keeps a
 contiguous ELF image.
@@ -269,10 +286,26 @@ The call parser filters separators by both parenthesis and brace depth and compr
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
 The static driver shares the first 2 MiB of header storage with the hot tables for medium
-units. From 16 KiB of input it also requests a huge page for the token tile. In a batch
+units. A `MEDIUM_UNIT` compile starts its identifier, macro, string-pool,
+preprocessing-token, symbol, relocation, branch-patch, struct, struct-field,
+function-signature, lazy-prototype and lazy-token tables compact in that already-zeroed
+shared huge page (`ident_cap` 2,048, `macro_cap` 1,024, `str_pool_cap` 32 KiB,
+`pp_tok_cap` 4,096, `sym_cap` 512, `reloc_cap` 1,024, `patch_cap` 1,024, `struct_cap` 256,
+`struct_field_cap` 512, `fn_sig_cap` 256, `lazy_proto_cap` 512 and `lazy_tok_cap` 4,096);
+any overflow grows through the existing `wf_grow_*_cold` path in the 4 KiB slab, and those
+tables no longer appear in the first-page `process_madvise` list, which drops from 62 ranges
+to 33. From 16 KiB of input it also requests a huge page for the token tile. In a batch
 the first header page holds the identifier cache, predefined macro snapshot and start of
 the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
 header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+
+On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
+0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
+one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
+`wf_test_medium_compact_growth` forces every compact cap past its initial value and grows all
+twelve tables under the ASan+UBSan gate (#5349; [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5349-medium-tables-2026-12-21)).
+A medium unit enters `--wf-pipe` only after all table promotions (including the 8 MiB string pool) succeed;
+a failed promotion keeps the compact pool and falls back to the serial path.
 
 Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
 3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.
@@ -457,7 +490,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -469,8 +502,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the nine gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
+  The default (`all`) runs the ten gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
   their own drivers (plus `buster-wf-cc` for `tsan`'s single-threaded object oracle):
+  - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
+    the frozen corpus headers and compares every arm's token count with the reviewed list under
+    `tests/wavefront/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
+    `fetch-wavefront.sh` does not pin its system/GUI headers, so its counts are a record observation instead.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
@@ -501,8 +538,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
   an unpadded buffer). The `self` gate runs `--test` and its fixture scripts at once, `values/check.sh` its units and
   tile targets in a stripe per CPU and `driver/check.sh` its sections 1 to 3 beside 4 to 8; the `rad` gate runs the
-  five clang -O0 reference compiles at once. All nine gates took 46 to 50 s in a 4-CPU container (59.0 s before, 108.8
-  s before that).
+  five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
+  before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
   `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). It is
@@ -668,9 +705,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
     `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
     `__sync_synchronize`, `trap`/`unreachable`/`assume`/`prefetch`, and `__typeof__`) compiles and matches clang.
-    `check.sh` also checks that undeclared unknown `__builtin_*` names are refused with a diagnostic naming the
-    builtin and leave no object, in calls, initializers, `sizeof` and value uses, while dormant macro bodies,
-    skipped groups and declared functions keep compiling.
+    Ordinary `<math.h>` `signbit` (which expands through `__builtin_signbitf`/`__builtin_signbit`/`__builtin_signbitl`)
+    and those three direct builtins also accept every valid real floating argument type (including float/double/long
+    double conversions), signed zero, subnormals, infinities and NaNs, evaluate the argument once, and fold static
+    initializers to clang's exact 0/1 values. `check.sh` also checks that undeclared unknown `__builtin_*` names are
+    refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
+    while dormant macro bodies, skipped groups and declared functions keep compiling.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
@@ -1183,11 +1223,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   1. Core HW: `cycles:u`, `instructions:u`, `branches:u`, `branch-misses:u`
   2. L1/TLB caches: `L1D-loads:u`, `L1D-load-misses:u`, `L1I-load-misses:u`, `dTLB-load-misses:u`
   3. Zen 5 raw: `op_cache_hit_miss.op_cache_miss` (`0x20000048f`), `de_no_dispatch_per_slot.no_ops_from_frontend` (`0x1000001a0`), `de_no_dispatch_per_slot.backend_stalls` (`0x100001ea0`), `ex_ret_ops` (`0xc1`)
-- **Census and M1 trace recording (`--census`, `--census-json`, `--census-fns`, `--record`):**
+- **Census and M1 trace recording (`--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`):**
   ```sh
-  ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
+  ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and writes a binary `WFR1` recording, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
 - **Optimizing-path M0 runtime/legality suite (`wf_opt_bench`, `tests/wavefront/opt_bench/`):**
   ```sh
   clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_bench.c -o build/wf_opt_bench -lm
@@ -1350,7 +1390,10 @@ real operand's conversion or a library call uses, which save and restore them). 
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
-Integer complex types (`_Complex int`, GNU), integer imaginary constants (`1i`) and imaginary constants in a `#if`
+GNU's `__complex__` and `__complex` alternate spellings of `_Complex` are recognized as the same keyword token in
+`wf_kw_kind_for_eng`, so they compile the supported element types and refuse integer ones identically. Integer complex
+types (`_Complex int`, GNU, and its `__complex__`/`__complex` spelling), integer imaginary constants (`1i`, including
+in unevaluated `sizeof`, `_Alignof`, `_Generic` and `__typeof__` operands) and imaginary constants in a `#if`
 expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
 still compile. `tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
@@ -1405,9 +1448,10 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   lists them beside `strtof128`, since they use no glibc state.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
   arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
-  initializer's fold, `?:` arms included) and a binary128 imaginary constant fail with a diagnostic and no object instead
-  of computing as long double; `check.sh` pins each. Conversions between `__float128` and the complex types go through
-  the real part, as `float128_gnu.c` checks against gcc.
+  initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
+  `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
+  double; `check.sh` pins each. Conversions between `__float128` and the complex types go through the real part, as
+  `float128_gnu.c` checks against gcc.
 - **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
   binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
   lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
@@ -1526,7 +1570,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   ```sh
   for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
     clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
   done
   build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
@@ -1696,7 +1740,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
     - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
       capture. This only exercises the path: a header's rows read the same in every run of a batch,
-      so a missed row changes no object.
+      so a missed row changes no object;
+    - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
+      fresh, restored or sticky preamble unit, matching the unit compiled alone.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 
@@ -1783,9 +1829,8 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **What `%` costs.** Each `%` operator and each string literal whose closing quote follows a `%` in the same 64-byte
   block now takes the rare path. Counted with an instrumented copy: `sqlite3.c` 90 operators and 261 strings, `shell.c`
   9 and 182, Lua's 34 units 7 and 38, the 29-system-header batch none.
-- **Skipped groups.** `wf_skip_events` stops at `%` followed by `:` through a new first/follow bit, with the same
-  instructions. `wf_warp_inactive_if` reads the name after the `:` inside its existing unlikely branch, and
-  `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
+- **Skipped groups.** `wf_warp_inactive_if` finds `%:` with `#` in each 64-byte block and reads the name after the
+  `:`; `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
 - **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
   so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
   treats `#`, and the unity check counts `%:include`.
@@ -1941,14 +1986,17 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
 - The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
 - Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). `tests/wavefront/values/check.sh` asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
-- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. Long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`) come from [#5559](https://github.com/buster14a/buster/issues/5559).
+- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. The long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`, including the 80-bit x87 bounds and `LDBL_*` through `<float.h>`) are seeded and baked as [#5559](https://github.com/buster14a/buster/issues/5559) defines them; the `__LDBL_NORM_MAX__`/`__LDBL_DENORM_MIN__` values feed `LDBL_NORM_MAX`/`LDBL_TRUE_MIN`. When a floating predefine has no source spelling (the baked table or a preamble snapshot), stringizing it appends the `L` suffix for its long double type, so `STR(__LDBL_MAX__)` still spells a long double constant.
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
 
 ## Predefine value fixture
 
 `tests/wavefront/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary floating-point
-`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the x86-64 baseline target macros, the
-sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison with clang's.
+`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
+`__DECIMAL_DIG__`, `__SIZEOF_FLOAT128__` and `<float.h>` `LDBL_*` values, types and spellings, the x86-64 baseline
+target macros, the sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
+with clang's. `wf_opt_test`'s predefine matrix checks the long-double integer values and 16-byte literal sizes in
+every optimizing target profile.
 
 ## Explicit hard-limit failures
 
@@ -2018,8 +2066,18 @@ conditional it opened (`unterminated conditional directive`). Before, such units
 - `wf_warp_inactive_if` keeps a seen-`#else` bit per nesting level in `pp_skip_else` (levels 0 to 63) and
   `pp_skip_deep` (deeper levels, mapped on first use, `wf_skip_else_deep_cold`; 2^23 levels is an explicit limit), and
   checks every `#else` and `#elif` it passes, nested groups included, as clang does; a skip that reaches the file's end
-  is unterminated. The bits live in the engine, not in a register, so the skip's 64-byte block loop compiles to the
-  same instructions; the new calls are `preserve_most`.
+  is unterminated. The bits live in the engine, not in a register; the new calls are `preserve_most`.
+- **How the skip finds its directives** ([#5264](https://github.com/buster14a/buster/issues/5264)). It looks for `#`
+  and `%:` alone, 64 bytes at a time. A hit is dropped unless a conditional's name can follow it, and only then does
+  the text before it matter: a `#` at the start of an unspliced line is a directive unless a comment is open there,
+  and none is without a `*` beside a slash since the last accepted directive, nor when the last such `*` closes a
+  comment. `wf_skip_hash_name_cold` settles the rest: the nearest comment delimiter where it can, else
+  `wf_skip_lex_to_cold`, an exact lexer of phases 2 and 3 that resumes where it stopped. A `#` found inside a comment
+  settles the text up to the comment's end (`WfSkipLex`'s `settled`), and no look back passes a settled place, so a
+  skip stays linear however many directives a commented-out stretch holds. So a comment, a form feed or a vertical tab
+  before the `#` leaves it a directive, and a splice inside a comment delimiter is seen. The former scan kept comment,
+  quote and line state for every byte it passed. `sqlite3.c`'s 57,388 skipped blocks hold 9,675 `#`, of which 5,231
+  name a conditional.
 - A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
   entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
 
@@ -2030,8 +2088,12 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `--hdr-cache` in two processes, and `#else` after `#else` in a guarded header, also with its guard predefined) must
   fail under clang and under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
-  and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
-  `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.
+  and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
+  do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
+  `// /*`, `it's /*` and `'"' /*`, directives behind comments, `/*/` and `*/*`, spliced comment delimiters, literals,
+  `//` lines and `#define`s, and a digraph, each behind 0 to 63 bytes of text. `good_long.c`'s 600,000 directives in
+  one comment and 300,000 lines `#/**/define` must compile within 10 s. `check.sh` writes the deep units, `good_skip.c`
+  and `good_long.c` (`gen/`) at run time.
 
 ## Required diagnostics (#5564)
 
@@ -2077,10 +2139,32 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-Not yet diagnosed (type constraints, step 4 of #5564): argument counts against a prototype, struct operands in scalar
-contexts, pointer/integer/floating conversions clang refuses, `const` and non-lvalue assignment, `*` and calls of
-non-pointers, `%` and shifts on floating operands, incomplete object types, negative array sizes, redeclarations, and
-a missing `;` after an expression.
+- **Operands and conversions** (step 4): a struct or union value as a binary operator's operand, and a floating
+  operand of `%`, a shift or a bitwise operator (`wf_binop_operands_invalid_cold`, on the path that already takes
+  float and struct operands); unary `*` of a local variable whose type is no pointer, and a call through a name bound
+  to a non-pointer (both trust only a variable's own type: an element of an array of function pointers is not typed
+  as a pointer); unary `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void
+  expression, or between a floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
+  compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
+  inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
+  on the signature call path. `f()` and `f(void)` declarations carry no count and are not checked, nor are old-style
+  definitions or a variadic call's missing fixed arguments on its own path.
+- **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
+  (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
+  `_Alignof` of one (`wf_sizeof_incomplete_check_cold`).
+
+The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
+was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
+`wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` now takes
+nested declarators level by level, without recursion (the call-graph check refuses cycles): the outermost level's
+stars and suffix (`wf_abstract_suffix_cold`) apply to the base type first, and each inner level must end at the
+enclosing `)`.
+
+Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
+`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
+outside initializers, and argument counts of `f()`/`f(void)` declarations.
 
 - **Fixtures**: `tests/wavefront/diag/required.sh BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' `check.sh` runs
   after the pairs (`wf_gates`' `self` gate): each `bad` unit
