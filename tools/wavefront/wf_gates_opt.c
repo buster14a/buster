@@ -48,12 +48,42 @@ struct WfOptIsaScan
 {
     uint64_t checked;
     uint64_t outside;
-    char first[160]; // the first instruction outside the baseline, with its function
+    uint64_t optimized;  // of the ones outside, those in functions that REPORT doesn't have
+    char first[160];     // the first of those, or else the first outside, with its function
+    char mnemonics[8][16]; // the ones outside, in the order they come, and how many of each
+    uint32_t counts[8];
 };
 
-// Checks OBJECT's instructions, as objdump prints them. A switch's table lies in its function and isn't code, so a function's
+// Whether --opt-report's output in LOG says that FN takes -O0's code.
+static bool wf_opt_falls_back(const char* log, const char* fn)
+{
+    char row[192];
+    snprintf(row, sizeof(row), "'%.128s' takes -O0's code", fn);
+    return log != NULL && wf_file_has(log, row);
+}
+
+// Notes that FN has an instruction outside the baseline.
+static void wf_opt_isa_outside(WfOptIsaScan* scan, const char* report, const char* fn, const char* word, const char* operands)
+{
+    const bool optimized = !wf_opt_falls_back(report, fn);
+    uint32_t k = 0u;
+    while (k < 7u && scan->counts[k] != 0u && strcmp(scan->mnemonics[k], word) != 0)
+    {
+        k += 1u;
+    }
+    snprintf(scan->mnemonics[k], sizeof(scan->mnemonics[k]), "%.15s", word);
+    scan->counts[k] += 1u;
+    if (scan->outside == 0u || (optimized && scan->optimized == 0u))
+    {
+        snprintf(scan->first, sizeof(scan->first), "%.60s: %.20s %.60s", fn, word, operands != NULL ? operands : "");
+    }
+    scan->outside += 1u;
+    scan->optimized += optimized ? 1u : 0u;
+}
+
+// Checks OBJECT's instructions, as objdump prints them; REPORT is what --opt-report said of it, or NULL when nothing fell back. A switch's table lies in its function and isn't code, so a function's
 // rows from its first table on are left out: the address that a lea near an indirect jmp takes.
-static bool wf_opt_isa_scan(const char* object, WfOptIsaScan* scan)
+static bool wf_opt_isa_scan(const char* object, const char* report, WfOptIsaScan* scan)
 {
     char cmd[PATH_MAX + 64];
     snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", object);
@@ -98,28 +128,30 @@ static bool wf_opt_isa_scan(const char* object, WfOptIsaScan* scan)
             if (word != NULL && bsearch(word, wf_opt_baseline, sizeof(wf_opt_baseline) / sizeof(wf_opt_baseline[0]),
                                         sizeof(wf_opt_baseline[0]), wf_opt_cmp_mnemonic) == NULL)
             {
-                if (scan->outside == 0u)
-                {
-                    snprintf(scan->first, sizeof(scan->first), "%.60s: %.20s %.60s", fn, word, operands != NULL ? operands : "");
-                }
-                scan->outside += 1u;
+                wf_opt_isa_outside(scan, report, fn, word, operands);
             }
         }
     }
     return fp != NULL && pclose(fp) == 0;
 }
 
-// Whether OBJECT, from code for the default target, has KNOWN instructions outside baseline x86-64, 0 but for -O0's code in
-// wf_opt_fallbacks; adds what it checked to *CHECKED.
-static bool wf_opt_is_baseline(const char* gate, const char* object, uint32_t known, uint64_t* checked)
+// Whether OBJECT, from code for the default target, is baseline x86-64 but for the KNOWN instructions, "mnemonic count" each,
+// in functions that REPORT says take -O0's code. Adds what it checked to *CHECKED.
+static bool wf_opt_is_baseline(const char* gate, const char* object, const char* report, const char* known, uint64_t* checked)
 {
     WfOptIsaScan scan;
-    const bool read = wf_opt_isa_scan(object, &scan);
-    const bool ok = read && scan.outside == known;
+    const bool read = wf_opt_isa_scan(object, report, &scan);
+    char found[256] = "";
+    for (uint32_t k = 0u; k < 8u && scan.counts[k] != 0u; k += 1u)
+    {
+        const size_t used = strlen(found);
+        snprintf(found + used, sizeof(found) - used, "%s%s %u", k != 0u ? " " : "", scan.mnemonics[k], scan.counts[k]);
+    }
+    const bool ok = read && scan.optimized == 0u && strcmp(found, known) == 0;
     if (!ok)
     {
-        fprintf(stderr, "[%s] FAIL: %s: %s, %" PRIu64 " of %" PRIu64 " instructions and not %u, first %s\n", gate, object,
-                read ? "outside baseline x86-64" : "objdump can't read it", scan.outside, scan.checked, known, scan.first);
+        fprintf(stderr, "[%s] FAIL: %s: %s: \"%s\" and not \"%s\", %" PRIu64 " of them in optimized functions, first %s\n", gate, object,
+                read ? "outside baseline x86-64" : "objdump can't read it", found, known, scan.optimized, scan.first);
     }
     (void)__atomic_fetch_add(checked, scan.checked, __ATOMIC_RELAXED);
     return ok;
@@ -204,50 +236,50 @@ static void wf_opt_pool_close(WfOptPool* pool)
 // ---------------------------------------------------------------------------
 
 // The fixtures of tests/wavefront/values that have functions B1 can't lower, and how many. The rest have none. A change of
-// either kind is a change of this table. OUTSIDE counts the instructions that are not baseline x86-64: callee_save.c asks for
-// its cmpxchg16b, and -O0's lowering uses SSE4 and POPCNT for the others (#5981).
+// either kind is a change of this table. OUTSIDE has the instructions of those functions that are not baseline x86-64, in the
+// order they come: callee_save.c asks for its cmpxchg16b, and -O0's lowering uses SSE4 and POPCNT for the others (#5981).
 typedef struct WfOptFallback WfOptFallback;
 struct WfOptFallback
 {
     const char* name;
     uint32_t functions;
-    uint32_t outside;
+    const char* outside;
 };
 
 static const WfOptFallback wf_opt_fallbacks[] = {
-    { "asm_ident", 1u, 0u },
-    { "atomic_rmw", 4u, 0u },
-    { "attr_cleanup", 17u, 0u },
-    { "attr_init", 2u, 0u },
-    { "auto_type", 3u, 0u },
-    { "builtins", 13u, 3u },
-    { "callee_save", 2u, 1u },
-    { "case_range", 1u, 0u },
-    { "complex", 93u, 0u },
-    { "dense", 1u, 0u },
-    { "elide", 1u, 0u },
-    { "empty_asm", 117u, 0u },
-    { "float128", 63u, 0u },
-    { "fn_typedef_decl", 4u, 0u },
-    { "gnu_asm", 21u, 0u },
-    { "label_diff", 11u, 0u },
-    { "packed_bitfield", 1u, 0u },
-    { "paren_str", 2u, 0u },
-    { "pointee_addr", 1u, 0u },
-    { "prefetch", 7u, 0u },
-    { "request_align", 5u, 0u },
-    { "string_value", 3u, 0u },
-    { "tls_addr", 5u, 0u },
-    { "tls_label", 3u, 0u },
-    { "vector_arith", 53u, 288u },
-    { "vector_div", 14u, 0u },
-    { "vector_divmod", 46u, 0u },
-    { "vector_mul", 22u, 21u },
+    { "asm_ident", 1u, "" },
+    { "atomic_rmw", 4u, "" },
+    { "attr_cleanup", 17u, "" },
+    { "attr_init", 2u, "" },
+    { "auto_type", 3u, "" },
+    { "builtins", 13u, "popcnt 3" },
+    { "callee_save", 2u, "cmpxchg16b 1" },
+    { "case_range", 1u, "" },
+    { "complex", 93u, "" },
+    { "dense", 1u, "" },
+    { "elide", 1u, "" },
+    { "empty_asm", 117u, "" },
+    { "float128", 63u, "" },
+    { "fn_typedef_decl", 4u, "" },
+    { "gnu_asm", 21u, "" },
+    { "label_diff", 11u, "" },
+    { "packed_bitfield", 1u, "" },
+    { "paren_str", 2u, "" },
+    { "pointee_addr", 1u, "" },
+    { "prefetch", 7u, "" },
+    { "request_align", 5u, "" },
+    { "string_value", 3u, "" },
+    { "tls_addr", 5u, "" },
+    { "tls_label", 3u, "" },
+    { "vector_arith", 53u, "pmulld 64 pcmpgtq 128 pcmpeqq 96" },
+    { "vector_div", 14u, "" },
+    { "vector_divmod", 46u, "" },
+    { "vector_mul", 22u, "pmulld 21" },
 };
 
 static WfOptFallback wf_opt_expected_fallbacks(const char* name)
 {
-    WfOptFallback expected = { name, 0u, 0u };
+    WfOptFallback expected = { name, 0u, "" };
     for (uint32_t i = 0u; i < sizeof(wf_opt_fallbacks) / sizeof(wf_opt_fallbacks[0]); i += 1u)
     {
         expected = strcmp(wf_opt_fallbacks[i].name, name) == 0 ? wf_opt_fallbacks[i] : expected;
@@ -348,7 +380,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
                 expected.functions);
         wf_print_file_tail(path[REPORT], 1024u);
     }
-    return failed == NULL && reported == expected.functions && wf_opt_is_baseline("self", path[OPT], expected.outside, pool->checked);
+    return failed == NULL && reported == expected.functions && wf_opt_is_baseline("self", path[OPT], path[REPORT], expected.outside, pool->checked);
 }
 
 static bool wf_opt_values(const WfGateCfg* cfg)
@@ -381,16 +413,14 @@ static bool wf_opt_values(const WfGateCfg* cfg)
     if (ok)
     {
         uint32_t functions = 0u;
-        uint32_t outside = 0u;
         const uint32_t fixtures = sizeof(wf_opt_fallbacks) / sizeof(wf_opt_fallbacks[0]);
         for (uint32_t i = 0u; i < fixtures; i += 1u)
         {
             functions += wf_opt_fallbacks[i].functions;
-            outside += wf_opt_fallbacks[i].outside;
         }
         printf("  [self] buster-wf-opt -O2 (#5829): %u value fixtures print what clang's code does; %u functions in %u of them take -O0's code, "
-               "as listed; of %" PRIu64 " instructions, %u in that code are not baseline x86-64, as listed (#5981) PASS\n",
-               pool.count, functions, fixtures, *pool.checked, outside);
+               "as listed; %" PRIu64 " instructions are baseline x86-64 but for the ones listed in that code (#5981) PASS\n",
+               pool.count, functions, fixtures, *pool.checked);
     }
     else
     {
@@ -579,6 +609,7 @@ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
 }
 
 // The scan has to see an instruction outside the baseline: a variable shift is shlx for x86-64-v3 and shl by %cl for x86-64.
+// And it has to say whose it is: -O0's pmulld (#5981) is known only in a function that the report has.
 static bool wf_opt_isa_control(const WfGateCfg* cfg)
 {
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
@@ -590,11 +621,25 @@ static bool wf_opt_isa_control(const WfGateCfg* cfg)
     {
         WfOptIsaScan scan;
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", v3 != 0u ? "-march=x86-64-v3" : "-march=x86-64", "-c", src, "-o", obj, NULL };
-        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_isa_scan(obj, &scan) && (scan.outside != 0u) == (v3 != 0u);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_isa_scan(obj, NULL, &scan) && (scan.outside != 0u) == (v3 != 0u);
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: a variable shift for %s: the scan must %s an instruction outside baseline x86-64\n",
                     v3 != 0u ? "x86-64-v3" : "x86-64", v3 != 0u ? "find" : "not find");
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    if (ok)
+    {
+        WfOptIsaScan told;
+        WfOptIsaScan silent;
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-report", "-c", src, "-o", obj, NULL };
+        ok = wf_write_text(src, "typedef int V __attribute__((vector_size(16)));\nV mul(V a, V b) { return a * b; }\nint one(void) { return 1; }\n") &&
+             wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_isa_scan(obj, log, &told) && wf_opt_isa_scan(obj, NULL, &silent) &&
+             told.outside == 1u && told.optimized == 0u && silent.outside == 1u && silent.optimized == 1u;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: -O0's pmulld must count as an optimized function's only when the report leaves its function out\n");
             wf_print_file_tail(log, 2048u);
         }
     }
@@ -698,7 +743,7 @@ static bool wf_opt_sqlite(const WfGateCfg* cfg, const char* tag, char* const* fl
         fprintf(stderr, "[sqlite] FAIL: buster-wf-opt -O2 --opt-strict (%s) doesn't build a shell that prints what clang's does:\n", tag);
         wf_print_file_tail(log, 2048u);
     }
-    ok = ok && wf_opt_is_baseline("sqlite", obj[0], 0u, &checked) && wf_opt_is_baseline("sqlite", obj[1], 0u, &checked);
+    ok = ok && wf_opt_is_baseline("sqlite", obj[0], NULL, "", &checked) && wf_opt_is_baseline("sqlite", obj[1], NULL, "", &checked);
     if (ok)
     {
         printf("  [sqlite] %s: sqlite3.c and shell.c from buster-wf-opt -O2 --opt-strict print what clang's do, in %" PRIu64

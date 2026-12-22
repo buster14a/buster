@@ -1666,8 +1666,9 @@ called is checked at the end.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
-  Objects with functions that fall back are checked too; `-O0`'s lowering has some instructions outside it
-  ([#5981](https://github.com/buster14a/buster/issues/5981)), which `wf_opt_fallbacks` counts for each fixture.
+  Objects with functions that fall back are checked too. `-O0`'s lowering has some instructions outside it
+  ([#5981](https://github.com/buster14a/buster/issues/5981)): `wf_opt_fallbacks` has each fixture's by mnemonic and count, and
+  one in a function that `--opt-report` doesn't name fails.
 
 ## Switch dispatch: jump tables (#5744)
 
