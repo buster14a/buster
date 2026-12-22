@@ -558,8 +558,40 @@ static uint32_t wf_b1d_intern_opt_ptr(WfOptCtx* opt, uint32_t target, uint8_t qu
     return out;
 }
 
+// The end of the unary expression or parenthesized type name at T that sizeof takes.
+static uint32_t wf_b1d_skip_sizeof_operand(const uint8_t* kinds, uint32_t t, uint32_t e)
+{
+    while (t < e && (kinds[t] == WF_TOK_STAR || kinds[t] == WF_TOK_AMP || kinds[t] == WF_TOK_PLUS || kinds[t] == WF_TOK_MINUS ||
+                     kinds[t] == WF_TOK_BITNOT || kinds[t] == WF_TOK_LNOT || kinds[t] == WF_TOK_KW_SIZEOF))
+    {
+        t += 1u;
+    }
+    t = t < e && kinds[t] == WF_TOK_LPAREN ? wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LPAREN, WF_TOK_RPAREN) : t + 1u;
+    bool postfix = true;
+    while (t < e && postfix)
+    {
+        if (kinds[t] == WF_TOK_DOT || kinds[t] == WF_TOK_ARROW)
+        {
+            t += 2u;
+        }
+        else if (kinds[t] == WF_TOK_LBRACKET)
+        {
+            t = wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
+        }
+        else if (kinds[t] == WF_TOK_LPAREN)
+        {
+            t = wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LPAREN, WF_TOK_RPAREN);
+        }
+        else
+        {
+            postfix = false;
+        }
+    }
+    return t < e ? t : e;
+}
+
 // Whether the array extent in [S, E) names an object, so that it may not be constant (C17 6.7.6.2p4). What sizeof and the
-// like hold doesn't count.
+// like hold counts only when it names an array of variable length.
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
@@ -568,8 +600,14 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         const uint8_t k = kinds[t];
         if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_BUILTIN_OFFSETOF)
         {
-            const bool grouped = t + 1u < e && kinds[t + 1u] == WF_TOK_LPAREN;
-            t = grouped ? wf_b1d_skip_balanced(kinds, t + 1u, e, WF_TOK_LPAREN, WF_TOK_RPAREN) - 1u : t + 1u;
+            const uint32_t after = wf_b1d_skip_sizeof_operand(kinds, t + 1u, e);
+            for (uint32_t u = t + 1u; u < after && !runtime; u += 1u)
+            {
+                const bool member = kinds[u - 1u] == WF_TOK_DOT || kinds[u - 1u] == WF_TOK_ARROW;
+                runtime = kinds[u] == WF_TOK_IDENT && !member && wf_b1d_is_local_ident(fc->mc, datas[u]) &&
+                          (fc->mc->loc_flags[datas[u]] & 1u) != 0u;
+            }
+            t = after - 1u;
         }
         else if (k == WF_TOK_IDENT)
         {
@@ -880,7 +918,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                     const int64_t cv = wf_eval_const_expr_cold(fc->eng, es, ee, &ep);
                     if (nd < 8u)
                     {
-                        dims[nd++] = cv > 0 ? (uint32_t)cv : 1u;
+                        dims[nd++] = cv > 0 ? (uint32_t)cv : 0u; // GNU C has arrays of no elements
                     }
                 }
             }
@@ -1222,21 +1260,6 @@ static bool wf_b1d_braced_str(const uint8_t* kinds, uint32_t p, uint32_t end)
     return text && q + 1u == end;
 }
 
-// Binds the function's locals in the engine, which knows only their types then, for its own evaluators; wf_bind_pop_to
-// takes them back. B1 keeps them out of binds.
-BUSTER_WF_COLD
-static void wf_b1d_bind_locals(WfB1FnCtx* fc)
-{
-    for (uint32_t di = 0u; di < fc->loc_dirty_count; di += 1u)
-    {
-        const uint32_t id = fc->loc_dirty[di];
-        if (wf_b1d_is_local_ident(fc->mc, id))
-        {
-            wf_bind_push(fc->eng, id, wf_bind_local_stack(0, fc->mc->loc_wf_ty[id]));
-        }
-    }
-}
-
 // The elements of type ETY that the initializer at P gives an array without a size.
 static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t ety, uint32_t p, uint32_t limit)
 {
@@ -1246,10 +1269,7 @@ static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32
     if (braced)
     {
         // A value may be a whole element or its first member's, which its type tells.
-        const uint32_t undo = fc->eng->undo_count;
-        wf_b1d_bind_locals(fc);
         count = wf_count_unsized_elems_cold(fc->eng, ety, p, end);
-        wf_bind_pop_to(fc->eng, undo);
     }
     else if (p < limit && kinds[p] == WF_TOK_STR)
     {
@@ -1294,9 +1314,9 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         const uint32_t sz = wf_type_byte_size(fc->eng, wty);
         sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_BSS, al, NULL, sz == 0u ? 1u : sz);
     }
-    else if (wf_ty_is_float128(wty))
+    else if (wf_b1_refuse_type(fc, wty))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 initializer refused in B1");
+        // Its bytes are -O0's to make.
     }
     else
     {
@@ -1472,7 +1492,6 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
             const uint32_t id = fc->loc_dirty[di];
             if (wf_b1d_is_local_ident(mc, id))
             {
-                wf_bind_push(eng, id, wf_bind_local_stack(0, mc->loc_wf_ty[id]));
                 if (fc->opt != NULL && id <= eng->ident_count && saved_ex_n < 256u)
                 {
                     saved_ex_ids[saved_ex_n] = id;
@@ -1737,7 +1756,6 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 wf_b1d_ensure_structured(fc->eng, io_structured);
                 const uint32_t saved_u = fc->eng->undo_count;
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
-                wf_b1d_bind_locals(fc);
                 uint32_t dummy_next = s;
                 sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
                 wf_bind_pop_to(fc->eng, saved_u);
