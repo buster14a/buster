@@ -546,11 +546,13 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
 - **What stays a call:** a body with a `static` object, a label, `goto`, a `switch`, an `asm` statement, `__func__`,
   `cleanup` or its own `va_start`; a variadic function, and one that returns an `__int128` or a `long double`; one that is
   being expanded already; and a call before the definition. A body with a loop or a return before its last statement, or
-  with more than 512 tokens, is called too, since the expansion's variables have no registers, but not when it is a C17
-  inline definition, which has nothing to call. One of those that can't be expanded is still called, as another unit may
-  have its external definition; without one, the linker names it. A function whose address is taken has its copy too.
-- **Limits:** eight levels, 16,384 body tokens for one outermost call and 65,536 for one function, and 512 expansions in a
-  unit of bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on
+  with more than 96 tokens, is called too, but not when it is a C17 inline definition, which has nothing to call. One of
+  those that can't be expanded is still called, as another unit may have its external definition; without one, the linker
+  names it. A function whose address is taken has its copy too.
+- **Size:** one outermost call expands 256 body tokens at most, nested ones included, and calls the rest. Without the
+  two limits `lnk.c`'s text grew by 12.8%, two thirds of it 56 copies of one BLAKE3 function; radbin ran no faster.
+- **Limits:** eight levels, 16,384 body tokens for one outermost call where nothing can be called and 65,536 for one
+  function, and 512 expansions in a unit of bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on
   the function and the definitions before it, so objects are the same at every tile target.
 - **Reading a body** (`wf_ai_read_body_cold`) happens once a unit, at the function's first call. The intrinsics' headers
   define 4,104 of these functions and radbin calls 64 of them, so a definition costs one flag.

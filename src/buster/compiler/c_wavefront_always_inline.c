@@ -13,12 +13,16 @@
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
 #define BUSTER_WF_AI_MAX_SLOTS 262144u
 #define BUSTER_WF_AI_MAX_DEPTH 8u
-// A longer body is called: its call is a small part of its time and its copies would be a large part of the text.
-#define BUSTER_WF_AI_MAX_TOKENS 512u
+// A longer body is called: its call is a small part of its time and its copies would be a large part of the text. These
+// two limits keep a program's text within 1% of what it is with calls, and fast ones as fast as with 512 and 1,024.
+#define BUSTER_WF_AI_MAX_TOKENS 96u
+// Nested calls multiply: BLAKE3's portable rounds hold 56 copies of one function. One outermost call expands this many
+// body tokens at most, then calls.
+#define BUSTER_WF_AI_MAX_CALL_TOKENS 256u
 // Every expansion of a body that defines a struct, union or enum makes another type, and a unit has 8,191 of them.
 #define BUSTER_WF_AI_MAX_TAG_EXPANSIONS 512u
-// Nested calls multiply. One outermost call expands this many body tokens at most, then calls.
-#define BUSTER_WF_AI_MAX_CALL_TOKENS 16384u
+// The same limit for bodies that have nothing to call.
+#define BUSTER_WF_AI_MAX_NEEDED_TOKENS 16384u
 // One function's text expands this many, so that its labels stay well inside the 32,768 of a flush.
 #define BUSTER_WF_AI_MAX_FN_TOKENS 65536u
 
@@ -467,7 +471,7 @@ static bool wf_ai_expands(const WfEngine* eng, const WfAlwaysInline* st, uint32_
     // An inline definition without an external one has nothing to call.
     const bool must = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     bool result = (flags & WF_AI_REFUSE) == 0u && st->depth < BUSTER_WF_AI_MAX_DEPTH && wf_ai_room(eng, d->tok_count) &&
-                  (st->depth == 0u || st->call_tokens + d->tok_count <= BUSTER_WF_AI_MAX_CALL_TOKENS) &&
+                  (st->depth == 0u || st->call_tokens + d->tok_count <= (must ? BUSTER_WF_AI_MAX_NEEDED_TOKENS : BUSTER_WF_AI_MAX_CALL_TOKENS)) &&
                   (st->fn_name != eng->cur_fn_name_id || st->fn_tokens + d->tok_count <= BUSTER_WF_AI_MAX_FN_TOKENS);
     result = result && (must || ((flags & (WF_AI_EARLY | WF_AI_LOOP)) == 0u && d->tok_count <= BUSTER_WF_AI_MAX_TOKENS));
     result = result && ((flags & WF_AI_NEW_TAGS) == 0u || st->tag_expansions < BUSTER_WF_AI_MAX_TAG_EXPANSIONS);

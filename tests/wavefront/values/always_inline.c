@@ -177,28 +177,29 @@ int ai_snapshots(void)
     return r * 2 + (kept.a[0] == 1 && same48(s).a[0] == 5);
 }
 
-// Parameters of nested and qualified declarators.
-#define KIND(e) _Generic((e), int*: 1, const int*: 2, int* const*: 3, const int* const*: 4, volatile int*: 5, int (*)[3]: 6, const int (*)[3]: 7, \
-                         int (*)(int): 8, int (**)(int): 9, default: 10)
-AI int kinds(int* a, const int* b, int* const* c, const int* const* const d, volatile int* e)
-{
-    return KIND(a) + KIND(b) * 11 + KIND(c) * 121 + KIND(d) * 1331 + KIND(e) * 14641 + *a + *b * 2 + **c * 3 + **d * 4 + *e * 5;
-}
-AI int array_kinds(int f[3], int (*g)[3], const int (*h)[3]) { return KIND(f) + KIND(g) * 11 + KIND(h) * 121 + f[2] * 6 + (*g)[1] * 7 + (*h)[0] * 8; }
-AI int function_kinds(int i(int), int (*const* j)(int), int (*(*k)(int (*)(int)))(int))
-{
-    return KIND(i) + KIND(*j) * 11 + KIND(&*k) * 121 + i(3) + (*j)(4) + k(i)(5);
-}
+// Parameters of nested and qualified declarators: each body asks for its parameter's type, which is right only if the
+// qualifiers of every level come with it. IS prefers the exact type to the one without a qualifier.
+#define IS(e, type, other) _Generic((e), type: 1, other: 2, default: 3)
+AI int k_ptr(int* const a) { return IS(a, int*, const int*) + *a; }
+AI int k_const(const int* a) { return IS(a, const int*, int*) + *a; }
+AI int k_level(int* const* a) { return IS(a, int* const*, int**) + **a; }
+AI int k_both(const int* const* const a) { return IS(a, const int* const*, const int**) + **a; }
+AI int k_volatile(volatile int* a) { return IS(a, volatile int*, int*) + *a; }
+AI int k_deep(const int** const* a) { return IS(a, const int** const*, const int***) + ***a; }
+AI int k_array(const int a[3]) { return IS(a, const int*, int*) + a[2]; }
+AI int k_rows(const int (*a)[3]) { return IS(a, const int (*)[3], int (*)[3]) + (*a)[1]; }
+AI int k_function(int a(int)) { return IS(a, int (*)(int), int (*)(long)) + a(3); }
+AI int k_pointers(int (*const* a)(int)) { return IS(a, int (*const*)(int), int (**)(int)) + (*a)(4); }
+AI int k_returns(int (*(*a)(int (*)(int)))(int)) { return IS(a, int (*(*)(int (*)(int)))(int), int*) + a(ai_id)(5); }
 static int (*const ai_ids[1])(int) = { ai_id };
-AI int inner_kinds(int* const p, const int* q)
-{
-    return kinds(p, q, &p, &q, p) + array_kinds(p, (int (*)[3])p, (const int (*)[3])q) * 3 + function_kinds(ai_id, ai_ids, ai_pick) * 5;
-}
+AI int k_nested(int* const p, const int* q) { const int** r = &q; return k_ptr(p) + k_const(q) * 7 + k_level(&p) * 49 + k_both(&q) * 343 + k_deep(&r) * 5; }
 int ai_declarators(int x)
 {
     const char a = 3, q = 4;
     int v[3] = { x, 8, 9 };
-    return inner_kinds(v, v + 0) + a + q + (int)sizeof a;
+    int r = k_nested(v, v + 1) + k_ptr(v) + k_const(v + 1) * 5 + k_volatile(v) * 25 + k_array(v) * 125 + k_rows((const int (*)[3])v) * 3;
+    r += k_function(ai_id) * 11 + k_pointers(ai_ids) * 121 + k_returns(ai_pick) * 1331;
+    return r + a + q + (int)sizeof a;
 }
 
 // The body's names are the file's, whatever the caller calls its own.
