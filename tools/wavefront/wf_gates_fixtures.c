@@ -28,6 +28,8 @@ struct WfFx
     // Every compile's and link's messages go to this file.
     char log[BUSTER_WF_FX_PATH];
     uint32_t bad;
+    // A control's own failure is expected: it is counted, not printed.
+    bool quiet;
 };
 
 // A unit both compilers must compile (no message), or both must refuse, buster-wf-cc with the message.
@@ -55,9 +57,12 @@ __attribute__((format(printf, 2, 3))) static void wf_fx_fail(WfFx* fx, const cha
 {
     va_list args;
     va_start(args, format);
-    printf("FAIL: ");
-    vprintf(format, args);
-    printf("\n");
+    if (!fx->quiet)
+    {
+        printf("FAIL: ");
+        vprintf(format, args);
+        printf("\n");
+    }
     va_end(args);
     fx->bad += 1u;
 }
@@ -105,7 +110,10 @@ static bool wf_fx_need(WfFx* fx, int rc, const char* what)
     if (rc != 0)
     {
         wf_fx_fail(fx, "%s: exit %d:", what, rc);
-        wf_fx_print_file(fx->log);
+        if (!fx->quiet)
+        {
+            wf_fx_print_file(fx->log);
+        }
     }
     return rc == 0;
 }
@@ -1519,7 +1527,7 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
         argv[fixed++] = "-MD";
     }
     wf_fx_out(fx, work, "%s/alone", group->name);
-    bool ok = wf_mkdir_p(work);
+    bool ok = wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making a group's directory");
     for (uint32_t u = 0u; u < group->unit_count && ok; u += 1u)
     {
         snprintf(src[u], sizeof(src[u]), "%s/%s", dir, group->units[u]);
@@ -1572,7 +1580,32 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
             }
         }
     }
-    printf("preamble %s: %u failures over %u units\n", group->name, fx->bad - before, group->unit_count);
+    if (!fx->quiet)
+    {
+        printf("preamble %s: %u failures over %u units\n", group->name, fx->bad - before, group->unit_count);
+    }
+}
+
+// The runner's control: a group whose directory can't be made, a file having its name, must fail rather than run nothing.
+static void wf_fx_batch_control(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "blocked",
+        .written = true,
+        .unit_count = 1u,
+        .units = { "none.c" },
+    };
+    WfFx control = *fx;
+    char path[BUSTER_WF_FX_PATH];
+    control.bad = 0u;
+    control.quiet = true;
+    wf_fx_out(fx, path, "blocked");
+    const bool written = wf_write_text(path, "");
+    wf_fx_batch(&control, &group);
+    if (!written || control.bad != 1u)
+    {
+        wf_fx_fail(fx, "the batch runner's control: a group without its directory must fail once, not %u times", control.bad);
+    }
 }
 
 // The groups whose units are files.
@@ -1787,6 +1820,7 @@ static void wf_fx_preamble(WfFx* fx)
     {
         snprintf(fx->extra, sizeof(fx->extra), "%s", wf);
         wf_fx_in(fx, dir, "preamble");
+        wf_fx_batch_control(fx);
         // Compositional header replay (#4961) records p_line_fresh.h: its second include of the #pragma once p_once.h is
         // an include point, where the flat recorder aborted. P_HERE then stays lazy until a unit uses it, so the r_
         // group's block is captured and restored rather than refused; the l_ group still covers the __LINE__ refusal.
