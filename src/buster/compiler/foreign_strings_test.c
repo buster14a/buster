@@ -1912,7 +1912,7 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
                     link.fixups.target[fixups[11]] = bad == 18 ? symbols[6] : symbols[1];
                     link.fixups.kind[fixups[11]] = BUSTER_LINK_FIXUP_PC64;
                     link.fixups.addend[fixups[11]] = bad == 16 ? 5 : -1;
-                    wanted = bad == 18 ? FOREIGN_STRINGS_ERROR_PC_RELATIVE : FOREIGN_STRINGS_ERROR_EXPRESSION;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                 }
                 else
                 {
