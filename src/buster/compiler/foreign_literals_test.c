@@ -797,6 +797,140 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
     }
 }
 
+// Every row's kind in one program, with bytes that no two entries of a kind share: a table of each entry's address and a copy
+// that nothing merges, which the program compares, with the entry's alignment.
+#define BUSTER_FOREIGN_LITERALS_TEST_OBJECTS 3
+#define BUSTER_FOREIGN_LITERALS_TEST_OBJECT_ENTRIES 6
+#define BUSTER_FOREIGN_LITERALS_TEST_MIXED 9
+#define BUSTER_FOREIGN_LITERALS_TEST_SOURCE (256u << 10)
+
+static const char foreign_literals_test_mixed_entry[] =
+    "struct Row { const unsigned char* have; const unsigned char* wanted; unsigned length; unsigned alignment; };\n"
+    "extern const struct Row table_0[], end_0[], table_1[], end_1[], table_2[], end_2[];\n"
+    "static int wrong(const struct Row* row, const struct Row* end)\n{\n    int count = 0;\n    for (; row < end; row += 1)\n    {\n"
+    "        int same = (unsigned long)row->have % row->alignment == 0;\n"
+    "        for (unsigned i = 0; i < row->length; i += 1) { same = same && ((const volatile unsigned char*)row->have)[i] == row->wanted[i]; }\n"
+    "        count += !same;\n    }\n    return count;\n}\n"
+    "void _start(void)\n{\n    const long count = wrong(table_0, end_0) + wrong(table_1, end_1) + wrong(table_2, end_2);\n"
+    "    __asm__ volatile(\"syscall\" : : \"a\"(60L), \"D\"(count == 0 ? 42L : 101L));\n}\n";
+
+// The bytes of entry `id` of row `r`: a constant's all differ from one to the next, and a string's characters aren't zero.
+static uint32_t foreign_literals_test_mixed_bytes(uint32_t r, uint32_t id, uint8_t bytes[64])
+{
+    const ForeignLiteralsTestEntries* row = &foreign_literals_test_entries[r];
+    const uint32_t length = row->strings ? 4 * row->size : row->size;
+    memset(bytes, 0, 64);
+    for (uint32_t i = 0; i < length; i += row->strings ? row->size : 1)
+    {
+        const uint32_t mixed = id * 37 + i * i * 11 + i * r + 3 * r;
+        const bool end = row->strings && i == 3 * row->size;
+        bytes[i] = end ? 0 : row->strings ? (uint8_t)(1 + mixed % 255) : (uint8_t)mixed;
+    }
+    return length;
+}
+
+// Appends an entry's bytes to a source as a directive. Returns the source's length.
+static uint64_t foreign_literals_test_mixed_directive(char* source, uint64_t at, const uint8_t* bytes, uint32_t length)
+{
+    for (uint32_t i = 0; i < length && at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE; i += 1)
+    {
+        at += (uint64_t)snprintf(source + at, BUSTER_FOREIGN_LITERALS_TEST_SOURCE - at, "%s%u%s", i == 0 ? ".byte " : ",", bytes[i], i + 1 == length ? "\n" : "");
+    }
+    return at;
+}
+
+// Object `o`'s source: of each row six entries, one of them twice and some the other objects' too, `ids` of them.
+static bool foreign_literals_test_mixed_source(char* source, uint32_t o)
+{
+    const uint32_t ids[BUSTER_FOREIGN_LITERALS_TEST_OBJECT_ENTRIES] = { o, o + 1, 7, o + 2, 7, 20 + o };
+    uint64_t at = (uint64_t)snprintf(source, BUSTER_FOREIGN_LITERALS_TEST_SOURCE, ".section .note.GNU-stack,\"\",@progbits\n.section .data.table,\"aw\",@progbits\n.balign 8\n.globl table_%u\ntable_%u:\n", o, o);
+    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(foreign_literals_test_entries) && at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE; r += 1)
+    {
+        const ForeignLiteralsTestEntries* row = &foreign_literals_test_entries[r];
+        for (uint32_t e = 0; e < BUSTER_ARRAY_LENGTH(ids) && at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE; e += 1)
+        {
+            uint8_t bytes[64];
+            const uint32_t length = foreign_literals_test_mixed_bytes(r, ids[e], bytes);
+            at += (uint64_t)snprintf(source + at, BUSTER_FOREIGN_LITERALS_TEST_SOURCE - at, ".section %s,\"%s\",@progbits,%u,unique,%u\n.balign %u\n.Lentry_%u_%u:\n", row->section,
+                                     row->strings ? "aMS" : "aM", row->size, r + 1, row->alignment, r, e);
+            at = foreign_literals_test_mixed_directive(source, at, bytes, length);
+            at += at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE ? (uint64_t)snprintf(source + at, BUSTER_FOREIGN_LITERALS_TEST_SOURCE - at, ".section .data.copies,\"aw\",@progbits\n.Lcopy_%u_%u:\n", r, e) : 0;
+            at = foreign_literals_test_mixed_directive(source, at, bytes, length);
+            at += at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE ? (uint64_t)snprintf(source + at, BUSTER_FOREIGN_LITERALS_TEST_SOURCE - at,
+                                                                               ".section .data.table,\"aw\",@progbits\n.quad .Lentry_%u_%u,.Lcopy_%u_%u\n.long %u,%u\n", r, e, r, e, length, row->alignment) :
+                                                             0;
+        }
+    }
+    at += at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE ? (uint64_t)snprintf(source + at, BUSTER_FOREIGN_LITERALS_TEST_SOURCE - at, ".globl end_%u\nend_%u:\n", o, o) : 0;
+    return at < BUSTER_FOREIGN_LITERALS_TEST_SOURCE;
+}
+
+// Whether a map lists a pool of sections `section`, of `size` bytes.
+static bool foreign_literals_test_listed(const char* map, const char* section, uint64_t size)
+{
+    char pool[64];
+    const int length = snprintf(pool, sizeof(pool), " <internal>(%s) 0x", section);
+    bool result = false;
+    for (const char* line = map != 0 ? strstr(map, pool) : 0; !result && line != 0; line = strstr(line + length, pool))
+    {
+        result = strtoull(line + length + 16, 0, 16) == size;
+    }
+    return result;
+}
+
+static void foreign_literals_test_mixed(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    ForeignTestPath map;
+    char lanes[16];
+    char* arguments[BUSTER_FOREIGN_LITERALS_TEST_OBJECTS + 9];
+    char* source = arena_push(arena, BUSTER_FOREIGN_LITERALS_TEST_SOURCE, 1);
+    snprintf(map, sizeof(map), "%s/literals_mixed.map", directory);
+    arguments[0] = foreign_driver_dedup_compile(tally, directory, "literals_mixed_entry", "", foreign_literals_test_mixed_entry, "c", BUSTER_TEST_CC, arena);
+    bool ready = source != 0 && arguments[0] != 0;
+    for (uint32_t o = 0; ready && o < BUSTER_FOREIGN_LITERALS_TEST_OBJECTS; o += 1)
+    {
+        char name[32];
+        snprintf(name, sizeof(name), "literals_mixed_%u", o);
+        arguments[o + 1] = foreign_literals_test_mixed_source(source, o) ? foreign_driver_dedup_compile(tally, directory, name, "", source, "s", BUSTER_TEST_CC, arena) : 0;
+        ready = arguments[o + 1] != 0;
+    }
+    foreign_test_expect(tally, ready, "the objects of every kind compile", "literals_mixed");
+    const uint32_t count = BUSTER_FOREIGN_LITERALS_TEST_OBJECTS + 1;
+    arguments[count] = (char*)"-pie";
+    arguments[count + 1] = (char*)"--dynamic-linker";
+    arguments[count + 2] = (char*)"/lib64/ld-linux-x86-64.so.2";
+    arguments[count + 3] = (char*)"--lanes";
+    arguments[count + 4] = lanes;
+    arguments[count + 5] = (char*)"--merge-strings";
+    arguments[count + 6] = (char*)"-Map";
+    arguments[count + 7] = map;
+    snprintf(lanes, sizeof(lanes), "1");
+    if (ready)
+    {
+        foreign_driver_test_invoke(tally, directory, "literals_mixed_plain", "-o", arguments, count + 5, true, 42, arena);
+    }
+    String8 first = { 0 };
+    for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+    {
+        char name[48];
+        snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+        snprintf(name, sizeof(name), "literals_mixed_lanes%u", foreign_test_lanes[l]);
+        const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 8, true, 42, arena);
+        const String8 listed = foreign_test_read(arena, map);
+        first = l == 0 ? merged : first;
+        foreign_test_expect(tally, foreign_driver_test_same(first, merged), "every lane count merges the same bytes", name);
+        for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(foreign_literals_test_entries); r += 1)
+        {
+            const ForeignLiteralsTestEntries* row = &foreign_literals_test_entries[r];
+            const uint32_t length = row->strings ? 4 * row->size : row->size;
+            const uint32_t stride = length > row->alignment ? length : row->alignment;
+            // Each entry once, and one of the zeros that fill up to the next.
+            const uint64_t entries = BUSTER_FOREIGN_LITERALS_TEST_MIXED + (stride > length ? 1 : 0);
+            foreign_test_expect(tally, foreign_literals_test_listed(listed.pointer, row->section, (entries - 1) * stride + length), "each kind's pool has its entries once", row->section);
+        }
+    }
+}
+
 // A shared library whose literals its executable reads, in both of them, and across the two.
 static const char* const foreign_literals_test_shared_sources[] = {
     "static const char* const names[] = { \"library one\", \"common\", \"library two\" };\n"
@@ -869,6 +1003,7 @@ static bool foreign_literals_test(const char* directory, Arena* arena)
     ForeignTestTally tally = { .check = "foreign command string literals" };
     foreign_literals_test_rules(&tally, directory, arena);
     foreign_literals_test_entries_rules(&tally, directory, arena);
+    foreign_literals_test_mixed(&tally, directory, arena);
     foreign_literals_test_shared(&tally, directory, arena);
     arena_pop_to(arena, saved);
     return foreign_test_report(&tally);
