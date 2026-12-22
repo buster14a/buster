@@ -2691,14 +2691,52 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 4: c-testsuite 220/220 (single == batch + link + run == .expected)
 // ---------------------------------------------------------------------------
+// The executables run on this CPU where -march=znver5 builds of them died on Intel's (#5827): buster-wf-opt's optimizing
+// path on the smallest program, whose object is then linked statically by buster-ld on four lanes, whose waits have
+// to pass lane_wait's spins, and run. The link is repeated, since what a lane waits for depends on the schedule.
+static bool wf_shipped_runs(const WfGateCfg* cfg)
+{
+    bool result = cfg->ld_clang || wf_build_wait(cfg, 3u);
+    char log[PATH_MAX + 32];
+    snprintf(log, sizeof(log), "%s/shipped.log", cfg->tmp_dir);
+    char* argv_run[] = {
+        "/bin/sh", "-c",
+        "set -e\n"
+        "echo 'int main(void) { return 0; }' > \"$1/shipped.c\"\n"
+        "\"$2\" --wf-opt -O2 -c \"$1/shipped.c\" -o \"$1/shipped.o\"\n"
+        "test -n \"$4\" || exit 0\n"
+        "for round in 1 2 3 4 5 6 7 8 9 10 11 12; do\n"
+        "    \"$3\" -static --ld-path=\"$4\" -Wl,--lanes=4 \"$1/shipped.o\" -o \"$1/shipped\"\n"
+        "    \"$1/shipped\"\n"
+        "done",
+        "sh", (char*)cfg->tmp_dir, (char*)cfg->wf_opt_cc_bin, (char*)cfg->clang_bin, cfg->ld_clang ? "" : (char*)cfg->ld_bin, NULL,
+    };
+    if (result && wf_run_proc(argv_run, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+    {
+        fprintf(stderr, "[ctest] FAIL: buster-wf-opt --wf-opt -O2, then a static buster-ld --lanes=4 link, 12 times:\n");
+        wf_print_file_tail(log, 4096u);
+        result = false;
+    }
+    if (result)
+    {
+        printf("  [ctest] buster-wf-opt --wf-opt -O2%s run on this CPU PASS\n", cfg->ld_clang ? "" : " and 12 static buster-ld --lanes=4 links");
+    }
+    return result;
+}
+
 static bool wf_gate_ctest(const WfGateCfg* cfg)
 {
     bool result;
     bool done = false;
     char* files[512];
     uint32_t cnt = 0u;
-    DIR* const d = opendir(cfg->ctest);
-    if (d == NULL)
+    const bool shipped = wf_shipped_runs(cfg);
+    DIR* const d = shipped ? opendir(cfg->ctest) : NULL;
+    if (!shipped)
+    {
+        result = false;
+    }
+    else if (d == NULL)
     {
         fprintf(stderr, "[ctest] FAIL: cannot open %s\n", cfg->ctest);
         result = false;
