@@ -5801,9 +5801,10 @@ static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
 }
 
 // The '#' at pos, which the vector loop or the rare path met: a directive, or a stray token. Returns where to go on. The
-// test is here, not in its callers, so that wf_lex_tile_core's code and its neighbours' places stay as they were (#5912).
-BUSTER_WF_WARM_FE
-static __attribute__((noinline)) uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
+// test is here, not in its callers, and the calling convention is wf_handle_directive's, so that wf_lex_tile_core's code
+// and the places of the hot functions behind it stay as they were (#5912).
+BUSTER_WF_PRESERVE_WARM_FE
+static uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
 {
     uint64_t next = pos + 1u;
     if (BUSTER_LIKELY(wf_hash_starts_line(eng, pos)))

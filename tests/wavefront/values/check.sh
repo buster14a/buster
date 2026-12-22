@@ -1793,6 +1793,8 @@ int t = 2; #if 0\nint q;
 int t; /* c\n */ #define Q 7\nint q = Q;
 int t; \\\n #define Q 7\nint q = Q;
 int t; \\\n /* c */ \\\n #define Q 7\nint q = Q;
+int t; \\\n#define Q 7\nint q = Q;
+int t; \\\r\n#define Q 7\nint q = Q;
 #define E\nE #define Q 7\nint q = Q;
 #define H #\nint x = H;
 #define H # ## #\nint x = H;
@@ -1806,6 +1808,15 @@ status=0
 timeout 10 "$cc" -c -w "$out/hash_many.c" -o "$out/hash_many.o" > "$out/hash_many.txt" 2>&1 || status=$?
 if [ "$status" -ne 0 ]; then
     echo "hash_many: 60,000 directives behind comments did not compile in 10 seconds (exit $status)"
+    stray_bad=$((stray_bad + 1))
+fi
+# Two units of one process (#5912): the place the first one's last check recorded lies in a comment of the second.
+printf 'int hash_a; int hash_aa;\n/* c */ #define HASH_A 1\n' > "$out/hash_a.c"
+printf '/* a comment longer than the first unit is, with words after its end */ #define HASH_B 2\nint hash_b = HASH_B;\n' > "$out/hash_b.c"
+printf '#buster-wf-manifest-v1\njob a\nsrc %s\nobj %s\ndep \ntarget \njob b\nsrc %s\nobj %s\ndep \ntarget \n' "$out/hash_a.c" "$out/hash_a.o" "$out/hash_b.c" "$out/hash_b.o" > "$out/hash.man"
+if ! "$cc" -c -w "@$out/hash.man" > "$out/hash_man.txt" 2>&1 || ! "$cc" -c -w "$out/hash_b.c" -o "$out/hash_b1.o" || ! cmp -s "$out/hash_b.o" "$out/hash_b1.o"; then
+    echo "hash_man: the second unit of a batch differs from the unit alone"
+    cat "$out/hash_man.txt"
     stray_bad=$((stray_bad + 1))
 fi
 # A lone CR ends a line to clang, so a '#' behind it starts a directive.
