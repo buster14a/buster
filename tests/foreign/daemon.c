@@ -1005,6 +1005,10 @@ struct DaemonTestPair
 // References that no loaded section has, for the object to have the symbols whichever the edit uses.
 #define DAEMON_TEST_PERSONS ".section .note.names,\"\",@progbits\n.quad person_one, person_two\n"
 #define DAEMON_TEST_FRAME(target) ".section .note.names,\"\",@progbits\n.quad .eh_frame, person_one\n.section .rodata,\"a\"\n.long " target " - .\n"
+// Two functions of a section, the later one's records first, which start together once the first has no bytes: .eh_frame_hdr
+// has those of one address in the order of their records.
+#define DAEMON_TEST_TIE(first, second) \
+    ".section .text.tie,\"ax\",@progbits\n.subsection 1\n.cfi_startproc\n.fill " second ", 1, 0x90\n.cfi_endproc\n.subsection 0\n.cfi_startproc\n.fill " first ", 1, 0x90\n.cfi_endproc\n"
 #define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
 
 static const DaemonTestPair daemon_test_pairs[] = {
@@ -1013,6 +1017,11 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "a moved function in both units", "-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-shared", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "functions that start together", "-pie", "--eh-frame-hdr", 1, false, { { .nops = { 1, 1 }, .more = DAEMON_TEST_TIE("4", "8") } }, { { .nops = { 1, 1 }, .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
+    { "functions that start together in both units", "-pie", DAEMON_TEST_POOL, 2, false, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
+      { { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") }, { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
+    { "functions that move toward each other", "-pie", DAEMON_TEST_POOL, 2, true, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
+      { { .cfa = 24, .more = DAEMON_TEST_TIE("1", "11") }, { .cfa = 24, .more = DAEMON_TEST_TIE("1", "11") } } },
     // A pooled frame's records: the first unit keeps its CIEs, and the second has none in the output.
     { "both units' unwind records", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
     { "both units' unwind records", "-no-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },

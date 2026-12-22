@@ -4041,9 +4041,10 @@ struct DaemonFrameBytes
 
 // Rewrites .eh_frame_hdr's entries of the FDEs in the .eh_frame atoms that a patch has written, all of them (#5873). An
 // entry is its function's address and its FDE's, from the header's start, 4 bytes each: an atom's are those whose second
-// half is in it, 8 entries a compare, and the FDE there has the first. The entries are in the order of the functions,
-// which a fresh link would sort again where it changes: that is false, as is an entry that doesn't fit, or a read or a
-// write that fails. `changed` says whether the header was written.
+// half is in it, 8 entries a compare, and the FDE there has the first. The entries are in the order of the functions, and
+// those of one address in their FDEs' (executable_eh_frame_sort), which a fresh link would sort again where it changes:
+// that is false, as is an entry that doesn't fit, or a read or a write that fails. `changed` says whether the header was
+// written.
 static bool daemon_patch_frame_header(DaemonState* daemon, int fd, const ExecutableCapture* cap, const DaemonFrameBytes* frames, uint32_t frame_count, Arena* tmp, bool* changed)
 {
     const uint64_t offset = cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR];
@@ -4099,8 +4100,10 @@ static bool daemon_patch_frame_header(DaemonState* daemon, int fd, const Executa
     {
         const uint32_t left = count - 1 - first;
         const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, left < 8 ? left : 8);
-        const __m512i here = _mm512_slli_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8), 32);
-        const __m512i next = _mm512_slli_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8 + 8), 32);
+        // Each entry as one number, its function's address above its FDE's, both signed.
+        const __m512i sign = _mm512_set1_epi64((int64_t)(1ull << 31));
+        const __m512i here = _mm512_xor_si512(_mm512_rol_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8), 32), sign);
+        const __m512i next = _mm512_xor_si512(_mm512_rol_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8 + 8), 32), sign);
         result = _mm512_mask_cmpgt_epi64_mask(lanes, here, next) == 0;
     }
     return result && (!*changed || daemon_pwrite_exact(fd, header, size, offset));
