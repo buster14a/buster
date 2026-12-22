@@ -318,8 +318,9 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && needs.changes.outputs.glue != 'false') || github.event_name == 'merge_group') }}
     runs-on: ubuntu-26.04
-    # The full offline inventory can exceed ten minutes, including its deliberate timeout and cleanup cases.
-    timeout-minutes: 20
+    # GitHub ends a job whose runner died only at this limit, and 5 minutes later (#5963): it is what one costs the
+    # merge queue. The longest of 497 passing runs (15-22 December 2026) took 5.4 minutes.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
