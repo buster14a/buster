@@ -938,6 +938,47 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     return right;
 }
 
+// Vectors wider than 16 bytes by value within a unit, which an AVX -march accepts although it refuses them between objects
+// (#5849): opt_exec/wide_local.c prints what clang's code does, from -O0's lowering and beside optimized callers. A CPU without
+// AVX-512 builds the x86-64-v4 programs and doesn't run them.
+static bool wf_opt_wide_local(const WfGateCfg* cfg)
+{
+    char program[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
+    snprintf(program, sizeof(program), "%s/tests/wavefront/opt_exec/wide_local.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_wide.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_wide.log", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(exe[i], sizeof(exe[i]), "%s/opt_wide_%u", cfg->tmp_dir, i);
+        snprintf(out[i], sizeof(out[i]), "%s/opt_wide_%u.out", cfg->tmp_dir, i);
+    }
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
+    bool ok = true;
+    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+    {
+        const bool runs = (i & 2u) == 0u || v4_runs;
+        char* const arch = (i & 2u) != 0u ? "-march=x86-64-v4" : "-march=x86-64-v3";
+        char* const level = (i & 1u) != 0u ? "-O2" : "-O0";
+        char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, level, arch, "-c", program, "-o", obj, NULL };
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", arch, program, "-o", exe[1], NULL };
+        char* ld[] = { obj, "-o", exe[0], NULL };
+        ok = wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+             (!runs || (wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0 && wf_files_equal(out[0], out[1])));
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/wide_local.c with %s %s must print what clang's code does:\n", level, arch);
+            wf_print_file_tail(log, 1024u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] wide vectors by value within a unit (#5849): opt_exec/wide_local.c prints what clang's code does, at -O0 and -O2 for x86-64-v3%s PASS\n",
+               v4_runs ? " and x86-64-v4" : " (x86-64-v4 built, its run SKIPPED: this CPU has no AVX-512)");
+    }
+    return ok;
+}
+
 // A function whose IR needs more room than its tokens suggest is built again with more, and not left to -O0 (#5524): each of its
 // statements updates a bit-field that lies across the end of its unit, which takes some 40 instructions.
 static bool wf_opt_room(const WfGateCfg* cfg)
@@ -1027,10 +1068,11 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool abi = wf_opt_abi(cfg);
+    const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && isa && unseen && abi && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_local && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------

@@ -4905,6 +4905,13 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         }
     }
 
+#if BUSTER_WF_OPT
+    if (!eng->failed && wf_opt_avx_target(eng))
+    {
+        wf_opt_check_wide_functions_cold(eng);
+    }
+#endif
+
     const uint64_t te0 = timed ? wf_now_ns() : 0u;
     const bool built = !eng->failed && wf_build_elf(eng);
     const uint64_t te1 = timed ? wf_now_ns() : 0u;

@@ -1889,6 +1889,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
+  against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -1924,6 +1926,27 @@ ones it has (`c_wavefront_c17_cold.c`):
 - With `buster-wf-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
   operations have one sequence for every target.
 - The value fixture `baseline_isa.c` compares all of them with clang.
+
+## Vectors wider than 16 bytes with an AVX target (#5849)
+
+With AVX the x86-64 psABI passes and returns a 32-byte vector in `ymm` registers, with AVX-512 a 64-byte one in `zmm`, and so
+too most structs and unions that hold just one. `--wf-opt` turns `-march` into `__AVX2__` and `__AVX512F__`, but its functions
+pass all of these in memory. Clang's and gcc's code also expects such memory to have the vector's own alignment, and the
+lowering gives it 16 bytes ([#6029](https://github.com/buster14a/buster/issues/6029)). So with an AVX `-march` or `-mavx`,
+at every level, a type that is or holds a vector wider than 16 bytes is refused by name where it could cross to another
+object by value:
+
+- the definition of a function with external linkage, `weak` and `hidden` ones too, and a global alias of a static function;
+- a call of a function that the unit doesn't define with internal linkage, an unnamed or unprototyped argument included;
+- a call through a pointer, also when it is spelled `(f)(x)` or `(*f)(x)`;
+- `va_arg`;
+- a static function whose address is taken, since other code may call it.
+
+A call that stays in the unit keeps both sides on one convention and compiles: `<immintrin.h>`'s functions are static inline.
+So does passing a pointer to such a type. Without AVX nothing is refused, and 8- and 16-byte vectors follow the psABI on every
+target. `buster-wf-cc` ignores `-march` and has none of this code. `wf_opt_check_wide_functions_cold` (`c_wavefront_opt.c`)
+decides linkage and address-taking from the finished unit's symbols and relocations. `wf_opt_test`'s `wide_vector_abi` cases
+cover each refusal and each accepted form, on four targets and at two levels, and `opt_exec/wide_local.c` runs what is accepted.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 
