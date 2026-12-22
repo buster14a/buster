@@ -31220,6 +31220,10 @@ static uint32_t wf_parse_decl_item_cold(
                     {
                         lv[L].dims[lv[L].ndims++] = d;
                     }
+                    else
+                    {
+                        wf_fail_cold(eng, "a declarator with more than eight array dimensions in a row is not supported");
+                    }
                 }
                 else if (kinds[p] == WF_TOK_LPAREN)
                 {
