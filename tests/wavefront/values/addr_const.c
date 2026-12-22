@@ -150,6 +150,7 @@ const __WCHAR_TYPE__* ac_wstr[] = {&L"XYZ"[1], &(L"XYZ"[2]), L"XYZ" + 1, &*L"XYZ
 const unsigned short* ac_u16[] = {&u"XYZ"[1], u"XYZ" + 2, &2[u"XYZ"]};
 const __CHAR32_TYPE__* ac_u32[] = {&U"XYZ"[1], U"XYZ" + 2, &2[U"XYZ"]};
 const char* ac_wbytes = (const char*)L"XYZ" + 4;
+// Target and compiler behaviour, not strict ISO C: arithmetic on a pointer cast to a type the array does not have.
 const short* ac_sbytes = (const short*)L"XYZ" + 2;
 // The element's value, not its address, is what a postfix operator after the subscript applies to.
 int* ac_str_val = &("\1\2"[1])[ac_arr];
