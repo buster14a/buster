@@ -18,10 +18,10 @@
 // isn't run again. Before a wrong answer counts, clang's sanitizers run the program,
 // and one that they stop is left out.
 //
-// A wrong optimized program is searched for its function (diff_bisect): --bisect-fn=0..K gives the optimizer the first K + 1
-// functions and -O0's lowering the rest, so the search ends at the least K with a wrong answer after at most
-// ceil(log2(functions)) programs. It first runs the two ends: with nothing optimized the answer must be right, and else the
-// fault isn't the optimizer's.
+// A wrong program is searched for its function (diff_bisect): --bisect-fn=0..K gives the optimizer the first K + 1 functions and
+// -O0's lowering the rest, so the search ends at the least K whose answer is that of the whole program optimized, after at most
+// ceil(log2(functions)) programs. It first runs the two ends. Right with nothing optimized and wrong with everything, function
+// K's optimized code is wrong; the other way round its code from -O0 is. When both ends are wrong, no function is named.
 //
 // --known has `CASE TAB COMPILER TAB ISSUE` for each failure that is known, COMPILER being O0, O1, O2 or O3. A failure that
 // it doesn't list fails the run, and so does a listed one that is right, so a fix removes its lines.
@@ -251,7 +251,8 @@ typedef struct DiffCulprit DiffCulprit;
 struct DiffCulprit
 {
     bool found;
-    bool alone; // the answer is wrong with this function alone optimized
+    bool plain; // its code from -O0 is wrong, and not its optimized code
+    bool alone; // optimizing this function alone changes the answer too
     uint32_t index;
     uint32_t functions;
     uint32_t steps;
@@ -313,42 +314,56 @@ static uint32_t diff_functions(const DiffCfg* cfg, const DiffTarget* t, uint32_t
     return count;
 }
 
-// Finds the function whose optimized code makes T's program wrong.
+// Finds the function whose code makes T's program wrong.
 static DiffCulprit diff_bisect(const DiffCfg* cfg, const DiffTarget* t)
 {
     DiffCulprit c = { 0 };
     c.functions = diff_functions(cfg, t, 0u, NULL);
+    const bool none = c.functions != 0u && diff_probe(cfg, t, BUSTER_DIFF_NOTHING, BUSTER_DIFF_NOTHING);
+    const bool every = c.functions != 0u && diff_probe(cfg, t, 0u, c.functions - 1u);
     if (c.functions == 0u)
     {
         snprintf(c.why, sizeof(c.why), "the unit has no functions, or doesn't compile with nothing optimized");
     }
-    else if (!diff_probe(cfg, t, BUSTER_DIFF_NOTHING, BUSTER_DIFF_NOTHING))
+    else if (none == every)
     {
-        snprintf(c.why, sizeof(c.why), "it is wrong with nothing optimized too");
-    }
-    else if (diff_probe(cfg, t, 0u, c.functions - 1u))
-    {
-        snprintf(c.why, sizeof(c.why), "it is right with every function optimized");
+        snprintf(c.why, sizeof(c.why), "it is %s with nothing optimized, and with every function optimized", none ? "right" : "wrong");
     }
     else
     {
-        // The program is right with the first RIGHT functions optimized and wrong with the first WRONG.
-        uint32_t right = 0u;
-        uint32_t wrong = c.functions;
-        while (wrong - right > 1u)
+        // The program is as with nothing optimized when the first FEW functions are, and as with everything when the first MANY are.
+        uint32_t few = 0u;
+        uint32_t many = c.functions;
+        while (many - few > 1u)
         {
-            const uint32_t middle = right + (wrong - right) / 2u;
-            const bool ok = diff_probe(cfg, t, 0u, middle - 1u);
-            right = ok ? middle : right;
-            wrong = ok ? wrong : middle;
+            const uint32_t middle = few + (many - few) / 2u;
+            const bool as_none = diff_probe(cfg, t, 0u, middle - 1u) == none;
+            few = as_none ? middle : few;
+            many = as_none ? many : middle;
             c.steps += 1u;
         }
         c.found = true;
-        c.index = wrong - 1u;
-        c.alone = !diff_probe(cfg, t, c.index, c.index);
+        c.plain = every;
+        c.index = many - 1u;
+        c.alone = diff_probe(cfg, t, c.index, c.index) != none;
         (void)diff_functions(cfg, t, c.index, c.name);
     }
     return c;
+}
+
+// Prints what the search says.
+static void diff_print_culprit(const DiffCulprit* c)
+{
+    if (c->found)
+    {
+        printf("%sfunction %u of %u, '%s', in %u steps; %s\n", c->plain ? "-O0's code of " : "", c->index, c->functions, c->name, c->steps,
+               c->plain ? (c->alone ? "right when it alone is optimized" : "wrong when it alone is optimized")
+                        : (c->alone ? "wrong alone too" : "right when it alone is optimized"));
+    }
+    else
+    {
+        printf("no function: %s\n", c->why);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +410,7 @@ struct DiffCase
     DiffLeftOut left_out;
     DiffVerdict verdict[DIFF_COMPILERS];
     char reason[DIFF_COMPILERS][160];
-    DiffCulprit culprit; // of the first optimized level that is wrong
+    DiffCulprit culprit; // of the first optimized level that is wrong, or else of buster-wf-cc's program
 };
 
 // Csmith's options by seed, so that a range of seeds covers each. Every set keeps the programs' behavior defined.
@@ -588,6 +603,12 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
             const DiffTarget target = { args, BUSTER_DIFF_COUNT(args), dir, NULL, status, answer };
             result->culprit = diff_bisect(cfg, &target);
         }
+    }
+    if (result->verdict[DIFF_O0] == DIFF_WRONG && result->verdict[DIFF_O2] == DIFF_RIGHT)
+    {
+        char* args[] = { BUSTER_DIFF_FLAGS, "-O2", include, "-c", (char*)unit };
+        const DiffTarget target = { args, BUSTER_DIFF_COUNT(args), dir, NULL, status, answer };
+        result->culprit = diff_bisect(cfg, &target);
     }
     bool wrong = false;
     for (uint32_t c = 0u; c < DIFF_COMPILERS; c += 1u)
@@ -786,14 +807,10 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
             printf("  FAIL %s: %s is %s: %s\n", name, diff_compiler_names[k], v == DIFF_WRONG ? "wrong" : "refused", c->reason[k]);
         }
     }
-    if (c->left_out == DIFF_USED && c->culprit.found)
+    if (c->left_out == DIFF_USED && (c->culprit.found || c->culprit.why[0] != '\0'))
     {
-        printf("       function %u of %u, '%s', in %u steps%s\n", c->culprit.index, c->culprit.functions, c->culprit.name, c->culprit.steps,
-               c->culprit.alone ? "; wrong alone too" : "; right when it alone is optimized");
-    }
-    else if (c->left_out == DIFF_USED && c->culprit.why[0] != '\0')
-    {
-        printf("       no function: %s\n", c->culprit.why);
+        printf("       %s: ", name);
+        diff_print_culprit(&c->culprit);
     }
 }
 
@@ -862,14 +879,7 @@ static int diff_bisect_unit(const DiffCfg* cfg, char* const* args, uint32_t arg_
 {
     const DiffTarget target = { args, arg_count, cfg->dir, cfg->test, 0, NULL };
     const DiffCulprit c = diff_bisect(cfg, &target);
-    if (c.found)
-    {
-        printf("function %u of %u, '%s', in %u steps%s\n", c.index, c.functions, c.name, c.steps, c.alone ? "; wrong alone too" : "; right when it alone is optimized");
-    }
-    else
-    {
-        printf("no function: %s\n", c.why);
-    }
+    diff_print_culprit(&c);
     if (!cfg->keep_dir)
     {
         diff_remove_dir(cfg->dir);
@@ -928,7 +938,7 @@ static int diff_pass(char* const argv[], bool quiet)
 // A compiler with a fault: `faulty-cc REAL NAME INDEX ARGS...` is the driver REAL, but its optimized code for the function
 // NAME has a wrong constant: the one that the self-test's function INDEX has. Whether the function is optimized is read from
 // the object, where its bytes then aren't those that it has with nothing optimized. So what --bisect-fn does is tested, and
-// not assumed. With `!` after INDEX the constant is wrong in -O0's code too.
+// not assumed. With `!` after INDEX the constant is wrong in -O0's code too, and with `-` only there.
 static int diff_faulty_cc(int argc, char** argv)
 {
     char* args[BUSTER_DIFF_MAX_ARGS + 16u];
@@ -939,7 +949,8 @@ static int diff_faulty_cc(int argc, char** argv)
     uint32_t range_at = 0u;
     uint32_t object_at = 0u;
     const uint32_t constant = BUSTER_DIFF_MARK + (uint32_t)strtoul(argv[4], &end, 10);
-    const bool always = end[0] == '!';
+    const bool in_plain = end[0] == '!' || end[0] == '-';
+    const bool in_optimized = end[0] != '-';
     args[n++] = argv[2];
     for (int i = 5; i < argc && n < BUSTER_DIFF_MAX_ARGS; i += 1)
     {
@@ -975,7 +986,7 @@ static int diff_faulty_cc(int argc, char** argv)
             fprintf(stderr, "faulty-cc: %s has no function %s with the constant %#x\n", object, argv[3], constant);
             status = 98;
         }
-        else if (optimized || always)
+        else if (optimized ? in_optimized : in_plain)
         {
             at[0] ^= 0x40u;
             status = diff_write(object, data, bytes) ? 0 : 98;
@@ -1045,8 +1056,10 @@ static const DiffCheck diff_checks[] = {
     { "a fault in the 33rd of 65", "f32", "32", 65u, NULL, NULL, 0, "function 32 of 65, 'f32', in " },
     { "a fault in the last of 65", "main", "64", 65u, NULL, NULL, 0, "function 64 of 65, 'main', in " },
     { "a fault in the 58th of 100", "f57", "57", 100u, NULL, NULL, 0, "function 57 of 100, 'f57', in " },
-    { "no fault", NULL, NULL, 5u, NULL, NULL, 1, "no function: it is right with every function optimized" },
-    { "a fault in -O0's code too", "f1", "1!", 5u, NULL, NULL, 1, "no function: it is wrong with nothing optimized too" },
+    { "no fault", NULL, NULL, 5u, NULL, NULL, 1, "no function: it is right with nothing optimized, and with every function optimized" },
+    { "a fault in -O0's code too", "f1", "1!", 5u, NULL, NULL, 1, "no function: it is wrong with nothing optimized, and with every function optimized" },
+    { "a fault in -O0's code of the first of 3", "f0", "0-", 3u, NULL, NULL, 0, "-O0's code of function 0 of 3, 'f0', in 1 steps; right when it alone is optimized" },
+    { "a fault in -O0's code of the 41st of 64", "f40", "40-", 64u, NULL, NULL, 0, "-O0's code of function 40 of 64, 'f40', in 6 steps; right when it alone is optimized" },
     { "a right program", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
     { "a wrong program", "f0", "0", 0u, BUSTER_DIFF_PLAIN, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
     { "a wrong program that is known", "f0", "0", 0u, BUSTER_DIFF_PLAIN "int second(void) { return 1; }\n",

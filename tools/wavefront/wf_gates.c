@@ -722,7 +722,7 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467) and the csmith gate (#5524) run only where the list names them: `all` is the eleven gates every pull request
-// runs, msan and tsan are the merge queue's items, and csmith needs Csmith.
+// runs, msan and tsan are the merge queue's items, and csmith, which needs Csmith, runs beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
     const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0;

@@ -2220,9 +2220,11 @@ and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#th
 items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
 (#5467): `w1` and `w2` (the eleven gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
-with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan`,
+with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan,csmith`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
-against `buster-wf-cc`). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
+against `buster-wf-cc`; and [Csmith's programs for fixed
+seeds](commands/wavefront.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
+before the queue's last job on 22 December 2026). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
 (24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
 `tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
 apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
@@ -2254,7 +2256,7 @@ runner image without `qemu-user` can't pass with the CPU-start check skipped.
 Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s `prepare-wavefront` job, beside the
 main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
-Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, and in its `ci`
+Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-wavefront.sh` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's

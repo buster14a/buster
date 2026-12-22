@@ -627,13 +627,14 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         {
             cg->why = "B2 ran out of memory";
         }
-        else if (verify)
-        {
-            wf_opt_codegen_verify_b2(cg, eng, fn, funcs, &b2);
-        }
-        if (cg->why == NULL && !wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, &emit))
+        else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, &emit))
         {
             cg->why = emit.refused;
+        }
+        else if (verify)
+        {
+            // Not before K-Emit: it refuses functions with vector values, whose spills B2's checker doesn't know.
+            wf_opt_codegen_verify_b2(cg, eng, fn, funcs, &b2);
         }
         cg->mod.arena.used = mark;
     }

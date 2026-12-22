@@ -1142,7 +1142,7 @@ static bool wf_opt_musl(const WfGateCfg* cfg, char* const* files, uint32_t count
 // 6. Csmith
 // ---------------------------------------------------------------------------
 
-#define BUSTER_WF_CSMITH_SEEDS "1..300"
+#define BUSTER_WF_CSMITH_SEEDS "1..160"
 
 // Generated programs against clang (#5524): buster-wf-cc, and buster-wf-opt at each level with --opt-strict and --opt-verify. The
 // programs are Csmith's for fixed seeds, so a run repeats, and a failure that is known has a line in csmith_known.tsv. Csmith

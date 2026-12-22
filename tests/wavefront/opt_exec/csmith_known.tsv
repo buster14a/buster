@@ -1,0 +1,3 @@
+// Csmith seeds that a driver is known to get wrong, for wf_gates --only csmith (#5524): `SEED TAB COMPILER TAB #ISSUE`, where the
+// compiler is O0 (buster-wf-cc) or O1, O2 or O3 (buster-wf-opt). A failure that isn't here fails the gate, and so does one that
+// is here and right, so a fix removes its lines.
