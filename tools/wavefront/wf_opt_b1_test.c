@@ -1379,7 +1379,8 @@ static bool b1_run_refusals(void)
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
         "V r_vector_not(V* v) { return !*v; }\n"
         "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
-        "V r_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
+        "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
+        "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
         "int k_builtin(unsigned v) { __builtin_prefetch(&v); return __builtin_popcount(v); }\n"
         "int k_vla(int n) { int a[n]; a[0] = n; return a[0]; }\n"
@@ -1393,9 +1394,9 @@ static bool b1_run_refusals(void)
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
-                                           "r_vector_not", "r_vector_designated", "r_vector_builtin" };
+                                           "r_vector_not", "r_vector_designated", "r_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_proto", "k_vector", "k_vector_list", "k_vector_asm" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;

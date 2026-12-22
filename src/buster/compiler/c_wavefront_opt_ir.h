@@ -250,7 +250,7 @@ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_
                "WFIRBIN1 opcode numbering is append-only; keep the 87 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
-// x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys. An instruction outside baseline x86-64 is there only when
+// x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
 // the source names it or the target has it. bsf and bsr leave a zero's result undefined.
 #define BUSTER_WF_X86_LIST(X) \
     X(BSF, "bsf") \
@@ -264,6 +264,14 @@ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_
     X(XGETBV, "xgetbv") /* ecx from the word at op0; then eax and edx to the two words there */ \
     X(CMPXCHG16B, "cmpxchg16b") /* on the object that the word at op0 + 32 points to: it gets the 16 bytes at op0 + 16 if it has \
                                    those at op0, which get what it had */ \
+    X(SHA256RNDS2, "sha256rnds2") /* the 16 bytes at op0 get the instruction's result from them, those at op0 + 16 and, for xmm0, \
+                                     those at op0 + 32 */ \
+    X(VPCMPUB, "vpcmpub") /* the word at op0 gets a bit for each of the 64 bytes that it points to, as unsigned numbers: whether \
+                             the immediate's comparison with those that the next word points to holds */ \
+    X(VPERMI2B, "vpermi2b") /* four words at op0 point to 64 bytes each: the last ones get, for each byte of the first, the one \
+                               that its low seven bits name in the second and the third together */ \
+    X(VMOVDQU8, "vmovdqu8") /* the 64 bytes that the last of four words at op0 points to get those that the second one points to \
+                               where the first has a bit, and elsewhere the third's. The others of the second aren't read */ \
     X(PREFETCHNTA, "prefetchnta") /* the line of op0, as the next three */ \
     X(PREFETCHT2, "prefetcht2") \
     X(PREFETCHT1, "prefetcht1") \
@@ -278,18 +286,24 @@ enum WfOptX86
     WF_X86_COUNT,
     WF_X86_LAST_UN = WF_X86_BSWAP,
     WF_X86_LAST_BIN = WF_X86_BZHI,
-    WF_X86_LAST_FIXED = WF_X86_CMPXCHG16B, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
+    WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
 };
 
 // The operations of vec.un and vec.bin on v128 (#5994): the low byte of the low aux word, whose second byte is the
-// instruction's immediate. Each is one instruction of baseline x86-64 or, for the first four, a move. A row is its name, its
-// text, its shape and the bytes of a lane, which is what an undefined bit of an operand spreads to.
+// instruction's immediate. Each is one instruction or, for the first four, a move. All are baseline x86-64 but for pshufb,
+// palignr and the sha ones, which are there only when the source names them. A row is its name, its text, its shape and the
+// bytes of a lane, which is what an undefined bit of an operand spreads to.
 //   FROM     v128 from the integer or floating point value op0 in the low lane
 //   TO       the low lane, of the result's type
 //   SHUFFLE  op0's 32-bit lanes that the immediate names, two bits each
+//   MASK     an i32 with the highest bit of each byte
 //   BITS     bit by bit
 //   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes
-//   UNPACK   the low halves' lanes in turn, op0's first
+//   PICK     lanes of both as they are. punpckl and punpckh take the low and the high halves' in turn, op0's first; shufps two of
+//            op0's 32-bit lanes and two of op1's, which the immediate names; palignr 16 bytes of op1 and then op0, from the
+//            immediate's
+//   TABLE    op0's byte that the low four bits of op1's name, or zero for one with its highest bit
+//   WHOLE    every bit from all of both
 //   SHIFT    each lane by the count in op1's low 64 bits; one that is too large leaves zeros or, for psra, signs
 #define BUSTER_WF_VEC_LIST(X) \
     X(FROM_INT, "from.int", FROM, 0u) /* an i32 or i64, with zeros above it */ \
@@ -297,6 +311,7 @@ enum WfOptX86
     X(TO_INT, "to.int", TO, 0u) \
     X(TO_FP, "to.fp", TO, 0u) \
     X(PSHUFD, "pshufd", SHUFFLE, 4u) \
+    X(PMOVMSKB, "pmovmskb", MASK, 1u) \
     X(PAND, "pand", BITS, 1u) \
     X(POR, "por", BITS, 1u) \
     X(PXOR, "pxor", BITS, 1u) \
@@ -326,8 +341,8 @@ enum WfOptX86
     X(DIVPD, "divpd", LANES, 8u) \
     X(CMPPS, "cmpps", LANES, 4u) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
     X(CMPPD, "cmppd", LANES, 8u) \
-    X(PUNPCKLDQ, "punpckldq", UNPACK, 4u) \
-    X(PUNPCKLQDQ, "punpcklqdq", UNPACK, 8u) \
+    X(PUNPCKLDQ, "punpckldq", PICK, 4u) \
+    X(PUNPCKLQDQ, "punpcklqdq", PICK, 8u) \
     X(PSLLW, "psllw", SHIFT, 2u) \
     X(PSLLD, "pslld", SHIFT, 4u) \
     X(PSLLQ, "psllq", SHIFT, 8u) \
@@ -335,7 +350,22 @@ enum WfOptX86
     X(PSRLD, "psrld", SHIFT, 4u) \
     X(PSRLQ, "psrlq", SHIFT, 8u) \
     X(PSRAW, "psraw", SHIFT, 2u) \
-    X(PSRAD, "psrad", SHIFT, 4u)
+    X(PSRAD, "psrad", SHIFT, 4u) \
+    X(PUNPCKLBW, "punpcklbw", PICK, 1u) \
+    X(PUNPCKLWD, "punpcklwd", PICK, 2u) \
+    X(PUNPCKHBW, "punpckhbw", PICK, 1u) \
+    X(PUNPCKHWD, "punpckhwd", PICK, 2u) \
+    X(PUNPCKHDQ, "punpckhdq", PICK, 4u) \
+    X(PUNPCKHQDQ, "punpckhqdq", PICK, 8u) \
+    X(SHUFPS, "shufps", PICK, 4u) \
+    X(PALIGNR, "palignr", PICK, 1u) \
+    X(PSHUFB, "pshufb", TABLE, 1u) \
+    X(SHA1NEXTE, "sha1nexte", WHOLE, 0u) \
+    X(SHA1MSG1, "sha1msg1", WHOLE, 0u) \
+    X(SHA1MSG2, "sha1msg2", WHOLE, 0u) \
+    X(SHA1RNDS4, "sha1rnds4", WHOLE, 0u) \
+    X(SHA256MSG1, "sha256msg1", WHOLE, 0u) \
+    X(SHA256MSG2, "sha256msg2", WHOLE, 0u)
 
 enum WfOptVec
 {
@@ -343,7 +373,7 @@ enum WfOptVec
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
     WF_VEC_COUNT,
-    WF_VEC_LAST_UN = WF_VEC_PSHUFD,
+    WF_VEC_LAST_UN = WF_VEC_PMOVMSKB,
 };
 
 enum WfOptVecShape
@@ -353,11 +383,31 @@ enum WfOptVecShape
     WF_VEC_SHAPE_SHUFFLE = 2,
     WF_VEC_SHAPE_BITS = 3,
     WF_VEC_SHAPE_LANES = 4,
-    WF_VEC_SHAPE_UNPACK = 5,
+    WF_VEC_SHAPE_PICK = 5,
     WF_VEC_SHAPE_SHIFT = 6,
+    WF_VEC_SHAPE_MASK = 7,
+    WF_VEC_SHAPE_TABLE = 8,
+    WF_VEC_SHAPE_WHOLE = 9,
 };
 
-// The low aux word of operation WHAT with the immediate IMM, and its two parts.
+// The largest immediate of operation WHAT: 0 for an instruction that has none.
+static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
+{
+    uint32_t last = 0u;
+    switch (what)
+    {
+        case WF_VEC_PSHUFD:
+        case WF_VEC_SHUFPS:
+        case WF_VEC_PALIGNR: last = 255u; break;
+        case WF_VEC_CMPPS:
+        case WF_VEC_CMPPD: last = 7u; break;
+        case WF_VEC_SHA1RNDS4: last = 3u; break;
+        default: break;
+    }
+    return last;
+}
+
+// The low aux word of operation WHAT, or of the instruction WHAT of x86.sys, with the immediate IMM, and its two parts.
 static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)
 {
     return what | (imm << 8);

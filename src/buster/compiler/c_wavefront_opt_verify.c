@@ -156,16 +156,17 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
     const uint32_t imm = wf_ir_vec_imm(word);
     const bool in_op = what < WF_VEC_COUNT && (what <= WF_VEC_LAST_UN) == (op == WF_IR_OP_VEC_UN);
     const uint8_t shape = in_op ? wf_ir_vec_shapes[what] : 0u;
-    const uint8_t vector = shape == WF_VEC_SHAPE_TO ? from : ty;
+    const bool leaves = shape == WF_VEC_SHAPE_TO || shape == WF_VEC_SHAPE_MASK;
+    const uint8_t vector = leaves ? from : ty;
     const uint8_t scalar = shape == WF_VEC_SHAPE_TO ? ty : from;
     const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP;
-    const bool compares = what == WF_VEC_CMPPS || what == WF_VEC_CMPPD;
     bool typed = from == WF_IR_TY_V128;
     if (shape == WF_VEC_SHAPE_FROM || shape == WF_VEC_SHAPE_TO)
     {
         typed = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
     }
-    return in_op && typed && vector == WF_IR_TY_V128 && imm <= (shape == WF_VEC_SHAPE_SHUFFLE ? 255u : compares ? 7u : 0u);
+    typed = shape == WF_VEC_SHAPE_MASK ? ty == WF_IR_TY_I32 : typed;
+    return in_op && typed && vector == WF_IR_TY_V128 && imm <= wf_ir_vec_last_imm(what);
 }
 
 static void wf_verify_check_use_dom(WfOptVerifyResult* res, const WfOptFunc* fn, const WfOptDomTree* dt,
@@ -722,13 +723,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
             case WF_IR_OP_X86_SYS:
                 if (res->ok)
                 {
-                    const uint32_t insn = wf_ir_aux_lo(aux->imm_u64);
+                    const uint32_t word = wf_ir_aux_lo(aux->imm_u64);
+                    const uint32_t insn = wf_ir_vec_what(word);
                     const bool takes_two = insn > WF_X86_LAST_UN && insn <= WF_X86_LAST_BIN;
                     const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN
                                       : op == WF_IR_OP_X86_BIN ? takes_two
                                                                : insn > WF_X86_LAST_BIN && insn < WF_X86_COUNT;
                     const bool typed = op == WF_IR_OP_X86_SYS ? ty == WF_IR_TY_VOID : ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64;
-                    if (!fits || !typed)
+                    if (!fits || !typed || wf_ir_vec_imm(word) > (insn == WF_X86_VPCMPUB ? 7u : 0u))
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction on these types");
                     }

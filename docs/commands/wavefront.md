@@ -1899,9 +1899,8 @@ full section say, has its constants, data, relocations and symbols taken back (`
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
-builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
-assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector builtins alone
-(#5994).
+`__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
+these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
@@ -1950,6 +1949,15 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
     it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
+  - **Builtins:** every one that `-O0`'s lowering knows. One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
+    instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
+    is made of two halves. `sha256rnds2`, whose third operand is `xmm0`, and the ones of 64 bytes are `x86.sys`, on a block
+    in memory that has the operands or their addresses. The latter are AVX-512 instructions on `zmm16` to `zmm18` and `k1`,
+    which K-RA never gives out. They load an operand 16 bytes at a time, as copies of an aggregate store it: one load of what
+    four stores wrote waits for them (15.6 M waits and 138 M cycles against 1.7 M and 87 M in a loop on Zen 5). A masked load
+    doesn't touch the bytes that its mask leaves out.
+  - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
+    lane by lane. A lane that may be anything is zero there.
   - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
@@ -1965,10 +1973,13 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - c-testsuite's 220 programs, SQLite with its shell in both configurations and Lua's five scripts, with `--opt-strict`, at
   `-O1`, `-O2` and `-O3`. `-O1` has no strict aliasing and so code of its own. `-O3`'s objects are `-O2`'s today, and objects
   that are another level's byte for byte aren't run again.
-- RAD's five programs on the eight official tests, whose files must be those of clang's build.
+- RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
+  be those of clang's build.
 - musl's 1,336 units, and its run set against clang's build. 606 of their functions take `-O0`'s code, mostly for inline
   assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
+- `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
+  instructions the processor lacks is left out and named on the last line. A masked load ends at a page that can't be read.
 - `tests/wavefront/opt_exec/vectors.c`: vectors of 4 to 64 bytes with every type of lane, at `-march=x86-64`, `-v3` and `-v4`:
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
   are registers. The value fixtures `vector_*.c` have the operators on values in range.

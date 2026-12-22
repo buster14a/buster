@@ -461,13 +461,18 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             case WF_IR_OP_X86_BIN:
             case WF_IR_OP_X86_SYS:
                 wf_ir_out_str(ob, " ", 1u);
-                wf_ir_out_cstr(ob, wf_ir_aux_lo(aux->imm_u64) < WF_X86_COUNT ? wf_ir_x86_names[wf_ir_aux_lo(aux->imm_u64)] : "badinsn");
+                wf_ir_out_cstr(ob, wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64)) < WF_X86_COUNT ? wf_ir_x86_names[wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64))] : "badinsn");
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_val(ob, inst->op0);
                 if (inst->op == WF_IR_OP_X86_BIN)
                 {
                     wf_ir_out_cstr(ob, ", ");
                     wf_ir_out_val(ob, inst->op1);
+                }
+                if (wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64)) == WF_X86_VPCMPUB)
+                {
+                    wf_ir_out_cstr(ob, " imm ");
+                    wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
                 }
                 break;
             case WF_IR_OP_VEC_UN:
@@ -2135,7 +2140,14 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         break;
                     }
                     inst->op1 = two ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
-                    aux->imm_u64 = wf_ir_aux_pack(insn, 0u);
+                    uint64_t imm = 0u;
+                    if (insn == WF_X86_VPCMPUB && (!wf_ir_consume_kw(lx, "imm") || !wf_ir_read_u64(lx, &imm) || imm > UINT8_MAX))
+                    {
+                        wf_ir_lex_err(lx, "expected a comparison's immediate");
+                        body_ok = false;
+                        break;
+                    }
+                    aux->imm_u64 = wf_ir_aux_pack(wf_ir_vec_pack(insn, (uint32_t)imm), 0u);
                     break;
                 }
                 case WF_IR_OP_VEC_UN:

@@ -208,8 +208,9 @@ enum WfCorpusEncForm
     X(PREFETCHT2, UNARY, "prefetcht2", '-', '-')    \
     X(PREFETCHT1, UNARY, "prefetcht1", '-', '-')    \
     X(PREFETCHT0, UNARY, "prefetcht0", '-', '-')    \
-    /* pshufd and vec.bin's instructions, in the order of enum WfOptVec */ \
+    /* pshufd, pmovmskb and vec.bin's instructions, in the order of enum WfOptVec. The sha ones have no VEX form */ \
     X(VPSHUFD, RM_IMM, "vpshufd", 'x', 'x')         \
+    X(VPMOVMSKB, RM, "vpmovmskb", 'g', 'x')         \
     X(VPAND, VVVV, "vpand", 'x', 'x')               \
     X(VPOR, VVVV, "vpor", 'x', 'x')                 \
     X(VPXOR, VVVV, "vpxor", 'x', 'x')               \
@@ -248,7 +249,22 @@ enum WfCorpusEncForm
     X(VPSRLD, VVVV, "vpsrld", 'x', 'x')             \
     X(VPSRLQ, VVVV, "vpsrlq", 'x', 'x')             \
     X(VPSRAW, VVVV, "vpsraw", 'x', 'x')             \
-    X(VPSRAD, VVVV, "vpsrad", 'x', 'x')
+    X(VPSRAD, VVVV, "vpsrad", 'x', 'x')             \
+    X(VPUNPCKLBW, VVVV, "vpunpcklbw", 'x', 'x')     \
+    X(VPUNPCKLWD, VVVV, "vpunpcklwd", 'x', 'x')     \
+    X(VPUNPCKHBW, VVVV, "vpunpckhbw", 'x', 'x')     \
+    X(VPUNPCKHWD, VVVV, "vpunpckhwd", 'x', 'x')     \
+    X(VPUNPCKHDQ, VVVV, "vpunpckhdq", 'x', 'x')     \
+    X(VPUNPCKHQDQ, VVVV, "vpunpckhqdq", 'x', 'x')   \
+    X(VSHUFPS, VRM_IMM, "vshufps", 'x', 'x')        \
+    X(VPALIGNR, VRM_IMM, "vpalignr", 'x', 'x')      \
+    X(VPSHUFB, VVVV, "vpshufb", 'x', 'x')           \
+    X(SHA1NEXTE, RM, "sha1nexte", 'x', 'x')         \
+    X(SHA1MSG1, RM, "sha1msg1", 'x', 'x')           \
+    X(SHA1MSG2, RM, "sha1msg2", 'x', 'x')           \
+    X(SHA1RNDS4, RM_IMM, "sha1rnds4", 'x', 'x')     \
+    X(SHA256MSG1, RM, "sha256msg1", 'x', 'x')       \
+    X(SHA256MSG2, RM, "sha256msg2", 'x', 'x')
 
 enum WfCorpusEncOp
 {
