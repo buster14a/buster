@@ -144,6 +144,15 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->opt_verify = true;
     }
+    else if (wf_cli_starts_with(a, "--opt-verify="))
+    {
+        cfg->opt_verify = true;
+        cfg->record_path = a + 13;
+        if (a[13] == '\0')
+        {
+            wf_cli_error(cli, "missing file name in", a);
+        }
+    }
     else if (strcmp(a, "--opt-capture-stats") == 0)
     {
         cfg->capture_stats = true;

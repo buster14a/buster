@@ -4373,6 +4373,12 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     {
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_FELL_BACK_O0;
         opt->stats.fallback_fns += 1u;
+#if BUSTER_WF_OPT_CODEGEN
+        if (opt->fell_back != NULL)
+        {
+            opt->fell_back((const char*)wf_ident_ptr(eng, fn->name_id), eng->ident_str_len[fn->name_id], why);
+        }
+#endif
 
         const uint32_t r0 = eng->reloc_count;
         const uint32_t dr0 = eng->data_reloc_count;
