@@ -9,6 +9,7 @@
 //     certificate check + record_certs=false vs true bit-identity, loop-depth-weighted
 //     (10^min(depth, 4)) static spill & instruction counts, and deterministic WFMOP1
 //     export; --dump-enc writes the final code that #5525's encoder arms read (wf_opt_finalize.c).
+//   - --exec runs what B2 makes of generated functions and compares it with the IR interpreter (#5833, wf_opt_b2_exec.c).
 #define _GNU_SOURCE
 
 #include <stdio.h>
@@ -17,9 +18,12 @@
 #include <time.h>
 
 #include <buster/compiler/c_wavefront_opt_b2.h>
+#include <buster/compiler/c_wavefront_opt_b2_score.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
+#include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include "wf_opt_finalize.c"
+#include "wf_opt_b2_exec.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -443,9 +447,12 @@ static uint32_t b2_tie_outcome(const WfOptB2FuncOut* out, uint32_t val)
     uint32_t outcome = 2u;
     for (uint32_t i = 0u; i < out->pmop_count && outcome == 2u; i += 1u)
     {
-        if (out->pcerts[i].kind == WF_CERT_TWO_ADDR && out->pcerts[i].dst_val == val)
+        const uint32_t k = out->pcerts[i].vmop;
+        if (k != BUSTER_WF_B2_VMOP_NONE && out->vmops[k].v_dst == val &&
+            (out->vmops[k].flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u)
         {
-            const bool copied = i > 0u && out->pcerts[i - 1u].kind == WF_CERT_COPY_RR &&
+            const bool copied = i > 0u && out->pcerts[i - 1u].vmop == BUSTER_WF_B2_VMOP_NONE &&
+                                out->pmops[i - 1u].op == WF_MOP2_MOV_RR &&
                                 out->pmops[i - 1u].dst_reg == out->pmops[i].dst_reg;
             outcome = (!copied && out->pmops[i].dst_reg == out->pmops[i].src0_reg) ? 1u : 0u;
         }
@@ -555,6 +562,132 @@ static bool b2_run_tie_fixture(bool quiet)
     if (b_ok)
     {
         wf_opt_mod_destroy(&built);
+    }
+    return ok;
+}
+
+// Whether condition CC holds after a real `ucomisd %b, %a`.
+static bool b2_cc_after_ucomisd(uint8_t cc, double a, double b)
+{
+    uint32_t ax = 0u;
+    __asm__ volatile("ucomisd %[b], %[a]\n\tlahf" : "=a"(ax) : [a] "x"(a), [b] "x"(b) : "cc");
+    const bool cf = (ax & 0x100u) != 0u;
+    const bool pf = (ax & 0x400u) != 0u;
+    const bool zf = (ax & 0x4000u) != 0u;
+    bool holds = false;
+    switch (cc)
+    {
+        case BUSTER_WF_B2_CC_OEQ: holds = zf && !pf; break;
+        case BUSTER_WF_B2_CC_UNE: holds = !zf || pf; break;
+        case 2u: case 3u: holds = cf == (cc == 2u); break;
+        case 4u: case 5u: holds = zf == (cc == 4u); break;
+        case 6u: case 7u: holds = (cf || zf) == (cc == 6u); break;
+        case 10u: case 11u: holds = pf == (cc == 10u); break;
+        default: break;
+    }
+    return holds;
+}
+
+// K-Match's condition for each floating-point predicate, and the ones the checker accepts, against the processor's flags
+// and C's operators, over less, equal, greater and a NaN on either side (#5832).
+// IR without classes for its aggregates is valid and can be interpreted, but B2 can't place them, so the checker accepts a
+// function only when each aggregate that it takes, returns, passes, gets back or reads with va_arg has one (#5829).
+static bool b2_run_described(bool quiet)
+{
+    static const struct
+    {
+        const char* what;
+        const char* row; // with one %s where the class goes
+        const char* cls;
+    } rows[] = {
+        { "parameter", "fn @f(ptr, agg 16) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = param 1 size 16%s\n"
+                       "  agg.store %%0, %%1 size 16 align 8 alias 0\n  ret\n}\n", " abi 5" },
+        { "return value", "fn @f(ptr) -> agg 16 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = agg.load %%0 size 16 align 8 alias 0\n"
+                          "  ret %%1%s\n}\n", " abi 5" },
+        { "argument", "extern fn @g(agg 16) -> void\nfn @f(ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n"
+                      "  %%1:agg = agg.load %%0 size 16 align 8 alias 0\n  call @g(%%1)%s\n  ret\n}\n", " abi 16:5" },
+        { "result", "extern fn @g() -> agg\nfn @f(ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = call @g()%s\n"
+                    "  agg.store %%0, %%1 size 16 align 8 alias 0\n  ret\n}\n", " abi 16:5" },
+        { "variable argument", "fn @f(ptr, ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:ptr = param 1\n"
+                               "  %%2:agg = va_arg %%1 size 16%s\n  agg.store %%0, %%2 size 16 align 8 alias 0\n  ret\n}\n", " abi 5" },
+    };
+    const uint32_t count = sizeof(rows) / sizeof(rows[0]);
+    bool ok = true;
+    for (uint32_t i = 0u; i < 2u * count; i += 1u)
+    {
+        const bool described = i % 2u == 0u;
+        char ir[1024];
+        char why[256] = "out of memory";
+        (void)snprintf(ir, sizeof(ir), rows[i / 2u].row, described ? rows[i / 2u].cls : "");
+        B2xSuite s;
+        WfOptB2VerifyErr err;
+        memset(&s, 0, sizeof(s));
+        const bool opened = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+                            wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+        const bool accepted = opened && b2x_compile(&s.code, &s.mod) && b2x_accepted(&s, 0u, &err);
+        if (!opened || accepted != described)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [classes]: B2 or its checker %s an aggregate %s %s a class%s%s\n",
+                    !opened ? "never saw" : accepted ? "accepts" : "refuses", rows[i / 2u].what, described ? "with" : "without",
+                    opened ? "" : ": ", opened ? "" : why);
+            ok = false;
+        }
+        b2x_free(&s.code);
+        wf_opt_ir_arena_destroy(&s.scratch);
+        wf_opt_mod_destroy(&s.mod);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u uses of an aggregate, accepted with its class and refused without\n", count);
+    }
+    return ok;
+}
+
+static bool b2_run_float_conditions(bool quiet)
+{
+    static const char* const name[WF_IR_FCMP_COUNT] = {
+        [WF_IR_FCMP_OEQ] = "oeq", [WF_IR_FCMP_ONE] = "one", [WF_IR_FCMP_OLT] = "olt", [WF_IR_FCMP_OLE] = "ole", [WF_IR_FCMP_OGT] = "ogt",
+        [WF_IR_FCMP_OGE] = "oge", [WF_IR_FCMP_ORD] = "ord", [WF_IR_FCMP_UNO] = "uno", [WF_IR_FCMP_UEQ] = "ueq", [WF_IR_FCMP_UNE] = "une",
+        [WF_IR_FCMP_ULT] = "ult", [WF_IR_FCMP_ULE] = "ule", [WF_IR_FCMP_UGT] = "ugt", [WF_IR_FCMP_UGE] = "uge",
+    };
+    const double nan = __builtin_nan("");
+    const double pairs[][2] = {
+        { 1.0, 2.0 }, { 2.0, 2.0 }, { -0.0, 0.0 }, { 3.0, 2.0 }, { nan, 2.0 }, { 2.0, nan }, { nan, nan }, { __builtin_inf(), nan },
+    };
+    bool ok = true;
+    for (uint32_t p = 0u; p < WF_IR_FCMP_COUNT; p += 1u)
+    {
+        for (uint32_t k = 0u; k < sizeof(pairs) / sizeof(pairs[0]); k += 1u)
+        {
+            const double a = pairs[k][0];
+            const double b = pairs[k][1];
+            const bool want[WF_IR_FCMP_COUNT] = {
+                [WF_IR_FCMP_OEQ] = a == b,          [WF_IR_FCMP_ONE] = a < b || a > b,       [WF_IR_FCMP_OLT] = a < b,
+                [WF_IR_FCMP_OLE] = a <= b,          [WF_IR_FCMP_OGT] = a > b,                [WF_IR_FCMP_OGE] = a >= b,
+                [WF_IR_FCMP_ORD] = a == a && b == b, [WF_IR_FCMP_UNO] = a != a || b != b,     [WF_IR_FCMP_UEQ] = !(a < b || a > b),
+                [WF_IR_FCMP_UNE] = a != b,          [WF_IR_FCMP_ULT] = !(a >= b),            [WF_IR_FCMP_ULE] = !(a > b),
+                [WF_IR_FCMP_UGT] = !(a <= b),       [WF_IR_FCMP_UGE] = !(a < b),
+            };
+            bool swap = false;
+            const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            for (uint32_t s = 0u; s < 2u; s += 1u)
+            {
+                const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);
+                right = right && (accepted == BUSTER_WF_B2V_CC_BAD ||
+                                  b2_cc_after_ucomisd(accepted, s != 0u ? b : a, s != 0u ? a : b) == want[p]);
+            }
+            if (!right)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [float conditions]: %s of %g and %g\n", name[p], a, b);
+                ok = false;
+            }
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u floating-point predicates over %zu operand pairs, against ucomisd's flags\n",
+               (uint32_t)WF_IR_FCMP_COUNT, sizeof(pairs) / sizeof(pairs[0]));
     }
     return ok;
 }
@@ -767,6 +900,8 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     return ok;
 }
 
+#include "wf_opt_b2_faults.c"
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -780,6 +915,10 @@ int main(int argc, char** argv)
     bool do_self_test = false;
     bool load_only = false;
     bool quiet = false;
+    bool do_faults = false;
+    bool do_exec = false;
+    uint32_t exec_inputs = BUSTER_B2X_RUN_CAP;
+    bool every_fault = false;
     bool arg_ok = true;
 
     for (int i = 1; i < argc && arg_ok; i += 1)
@@ -844,6 +983,24 @@ int main(int argc, char** argv)
         {
             do_self_test = true;
         }
+        else if (strcmp(argv[i], "--faults") == 0)
+        {
+            do_faults = true;
+        }
+        else if (strcmp(argv[i], "--exec") == 0)
+        {
+            do_exec = true;
+        }
+        else if (strcmp(argv[i], "--inputs") == 0 && i + 1 < argc)
+        {
+            exec_inputs = (uint32_t)strtoul(argv[++i], NULL, 10);
+            arg_ok = exec_inputs != 0u && exec_inputs <= BUSTER_B2X_RUN_CAP;
+        }
+        else if (strcmp(argv[i], "--every-fault") == 0)
+        {
+            do_faults = true;
+            every_fault = true;
+        }
         else if (strcmp(argv[i], "--load-only") == 0)
         {
             load_only = true;
@@ -859,6 +1016,23 @@ int main(int argc, char** argv)
         }
     }
 
+    if (arg_ok && do_faults && (do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
+                                iters != 1u || kernel_mask != WF_B2_K_ALL))
+    {
+        fprintf(stderr, "wf_opt_b2_test: --faults and --every-fault take only --dump and --quiet\n");
+        arg_ok = false;
+    }
+    if (arg_ok && do_exec && (do_faults || do_self_test || do_verify || load_only || (only_fn != NULL && dump_path != NULL) || dump_mop_path != NULL ||
+                              iters != 1u || kernel_mask != WF_B2_K_ALL))
+    {
+        fprintf(stderr, "wf_opt_b2_test: --exec takes only --dump or --only-fn, --inputs and --quiet\n");
+        arg_ok = false;
+    }
+    if (arg_ok && !do_exec && exec_inputs != BUSTER_B2X_RUN_CAP)
+    {
+        fprintf(stderr, "wf_opt_b2_test: --inputs is --exec's\n");
+        arg_ok = false;
+    }
     if (arg_ok && do_self_test)
     {
         if (dump_path != NULL || load_only || only_fn != NULL || iters != 1u || kernel_mask != WF_B2_K_ALL)
@@ -873,12 +1047,15 @@ int main(int argc, char** argv)
             arg_ok = false;
         }
     }
-    if (arg_ok && !do_self_test && dump_path == NULL)
+    if (arg_ok && !do_self_test && !do_exec && dump_path == NULL)
     {
         fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] "
                         "[--dump-enc OUT.wfenc] [--quiet]\n"
-                        "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n");
+                        "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
+                        "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n"
+                        "       wf_opt_b2_test --exec [--dump <file.wfir>] [--inputs 1..1000]\n"
+                        "       wf_opt_b2_test --exec --only-fn NAME\n");
         arg_ok = false;
     }
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
@@ -917,7 +1094,7 @@ int main(int argc, char** argv)
     }
 
     size_t bin_len = 0u;
-    uint8_t* bin_buf = (arg_ok && !do_self_test) ? b2_read_file(dump_path, &bin_len) : NULL;
+    uint8_t* bin_buf = (arg_ok && !do_self_test && dump_path != NULL) ? b2_read_file(dump_path, &bin_len) : NULL;
     WfOptModule mod;
     memset(&mod, 0, sizeof(mod));
     WfOptSoAModule smod;
@@ -927,7 +1104,16 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet)) ? 0 : 1;
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet)) ? 0 : 1;
+    }
+    else if (arg_ok && do_exec && only_fn != NULL)
+    {
+        rc = b2x_show(only_fn) ? 0 : 1;
+    }
+    else if (arg_ok && do_exec && dump_path == NULL)
+    {
+        // Fewer inputs may miss a fault.
+        rc = b2x_run_suite(NULL, exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP) ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {
@@ -947,7 +1133,12 @@ int main(int argc, char** argv)
         fprintf(stderr, "wf_opt_b2_test: cannot read '%s'\n", dump_path);
     }
 
-    if (mod_inited)
+    if (mod_inited && do_exec)
+    {
+        // The seeded faults are the run without a module's.
+        rc = b2x_run_suite(&mod, exec_inputs, false) ? 0 : 1;
+    }
+    else if (mod_inited)
     {
         if (wf_b2_soa_build_from_mod(&mod, &smod, 512u * 1024u * 1024u))
         {
@@ -976,7 +1167,11 @@ int main(int argc, char** argv)
             const bool va_ok = wf_opt_ir_arena_init(&v_arena, 512u * 1024u * 1024u);
             bool all_ok = w_ok && va_ok;
 
-            if (all_ok && do_verify)
+            if (all_ok && do_faults)
+            {
+                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, every_fault, quiet);
+            }
+            else if (all_ok && do_verify)
             {
                 WfOptB2Stats stats;
                 memset(&stats, 0, sizeof(stats));

@@ -2188,8 +2188,9 @@ static bool wf_interp_check_call_sig(WfInterpState* st, uint8_t ret_ty, uint32_t
     return ok;
 }
 
-static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args,
-                                 uint32_t argc, uint32_t ret_dest_inst)
+// VALUES is how many IR values the frame holds: none when machine operations run.
+static bool wf_interp_push_frame_ex(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args, uint32_t argc,
+                                    uint32_t ret_dest_inst, uint32_t values)
 {
     bool ok = false;
     if (st->depth >= BUSTER_WF_INTERP_MAX_DEPTH)
@@ -2203,7 +2204,7 @@ static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInt
     else
     {
         const WfOptFunc* const fn = &st->mod->funcs[fn_idx];
-        if (st->val_used + fn->inst_count > BUSTER_WF_INTERP_VAL_STACK_CAP ||
+        if (st->val_used + values > BUSTER_WF_INTERP_VAL_STACK_CAP ||
             st->arg_used + argc > BUSTER_WF_INTERP_ARG_STACK_CAP)
         {
             wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter value/arg stack exhausted");
@@ -2219,12 +2220,12 @@ static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInt
             fr->arg_count = argc;
             fr->obj_mark = st->obj_count;
             fr->ret_dest_inst = ret_dest_inst;
-            memset(st->val_stack + fr->val_base, 0, (size_t)fn->inst_count * sizeof(WfInterpVal));
+            memset(st->val_stack + fr->val_base, 0, (size_t)values * sizeof(WfInterpVal));
             if (argc != 0u && args != NULL)
             {
                 memcpy(st->arg_stack + fr->arg_base, args, (size_t)argc * sizeof(WfInterpVal));
             }
-            st->val_used += fn->inst_count;
+            st->val_used += values;
             st->arg_used += argc;
             ok = true;
         }
@@ -2232,8 +2233,40 @@ static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInt
     return ok;
 }
 
+static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args,
+                                 uint32_t argc, uint32_t ret_dest_inst)
+{
+    const uint32_t values = fn_idx < st->mod->func_count ? st->mod->funcs[fn_idx].inst_count : 0u;
+    return wf_interp_push_frame_ex(st, fn_idx, args, argc, ret_dest_inst, values);
+}
+
+// Leaves the top frame: its allocas are freed, so dangling stack pointers trap immediately.
+static void wf_interp_pop_frame(WfInterpState* st)
+{
+    const WfInterpFrame* const fr = &st->frames[st->depth - 1u];
+    for (uint32_t oi = fr->obj_mark; oi < st->obj_count; oi += 1u)
+    {
+        if (st->objs[oi].kind == WF_IOBJ_STACK)
+        {
+            st->objs[oi].freed = 1u;
+        }
+    }
+    st->val_used = fr->val_base;
+    st->arg_used = fr->arg_base;
+    st->depth -= 1u;
+}
+
+// What the entry function returned.
+static void wf_interp_set_result(WfOptInterpResult* res, const WfInterpVal* rval)
+{
+    res->ret_u64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[0] : rval->v.u64;
+    res->ret_hi64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[1] : 0u;
+    res->ret_f64 = rval->ty == WF_IR_TY_F64 ? rval->v.f64 : (rval->ty == WF_IR_TY_F32 ? (double)rval->v.f32 : (double)rval->v.f80);
+    res->exit_code = (int32_t)wf_interp_sext_i64(rval->ty, rval->v.u64);
+}
+
 // ---------------------------------------------------------------------------
-// 8. Main Iterative Execution Loop (wf_opt_interp_run)
+// 8. Main Iterative Execution Loop (wf_interp_open, wf_interp_call, wf_interp_close; wf_opt_interp_run is all three)
 // ---------------------------------------------------------------------------
 
 // Shadow of an integer binary result with an undefined operand bit (#5568); a divisor or shift count that
@@ -2420,8 +2453,9 @@ static void wf_opt_interp_result_destroy(WfOptInterpResult* res)
     memset(res, 0, sizeof(*res));
 }
 
-static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, const WfInterpVal* entry_args,
-                              uint32_t entry_argc, uint64_t max_steps, WfOptInterpResult* out_res)
+// A state for MOD's functions: its globals laid out and relocated, and empty stacks. The machine-operation interpreter
+// (c_wavefront_opt_b2_interp.c, #5833) opens one too, so both runs start from the same addresses.
+static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64_t max_steps, WfOptInterpResult* out_res)
 {
     memset(out_res, 0, sizeof(*out_res));
     out_res->ok = true;
@@ -2531,11 +2565,22 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
         }
     }
 
+    *out_st = st;
+}
+
+// Runs function symbol ESYM to its return, its exit() or an error. A state whose last call returned takes another one,
+// which finds memory as the last one left it.
+static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal* entry_args, uint32_t entry_argc)
+{
+    WfInterpState st = *stp;
+    const WfOptModule* const mod = st.mod;
+    WfOptInterpResult* const out_res = st.res;
+    st.steps = 0u;
+
     // 2. Locate entry function and push frame 0.
     if (out_res->ok)
     {
-        const uint32_t esym = wf_opt_mod_find_sym(mod, entry_name, (uint32_t)strlen(entry_name));
-        if (esym == BUSTER_WF_IR_SYM_NONE || mod->syms[esym].kind != WF_IR_SYM_FUNC_DEF)
+        if (esym >= mod->sym_count || mod->syms[esym].kind != WF_IR_SYM_FUNC_DEF)
         {
             wf_interp_fail(&st, WF_INTERP_ERR_NO_ENTRY, "entry function not found in module");
         }
@@ -3928,25 +3973,11 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     wf_interp_refuse_undef(&st, "entry function return value");
                     break;
                 }
-                // Mark this frame's stack ALLOCA objects freed so dangling stack pointers trap immediately!
-                for (uint32_t oi = fr->obj_mark; oi < st.obj_count; oi += 1u)
-                {
-                    if (st.objs[oi].kind == WF_IOBJ_STACK)
-                    {
-                        st.objs[oi].freed = 1u;
-                    }
-                }
                 const uint32_t ret_dest = fr->ret_dest_inst;
-                st.val_used = fr->val_base;
-                st.arg_used = fr->arg_base;
-                st.depth -= 1u;
+                wf_interp_pop_frame(&st);
                 if (st.depth == 0u)
                 {
-                    out_res->ret_u64 = rval.ty == WF_IR_TY_I128 ? rval.v.u128[0] : rval.v.u64;
-                    out_res->ret_hi64 = rval.ty == WF_IR_TY_I128 ? rval.v.u128[1] : 0u;
-                    out_res->ret_f64 = rval.ty == WF_IR_TY_F64 ? rval.v.f64 :
-                                       (rval.ty == WF_IR_TY_F32 ? (double)rval.v.f32 : (double)rval.v.f80);
-                    out_res->exit_code = (int32_t)wf_interp_sext_i64(rval.ty, rval.v.u64);
+                    wf_interp_set_result(out_res, &rval);
                 }
                 else if (ret_dest != BUSTER_WF_IR_VAL_NONE)
                 {
@@ -3971,27 +4002,41 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
     }
 
     out_res->steps = st.steps;
+    *stp = st;
+}
 
-    // Clean up all heap allocations inside interpreter state (LSan clean!).
-    if (st.objs != NULL)
+// Frees the state, not its result.
+static void wf_interp_close(WfInterpState* st)
+{
+    if (st->objs != NULL)
     {
-        for (uint32_t i = 0u; i < st.obj_count; i += 1u)
+        for (uint32_t i = 0u; i < st->obj_count; i += 1u)
         {
-            free(st.objs[i].data);
-            free(st.objs[i].sh);
+            free(st->objs[i].data);
+            free(st->objs[i].sh);
         }
     }
     for (uint32_t i = 0u; i < BUSTER_WF_INTERP_MAX_VFILES; i += 1u)
     {
-        free(st.vfiles[i].data);
+        free(st->vfiles[i].data);
     }
-    free(st.objs);
-    free(st.sym_addr);
-    free(st.frames);
-    free(st.val_stack);
-    free(st.arg_stack);
-    free(st.agg_buf);
-    free(st.agg_sh);
-    free(st.phi_tmp);
+    free(st->objs);
+    free(st->sym_addr);
+    free(st->frames);
+    free(st->val_stack);
+    free(st->arg_stack);
+    free(st->agg_buf);
+    free(st->agg_sh);
+    free(st->phi_tmp);
+    memset(st, 0, sizeof(*st));
+}
+
+static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, const WfInterpVal* entry_args,
+                              uint32_t entry_argc, uint64_t max_steps, WfOptInterpResult* out_res)
+{
+    WfInterpState st;
+    wf_interp_open(&st, mod, max_steps, out_res);
+    wf_interp_call(&st, wf_opt_mod_find_sym(mod, entry_name, (uint32_t)strlen(entry_name)), entry_args, entry_argc);
+    wf_interp_close(&st);
     return out_res->ok;
 }

@@ -559,6 +559,8 @@ static const WfCtCase wf_ct_cases[] = {
     { "evex_vex", true, "{evex} vmovups %xmm0, (%rax)", "vmovups %xmm0, (%rax)" },
     { "xor_sets_flags", false, "cmpl $0, %edi\nxorl %eax, %eax\nje 1f\nnegl %eax\n1:", "cmpl $0, %edi\nmovl $0, %eax\nje 1f\nnegl %eax\n1:" },
     { "padding", true, "je 1f\nnegl %eax\n1: retq", "{disp32} je 1f\nnegl %eax\n.p2align 5\n1: retq" },
+    { "xchg_order", true, "xchgq %rcx, %rax\nxchgq %rdx, %rsi", ".byte 0x48, 0x87, 0xc1\nxchgq %rsi, %rdx" },
+    { "xchg_other_register", false, "xchgq %rcx, %rax", "xchgq %rdx, %rax" },
     { "xchg_is_no_padding", false, "negl %eax", ".byte 0x87, 0xc0\nnegl %eax" },
     { "lock", false, "lock xaddl %eax, (%rdi)", "xaddl %eax, (%rdi)" },
     { "branch_target", false, "je 1f\nnegl %eax\n1: negl %ecx\n2:", "je 2f\nnegl %eax\n1: negl %ecx\n2:" },

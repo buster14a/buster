@@ -61,3 +61,8 @@ uint64_t un_check_packed_payloads(int x)
 {
     return un_a_packed_payloads(x) + (uint64_t)(unsigned)(un_a_tail_61(x) + un_a_tail_64(x));
 }
+
+double un_check_kr(float x)
+{
+    return un_b_kr_half(x) * 1000 + un_b_kr_many(x, 3, 1.5f, 2.5f, x, 4.5f, 5.5f, x, 7.5f, 8.5f, x + 9);
+}
