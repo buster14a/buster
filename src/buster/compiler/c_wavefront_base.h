@@ -798,8 +798,8 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_word(uint32_t 
 
 // A function type, as a typedef such as `typedef int F(int);` names it (#5598): the function pointer word with no
 // pointer level, so a declarator's `*` (wf_ty_ptr) makes it exactly the direct function pointer `int (*)(int)`, and
-// `F*` and `int (*)(int)` are the same type. Only a typedef binding carries it; a parameter declared with it is
-// adjusted to the pointer (wf_ty_adjust_param).
+// `F*` and `int (*)(int)` are the same type. Only a typedef binding and the type of `__typeof__(f)` or a type name such
+// as `int(int)` (#6042) carry it; a parameter declared with it is adjusted to the pointer (wf_ty_adjust_param).
 static inline __attribute__((always_inline)) bool wf_ty_is_fn_type(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) ==
@@ -1489,13 +1489,6 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
     return (uint32_t)(b & 0x8fu);
 }
 
-// A typedef binding of a function type (`typedef int F(int);`, #5598): a plain declarator through it (`F f;`)
-// declares a function with the type's signature (#5740).
-static inline bool wf_bind_is_fn_typedef(WfBind b)
-{
-    return wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && wf_ty_is_fn_type(wf_val_type(b));
-}
-
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
 // constants stay packed as fast immediates instead. The index names an entry of eng->enum_const_pool.
 static inline WfBind wf_bind_enum_const(uint32_t index, uint32_t type)
@@ -2035,9 +2028,6 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_DTOR 0x08u
 #define BUSTER_WF_LINK_SECTION 0x10u
 #define BUSTER_WF_LINK_IFUNC 0x20u
-// Not an attribute: a `__typeof__` in the declaration named a function (`extern __typeof(f) g __attribute__((alias("f")))`,
-// musl's weak_alias), whose type is otherwise that of a pointer to it (#5855).
-#define BUSTER_WF_LINK_TYPEOF_FN 0x40u
 // decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
 #define BUSTER_WF_ATTR_VIS_DEFAULT 4u
 // constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
