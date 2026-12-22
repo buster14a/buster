@@ -124,6 +124,13 @@ The strings then take what they take in LLD's output, but for 4 bytes and 1 in
 buster's: 1,662,507 in the C programs. Default links stayed within 1% of the
 ones before the change.
 
+That was before constants merged. On buster's objects, the only ones of the five
+with many, their merge adds 0.38 ms [0.37, 0.39] on one lane and 0.14 ms
+[0.13, 0.15] on the default lanes, by `--time`'s `merge-strings`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-constants-5899-2026-12-22)).
+On one lane about half of it is the pass itself, and the rest the constants'
+symbols, the references and the sections' flags.
+
 The debug sections share the kernel, and their part of it must not change for
 the literals. An alignment in the one-lane function made it 1 to 2% slower for
 them, even as a constant 0, so an aligned pool takes the path of several lanes
