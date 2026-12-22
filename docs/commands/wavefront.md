@@ -991,6 +991,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
     that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
     968- and 2000-term `?:` chains, all of which clang compiles.
+  - `index_first.c` ([#5982](https://github.com/buster14a/buster/issues/5982)): `E1[E2]` with the pointer in `E2`,
+    `(i + 1)[p]`. The index is evaluated first, into the register the pointer path loads its base into, so a computed
+    index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
+    `rax`, and the operands waiting to the left of the subscript, are kept across a call between the brackets. The
+    expression typer finds the type of `E2` when `E1` is no pointer.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -1648,9 +1653,9 @@ clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall 
 The test prints each op as AT&T assembly from the operand rules, without the encoder's tables, has clang assemble it,
 and has the encoder corpus's judge (`wf_opt_objsem.c`, [above](#the-encoder-corpus-5525)) compare the two objects, so
 they may differ in length. No instruction may be longer than LLVM's, except `xchg` with `rax` and a shift by one, whose
-one-byte-shorter forms the encoder leaves out. `--self-test` covers every op over its operands' edges, chains of branches
-around `rel8`'s limits, the refusals, page ends, and a changed byte the comparison must notice. `--dump` leaves out the
-ops of B2's stream that aren't one instruction and says how many.
+one-byte-shorter forms the encoder leaves out, and a branch that these put out of `rel8`'s reach. `--self-test` covers
+every op over its operands' edges, chains of branches around `rel8`'s limits, the refusals, page ends, and a changed byte
+the comparison must notice. `--dump` leaves out the ops of B2's stream that aren't one instruction and says how many.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.
@@ -1676,6 +1681,10 @@ know. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fP
 function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
 where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
 called is checked at the end.
+
+**B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
+operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
+division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
 
 **K-Emit** (`c_wavefront_opt_emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
 

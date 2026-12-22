@@ -123,6 +123,8 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
+# and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 # local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
 # designators, bit-field widths and the types a body declares (#5958); at every tile target too.
 # enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
@@ -235,6 +237,8 @@
 # typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 # is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 # target too.
+# index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
+# index, pointer and element; at every tile target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -344,6 +348,7 @@ call_conversion
 callee_save
 case_range
 complex
+const_fold
 char_const
 char_const_crlf
 char_residual
@@ -380,6 +385,7 @@ hide_chain
 holes
 i128_array
 if_depth
+index_first
 init_addr
 init_arith
 init_string
@@ -471,6 +477,7 @@ callee_save
 char_const
 char_const_crlf
 complex
+const_fold
 char_residual
 cl_elide
 compact_encode
@@ -502,6 +509,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+index_first
 init_addr
 init_arith
 init_string
