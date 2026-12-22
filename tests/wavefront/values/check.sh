@@ -116,6 +116,8 @@
 # function, at every tile target too.
 # fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 # every tile target too.
+# high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
+# optimizing path passed the low 32 bits of it to `int g(int)`.
 # fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
 # `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
@@ -374,6 +376,7 @@ func_name
 gnu_field_designator
 gnu_asm
 hide_chain
+high_fn_arg
 holes
 i128_array
 if_depth

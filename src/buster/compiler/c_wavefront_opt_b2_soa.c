@@ -4867,6 +4867,8 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
         }
     }
 
+    // A live value that no operation defines, an address or a constant that selection folded into its uses, has no start here.
+    // It must not get one below either: it would hold a register that nothing loads (#5524).
     if (nb > 1u)
     {
         if (out->live_in_bits != NULL && out->live_in_stride_u64 > 0u)
@@ -4901,7 +4903,7 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
                                 const uint32_t bit = (uint32_t)__builtin_ctzll(hit);
                                 hit &= hit - 1u;
                                 const uint32_t v = xbb_val[(q << 6) + bit];
-                                val_start[v] = bs < val_start[v] ? bs : val_start[v];
+                                val_start[v] = bs < val_start[v] && val_start[v] != UINT32_MAX ? bs : val_start[v];
                             }
                         }
                     }
@@ -4959,7 +4961,7 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
                         const uint32_t rv = wf_b2_soa_phi_arg(sf, fn, pi, ord);
                         if (rv < ni)
                         {
-                            val_start[rv] = bs < val_start[rv] ? bs : val_start[rv];
+                            val_start[rv] = bs < val_start[rv] && val_start[rv] != UINT32_MAX ? bs : val_start[rv];
                             val_end[rv] = be > val_end[rv] ? be : val_end[rv];
                         }
                     }
