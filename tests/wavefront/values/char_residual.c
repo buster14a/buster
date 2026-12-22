@@ -6,7 +6,7 @@
 // and #if, after a token and at the start of a line, where clang's values are the oracle; char_residual_main.c prints
 // them. Static initializers and case labels fold unsigned int arithmetic as signed whatever its operands (97u - 98
 // is -1), so they hold no U'' arithmetic. A negative constant in a macro body (CR_NEG) is read sign-extended in long
-// array elements, packed or not, and in #if, with bodies of one token and more. check.sh also compiles u8'a' and prefixed constants holding a byte that is
+// array elements, packed or not, and in #if, with bodies of one token and more. The values suite also compiles u8'a' and prefixed constants holding a byte that is
 // not UTF-8, which clang refuses and which must fail, and a generated unit whose plain constants hold such a byte,
 // which is a negative char.
 #define CR_U16 u'a'

@@ -3,7 +3,7 @@
 // Ordinary C function-call conversions through function pointers (#5586): every indirect call converts arguments
 // to the pointed-to function's parameter types, in variables, struct members, array elements, callback parameters,
 // typedefs, dereferences and address-of expressions, including variadic, struct-returning and long double calls.
-// call_conversion_main.c calls cc_report(); check.sh compares its output with clang's.
+// call_conversion_main.c calls cc_report(); the values suite compares its output with clang's.
 
 #include <stdarg.h>
 #include <stdio.h>

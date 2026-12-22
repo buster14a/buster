@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // _Bool value conversions (#5563, #5593): every store to a _Bool lvalue converts its value to 0 or 1, including
 // bit-fields, array elements, pointer dereferences, initializers, ++/-- and compound assignments (C17 6.3.1.2, 6.5.2.4,
-// 6.5.16.2). The harness prints checksums and direct values so check.sh compares them with clang's.
+// 6.5.16.2). The harness prints checksums and direct values so the values suite compares them with clang's.
 
 #include <stdbool.h>
 

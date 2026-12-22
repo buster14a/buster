@@ -3,7 +3,7 @@
 // String literals a line leaves open where clang accepts them (#5894): skipped groups, comments, #pragma lines, macro
 // bodies that are never expanded or whose text is discarded, and macro arguments that are discarded or stringized. An
 // open string takes the rest of its line, a ')' or a comment opener included. Strings continued with a splice, blanks
-// between its backslash and its newline included, are not open. check.sh refuses the open strings that survive;
+// between its backslash and its newline included, are not open. The values suite refuses the open strings that survive;
 // open_string_main.c prints each value.
 #define OS_UNUSED "open
 #define OS_UNUSED_WIDE L"open /* no comment

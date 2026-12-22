@@ -3,7 +3,7 @@
 // Callee side of the variadic long-double argument conversion fixture (#5575). Named long-double parameters
 // receive the caller's converted scalar arguments; trailing long-double arguments are read from the 16-byte
 // stack slots by va_arg, after register and stack fixed parameters of both classes. variadic_long_double_caller.c
-// calls these functions and prints the results; check.sh links every pairing of both files' builds.
+// calls these functions and prints the results; the values suite links every pairing of both files' builds.
 
 #include <stdarg.h>
 #include "variadic_long_double.h"

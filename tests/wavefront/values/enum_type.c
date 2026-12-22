@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Enumeration types and values (#5602): enumerators outside int keep their values and types, enumerations choose
 // unsigned int, unsigned long, int or long like GCC/clang, and constants, casts, sizeof, function arguments, global
-// initializers and switch cases all see the full type and value. enum_type_main.c prints every result; check.sh
+// initializers and switch cases all see the full type and value. enum_type_main.c prints every result; the values suite
 // compares it with clang.
 
 enum EtU

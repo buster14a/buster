@@ -316,7 +316,8 @@ enum WfOptMopOp
 // Virtual WfOptMop flags (uint8_t) — low 4 bits match BUSTER_WF_PMOP_F_* 1:1 so pm.flags = (mfl & 0x0Fu)!
 #define BUSTER_WF_VMOP_F_HAS_IMM UINT8_C(0x01)       // has folded imm32/imm64
 #define BUSTER_WF_VMOP_F_HAS_MEM UINT8_C(0x02)       // has memory operand (base/index/disp/rip/frame)
-#define BUSTER_WF_VMOP_F_MEM_RIP UINT8_C(0x04)       // memory operand is RIP-relative (sym_id in aux)
+#define BUSTER_WF_VMOP_F_MEM_RIP UINT8_C(0x04)       // memory operand is a symbol's (sym_id in aux): RIP-relative, or this
+                                                     // thread's object of that name, as the symbol's TLS flag says
 #define BUSTER_WF_VMOP_F_MEM_FRAME UINT8_C(0x08)     // memory operand is [rbp - disp]
 #define BUSTER_WF_VMOP_F_TWO_ADDR UINT8_C(0x10)      // x86-64 2-address destructive dst==src0
 #define BUSTER_WF_VMOP_F_COMMUT UINT8_C(0x20)        // src0/src1 swappable for 2-addr reuse

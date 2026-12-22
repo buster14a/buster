@@ -5,7 +5,7 @@
 // included. Narrow, L, u, U and u8 literals; a stringized macro argument, as #5332's fixture used it; adjacent
 // pieces, which concatenate before the subscript; signed char; arithmetic around it; an index that is itself a
 // constant expression; static initializers of int, char, long, double and arrays; an enumerator, a case label and
-// an array size. check.sh also checks that an index outside the array, among others, fails the unit.
+// an array size. The values suite also checks that an index outside the array, among others, fails the unit.
 // The ss_form objects write the element in every other way (#5979): the literal in parentheses, the operands swapped,
 // `*` and an offset. Floating initializers take them too, and integer constants computed from addresses; they used to
 // store 0, or an object's address, for an operand they could not evaluate.

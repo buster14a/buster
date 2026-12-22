@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Literals of several pieces at every column (#4961): check.sh compiles this at every tile target from 16 to 80,
+// Literals of several pieces at every column (#4961): the values suite compiles this at every tile target from 16 to 80,
 // so that lexing rounds end inside them, and compares each object with the default target's. The lone integers
 // before '/' at the end once made a round with one slot left give its only token back forever (#5312).
 

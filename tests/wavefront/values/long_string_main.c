@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every array of long_string.c, its size and an FNV-1a hash of its bytes; check.sh builds this with clang.
+// Prints every array of long_string.c, its size and an FNV-1a hash of its bytes; the values suite builds this with clang.
 // ls_big's two 9 MiB arrays run on a 32 MiB thread stack.
 #include <pthread.h>
 #include <stddef.h>

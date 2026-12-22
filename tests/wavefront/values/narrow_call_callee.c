@@ -4,7 +4,7 @@
 // parameter, or returns one computed in a wider type, so that an optimizing build shows what the other side of the
 // call left in the rest of the register or stack slot: clang trusts its caller's 32-bit extension of an argument, and
 // both clang and gcc leave the bits of a result above its type as they fell. nc_apply_args() and nc_apply_rets() call
-// back through pointers, so this file is a caller too. check.sh builds it with wavefront, clang and gcc.
+// back through pointers, so this file is a caller too. The values suite builds it with wavefront, clang and gcc.
 
 #include <stdarg.h>
 #include "narrow_call.h"

@@ -87,6 +87,7 @@ struct WfB1ModuleCtx
     uint32_t bss_span_count;
     WfB1DataSymSpan* tdata_spans;
     uint32_t tdata_span_count;
+    bool has_thread_locals; // some symbol is BUSTER_WF_IR_SYM_TLS
 
     // Persistent O(1) ident_id -> local binding arrays (reset in O(touched) via loc_dirty[] per function!).
     uint32_t* loc_var;
@@ -649,6 +650,18 @@ static inline void wf_b1_enqueue_fn_desc(WfB1ModuleCtx* mc, uint32_t fi)
     }
 }
 
+static void wf_b1_mark_thread_local(WfB1ModuleCtx* mc, uint32_t sym)
+{
+    mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_TLS;
+    mc->has_thread_locals = true;
+}
+
+// Whether the identifier's file-scope declaration has thread storage duration.
+static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
+{
+    return ident_id != 0u && ident_id <= eng->ident_count && wf_bind_sym_kind(eng->binds[ident_id]) == WF_SYM_TLS;
+}
+
 static uint32_t wf_b1_get_or_add_ident_sym(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
     uint32_t sym = BUSTER_WF_IR_SYM_NONE;
@@ -675,8 +688,10 @@ static uint32_t wf_b1_get_or_add_ident_sym(WfB1ModuleCtx* mc, uint32_t ident_id,
                 sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
-                    const bool tls = ident_id <= mc->eng->ident_count && wf_bind_sym_kind(mc->eng->binds[ident_id]) == WF_SYM_TLS;
-                    mc->mod->syms[sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
+                    if (wf_b1_ident_is_thread_local(mc->eng, ident_id))
+                    {
+                        wf_b1_mark_thread_local(mc, sym);
+                    }
                     mc->ident_to_sym[ident_id] = sym;
                 }
             }
@@ -816,10 +831,15 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
         else
         {
-            const bool tls = sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS || stype == STT_TLS;
-            mod->syms[ir_sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
+            const bool names_ident = ident_id != 0u && ident_id < mc->ident_cap && eng->ident_sym_idx[ident_id] == si;
+            // An alias has neither a section nor a type yet, only its declaration.
+            if (sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS || stype == STT_TLS ||
+                (names_ident && wf_b1_ident_is_thread_local(eng, ident_id)))
+            {
+                wf_b1_mark_thread_local(mc, ir_sym);
+            }
             mc->objsym_to_sym[si] = ir_sym;
-            if (ident_id != 0u && ident_id < mc->ident_cap && eng->ident_sym_idx[ident_id] == si)
+            if (names_ident)
             {
                 mc->ident_to_sym[ident_id] = ir_sym;
             }
@@ -1135,13 +1155,14 @@ static bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
     return binary128 || complex;
 }
 
-// Declares a local. The engine's own evaluators and parsers, which constant expressions, typeof and local types go through,
-// find it in binds, where only its type counts; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
-static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
-                                  uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
+// Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
+// have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
+// go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
+#define BUSTER_WF_B1_LOC_TYPEDEF 8u
+static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx ex, uint32_t var_id, uint32_t sym_id,
+                           uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
-    (void)wf_b1_refuse_type(fc, wf_ty);
     if (ident_id != 0u && ident_id < mc->ident_cap)
     {
         if ((mc->loc_flags[ident_id] & 4u) == 0u && fc->loc_dirty_count < fc->loc_dirty_cap)
@@ -1163,13 +1184,21 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
-        wf_bind_push(mc->eng, ident_id, wf_bind_local_stack(0, wf_ty));
+        wf_bind_push(mc->eng, ident_id, bind, ex);
         mc->loc_var[ident_id] = var_id;
         mc->loc_wf_ty[ident_id] = wf_ty;
         mc->loc_opt_ty[ident_id] = opt_ty;
         mc->loc_sym[ident_id] = sym_id;
         mc->loc_flags[ident_id] = (uint8_t)((flags & ~4u) | 4u);
     }
+}
+
+// Declares a local variable, of which only the type counts in binds.
+static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
+                                  uint32_t wf_ty, WfTyEx ex, uint32_t opt_ty, uint8_t flags)
+{
+    (void)wf_b1_refuse_type(fc, wf_ty);
+    wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), ex, var_id, sym_id, wf_ty, opt_ty, flags);
 }
 
 static inline void wf_b1_loc_pop_to(WfB1FnCtx* fc, uint32_t mark)

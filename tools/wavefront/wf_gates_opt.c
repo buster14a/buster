@@ -270,13 +270,13 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 2u, "" },
     { "label_diff", 11u, "" },
     { "packed_bitfield", 1u, "" },
-    { "paren_str", 2u, "" },
+    { "paren_str", 1u, "" },
     { "pointee_addr", 1u, "" },
     { "prefetch", 7u, "" },
     { "request_align", 5u, "" },
-    { "string_value", 2u, "" },
-    { "tls_addr", 5u, "" },
+    { "tls_addr", 1u, "" },
     { "tls_label", 3u, "" },
+    { "type_quals", 1u, "" },
     { "vector_arith", 53u, "" },
     { "vector_div", 14u, "" },
     { "vector_divmod", 46u, "" },
@@ -411,7 +411,7 @@ static bool wf_opt_values(const WfGateCfg* cfg)
         const size_t n = strlen(de->d_name);
         char unit[PATH_MAX + 256];
         snprintf(unit, sizeof(unit), "%s/%.*s.c", values, (int)(n > 7u ? n - 7u : 0u), de->d_name);
-        // A harness of several units has no unit of its own name: wf_gate_self_opt_values and check.sh have those.
+        // A harness of several units has no unit of its own name: wf_gate_self_opt_values and the values suite have those.
         if (n > 7u && n < sizeof(found[0]) && strcmp(de->d_name + n - 7u, "_main.c") == 0 && wf_path_exists(unit))
         {
             snprintf(found[pool.count], sizeof(found[0]), "%.*s", (int)(n - 7u), de->d_name);
@@ -515,6 +515,62 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
     return ok;
 }
 
+// tests/wavefront/opt_exec/thread_local.c with nothing left to -O0's lowering: its accesses to thread-local objects of its own,
+// of another unit and of a shared library print in three threads what clang's do, linked by buster-ld and by clang's linker
+// with a fixed address and without one. So do they with most of its functions left to -O0's lowering, which shares the objects.
+static bool wf_opt_thread_local(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX], src[3][PATH_MAX], lib[PATH_MAX], main_o[PATH_MAX], obj[3][PATH_MAX], exe[5][PATH_MAX], out[2][PATH_MAX];
+    static const char* const unit[3] = { "thread_local.c", "thread_local_main.c", "thread_local_lib.c" };
+    static const char* const how[5] = { "clang's object", "buster-ld", "clang's linker, -no-pie", "clang's linker, -pie", "buster-ld, mostly -O0's" };
+    snprintf(log, sizeof(log), "%s/opt_thread.log", cfg->tmp_dir);
+    snprintf(lib, sizeof(lib), "%s/libopt_thread.so", cfg->tmp_dir);
+    snprintf(main_o, sizeof(main_o), "%s/opt_thread_main.o", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        snprintf(src[i], sizeof(src[i]), "%s/tests/wavefront/opt_exec/%s", cfg->repo, unit[i]);
+    }
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        snprintf(obj[i], sizeof(obj[i]), "%s/opt_thread_%u.o", cfg->tmp_dir, i);
+        snprintf(out[i != 0u], sizeof(out[0]), "%s/opt_thread_%u.out", cfg->tmp_dir, i != 0u);
+    }
+    char* cc_main[] = { (char*)cfg->clang_bin, "-w", "-c", src[1], "-o", main_o, NULL };
+    char* cc_lib[] = { (char*)cfg->clang_bin, "-w", "-shared", "-fPIC", src[2], "-o", lib, NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-w", "-O2", "-c", src[0], "-o", obj[0], NULL };
+    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "-c", src[0], "-o", obj[1], NULL };
+    char* cc_mixed[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--bisect-fn=0..100", "-DFALLBACK", "-c", src[0], "-o", obj[2], NULL };
+    char* const* const cc[5] = { cc_main, cc_lib, cc_ref, cc_opt, cc_mixed };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 5u && ok; i += 1u)
+    {
+        ok = wf_run_proc(cc[i], cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/%s doesn't compile:\n", unit[i < 2u ? i + 1u : 0u]);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    for (uint32_t i = 0u; i < 5u && ok; i += 1u)
+    {
+        snprintf(exe[i], sizeof(exe[i]), "%s/opt_thread_%u", cfg->tmp_dir, i);
+        char* ld[] = { obj[i == 0u ? 0u : i == 4u ? 2u : 1u], main_o, lib, "-lpthread", "-o", exe[i], i == 3u ? "-pie" : NULL, NULL };
+        ok = wf_link(cfg, ld, i != 1u && i != 4u, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe[i], cfg->tmp_dir, out[i != 0u]) == 0 &&
+             (i == 0u || wf_files_equal(out[0], out[1]));
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c, linked by %s, doesn't run or doesn't print what clang's does:\n", how[i]);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] thread-local objects from buster-wf-opt -O2 (#5994: this unit's, another's and a shared library's, in three threads; "
+               "buster-ld, -no-pie and -pie) PASS\n");
+    }
+    return ok;
+}
+
 // What the path can't compile is refused by function and reason: --opt-strict fails and leaves no object, and --opt-report
 // names it and compiles the unit.
 static bool wf_opt_refusals(const WfGateCfg* cfg)
@@ -525,7 +581,7 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const char* function;
         const char* reason;
     } cases[] = {
-        { "_Thread_local int t;\nint fine(int x) { return x + 1; }\nint f(void) { return t; }\n", "'f'", "a thread-local object" },
+        { "typedef int V __attribute__((vector_size(16)));\nint fine(int x) { return x + 1; }\nint f(V* v) { V w = *v; return w[1]; }\n", "'f'", "GNU vector" },
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\n", "'g'", "inline assembly" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
@@ -666,9 +722,10 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool late = wf_opt_late_refusals(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool abi = wf_opt_abi(cfg);
+    const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return refusals && late && isa && abi && diagnostics && values;
+    return refusals && late && isa && abi && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------

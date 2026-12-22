@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every function and object of char_const.c; check.sh builds this with clang.
+// Prints every function and object of char_const.c; the values suite builds this with clang.
 #include <stdio.h>
 long cc_expr(int);
 int cc_count(void);

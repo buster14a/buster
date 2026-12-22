@@ -75,10 +75,33 @@ static void foreign_unwind_runtime_ownership(ForeignTestTally* tally, const Fore
     foreign_test_expect(tally, owners == 1 && retained && states, "losing object's run_b FDE remains", detail);
 }
 
-static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+// The one object ld.lld -r makes of the two (buster#5987), which discards nothing in the link: its .eh_frame still has
+// the second shared_throw's FDE, whose relocations are R_X86_64_NONE, and the conversion drops that one alone.
+static void foreign_unwind_runtime_orphan(ForeignTestTally* tally, const Foreign* foreign, const ForeignLink* converted, const char* detail)
+{
+    uint32_t orphans = 0;
+    uint32_t others = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        for (const ForeignLinkUnwind* frame = converted->unwind != 0 ? converted->unwind[id] : 0; foreign->objects[id].discarded == 0 && frame != 0; frame = frame->next)
+        {
+            for (uint32_t r = 0; r < frame->plan.record_count; r += 1)
+            {
+                const ForeignUnwindRecord* record = &frame->plan.records[r];
+                const bool dropped = record->kind == FOREIGN_UNWIND_FDE && record->new_offset == UINT64_MAX;
+                orphans += dropped && record->section == 0 ? 1 : 0;
+                others += dropped && record->section != 0 ? 1 : 0;
+            }
+        }
+    }
+    foreign_test_expect(tally, orphans == 1 && others == 0, "the merged object's one orphan is removed", detail);
+}
+
+// The two objects linked as they are or, with `merged`, as the one that ld.lld -r makes of them.
+static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, bool cross_check, bool merged, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
-        .check = "foreign C++ unwind runtime",
+        .check = merged ? "foreign C++ unwind runtime, merged by ld.lld -r" : "foreign C++ unwind runtime",
     };
     const uint64_t saved = arena->length;
     Runtime runtime;
@@ -119,7 +142,30 @@ static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, boo
         foreign_test_expect(&tally, ready, "compile original C++ exception fixture", source);
         char name[64];
         snprintf(name, sizeof(name), "fw_runtime_%u.o", i);
-        foreign_test_add(line, foreign_test_path(directory, name, arena), true, true);
+        if (!merged)
+        {
+            foreign_test_add(line, foreign_test_path(directory, name, arena), true, true);
+        }
+    }
+    if (ready && merged)
+    {
+        char* object = foreign_test_path(directory, "fw_runtime_merged.o", arena);
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(output, sizeof(output), "%s/fw_runtime_merged.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fw_runtime_merged.err", directory);
+        char* arguments[] = {
+            (char*)"ld.lld",
+            (char*)"-r",
+            foreign_test_path(directory, "fw_runtime_0.o", arena),
+            foreign_test_path(directory, "fw_runtime_1.o", arena),
+            (char*)"-o",
+            object,
+            0,
+        };
+        ready = test_run(arguments, output, errors) == 0;
+        foreign_test_expect(&tally, ready, "merge the C++ exception fixture", object);
+        foreign_test_add(line, object, true, true);
     }
     ForeignCommand command = { 0 };
     if (ready)
@@ -165,7 +211,14 @@ static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, boo
             bool published = false;
             if (linked)
             {
-                foreign_unwind_runtime_ownership(&tally, &foreign, &converted, detail);
+                if (merged)
+                {
+                    foreign_unwind_runtime_orphan(&tally, &foreign, &converted, detail);
+                }
+                else
+                {
+                    foreign_unwind_runtime_ownership(&tally, &foreign, &converted, detail);
+                }
                 ExecutableTestWrite write = {
                     .link = &converted.link,
                     .options = {

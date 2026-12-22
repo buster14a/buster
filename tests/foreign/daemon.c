@@ -11,7 +11,8 @@
 // edited ones once the writer had reordered the atoms, and --incremental to pad .init_array with null entries. Then a
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
 // edit after must still match a fresh link. Links with --merge-strings keep a literal of two objects once through the
-// daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). Last, -v, -V and
+// daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). An edit of a unit's unwind
+// records, some of which the link drops, must match a fresh link too (#5987). Last, -v, -V and
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
 // and link or not alike (#5844).
 //
@@ -904,6 +905,63 @@ static void daemon_test_strings(DaemonTest* test)
     }
 }
 
+// Edits of an equal size to a unit's unwind records alone, whose frame the linker writes without some of them (#5987):
+// the unit has the losing copy of a COMDAT function, whose FDE drops, before the edited one; or the edit takes the
+// function of an FDE away (R_X86_64_NONE, as ld.lld -r leaves it). The daemon's output must be a fresh link's bytes.
+static void daemon_test_unwind(DaemonTest* test)
+{
+    static const char first[] =
+        ".globl _start\n.section .text,\"ax\",@progbits\n_start: .cfi_startproc\n call edited\n mov $60, %eax\n xor %edi, %edi\n syscall\n.cfi_endproc\n"
+        ".section .text.shared,\"axG\",@progbits,shared,comdat\n.weak shared\nshared: .cfi_startproc\n ret\n.cfi_endproc\n";
+    static const char* const units[] = {
+        ".section .text.shared,\"axG\",@progbits,shared,comdat\n.weak shared\nshared: .cfi_startproc\n ret\n.cfi_endproc\n"
+        ".text\n.globl edited\nedited: .cfi_startproc\n .cfi_def_cfa_offset %s\n nop\n ret\n.cfi_endproc\n",
+        ".text\n.globl edited\nedited: ret\nother: ret\n.quad other - .\n"
+        ".section .eh_frame,\"a\",@unwind\n"
+        ".long 20, 0\n.byte 1\n.asciz \"zR\"\n.byte 1, 0x78, 16, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0\n"
+        ".long 16, 28, 0, 1, 0\n.reloc . - 12, R_X86_64_PC32, edited\n"
+        ".long 16, 48, 0, 1, 0\n.reloc . - 12, %s\n",
+    };
+    static const char* const edits[][2] = {
+        { "16", "24" },
+        { "R_X86_64_PC32, other", "R_X86_64_NONE" },
+    };
+    static const char* const whats[] = { "a unit with a losing COMDAT function", "an edit that leaves an FDE without its function" };
+    static const char* const options[] = { "-c", NULL };
+    // Linked after the edited unit: a patch of the wrong size overwrites its records.
+    static const char last[] = ".text\nlast: .cfi_startproc\n nop\n nop\n.cfi_endproc\n";
+    char ld_path[PATH_MAX + 16];
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(log, sizeof(log), "%s/unwind.link", test->directory);
+    snprintf(path, sizeof(path), "%s/unwind-first.s", test->directory);
+    bool ready = daemon_test_write(path, first, sizeof(first) - 1);
+    snprintf(path, sizeof(path), "%s/unwind-last.s", test->directory);
+    ready = ready && daemon_test_write(path, last, sizeof(last) - 1);
+    ready = ready && daemon_test_build(test, "unwind-first.s", "unwind-first.o", options) && daemon_test_build(test, "unwind-last.s", "unwind-last.o", options);
+    daemon_test_expect(test, ready, "the unwind edits' other units assemble", test->directory);
+    for (uint32_t unit = 0; ready && unit < 2; unit += 1)
+    {
+        for (uint32_t edit = 0; edit < 2; edit += 1)
+        {
+            char source[1024];
+            const int length = snprintf(source, sizeof(source), units[unit], edits[unit][edit]);
+            snprintf(path, sizeof(path), "%s/unwind-edited.s", test->directory);
+            const bool built = daemon_test_write(path, source, (uint64_t)length) && daemon_test_build(test, "unwind-edited.s", "unwind-edited.o", options);
+            daemon_test_expect(test, built, "the edited unit assembles", whats[unit]);
+            char* link[] = { (char*)test->clang, "-nostdlib", "-no-pie", ld_path, "unwind-first.o", "unwind-edited.o", "unwind-last.o", "-o", unit == 0 ? "unwind-0" : "unwind-1", NULL };
+            daemon_test_expect(test, daemon_test_spawn(test, link, test->client_environment, log) == 0, "the unwind edit links through the daemon", whats[unit]);
+            snprintf(path, sizeof(path), "%s/%s", test->directory, link[8]);
+            link[8] = "unwind-fresh";
+            daemon_test_expect(test, daemon_test_spawn(test, link, environ, log) == 0, "the unwind edit links without the daemon", whats[unit]);
+            snprintf(fresh, sizeof(fresh), "%s/unwind-fresh", test->directory);
+            daemon_test_expect(test, daemon_test_same_bytes(path, fresh), "the daemon's unwind records are the fresh link's bytes", whats[unit]);
+        }
+    }
+}
+
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
 // twice, as a kept link must not swallow the version line, and without it.
 static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
@@ -1063,6 +1121,7 @@ int main(int argc, char** argv)
         if (started)
         {
             daemon_test_strings(&test);
+            daemon_test_unwind(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);

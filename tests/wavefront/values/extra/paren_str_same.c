@@ -1,0 +1,12 @@
+char a[] = P("ab");
+char b[] = P("cd");
+static char c[] = P("ef");
+char d[4] = P("gh");
+unsigned long n = sizeof a;
+const char e[] = P(P("i" "j"));
+__WCHAR_TYPE__ w[] = P(L"kl");
+char f[] = {P("mn"),};
+char g[][4] = {P("op"), {P("q")}};
+struct { char s[4]; int n; } r[] = {P("r"), 1, {P("s"), 2}};
+_Thread_local char t[] = P("tu");
+char* p = c;

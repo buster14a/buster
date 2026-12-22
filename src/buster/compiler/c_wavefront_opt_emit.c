@@ -69,6 +69,7 @@ struct WfEmit
     uint32_t callee_mask;
     uint32_t pushes;        // the callee-saved registers the prologue pushes
     uint32_t isa;
+    uint32_t raw_regs;      // registers that RAW ops name, whose fields don't
     uint8_t callee;         // the register the next indirect call goes through, when not its own
     const char* refused;
 };
@@ -1062,6 +1063,7 @@ static void wf_ke_locked(WfEmit* e, uint32_t opcode, uint32_t opcode_bytes, uint
         b[n++] = 0u;
     }
     memcpy(&bytes, b, 8u);
+    e->raw_regs |= (UINT32_C(1) << reg) | (UINT32_C(1) << base);
     wf_ke_raw(e, bytes, (uint8_t)n);
 }
 
@@ -2329,6 +2331,241 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Thread-local objects
+// ---------------------------------------------------------------------------
+
+// Up to here a thread-local object is named like any other, [sym + disp]. Its place depends on the thread, whose pointer %fs:0
+// holds, and on who defines it:
+//   - This unit: the linker knows its distance from the pointer (local-exec). An operand is %fs:sym@tpoff+disp, and the
+//     address is the pointer plus the distance.
+//   - Another one, maybe a shared library: the loader writes the distance to the global offset table (initial-exec), and it
+//     takes a register to use it.
+// Only moves and lea are added, since a comparison's flags may still be needed.
+
+#define BUSTER_WF_EMIT_THREAD_OPS 6u // the most that one op becomes
+
+// Where M has the base of its memory operand (c_wavefront_opt_enc.h), or NULL for an operation that no symbol goes into. None
+// of these uses a register that its fields don't name.
+static uint8_t* wf_ke_thread_base(WfOptPhysMop* m)
+{
+    uint8_t* base = NULL;
+    switch (m->op)
+    {
+        case WF_MOP2_LEA_RIP:
+        case WF_MOP2_LOAD:
+        case WF_MOP2_STORE:
+        case WF_MOP2_RMW_ADD:
+        case WF_MOP2_RMW_SUB:
+        case WF_MOP2_RMW_AND:
+        case WF_MOP2_RMW_OR:
+        case WF_MOP2_RMW_XOR:
+        case WF_MOP2_ZEXT_RM:
+        case WF_MOP2_SEXT_RM:
+        case WF_MOP2_FPEXT_RM:
+        case WF_MOP2_SITOFP_RM:
+            base = &m->src0_reg;
+            break;
+        case WF_MOP2_ADD_RM:
+        case WF_MOP2_SUB_RM:
+        case WF_MOP2_MUL_RM:
+        case WF_MOP2_AND_RM:
+        case WF_MOP2_OR_RM:
+        case WF_MOP2_XOR_RM:
+        case WF_MOP2_CMP_RM:
+        case WF_MOP2_UCOMIS_RM:
+        case WF_MOP2_FADD_RM:
+        case WF_MOP2_FSUB_RM:
+        case WF_MOP2_FMUL_RM:
+        case WF_MOP2_FDIV_RM:
+            base = &m->src1_reg;
+            break;
+        default:
+            break;
+    }
+    return base;
+}
+
+static uint32_t wf_ke_general(uint8_t reg)
+{
+    return reg < BUSTER_WF_B2_XMM_BASE ? UINT32_C(1) << reg : 0u;
+}
+
+// The general registers that M's fields name.
+static uint32_t wf_ke_named(const WfOptPhysMop* m)
+{
+    return wf_ke_general(m->dst_reg) | wf_ke_general(m->src0_reg) | wf_ke_general(m->src1_reg) | wf_ke_general(m->idx_reg);
+}
+
+// The next op's memory operand is from the thread pointer on.
+static void wf_ke_fs(WfEmit* e)
+{
+    wf_ke_raw(e, 0x64u, 1u);
+}
+
+// mov %fs:0, DST
+static void wf_ke_thread_pointer(WfEmit* e, uint8_t dst)
+{
+    const uint64_t rex = 0x48u | ((uint32_t)(dst >> 3) << 2);
+    const uint64_t modrm = 0x04u | ((uint32_t)(dst & 7u) << 3);
+    wf_ke_fs(e);
+    wf_ke_raw(e, rex | (0x8Bu << 8) | (modrm << 16) | (UINT64_C(0x25) << 24), 8u);
+}
+
+// M, whose operand is a thread-local object that this unit defines.
+static void wf_ke_thread_own(WfEmit* e, WfOptPhysMop m)
+{
+    if (m.op == WF_MOP2_LEA_RIP)
+    {
+        wf_ke_thread_pointer(e, m.dst_reg);
+        m.src0_reg = m.dst_reg;
+    }
+    else
+    {
+        wf_ke_fs(e);
+    }
+    m.flags |= BUSTER_WF_ENC_F_MEM_TPOFF;
+    wf_ke_push(e, m);
+}
+
+// M, whose operand is a thread-local object from outside. The distance goes into the register that M fills, or else into one
+// that the function never uses, of SPARE, or one that is put back after it.
+static void wf_ke_thread_other(WfEmit* e, WfOptPhysMop m, uint32_t spare)
+{
+    const bool address = m.op == WF_MOP2_LEA_RIP;
+    const bool fills = address || (m.dst_reg < BUSTER_WF_B2_XMM_BASE &&
+                                   (m.op == WF_MOP2_LOAD || m.op == WF_MOP2_ZEXT_RM || m.op == WF_MOP2_SEXT_RM));
+    const uint32_t taken = wf_ke_named(&m) | (UINT32_C(1) << BUSTER_WF_EMIT_RSP) | (UINT32_C(1) << BUSTER_WF_EMIT_RBP);
+    const bool borrows = (address || !fills) && spare == 0u;
+    const uint8_t extra = (uint8_t)__builtin_ctz(spare != 0u ? spare : ~taken);
+    const uint8_t distance = fills ? m.dst_reg : extra;
+    WfOptPhysMop slot = wf_ke_mop(WF_MOP2_LOAD, 8u, distance, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    slot.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+    slot.imm32 = (int32_t)((uint32_t)m.imm32 | BUSTER_WF_EMIT_SYM_GOTTPOFF);
+    if (borrows)
+    {
+        wf_ke_rr(e, WF_MACH_PUSH, 8u, BUSTER_WF_EMIT_NONE, extra, BUSTER_WF_EMIT_NONE);
+    }
+    wf_ke_push(e, slot);
+    m.imm32 = 0;
+    if (address)
+    {
+        wf_ke_thread_pointer(e, extra);
+        m.op = WF_MOP2_LEA_SIB;
+        m.flags = 0u;
+        m.src0_reg = distance;
+        m.src1_reg = extra;
+    }
+    else
+    {
+        wf_ke_fs(e);
+        m.flags &= (uint8_t)~BUSTER_WF_PMOP_F_MEM_RIP;
+        *wf_ke_thread_base(&m) = distance;
+    }
+    wf_ke_push(e, m);
+    if (borrows)
+    {
+        wf_ke_rr(e, WF_MACH_POP, 8u, extra, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    }
+}
+
+// The ops of the stream whose memory operand is a thread-local object, in AT. Returns how many.
+static uint32_t wf_ke_thread_find(const WfEmit* e, uint32_t* at)
+{
+    const uint32_t symbol = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+    const __m512i v_symbol = _mm512_set1_epi32((int)(symbol << 24));
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < e->op_count; i += 4u)
+    {
+        const uint32_t n = e->op_count - i < 4u ? e->op_count - i : 4u;
+        const __m512i v = _mm512_maskz_loadu_epi64((__mmask8)((1u << (2u * n)) - 1u), (const void*)(e->ops + i));
+        uint32_t left = _mm512_mask_cmpeq_epi32_mask((__mmask16)0x1111u, _mm512_and_si512(v, v_symbol), v_symbol);
+        while (left != 0u)
+        {
+            const uint32_t k = i + (uint32_t)__builtin_ctz(left) / 4u;
+            const uint32_t sym = (uint32_t)e->ops[k].imm32;
+            const bool local = e->ops[k].op != WF_MACH_LEA_LABEL && sym < e->mod->sym_count &&
+                               (e->mod->syms[sym].flags & BUSTER_WF_IR_SYM_TLS) != 0u;
+            at[count] = k;
+            count += local ? 1u : 0u;
+            left &= left - 1u;
+        }
+    }
+    return count;
+}
+
+// The caller-saved registers that nothing in the stream names. The ones that an instruction may use without naming them,
+// rax, rcx and rdx, are not among them.
+static uint32_t wf_ke_thread_spare(const WfEmit* e)
+{
+    uint32_t used = e->raw_regs;
+    for (uint32_t i = 0u; i < e->op_count; i += 1u)
+    {
+        used |= wf_ke_named(&e->ops[i]);
+    }
+    return (uint32_t)BUSTER_WF_B2_GPR_CALLER_MASK & ~used &
+           ~((UINT32_C(1) << BUSTER_WF_EMIT_RAX) | (UINT32_C(1) << BUSTER_WF_B2_GPR_RCX) | (UINT32_C(1) << BUSTER_WF_B2_GPR_RDX));
+}
+
+// Rewrites the finished stream for the thread-local objects in it, and moves the labels along.
+static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
+{
+    const WfOptPhysMop* const ops = e->ops;
+    const uint32_t op_count = e->op_count;
+    uint32_t* const at = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)op_count + 1u) * sizeof(uint32_t), 64u);
+    const uint32_t count = at != NULL ? wf_ke_thread_find(e, at) : 0u;
+    if (at == NULL)
+    {
+        wf_ke_refuse(e, "no memory to emit it");
+    }
+    else if (count != 0u)
+    {
+        const uint32_t cap = op_count + count * BUSTER_WF_EMIT_THREAD_OPS;
+        const uint32_t spare = wf_ke_thread_spare(e);
+        uint32_t* const moved = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)op_count + 1u) * sizeof(uint32_t), 64u);
+        e->ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)cap * sizeof(WfOptPhysMop), 64u);
+        e->op_count = 0u;
+        e->op_cap = cap;
+        if (moved == NULL || e->ops == NULL)
+        {
+            wf_ke_refuse(e, "no memory to emit it");
+        }
+        uint32_t from = 0u;
+        for (uint32_t k = 0u; k <= count && e->refused == NULL; k += 1u)
+        {
+            const uint32_t to = k < count ? at[k] : op_count;
+            memcpy(e->ops + e->op_count, ops + from, (size_t)(to - from) * sizeof(WfOptPhysMop));
+            for (uint32_t i = from; i <= to; i += 1u)
+            {
+                moved[i] = e->op_count + (i - from);
+            }
+            e->op_count += to - from;
+            from = to + 1u;
+            if (k < count)
+            {
+                WfOptPhysMop m = ops[to];
+                const uint8_t* const base = wf_ke_thread_base(&m);
+                if (base == NULL || *base != BUSTER_WF_EMIT_NONE)
+                {
+                    wf_ke_refuse(e, "an operand that is a thread-local object, in an operation that takes none");
+                }
+                else if (e->mod->syms[(uint32_t)m.imm32].kind == WF_IR_SYM_GLOBAL_EXTERN)
+                {
+                    wf_ke_thread_other(e, m, spare);
+                }
+                else
+                {
+                    wf_ke_thread_own(e, m);
+                }
+            }
+        }
+        for (uint32_t l = 0u; l < e->label_count && e->refused == NULL; l += 1u)
+        {
+            e->out->label_op[l] = moved[e->out->label_op[l]];
+        }
+    }
+}
+
 // What the scalar path has no code for yet, by the IR's types and opcodes.
 static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
 {
@@ -2353,9 +2590,10 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
     return why;
 }
 
-// Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA.
+// Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
+// says that some symbol of the module is a thread-local object's.
 static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const WfOptFunc* fn, const WfOptB2FuncOut* b2,
-                             uint32_t isa, WfOptEmitOut* out)
+                             uint32_t isa, bool has_thread_locals, WfOptEmitOut* out)
 {
     WfEmit e;
     memset(&e, 0, sizeof(e));
@@ -2467,6 +2705,10 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
             wf_ke_place(&e, e.stubs[s].label);
             wf_ke_edge_moves(&e, e.stubs[s].edge);
             wf_ke_jmp(&e, fn->succs[e.stubs[s].edge]);
+        }
+        if (has_thread_locals && e.refused == NULL)
+        {
+            wf_ke_thread_locals(&e, arena);
         }
     }
     out->ops = e.ops;
