@@ -1015,3 +1015,11 @@ A stream decodes on one lane, so the longest bounds what lanes give:
 (its `.debug_info` 2.83 ms), and of buster's `native.o` 1.46 and 4.92 ms.
 SQLite's links are still fastest on 6 lanes: a decompressed byte is more work
 than a stored one, which this sum doesn't count.
+
+On its default lanes against main's, SQLite's link takes 21.6% less with zlib
+and 26.3% less with zstd, and buster's 3.1% and 0.6%. Links without compressed
+sections stay within the gate: over hello, SQLite's, buster's and two C++ links
+the highest 95% upper bound is +0.44%. Reading the headers of every opened
+object took 32 µs of lane 0's opening on a C++ link of 12,000 sections and 29 MB,
+which is why a link whose stored bytes pay for 8 lanes skips it ([the
+record](https://github.com/buster14a/buster-performance/tree/489097b9c436131d2fed9db96b4cab7d7590a893/docs/measurements/lanes-compressed-5847-2026-12-22)).
