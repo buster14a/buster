@@ -943,7 +943,8 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
 // XSAVEC in the lazy binder, the shadow stack in the unwinder): their functions with any have names that start with an
 // underscore, which C reserves for them and the engine's don't, but for the two __wrap_ functions.
 // An object of known code goes through the same steps first (BUSTER_WF_HOST_ISA_PROBE), and exactly its out_ functions
-// must be reported, or this check could pass whatever it was given.
+// must be reported, or this check could pass whatever it was given. An as that fails in any other way than by refusing
+// numbered lines fails the check too.
 #define BUSTER_WF_HOST_ISA_PROBE \
     "out_sse4a: insertq $0,$8,%xmm0,%xmm1\n" \
     "out_vnni_vex: {vex} vpdpwssd %ymm0,%ymm1,%ymm2\n" \
@@ -978,10 +979,14 @@ static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const cha
         "' \"$2.dis\" > \"$2.functions\" || return 1\n"
         "test -s \"$2.functions\" || { echo 'no code' > \"$2\"; return 1; }\n"
         "as --64 -march=" BUSTER_WF_HOST_ISA_AS " -o /dev/null \"$2.s\" 2> \"$2.as\"\n"
+        "status=$?\n"
         "sed -n 's/^.*\\.s:\\([0-9][0-9]*\\): Error: .*$/\\1/p' \"$2.as\" | sort -u > \"$2.refused\"\n"
+        "if grep -vE '(: |^)Assembler messages:$|\\.s:[0-9]+: (Error|Warning): ' \"$2.as\" > \"$2.other\" || { test \"$status\" -ne 0 && ! test -s \"$2.refused\"; }; then\n"
+        "    { echo \"as ended with status $status, not by refusing instructions alone:\"; head -n 5 \"$2.other\"; } > \"$2\"; return 1\n"
+        "fi\n"
         "awk -F'\\t' 'NR == FNR { refused[$1] = 1; next } ($1 in refused) && ($2 !~ /^_/ || $2 ~ /^__wrap_/) { print $2 \": \" $3 }' \"$2.refused\" \"$2.functions\" > \"$2\"\n"
         "}\n"
-        "printf '%s' \"$3\" | as --64 -o \"$2.probe.o\" - && scan \"$2.probe.o\" \"$2.probe\" || { echo 'the probe was not scanned' > \"$2\"; exit 1; }\n"
+        "printf '%s' \"$3\" | as --64 -o \"$2.probe.o\" - && scan \"$2.probe.o\" \"$2.probe\" || { { echo 'the probe was not scanned'; cat \"$2.probe\"; } > \"$2\"; exit 1; }\n"
         "found=$(sed 's/:.*//' \"$2.probe\" | sort | tr '\\n' ' ')\n"
         "want='__wrap_out out_ifma out_monitorx out_mwaitx out_prefetchw out_sse4a out_vnni_vex '\n"
         "test \"$found\" = \"$want\" || { echo \"the probe reported '$found', not '$want'\" > \"$2\"; exit 1; }\n"
