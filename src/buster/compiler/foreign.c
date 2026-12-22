@@ -224,7 +224,7 @@ struct ForeignArgument
     String8 bytes;
 };
 
-// One --defsym=SYMBOL=VALUE: the name and its numeric value.
+// One --defsym=SYMBOL=VALUE: the name and its value, a number or another symbol's place and an offset (#5848).
 typedef struct ForeignDefsym ForeignDefsym;
 
 // What foreign_arguments makes of a command line.
@@ -271,7 +271,7 @@ struct ForeignCommand
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
-    // --defsym's definitions (#5034): symbols defined from the command line with numeric values, in order
+    // --defsym's definitions (#5034): symbols defined from the command line, in order
     // (the last of a name wins, and wins over an object's own definition, as GNU ld's does).
     ForeignDefsym* defsyms;
     uint32_t defsym_count;
@@ -285,6 +285,8 @@ struct ForeignCommand
 struct ForeignDefsym
 {
     String8 name;
+    // The symbol whose place it takes (empty for a number), and the number, or the offset from that symbol.
+    String8 target;
     uint64_t value;
 };
 
