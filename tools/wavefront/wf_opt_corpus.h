@@ -207,7 +207,48 @@ enum WfCorpusEncForm
     X(PREFETCHNTA, UNARY, "prefetchnta", '-', '-')  \
     X(PREFETCHT2, UNARY, "prefetcht2", '-', '-')    \
     X(PREFETCHT1, UNARY, "prefetcht1", '-', '-')    \
-    X(PREFETCHT0, UNARY, "prefetcht0", '-', '-')
+    X(PREFETCHT0, UNARY, "prefetcht0", '-', '-')    \
+    /* pshufd and vec.bin's instructions, in the order of enum WfOptVec */ \
+    X(VPSHUFD, RM_IMM, "vpshufd", 'x', 'x')         \
+    X(VPAND, VVVV, "vpand", 'x', 'x')               \
+    X(VPOR, VVVV, "vpor", 'x', 'x')                 \
+    X(VPXOR, VVVV, "vpxor", 'x', 'x')               \
+    X(VPADDB, VVVV, "vpaddb", 'x', 'x')             \
+    X(VPADDW, VVVV, "vpaddw", 'x', 'x')             \
+    X(VPADDD, VVVV, "vpaddd", 'x', 'x')             \
+    X(VPADDQ, VVVV, "vpaddq", 'x', 'x')             \
+    X(VPSUBB, VVVV, "vpsubb", 'x', 'x')             \
+    X(VPSUBW, VVVV, "vpsubw", 'x', 'x')             \
+    X(VPSUBD, VVVV, "vpsubd", 'x', 'x')             \
+    X(VPSUBQ, VVVV, "vpsubq", 'x', 'x')             \
+    X(VPMULLW, VVVV, "vpmullw", 'x', 'x')           \
+    X(VPMULUDQ, VVVV, "vpmuludq", 'x', 'x')         \
+    X(VPCMPEQB, VVVV, "vpcmpeqb", 'x', 'x')         \
+    X(VPCMPEQW, VVVV, "vpcmpeqw", 'x', 'x')         \
+    X(VPCMPEQD, VVVV, "vpcmpeqd", 'x', 'x')         \
+    X(VPCMPGTB, VVVV, "vpcmpgtb", 'x', 'x')         \
+    X(VPCMPGTW, VVVV, "vpcmpgtw", 'x', 'x')         \
+    X(VPCMPGTD, VVVV, "vpcmpgtd", 'x', 'x')         \
+    X(VADDPS, VVVV, "vaddps", 'x', 'x')             \
+    X(VADDPD, VVVV, "vaddpd", 'x', 'x')             \
+    X(VSUBPS, VVVV, "vsubps", 'x', 'x')             \
+    X(VSUBPD, VVVV, "vsubpd", 'x', 'x')             \
+    X(VMULPS, VVVV, "vmulps", 'x', 'x')             \
+    X(VMULPD, VVVV, "vmulpd", 'x', 'x')             \
+    X(VDIVPS, VVVV, "vdivps", 'x', 'x')             \
+    X(VDIVPD, VVVV, "vdivpd", 'x', 'x')             \
+    X(VCMPPS, VRM_IMM, "vcmpps", 'x', 'x')          \
+    X(VCMPPD, VRM_IMM, "vcmppd", 'x', 'x')          \
+    X(VPUNPCKLDQ, VVVV, "vpunpckldq", 'x', 'x')     \
+    X(VPUNPCKLQDQ, VVVV, "vpunpcklqdq", 'x', 'x')   \
+    X(VPSLLW, VVVV, "vpsllw", 'x', 'x')             \
+    X(VPSLLD, VVVV, "vpslld", 'x', 'x')             \
+    X(VPSLLQ, VVVV, "vpsllq", 'x', 'x')             \
+    X(VPSRLW, VVVV, "vpsrlw", 'x', 'x')             \
+    X(VPSRLD, VVVV, "vpsrld", 'x', 'x')             \
+    X(VPSRLQ, VVVV, "vpsrlq", 'x', 'x')             \
+    X(VPSRAW, VVVV, "vpsraw", 'x', 'x')             \
+    X(VPSRAD, VVVV, "vpsrad", 'x', 'x')
 
 enum WfCorpusEncOp
 {

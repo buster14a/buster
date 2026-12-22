@@ -2442,7 +2442,7 @@ struct WfEngine
     uint32_t* qfn_pids;
     uint32_t* qfn_ptys;
     bool fn_is_variadic;
-    bool fn_is_main;
+    bool fn_return_jumps; // a return is followed by other code even at the end of the text being lowered
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
     uint8_t fn_peak_callee;

@@ -12424,6 +12424,8 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
+    const bool saved_return_jumps = eng->fn_return_jumps;
+    eng->fn_return_jumps = true; // over the last statement's value, and the expression around it (#6035)
 
     const uint32_t save_mask = live_mask & ~(UINT32_C(1) << dst_reg);
     if (save_mask != 0u)
@@ -12515,6 +12517,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         wf_tag_pop_to(eng, saved_tag_undo);
     }
     eng->fn_body_end = saved_body_end;
+    eng->fn_return_jumps = saved_return_jumps;
     memcpy(eng->ctrl, saved_ctrl, sizeof(saved_ctrl));
     memcpy(eng->ctrl_cont_lbl, saved_cont, sizeof(saved_cont));
 
@@ -30439,7 +30442,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 wf_cleanup_return_cold(eng);
             }
-            if (p < body_end || eng->fn_is_main || cleanups)
+            if (p < body_end || eng->fn_return_jumps || cleanups)
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
             }
@@ -31107,7 +31110,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
-    eng->fn_is_main = (fn_id == eng->main_ident_id);
+    eng->fn_return_jumps = fn_id == eng->main_ident_id; // its implicit `return 0`
     eng->fn_used_callee = (uint8_t)used_callee;
     eng->fn_peak_callee = eng->fn_next_callee;
 #if BUSTER_WF_ENABLE_TRACE

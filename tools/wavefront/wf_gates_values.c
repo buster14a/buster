@@ -241,6 +241,10 @@ struct WfVlUnit
 // than 16 bytes (#6029): named and variadic, first in the argument area, after eightbytes that leave a gap and more than 255
 // eightbytes into it, at eight depths of the stack, and in the callee beside locals that need more, less and as much. Every
 // pairing must print the same values, and each parameter's address must be a multiple of its alignment.
+// aligned_results_callee.c and aligned_results_caller.c are the two sides of calls whose result is in memory and of a type
+// aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
+// functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
+// multiple of its alignment.
 // bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 // pointer target or bit-field to 0 or 1 (#5563, #5593).
 // expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -266,6 +270,9 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
+// of type, and stmt_expr_live.c while other values are live around them; both check the callee-saved registers, and at
+// every tile target too.
 // stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
 // every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
@@ -477,6 +484,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token_crlf", true },
     { "static_linkage", true },
     { "static_lit", true },
+    { "stmt_expr_live", true },
+    { "stmt_expr_return", true },
     { "stmt_expr_value", true },
     { "str_char", false },
     { "str_int", false },
@@ -2561,6 +2570,11 @@ static void wf_vl_aligned_arguments(WfFx* fx)
     wf_vl_pairs(fx, "aligned_args");
 }
 
+static void wf_vl_aligned_results(WfFx* fx)
+{
+    wf_vl_pairs(fx, "aligned_results");
+}
+
 static void wf_vl_prototype_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "proto_declarator");
@@ -3013,6 +3027,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,
+    wf_vl_aligned_results,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,

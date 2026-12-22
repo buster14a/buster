@@ -100,6 +100,7 @@ static bool wf_verify_result_type_ok(uint8_t rule, uint8_t ty)
                   ty == WF_IR_TY_PTR);
             break;
         case WF_IR_RT_BITS: ok = wf_ir_type_bits(ty) != 0u; break;
+        case WF_IR_RT_FCONST: ok = wf_ir_type_is_fp(ty) || ty == WF_IR_TY_V128; break;
         default: ok = false; break;
     }
     return ok;
@@ -145,6 +146,26 @@ static bool wf_verify_operand_type_ok(uint8_t rule, uint8_t ty, uint8_t result_t
         default: ok = false; break;
     }
     return ok;
+}
+
+// Whether WORD, the low aux word of OP, is one of its operations, on an operand of type FROM and with a result of type TY.
+// vec.bin's second operand has its result's type (wf_verify_operand_type_ok).
+static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t imm = wf_ir_vec_imm(word);
+    const bool in_op = what < WF_VEC_COUNT && (what <= WF_VEC_LAST_UN) == (op == WF_IR_OP_VEC_UN);
+    const uint8_t shape = in_op ? wf_ir_vec_shapes[what] : 0u;
+    const uint8_t vector = shape == WF_VEC_SHAPE_TO ? from : ty;
+    const uint8_t scalar = shape == WF_VEC_SHAPE_TO ? ty : from;
+    const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP;
+    const bool compares = what == WF_VEC_CMPPS || what == WF_VEC_CMPPD;
+    bool typed = from == WF_IR_TY_V128;
+    if (shape == WF_VEC_SHAPE_FROM || shape == WF_VEC_SHAPE_TO)
+    {
+        typed = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
+    }
+    return in_op && typed && vector == WF_IR_TY_V128 && imm <= (shape == WF_VEC_SHAPE_SHUFFLE ? 255u : compares ? 7u : 0u);
 }
 
 static void wf_verify_check_use_dom(WfOptVerifyResult* res, const WfOptFunc* fn, const WfOptDomTree* dt,
@@ -355,7 +376,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
         bool agree = true;
         if (inst->ty == WF_IR_TY_AGG)
         {
-            const bool memory = next->hi == WF_IR_ABI_MEMORY || next->hi == WF_IR_ABI_MEMORY16;
+            const bool memory = wf_ir_abi_in_memory((uint32_t)next->hi);
             sizes = callee == NULL || next->lo == callee->ret_agg_size;
             agree = callee == NULL || memory == ((callee->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u);
             next += 1u;
@@ -492,7 +513,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "not an aggregate, or no class one can have");
         }
         // The address that such a value goes to takes the first general register, so the parameters depend on it.
-        const bool memory = cls == WF_IR_ABI_MEMORY || cls == WF_IR_ABI_MEMORY16;
+        const bool memory = wf_ir_abi_in_memory(cls);
         if (op == WF_IR_OP_RET && cls != 0u && memory != ((fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u))
         {
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "ret's class and the function's in_memory disagree");
@@ -521,9 +542,9 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             case WF_IR_OP_FCONST:
-                if (res->ok && ty == WF_IR_TY_F80 && wf_ir_aux_lo(aux->imm_u64) >= fn->const_pool_count)
+                if (res->ok && wf_ir_fconst_is_pooled(ty) && wf_ir_aux_lo(aux->imm_u64) >= fn->const_pool_count)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "f80 const pool index out of range");
+                    wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "const pool index out of range");
                 }
                 break;
             case WF_IR_OP_SYMADDR:
@@ -706,6 +727,13 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction on these types");
                     }
+                }
+                break;
+            case WF_IR_OP_VEC_UN:
+            case WF_IR_OP_VEC_BIN:
+                if (res->ok && !wf_verify_vec(op, ty, fn->insts[inst->op0].ty, wf_ir_aux_lo(aux->imm_u64)))
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector operation on these types");
                 }
                 break;
             case WF_IR_OP_VEXTRACT_LANE:
