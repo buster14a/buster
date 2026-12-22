@@ -317,6 +317,8 @@ struct ForeignInput
     // The script that named it plus 1, or 0 for the command line's; and how deep among scripts it is.
     uint32_t parent;
     uint32_t depth;
+    // An object's foreign_object_weight once foreign_open_first has read it, or 0.
+    uint64_t weight;
     // Published (release store) by foreign_open_input once this input's fields above are settled, and
     // read (acquire) by other lanes before they trust kind/path/item: lanes open their ranges
     // concurrently, and the wave counts and the SEARCH_DIR deferral scan read earlier inputs.
@@ -926,8 +928,8 @@ static BUSTER_MAYBE_UNUSED ForeignFailure foreign_run(Foreign* foreign, const Fo
 // BUSTER_LANE_MAX_COUNT or the arena can't hold them; release `foreign` either way.
 static BUSTER_MAYBE_UNUSED bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
 // Opens the command line's inputs on the calling thread, as lane 0 (foreign_open_input), in link order, until the
-// objects among them, and the archives under --whole-archive, come to `enough` bytes, or every one is open; returns
-// those bytes, or 0 once one fails (lane 0's failure, as in the open phase, which the link then fails in on any number
+// objects among them (their compressed sections at their decompressed size, foreign_object_weight), and the archives
+// under --whole-archive, as stored, come to `enough` bytes, or every one is open; returns those bytes, or 0 once one fails (lane 0's failure, as in the open phase, which the link then fails in on any number
 // of lanes). The lanes open the others, and the scripts' inputs, in their open phase. A caller decides from the bytes
 // how many lanes the link pays for (link-foreign's default, #594): one lane's link then opens each input once, as on
 // one lane it would.
@@ -8641,6 +8643,54 @@ static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint3
     return result;
 }
 
+// The most a compressed section adds to its object's weight: DWARF32's reach, past which the link refuses it.
+#define BUSTER_FOREIGN_WEIGHT_SECTION_BYTES (1ull << 32)
+
+// An object's bytes with each SHF_COMPRESSED section at its decompressed size (its Elf64_Chdr's ch_size) where that is
+// the larger: what the link has to read, decompress and write (#5847). `bytes` are a FOREIGN_KIND_OBJECT's, of which
+// nothing past the ELF header is checked yet: headers and streams outside the file count nothing here and are refused
+// where the link reads them, and ch_size is only added, at most BUSTER_FOREIGN_WEIGHT_SECTION_BYTES a section, so that
+// the sum can't overflow. An ELF32 object counts as stored.
+static uint64_t foreign_object_weight(String8 bytes)
+{
+    Elf64_Ehdr header;
+    memcpy(&header, bytes.pointer, sizeof(header));
+    const bool readable = header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= bytes.length;
+    const uint64_t room = readable ? (bytes.length - header.e_shoff) / sizeof(Elf64_Shdr) : 0;
+    const uint8_t* const headers = (const uint8_t*)bytes.pointer + (readable ? header.e_shoff : 0);
+    uint64_t count = header.e_shnum;
+    if (count == 0 && room != 0)
+    {
+        // More sections than e_shnum holds: section 0's sh_size has their number.
+        memcpy(&count, headers + offsetof(Elf64_Shdr, sh_size), sizeof(count));
+    }
+    count = count < room ? count : room;
+    const __m512i rows = _mm512_setr_epi64(0, 1 * sizeof(Elf64_Shdr), 2 * sizeof(Elf64_Shdr), 3 * sizeof(Elf64_Shdr), 4 * sizeof(Elf64_Shdr), 5 * sizeof(Elf64_Shdr),
+                                           6 * sizeof(Elf64_Shdr), 7 * sizeof(Elf64_Shdr));
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i length = _mm512_set1_epi64((long long)bytes.length);
+    const __m512i most = _mm512_set1_epi64((long long)BUSTER_FOREIGN_WEIGHT_SECTION_BYTES);
+    uint64_t result = bytes.length;
+    for (uint64_t first = 0; first < count; first += 8)
+    {
+        const uint8_t* const batch = headers + first * sizeof(Elf64_Shdr);
+        const __mmask8 active = (__mmask8)_bzhi_u32(0xff, count - first < 8 ? (uint32_t)(count - first) : 8);
+        const __m512i flags = _mm512_mask_i64gather_epi64(zero, active, rows, batch + offsetof(Elf64_Shdr, sh_flags), 1);
+        const __mmask8 compressed = (__mmask8)import_lanes_have(flags, SHF_COMPRESSED);
+        if (BUSTER_UNLIKELY(compressed != 0))
+        {
+            const __m512i offset = _mm512_mask_i64gather_epi64(zero, compressed, rows, batch + offsetof(Elf64_Shdr, sh_offset), 1);
+            const __m512i size = _mm512_mask_i64gather_epi64(zero, compressed, rows, batch + offsetof(Elf64_Shdr, sh_size), 1);
+            const __mmask8 within = _mm512_mask_cmpge_epu64_mask(compressed, size, _mm512_set1_epi64(sizeof(Elf64_Chdr))) & _mm512_cmple_epu64_mask(size, length) &
+                                    _mm512_cmple_epu64_mask(offset, _mm512_sub_epi64(length, size));
+            const __m512i whole = _mm512_mask_i64gather_epi64(zero, within, offset, bytes.pointer + offsetof(Elf64_Chdr, ch_size), 1);
+            const __m512i added = _mm512_maskz_sub_epi64(_mm512_cmpgt_epu64_mask(whole, size), whole, size);
+            result += (uint64_t)_mm512_reduce_add_epi64(_mm512_min_epu64(added, most));
+        }
+    }
+    return result;
+}
+
 static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
 {
     ForeignLane* lane = foreign->failure.error == FOREIGN_ERROR_NONE && foreign->lane_states != 0 ? &foreign->lane_states[0] : 0;
@@ -8653,13 +8703,17 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     uint64_t bytes = 0;
     for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
     {
-        const ForeignInput* input = &foreign->inputs[i];
+        ForeignInput* input = &foreign->inputs[i];
         if (!foreign_input_opened(input))
         {
             foreign_open_input(foreign, i, lane);
         }
+        if (input->kind == FOREIGN_KIND_OBJECT && input->weight == 0)
+        {
+            input->weight = foreign_object_weight(input->bytes);
+        }
         const bool whole = input->kind == FOREIGN_KIND_ARCHIVE && (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
-        bytes += input->kind == FOREIGN_KIND_OBJECT || whole ? input->bytes.length : 0;
+        bytes += input->kind == FOREIGN_KIND_OBJECT ? input->weight : whole ? input->bytes.length : 0;
         going = lane->failed_at == UINT32_MAX;
     }
     return lane != 0 && lane->failed_at == UINT32_MAX ? bytes : 0;

@@ -2709,6 +2709,211 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
     }
 }
 
+// An object's weight, which chooses the default lanes (foreign_object_weight, #5847): compressed sections in the first
+// batch of headers and in the last, partial one at their ch_size, and headers and streams that a malformed object lies
+// about counted as stored, or at most BUSTER_FOREIGN_WEIGHT_SECTION_BYTES. The section headers end the bytes, which end
+// a page before one that can't be read.
+static void foreign_driver_test_weight(ForeignTestTally* tally)
+{
+    enum
+    {
+        WEIGHT_PLAIN,
+        WEIGHT_COMPRESSED,
+        WEIGHT_EXTENDED_COUNT,
+        WEIGHT_COUNT_PAST_FILE,
+        WEIGHT_HEADERS_PAST_FILE,
+        WEIGHT_ENTRY_SIZE,
+        WEIGHT_ELF32,
+        WEIGHT_HUGE,
+        WEIGHT_SMALLER,
+        WEIGHT_OFFSET_PAST_FILE,
+        WEIGHT_OFFSET_WRAPS,
+        WEIGHT_SIZE_WRAPS,
+        WEIGHT_SHORT_STREAM,
+        WEIGHT_CASES,
+    };
+    static const char* const names[WEIGHT_CASES] = {
+        "no compressed section",
+        "two compressed sections",
+        "the sections' number in section 0",
+        "more sections than the file holds",
+        "section headers past the file",
+        "another section header size",
+        "an ELF32 object",
+        "ch_size of 2^64 - 1",
+        "ch_size under the stream's size",
+        "a stream past the file",
+        "a stream whose offset wraps",
+        "a stream whose size wraps",
+        "a stream shorter than its header",
+    };
+    enum
+    {
+        SECTIONS = 11,
+        STREAM = 64,
+        LENGTH = sizeof(Elf64_Ehdr) + 2 * STREAM + SECTIONS * sizeof(Elf64_Shdr),
+        PAGE = 4096,
+    };
+    uint8_t* const pages = mmap(0, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool mapped = pages != MAP_FAILED && mprotect(pages + PAGE, PAGE, PROT_NONE) == 0;
+    foreign_test_expect(tally, mapped, "map the weighed object", "weight");
+    for (uint32_t which = 0; mapped && which < WEIGHT_CASES; which += 1)
+    {
+        const uint64_t streams = sizeof(Elf64_Ehdr);
+        const uint64_t table = streams + 2 * STREAM;
+        Elf64_Ehdr header = {
+            .e_type = ET_REL,
+            .e_shoff = table,
+            .e_shentsize = sizeof(Elf64_Shdr),
+            .e_shnum = SECTIONS,
+        };
+        memcpy(header.e_ident, ELFMAG, SELFMAG);
+        header.e_ident[EI_CLASS] = ELFCLASS64;
+        Elf64_Shdr sections[SECTIONS] = { 0 };
+        const uint64_t flags = which == WEIGHT_PLAIN ? 0 : SHF_COMPRESSED;
+        sections[2] = (Elf64_Shdr){ .sh_type = SHT_PROGBITS, .sh_flags = flags, .sh_offset = streams, .sh_size = STREAM };
+        sections[SECTIONS - 1] = (Elf64_Shdr){ .sh_type = SHT_PROGBITS, .sh_flags = flags, .sh_offset = streams + STREAM, .sh_size = STREAM };
+        Elf64_Chdr first = { .ch_type = ELFCOMPRESS_ZLIB, .ch_size = 5000000 };
+        const Elf64_Chdr last = { .ch_type = ELFCOMPRESS_ZSTD, .ch_size = 1000 };
+        const uint64_t last_added = last.ch_size - STREAM;
+        uint64_t expected = LENGTH + last_added;
+        switch (which)
+        {
+            case WEIGHT_COMPRESSED: expected += first.ch_size - STREAM; break;
+            case WEIGHT_EXTENDED_COUNT:
+                header.e_shnum = 0;
+                sections[0].sh_size = SECTIONS;
+                expected += first.ch_size - STREAM;
+                break;
+            case WEIGHT_COUNT_PAST_FILE:
+                header.e_shnum = 0;
+                sections[0].sh_size = UINT64_MAX;
+                expected += first.ch_size - STREAM;
+                break;
+            case WEIGHT_PLAIN: expected = LENGTH; break;
+            case WEIGHT_HEADERS_PAST_FILE:
+                header.e_shoff = UINT64_MAX - 63;
+                expected = LENGTH;
+                break;
+            case WEIGHT_ENTRY_SIZE:
+                header.e_shentsize = 40;
+                expected = LENGTH;
+                break;
+            case WEIGHT_ELF32:
+                header.e_ident[EI_CLASS] = ELFCLASS32;
+                expected = LENGTH;
+                break;
+            case WEIGHT_HUGE:
+                first.ch_size = UINT64_MAX;
+                expected += BUSTER_FOREIGN_WEIGHT_SECTION_BYTES;
+                break;
+            case WEIGHT_SMALLER: first.ch_size = STREAM - 1; break;
+            case WEIGHT_OFFSET_PAST_FILE: sections[2].sh_offset = LENGTH - STREAM + 1; break;
+            case WEIGHT_OFFSET_WRAPS: sections[2].sh_offset = UINT64_MAX - 8; break;
+            case WEIGHT_SIZE_WRAPS: sections[2].sh_size = UINT64_MAX - 8; break;
+            case WEIGHT_SHORT_STREAM: sections[2].sh_size = sizeof(Elf64_Chdr) - 1; break;
+        }
+        uint8_t* const bytes = pages + PAGE - LENGTH;
+        memcpy(bytes, &header, sizeof(header));
+        memcpy(bytes + streams, &first, sizeof(first));
+        memcpy(bytes + streams + STREAM, &last, sizeof(last));
+        memcpy(bytes + table, sections, sizeof(sections));
+        const uint64_t weight = foreign_object_weight((String8){ .pointer = (char*)bytes, .length = LENGTH });
+        foreign_test_expect(tally, weight == expected && foreign_driver_lanes(weight, BUSTER_FOREIGN_DRIVER_LANES) <= BUSTER_FOREIGN_DRIVER_LANES,
+                            "an object's weight counts its compressed sections decompressed", names[which]);
+    }
+    if (pages != MAP_FAILED)
+    {
+        munmap(pages, 2 * PAGE);
+    }
+}
+
+// The default lanes of an object whose bytes in the file pay for one lane and whose .debug_abbrev, decompressed, pays
+// for three (#5847): it links on those, into its link on one lane's bytes; and a copy whose ch_size is 2^64 - 1 is
+// refused on its default lanes with the diagnostic of its link on one.
+static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char text[] = ".globl _start\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.section .debug_abbrev,\"\",@progbits\n.fill 7000000,1,1\n";
+    const uint64_t mark = arena->length;
+    ForeignTestPath source;
+    ForeignTestPath objects[2];
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(source, sizeof(source), "%s/fdriver_compressed.s", directory);
+    snprintf(objects[0], sizeof(objects[0]), "%s/fdriver_compressed.o", directory);
+    snprintf(objects[1], sizeof(objects[1]), "%s/fdriver_compressed_huge.o", directory);
+    snprintf(output, sizeof(output), "%s/fdriver_compressed.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_compressed.err", directory);
+    char* assemble[] = { (char*)"as", (char*)"--compress-debug-sections=zlib", source, (char*)"-o", objects[0], 0 };
+    const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && test_run(assemble, output, errors) == 0;
+    const String8 bytes = assembled ? foreign_test_read(arena, objects[0]) : (String8){ 0 };
+    ImportElf elf = { 0 };
+    bool ready = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
+    bool found = false;
+    for (uint32_t section = 1; ready && section < elf.section_count; section += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, section);
+        if ((header.sh_flags & SHF_COMPRESSED) != 0 && header.sh_size >= sizeof(Elf64_Chdr))
+        {
+            const uint64_t huge = UINT64_MAX;
+            memcpy(bytes.pointer + header.sh_offset + offsetof(Elf64_Chdr, ch_size), &huge, sizeof(huge));
+            found = true;
+        }
+    }
+    ready = ready && found && bytes.length < BUSTER_FOREIGN_DRIVER_LANE_BYTES && foreign_test_write(objects[1], bytes.pointer, bytes.length);
+    foreign_test_expect(tally, ready, "assemble a compressed section that pays for lanes, and its malformed copy", errors);
+    const uint32_t cpus = foreign_driver_cpus();
+    const uint32_t listed = lane_test_process_cores();
+    const uint32_t cores = listed != 0 ? listed : lane_core_count();
+    const uint32_t most = cpus < cores ? cpus : cores;
+    const uint32_t lanes = most < 3 ? most : 3;
+    for (uint32_t object = 0; ready && object < 2; object += 1)
+    {
+        String8 written[2] = { 0 };
+        String8 said[2] = { 0 };
+        int status[2] = { 0 };
+        for (uint32_t way = 0; way < 2; way += 1)
+        {
+            ForeignTestPath executable;
+            snprintf(executable, sizeof(executable), "%s/fdriver_compressed_%u_%u", directory, object, way);
+            char* arguments[8];
+            uint32_t count = 0;
+            arguments[count++] = (char*)"/proc/self/exe";
+            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = (char*)"--time";
+            if (way == 0)
+            {
+                arguments[count++] = (char*)"--lanes=1";
+            }
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = executable;
+            arguments[count++] = objects[object];
+            arguments[count] = 0;
+            status[way] = test_run(arguments, output, errors);
+            said[way] = foreign_test_read(arena, errors);
+            if (object == 0)
+            {
+                foreign_driver_test_expect_runs(tally, status[way] == 0, "a link of compressed sections runs", executable, directory, executable, output, errors, arena);
+                written[way] = foreign_test_read(arena, executable);
+            }
+        }
+        if (object == 0)
+        {
+            char header[64];
+            snprintf(header, sizeof(header), " ms on %u lane%s\n", lanes, lanes == 1 ? "" : "s");
+            const bool chosen = said[1].pointer != 0 && memmem(said[1].pointer, said[1].length, header, strlen(header)) != 0;
+            foreign_test_expect(tally, chosen, "a compressed section pays for lanes at its decompressed size", objects[object]);
+            foreign_test_expect(tally, foreign_driver_test_same(written[0], written[1]), "a compressed section's link on its lanes writes its link on one lane's bytes", objects[object]);
+        }
+        else
+        {
+            foreign_test_expect(tally, status[0] > 0 && status[0] == status[1] && said[0].length != 0 && foreign_driver_test_same(said[0], said[1]),
+                                "a compressed section of 2^64 - 1 bytes is refused alike on one lane and by default", objects[object]);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A link whose threads can't start (#501, #905): in a child limited to the processes it has, link-foreign on 3 lanes
 // must run on one lane (its session's fallback, which no later stage retries) and link, as on one lane, which starts no
 // thread; and by default (#594), the large object, whose bytes pay for lanes, link on one lane, and a small one, which
@@ -8505,6 +8710,8 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_startup(&tally, directory, &files, arena);
         foreign_driver_test_shared(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_time(&tally, directory, &files, arena);
+        foreign_driver_test_weight(&tally);
+        foreign_driver_test_compressed(&tally, directory, arena);
         foreign_driver_test_unstarted(&tally, directory, &files, arena, large);
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
         foreign_driver_test_exit(&tally, directory, &files, arena);

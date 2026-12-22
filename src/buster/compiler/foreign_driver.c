@@ -2456,9 +2456,10 @@ typedef enum ForeignDriverStage
 // one per core, and slower on the cores' SMT siblings (docs/linker-scaling.md, "Complete foreign links").
 #define BUSTER_FOREIGN_DRIVER_LANES 8
 
-// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's): one, and one more per
-// BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its thread's start and stop, its stack's and arenas'
-// first pages and the waits of every sync, which its share of the link must pay for (#594).
+// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's, compressed sections counted
+// decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its
+// thread's start and stop, its stack's and arenas' first pages and the waits of every sync, which its share of the link
+// must pay for (#594).
 static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 {
     const uint64_t paid = 1 + bytes / BUSTER_FOREIGN_DRIVER_LANE_BYTES;

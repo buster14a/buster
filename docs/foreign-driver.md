@@ -42,8 +42,9 @@ the conversion and the writer on N lanes, at most one per CPU the process
 may run on: lanes past those share CPUs, and each of their syncs waits for a
 lane the scheduler has set aside. Without it, a link runs on the lanes its
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
-its objects and of the archives under `--whole-archive`
-(`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
+its objects, a compressed section counted at its decompressed size
+(`foreign_object_weight`, #5847), and of the archives under `--whole-archive`
+as stored (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
 scaling](linker-scaling.md)'s "Complete foreign links") and one per core of
