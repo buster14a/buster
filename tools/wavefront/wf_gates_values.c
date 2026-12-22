@@ -244,6 +244,10 @@ struct WfVlUnit
 // double_vector_callee.c and double_vector_caller.c are the two sides of calls with vectors of one double (#6048), named,
 // variadic and in structures, unions and arrays. A pairing without gcc also returns the vector itself, which clang and
 // wavefront do in xmm0 and gcc in memory.
+// aligned_results_callee.c and aligned_results_caller.c are the two sides of calls whose result is in memory and of a type
+// aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
+// functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
+// multiple of its alignment.
 // bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 // pointer target or bit-field to 0 or 1 (#5563, #5593).
 // expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -2567,6 +2571,11 @@ static void wf_vl_double_vectors(WfFx* fx)
     wf_vl_pairs_with(fx, "double_vector", "-DDV_BARE_RETURN", false);
 }
 
+static void wf_vl_aligned_results(WfFx* fx)
+{
+    wf_vl_pairs(fx, "aligned_results");
+}
+
 static void wf_vl_prototype_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "proto_declarator");
@@ -3020,6 +3029,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,
     wf_vl_double_vectors,
+    wf_vl_aligned_results,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,
