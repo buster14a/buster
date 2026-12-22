@@ -9,6 +9,7 @@
 //     certificate check + record_certs=false vs true bit-identity, loop-depth-weighted
 //     (10^min(depth, 4)) static spill & instruction counts, and deterministic WFMOP1
 //     export; --dump-enc writes the final code that #5525's encoder arms read (wf_opt_finalize.c).
+//   - --exec runs what B2 makes of generated functions and compares it with the IR interpreter (#5833, wf_opt_b2_exec.c).
 #define _GNU_SOURCE
 
 #include <stdio.h>
@@ -20,7 +21,9 @@
 #include <buster/compiler/c_wavefront_opt_b2_score.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
+#include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include "wf_opt_finalize.c"
+#include "wf_opt_b2_exec.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -787,6 +790,8 @@ int main(int argc, char** argv)
     bool load_only = false;
     bool quiet = false;
     bool do_faults = false;
+    bool do_exec = false;
+    uint32_t exec_inputs = BUSTER_B2X_RUN_CAP;
     bool every_fault = false;
     bool arg_ok = true;
 
@@ -856,6 +861,15 @@ int main(int argc, char** argv)
         {
             do_faults = true;
         }
+        else if (strcmp(argv[i], "--exec") == 0)
+        {
+            do_exec = true;
+        }
+        else if (strcmp(argv[i], "--inputs") == 0 && i + 1 < argc)
+        {
+            exec_inputs = (uint32_t)strtoul(argv[++i], NULL, 10);
+            arg_ok = exec_inputs != 0u && exec_inputs <= BUSTER_B2X_RUN_CAP;
+        }
         else if (strcmp(argv[i], "--every-fault") == 0)
         {
             do_faults = true;
@@ -882,6 +896,17 @@ int main(int argc, char** argv)
         fprintf(stderr, "wf_opt_b2_test: --faults and --every-fault take only --dump and --quiet\n");
         arg_ok = false;
     }
+    if (arg_ok && do_exec && (do_faults || do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
+                              iters != 1u || kernel_mask != WF_B2_K_ALL))
+    {
+        fprintf(stderr, "wf_opt_b2_test: --exec takes only --dump, --inputs and --quiet\n");
+        arg_ok = false;
+    }
+    if (arg_ok && !do_exec && exec_inputs != BUSTER_B2X_RUN_CAP)
+    {
+        fprintf(stderr, "wf_opt_b2_test: --inputs is --exec's\n");
+        arg_ok = false;
+    }
     if (arg_ok && do_self_test)
     {
         if (dump_path != NULL || load_only || only_fn != NULL || iters != 1u || kernel_mask != WF_B2_K_ALL)
@@ -896,13 +921,14 @@ int main(int argc, char** argv)
             arg_ok = false;
         }
     }
-    if (arg_ok && !do_self_test && dump_path == NULL)
+    if (arg_ok && !do_self_test && !do_exec && dump_path == NULL)
     {
         fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] "
                         "[--dump-enc OUT.wfenc] [--quiet]\n"
                         "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
-                        "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n");
+                        "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n"
+                        "       wf_opt_b2_test --exec [--dump <file.wfir>] [--inputs 1..1000]\n");
         arg_ok = false;
     }
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
@@ -941,7 +967,7 @@ int main(int argc, char** argv)
     }
 
     size_t bin_len = 0u;
-    uint8_t* bin_buf = (arg_ok && !do_self_test) ? b2_read_file(dump_path, &bin_len) : NULL;
+    uint8_t* bin_buf = (arg_ok && !do_self_test && dump_path != NULL) ? b2_read_file(dump_path, &bin_len) : NULL;
     WfOptModule mod;
     memset(&mod, 0, sizeof(mod));
     WfOptSoAModule smod;
@@ -952,6 +978,11 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet)) ? 0 : 1;
+    }
+    else if (arg_ok && do_exec && dump_path == NULL)
+    {
+        // Fewer inputs may miss a fault.
+        rc = b2x_run_suite(NULL, exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP) ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {
@@ -971,7 +1002,12 @@ int main(int argc, char** argv)
         fprintf(stderr, "wf_opt_b2_test: cannot read '%s'\n", dump_path);
     }
 
-    if (mod_inited)
+    if (mod_inited && do_exec)
+    {
+        // The seeded faults are the run without a module's.
+        rc = b2x_run_suite(&mod, exec_inputs, false) ? 0 : 1;
+    }
+    else if (mod_inited)
     {
         if (wf_b2_soa_build_from_mod(&mod, &smod, 512u * 1024u * 1024u))
         {
