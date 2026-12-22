@@ -540,6 +540,8 @@ jobs:
       # The data-movement tracer (#5687) rides along, since nothing else builds it: its harness is compiled and runs its
       # self-test (plain C on a made-up trace: no Pin, no AVX-512), and its stage-marked driver, wf_cc.c with the engine's
       # trace hooks, is checked with -fsyntax-only so that an engine rename it depends on fails here.
+      # The benchmark tool runs its self-test here too (#5936), which needs no perf, AVX-512 or pinned CPU: the other jobs
+      # that build it only time with it.
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -590,8 +592,15 @@ jobs:
           }
           wf_memtrace > "$out/wf_memtrace.log" 2>&1 &
           memtrace=$!
+          wf_bench()
+          {
+              clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o "$out/wf_bench" -lm || return 1
+              "$out/wf_bench" --self-test
+          }
+          wf_bench > "$out/wf_bench.log" 2>&1 &
+          bench=$!
           status=0
-          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace"; do
+          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace" "wf_bench:$bench"; do
               name=${job%%:*}
               if wait "${job#*:}"; then
                   echo "$name: built"
