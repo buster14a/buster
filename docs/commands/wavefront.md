@@ -971,6 +971,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
     that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
     968- and 2000-term `?:` chains, all of which clang compiles.
+  - `index_first.c` ([#5982](https://github.com/buster14a/buster/issues/5982)): `E1[E2]` with the pointer in `E2`,
+    `(i + 1)[p]`. The index is evaluated first, into the register the pointer path loads its base into, so a computed
+    index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
+    `rax`, and the operands waiting to the left of the subscript, are kept across a call between the brackets. The
+    expression typer finds the type of `E2` when `E1` is no pointer.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

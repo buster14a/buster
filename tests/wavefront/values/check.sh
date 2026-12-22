@@ -235,6 +235,8 @@
 # typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 # is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 # target too.
+# index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
+# index, pointer and element; at every tile target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -377,6 +379,7 @@ hide_chain
 holes
 i128_array
 if_depth
+index_first
 init_addr
 init_arith
 init_string
@@ -498,6 +501,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+index_first
 init_addr
 init_arith
 init_string
