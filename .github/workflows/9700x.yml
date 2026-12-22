@@ -506,14 +506,19 @@ jobs:
           printf '%s\0' src/buster/compiler/buster_ld.c tools/wavefront/wf_cc.c tools/wavefront/wf_driver.c >> "$report/sources.nul"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
-          printf '%s\0' -O3 "${host_flags[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -Isrc > "$report/wavefront-flags.nul"
+          for driver in buster-wf buster-wf-cc; do
+              read -r -a driver_flags < <(sed -n "s/^$driver compile //p" tools/wavefront/drivers.flags)
+              test "${#driver_flags[@]}" -gt 0
+              printf '%s\0' "${host_flags[@]}" "${driver_flags[@]}" -Isrc > "$report/$driver-flags.nul"
+          done
 
           analyze_unit()
           {
               local source=$1 list="$report/flags.nul"
               local -a flags
               case "$source" in
-                  tools/wavefront/*) list="$report/wavefront-flags.nul" ;;
+                  tools/wavefront/wf_driver.c) list="$report/buster-wf-flags.nul" ;;
+                  tools/wavefront/wf_cc.c) list="$report/buster-wf-cc-flags.nul" ;;
               esac
               mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
@@ -527,7 +532,7 @@ jobs:
               "$report/"*.log | sort -u
           exit "$status"
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
-      # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with the guide's flags and
+      # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with tools/wavefront/drivers.flags and
       # the pinned Clang, so that a change that breaks their build fails here. They are built with the Zen 5 version's flags
       # and not run: nothing here needs an AVX-512 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
       # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
@@ -548,12 +553,21 @@ jobs:
           mkdir -p "$out"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
-          flags=(-O3 "${host_flags[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc)
-          clang "${flags[@]}" -no-pie tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
+          driver_flags()
+          {
+              read -r -a "$1" < <(sed -n "s/^$2 //p" tools/wavefront/drivers.flags)
+              local -n list=$1
+              test "${#list[@]}" -gt 0
+          }
+          driver_flags wf_compile 'buster-wf compile'
+          driver_flags wf_link 'buster-wf link'
+          driver_flags cc_compile 'buster-wf-cc compile'
+          driver_flags cc_link 'buster-wf-cc link'
+          clang "${host_flags[@]}" "${wf_compile[@]}" -Isrc tools/wavefront/wf_driver.c -o "$out/buster-wf" "${wf_link[@]}" > "$out/buster-wf.log" 2>&1 &
           wf=$!
           wf_cc()
           {
-              clang "${flags[@]}" -c tools/wavefront/wf_cc.c -o "$out/wf_cc.o" || return 1
+              clang "${host_flags[@]}" "${cc_compile[@]}" -Isrc -c tools/wavefront/wf_cc.c -o "$out/wf_cc.o" || return 1
               nm -u "$out/wf_cc.o" |
                   awk 'NR == FNR { if ($0 != "" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' \
                   tools/wavefront/wf_cc_glibc.allow - > "$out/wf_cc.undefined"
@@ -562,8 +576,7 @@ jobs:
                   cat "$out/wf_cc.undefined"
                   return 1
               fi
-              clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
-                  -Wl,-e,wf_cc_start "$out/wf_cc.o" -o "$out/buster-wf-cc"
+              clang "$out/wf_cc.o" -o "$out/buster-wf-cc" "${cc_link[@]}"
           }
           wf_cc > "$out/buster-wf-cc.log" 2>&1 &
           cc=$!
@@ -573,7 +586,7 @@ jobs:
           {
               clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o "$out/wf_memtrace" || return 1
               "$out/wf_memtrace" --self-test || return 1
-              clang "${flags[@]}" -Wno-unused-function -fsyntax-only tools/wavefront/wf_memtrace_cc.c
+              clang "${host_flags[@]}" "${cc_compile[@]}" -Isrc -Wno-unused-function -fsyntax-only tools/wavefront/wf_memtrace_cc.c
           }
           wf_memtrace > "$out/wf_memtrace.log" 2>&1 &
           memtrace=$!
@@ -788,8 +801,8 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's eleven gates (build, self, tile, ctest, sqlite, lua, musl,
-  # rad, skip, opt, san) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
+  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's twelve gates (build, self, tile, ctest, sqlite, lua, musl,
+  # rad, skip, objcheck, opt, san) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
   # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose items w1 and w2 share them, #5966). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
   # the hosted rows run, pull requests included, beside them; the aggregate counts it as one of them

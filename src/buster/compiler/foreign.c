@@ -288,6 +288,8 @@ struct ForeignDefsym
     // The symbol whose place it takes (empty for a number), and the number, or the offset from that symbol.
     String8 target;
     uint64_t value;
+    // An INSERT script's label instead, which foreign_place gives its place once the link's atoms are final (#5848).
+    bool label;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.

@@ -3269,6 +3269,8 @@ static bool valid_result(const char* file, const char* request, const char* grou
         ".controller == $controller and (.control_tree | hex(40)) and .recipe == $recipe and\n"
         ".selection == $selection and .mode == $mode and\n"
         "((has(\"bundle_runtime_sha256\") | not) or (.bundle_runtime_sha256 | . == \"\" or hex(64))) and\n"
+        "((has(\"wavefront_flags\") | not) or (.wavefront_flags | type == \"object\" and keys == [\"base\",\"head\"] and\n"
+        "  all(.[]; . == \"tree\" or . == \"fixed copy\"))) and\n"
         "(.status == \"complete\" or .status == \"invalid_incomplete\") and\n"
         "(.exit_status | type == \"number\") and .exit_status >= 0 and .exit_status <= 255 and .exit_status == (.exit_status | floor) and\n"
         "(.metrics | type == \"array\") and (.metrics | length) <= 64 and\n"
@@ -3879,13 +3881,16 @@ static void report(size_t argc, char** argv)
             }
             free(record_status);
             const char* metric_filter =
-                ".metrics[] |\n"
+                // A side from before tools/wavefront/drivers.flags is measured with build-benchmarks' fixed copy (#5964).
+                "([(.wavefront_flags // {}) | (select(.base == \"fixed copy\") | \"base\"), (select(.head == \"fixed copy\") | \"PR\")] |\n"
+                " if length > 0 then \"; \" + join(\" and \") + \" built with the fixed copy of the drivers' flags, perhaps not its own: approximate, doesn't qualify a flag change\" else \"\" end) as $copied |\n"
+                ".metrics[] | (if .metric == \"wavefront paired compile time\" then $copied else \"\" end) as $flags |\n"
                 "if .status != \"complete\" then\n"
                 "    \"| \\(.group) | incomplete | — | — | — | No valid matched sample set |\"\n"
                 "elif $mode == \"compare\" then\n"
-                "    \"| \\(.group) | \\(.values.main.median) | \\(.values.head.median) | \\(.delta_percent)% | \\(.values.head.samples) | Head range \\(.values.head.min)–\\(.values.head.max) ms; A/A drift \\(.control_delta_percent)% |\"\n"
+                "    \"| \\(.group) | \\(.values.main.median) | \\(.values.head.median) | \\(.delta_percent)% | \\(.values.head.samples) | Head range \\(.values.head.min)–\\(.values.head.max) ms; A/A drift \\(.control_delta_percent)%\\($flags) |\"\n"
                 "else\n"
-                "    \"| \\(.group) | — | \\(.values.head.median) | — | \\(.values.head.samples) | Head range \\(.values.head.min)–\\(.values.head.max) ms |\"\n"
+                "    \"| \\(.group) | — | \\(.values.head.median) | — | \\(.values.head.samples) | Head range \\(.values.head.min)–\\(.values.head.max) ms\\($flags) |\"\n"
                 "end\n";
             char* metric_args[] = { "jq", "-r", "--arg", "mode", mode, (char*)metric_filter, record_path, NULL };
             char* metric_rows = NULL;

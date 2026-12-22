@@ -558,38 +558,6 @@ static uint32_t wf_b1d_intern_opt_ptr(WfOptCtx* opt, uint32_t target, uint8_t qu
     return out;
 }
 
-// The end of the unary expression or parenthesized type name at T that sizeof takes.
-static uint32_t wf_b1d_skip_sizeof_operand(const uint8_t* kinds, uint32_t t, uint32_t e)
-{
-    while (t < e && (kinds[t] == WF_TOK_STAR || kinds[t] == WF_TOK_AMP || kinds[t] == WF_TOK_PLUS || kinds[t] == WF_TOK_MINUS ||
-                     kinds[t] == WF_TOK_BITNOT || kinds[t] == WF_TOK_LNOT || kinds[t] == WF_TOK_KW_SIZEOF))
-    {
-        t += 1u;
-    }
-    t = t < e && kinds[t] == WF_TOK_LPAREN ? wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LPAREN, WF_TOK_RPAREN) : t + 1u;
-    bool postfix = true;
-    while (t < e && postfix)
-    {
-        if (kinds[t] == WF_TOK_DOT || kinds[t] == WF_TOK_ARROW)
-        {
-            t += 2u;
-        }
-        else if (kinds[t] == WF_TOK_LBRACKET)
-        {
-            t = wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
-        }
-        else if (kinds[t] == WF_TOK_LPAREN)
-        {
-            t = wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LPAREN, WF_TOK_RPAREN);
-        }
-        else
-        {
-            postfix = false;
-        }
-    }
-    return t < e ? t : e;
-}
-
 // Whether the array extent in [S, E) names an object, so that it may not be constant (C17 6.7.6.2p4). What sizeof and the
 // like hold counts only when it names an array of variable length.
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
@@ -600,7 +568,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         const uint8_t k = kinds[t];
         if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_BUILTIN_OFFSETOF)
         {
-            const uint32_t after = wf_b1d_skip_sizeof_operand(kinds, t + 1u, e);
+            const uint32_t after = wf_unary_expr_end_cold(fc->eng, t + 1u, e);
             for (uint32_t u = t + 1u; u < after && !runtime; u += 1u)
             {
                 const bool member = kinds[u - 1u] == WF_TOK_DOT || kinds[u - 1u] == WF_TOK_ARROW;

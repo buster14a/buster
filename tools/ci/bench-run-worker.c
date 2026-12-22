@@ -651,6 +651,14 @@ static bool bench_write_record(const char* output, const BenchRequest* request, 
     bool result = glue_format_path(path, sizeof(path), "%s/record.json", output);
     GlueText metrics = { 0 };
     result = result && glue_read_file(metrics_path, &metrics);
+    // The receipts say which flags each side's wavefront drivers have (#5964); a block that failed earlier has none.
+    char receipts_path[BUSTER_BENCH_WORKER_PATH];
+    GlueText receipts = { 0 };
+    const bool receipted = result && glue_format_path(receipts_path, sizeof(receipts_path), "%s/receipts.tsv", output) &&
+                           access(receipts_path, F_OK) == 0 && glue_read_file(receipts_path, &receipts);
+    const char* head_flags = receipted && strstr(receipts.bytes, "\nhead_wavefront_flags\tfixed copy\n") != NULL ? "fixed copy" : "tree";
+    const char* base_flags = receipted && strstr(receipts.bytes, "\nbase_wavefront_flags\tfixed copy\n") != NULL ? "fixed copy" : "tree";
+    glue_text_free(&receipts);
     const char* bundle = getenv("BUSTER_REQUEST_RUNTIME_DIGEST");
     bundle = bundle != NULL ? bundle : "";
     FILE* file = result ? fopen(path, "w") : NULL;
@@ -672,6 +680,7 @@ static bool bench_write_record(const char* output, const BenchRequest* request, 
                  fprintf(file, ",\"exit_status\":%d,\"metrics\":", exit_status) > 0 && fwrite(metrics.bytes, 1, metrics.length, file) == metrics.length &&
                  fprintf(file, ",\"qualification\":") > 0 && bench_escape_json(file, strcmp(status, "complete") == 0 ? "bounded native smoke passed for both binaries" : "incomplete; no performance qualification") &&
                  fprintf(file, ",\"bundle_runtime_sha256\":") > 0 && bench_escape_json(file, bundle) &&
+                 (!receipted || fprintf(file, ",\"wavefront_flags\":{\"head\":\"%s\",\"base\":\"%s\"}", head_flags, base_flags) > 0) &&
                  fputs(",\"limitations\":[", file) > 0;
         if (result && strcmp(bundle, "") == 0)
         {
@@ -1366,14 +1375,21 @@ static bool bench_inner_checks(const char* control, const char* work, const char
     }
     glue_text_free(&head_config);
     glue_text_free(&base_config);
+    // Whether each side's wavefront drivers have its own flags or build-benchmarks' fixed copy (#5964).
+    GlueText head_flags = { 0 };
+    GlueText base_flags = { 0 };
+    result = result && glue_command((char*[]) { config_tool, "driver-flags", (char*)head_root, NULL }, NULL, &head_flags) && glue_strip_newlines(&head_flags);
+    result = result && glue_command((char*[]) { config_tool, "driver-flags", (char*)base_root, NULL }, NULL, &base_flags) && glue_strip_newlines(&base_flags);
     GlueText control_tree = { 0 };
     result = result && glue_command((char*[]) { "git", "-C", (char*)control, "rev-parse", "HEAD^{tree}", NULL }, NULL, &control_tree) && glue_strip_newlines(&control_tree);
     GlueText receipts = { 0 };
     const char* exit_helper = getenv("BUSTER_EXIT_HELPER");
     exit_helper = exit_helper != NULL ? exit_helper : "0";
     result = result && glue_text_append_format(&receipts,
-        "head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\ncontroller\t%s\ncontrol_tree\t%s\nhead_binary\t%s\nbase_binary\t%s\nhead_config\t%s\nbase_config\t%s\ncollector\t%s\nrecipe\t%s\nexit_helper\t%s\n",
-        request->head, request->head_tree, request->base, request->base_tree, request->controller, control_tree.bytes, head_sha, base_sha, config_head, config_base, request->base, request->recipe, exit_helper);
+        "head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\ncontroller\t%s\ncontrol_tree\t%s\nhead_binary\t%s\nbase_binary\t%s\nhead_config\t%s\nbase_config\t%s\ncollector\t%s\nrecipe\t%s\nexit_helper\t%s\nhead_wavefront_flags\t%s\nbase_wavefront_flags\t%s\n",
+        request->head, request->head_tree, request->base, request->base_tree, request->controller, control_tree.bytes, head_sha, base_sha, config_head, config_base, request->base, request->recipe, exit_helper, head_flags.bytes, base_flags.bytes);
+    glue_text_free(&head_flags);
+    glue_text_free(&base_flags);
     char receipts_path[BUSTER_BENCH_WORKER_PATH];
     result = result && glue_format_path(receipts_path, sizeof(receipts_path), "%s/receipts.tsv", output) && glue_write_file(receipts_path, receipts.bytes, receipts.length, false);
     glue_text_free(&receipts);
