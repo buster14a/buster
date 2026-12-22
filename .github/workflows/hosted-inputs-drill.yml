@@ -25,6 +25,7 @@ on:
       - tools/ci/fetch-pinned.c
       - tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
+      - .github/actions/release-inputs/action.yml
       - .github/workflows/prepare-hosted-tools.yml
       - .github/workflows/hosted-inputs-drill.yml
   schedule:
@@ -249,6 +250,54 @@ jobs:
       - name: Require the action to have chosen the reduced inputs
         if: github.event_name == 'pull_request'
         run: test "$BUSTER_HOSTED_RELEASES" = "$RUNNER_TEMP/hosted-release-tools"
+
+      # A reduced entry that restores under its exact key but doesn't verify leaves the full cache to decide, with every
+      # acquisition source down (the review of #5997). A new lock has no full entry before main's next run.
+      - name: Look up the full inputs' cache
+        id: full
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hosted-release-inputs
+          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+          lookup-only: true
+
+      - name: Damage a copy of the reduced inputs and take the release and package hosts down
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/hosted-release-tools" "$RUNNER_TEMP/hosted-release-tools.verified" "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-inputs.verified"
+          mkdir "$RUNNER_TEMP/hosted-release-tools"
+          printf 'damaged\n' | tee "$RUNNER_TEMP/hosted-release-tools/llvm-tools" > "$RUNNER_TEMP/hosted-release-tools/llvm-tools.record"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" objects.githubusercontent.com release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
+
+      - name: Keep the damaged entry in a cache of this run's
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hosted-release-tools
+          key: hosted-tools-drill-damaged-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Restore over the damaged entry
+        id: damaged
+        uses: ./.github/actions/release-inputs
+        with:
+          reduced: 'true'
+          reduced-key: hosted-tools-drill-damaged-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Require the full cache to have replaced the damaged entry
+        env:
+          FULL_CACHED: ${{ steps.full.outputs.cache-hit }}
+          READY: ${{ steps.damaged.outputs.ready }}
+        run: |
+          set -euo pipefail
+          test ! -e "$RUNNER_TEMP/hosted-release-tools"
+          if [ "$FULL_CACHED" = true ]; then
+              test "$READY" = true
+              test "$BUSTER_HOSTED_RELEASES" = "$RUNNER_TEMP/hosted-release-inputs"
+              printf 'A damaged reduced entry fell back to the full cache with no acquisition source up.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+              test "$READY" = false
+              echo '::notice::no full cache for this lock yet: the damaged reduced entry was only refused'
+          fi
 
   # A shard's setup, as hosted-correctness.yml's shards run it, reaching only GitHub's checkout, cache and artifact
   # services. Ubuntu's mirrors, packages.microsoft.com and GitHub's release, raw and package hosts go down before the

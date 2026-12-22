@@ -11,80 +11,34 @@ inputs:
 runs:
   using: composite
   steps:
-    # An item that installs no LLVM static libraries (BUSTER_HOSTED_LLVM_LIBRARIES=0, set before this action) reads the
-    # reduced inputs, a quarter of the bytes: the installed members alone, which main's preparation makes from the
-    # verified official archive (#5967; docs/hosted-toolchain.md, "Reduced inputs"). A miss or an entry that doesn't
-    # verify takes the full inputs' path below, as every other item does.
-    - name: Restore the reduced release inputs
-      id: reduced-cache
-      if: env.BUSTER_HOSTED_LLVM_LIBRARIES == '0'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      continue-on-error: true
-      with:
-        path: ${{ runner.temp }}/hosted-release-tools
-        key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
-    - name: Verify the reduced inputs
-      id: reduced
-      if: steps.reduced-cache.outputs.cache-hit == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-        if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-tools"; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-            printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-tools" >> "$GITHUB_ENV"
-        else
-            rm -rf -- "$RUNNER_TEMP/hosted-release-tools"
-            echo 'ready=false' >> "$GITHUB_OUTPUT"
-        fi
-    - name: Restore release input cache
-      if: steps.reduced.outputs.ready != 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      continue-on-error: true
-      with:
-        path: ${{ runner.temp }}/hosted-release-inputs
-        key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
-    # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.c and
-    # install-hosted-tools.c skip hashing the same 1.27 GB twice more on this runner (#4617).
-    - name: Verify cached inputs
+    # The caches: the reduced inputs for an item without LLVM's static libraries (BUSTER_HOSTED_LLVM_LIBRARIES=0, set
+    # before this action), else, or where they don't verify, the full ones.
+    - name: Restore and verify the cached release inputs
       id: verify
-      if: steps.reduced.outputs.ready != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-        if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-        else
-            rm -rf -- "$RUNNER_TEMP/hosted-release-inputs"
-            echo 'ready=false' >> "$GITHUB_OUTPUT"
-        fi
+      uses: ./.github/actions/release-inputs
+      with:
+        reduced: ${{ env.BUSTER_HOSTED_LLVM_LIBRARIES == '0' }}
     # The preparation publishes this artifact only when the cache didn't verify for it (#2372). When it did, a cache
     # that fails here (a read error) finds no artifact and fails this setup step, which #2276's re-run retries once.
     - name: Restore this run's verified preparation artifact
-      if: steps.reduced.outputs.ready != 'true' && steps.verify.outputs.ready != 'true' && inputs.artifact-name != ''
+      if: steps.verify.outputs.ready != 'true' && inputs.artifact-name != ''
       uses: ./.github/actions/download-artifact-retry
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/hosted-release-inputs
     - name: Acquire missing inputs once for this single-job workflow (mirror, then upstream)
-      if: steps.reduced.outputs.ready != 'true' && steps.verify.outputs.ready != 'true' && inputs.artifact-name == ''
+      if: steps.verify.outputs.ready != 'true' && inputs.artifact-name == ''
       shell: bash
       run: |
         clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
         "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
     - name: Verify handoff before any tool is extracted or executed
-      if: steps.reduced.outputs.ready != 'true'
+      if: steps.verify.outputs.ready != 'true'
       shell: bash
-      env:
-        CACHE_VERIFIED: ${{ steps.verify.outputs.ready }}
       run: |
         set -euo pipefail
-        # The two recovery steps are skipped on a verified hit. Check the replacement bytes when either one ran.
         clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-        if [[ "$CACHE_VERIFIED" != true ]]; then
-            "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"
-        fi
+        "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"
         printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-inputs" >> "$GITHUB_ENV"
     # The run's offline inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the preparation job's companion
     # artifact, which holds this run's apt closure, so that every job installs the same versions. A single-job workflow

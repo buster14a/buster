@@ -86,10 +86,13 @@ schedule, or a dispatch) make and save the entry, so no run's preparation
 waits for it. After a change to either file, until main's next such run, those
 items miss and read the full inputs exactly as before; dispatch the workflow to
 seed the entry at once. An entry that doesn't verify is dropped and the item
-falls back the same way. Delete a corrupt entry as below.
+falls back the same way: `.github/actions/release-inputs` verifies it before it
+decides whether to restore the full cache, for the `hosted-tools` action and the
+two jobs that read the caches alone. Delete a corrupt entry as below.
 
 `hosted-inputs-drill.yml`'s `reduced` job compares the two installed trees on a
-real runner, entry by entry, and times both.
+real runner, entry by entry, and times both. It also restores over a damaged
+entry with every release source down, which must end on the full cache.
 
 ## Failure and recovery
 

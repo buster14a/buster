@@ -459,32 +459,24 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # The reduced inputs first (#5967; docs/hosted-toolchain.md, "Reduced inputs"): this job links no LLVM library.
-      - name: Restore the reduced release inputs
-        id: reduced
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/hosted-release-tools
-          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
+      # The reduced inputs first, then the full ones (#5967; docs/hosted-toolchain.md, "Reduced inputs"): this job
+      # links no LLVM library.
       - name: Restore pinned release inputs
-        if: steps.reduced.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
+        id: releases
+        uses: ./.github/actions/release-inputs
         with:
-          path: ${{ runner.temp }}/hosted-release-inputs
-          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+          reduced: 'true'
       - name: Stage the pinned compiler and build tools
         shell: bash
+        env:
+          CACHE_READY: ${{ steps.releases.outputs.ready }}
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_LLVM_LIBRARIES=0
-          export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-tools"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-          if ! "$RUNNER_TEMP/hosted-release" verify-once "$BUSTER_HOSTED_RELEASES"; then
+          if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
-              "$RUNNER_TEMP/hosted-release" verify-once "$BUSTER_HOSTED_RELEASES" ||
-                  "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           fi
           root="$RUNNER_TEMP/buster-hosted-tools"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
@@ -632,32 +624,24 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      # The reduced inputs first (#5967; docs/hosted-toolchain.md, "Reduced inputs"): this job links no LLVM library.
-      - name: Restore the reduced release inputs
-        id: reduced
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/hosted-release-tools
-          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
+      # The reduced inputs first, then the full ones (#5967; docs/hosted-toolchain.md, "Reduced inputs"): this job
+      # links no LLVM library.
       - name: Restore pinned release inputs
-        if: steps.reduced.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
+        id: releases
+        uses: ./.github/actions/release-inputs
         with:
-          path: ${{ runner.temp }}/hosted-release-inputs
-          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+          reduced: 'true'
 
       - name: Stage the pinned compiler
+        env:
+          CACHE_READY: ${{ steps.releases.outputs.ready }}
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_LLVM_LIBRARIES=0
-          export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-tools"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-          if ! "$RUNNER_TEMP/hosted-release" verify-once "$BUSTER_HOSTED_RELEASES"; then
+          if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
-              "$RUNNER_TEMP/hosted-release" verify-once "$BUSTER_HOSTED_RELEASES" ||
-                  "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           fi
           root="$RUNNER_TEMP/buster-hosted-tools"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
