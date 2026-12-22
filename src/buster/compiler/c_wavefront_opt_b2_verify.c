@@ -1395,7 +1395,7 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(c->fn->insts[ins->op1].ty) : want.width; // it has no result
     want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(c->fn->insts[ins->op0].ty) : 0u;
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
-    want.op = ins->op == WF_IR_OP_X86_SYS && want.aux > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
+    want.op = ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(want.aux) > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
 }
 

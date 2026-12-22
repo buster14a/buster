@@ -1206,17 +1206,54 @@ static void b2x_gen_vector_calls(B2xGen* g)
                                "  %61:v128 = call @h_variable(%4, %50, %51, %60, %51, %50, %50, %51, %60, %50, %4, %51) variadic\n" BUSTER_B2X_WIDE_OUT("61"), BUSTER_B2X_ARGS(""));
 }
 
-static void b2x_gen_vectors(B2xGen* g)
+// The instructions of x86.sys that have a meaning: on 64 bytes made of the parameters, at addresses in a block, with values that
+// live across. Every one is what a call is to K-RA.
+static void b2x_gen_vector_blocks(B2xGen* g)
 {
     static const char* const preds[8] = { "0", "1", "2", "3", "4", "5", "6", "7" };
+    // Three objects of 64 bytes at %10, %11 and %12, and a block at %13.
+#define BUSTER_B2X_BLOCKS \
+    "  %10:ptr = alloca size 64 align 64\n  %11:ptr = alloca size 64 align 16\n  %12:ptr = alloca size 64 align 16\n  %13:ptr = alloca size 48 align 16\n  %20:i64 = iconst 16\n  %21:i64 = iconst 32\n" \
+    "  %22:i64 = iconst 48\n  %23:i64 = iconst 8\n  %24:i64 = iconst 24\n" BUSTER_B2X_VECTORS \
+    "  %52:v128 = vec.bin paddb %50, %51 imm 0\n  %53:v128 = vec.bin pxor %50, %51 imm 0\n  %30:ptr = ptradd %10, %20\n  %31:ptr = ptradd %10, %21\n  %32:ptr = ptradd %10, %22\n" \
+    "  %33:ptr = ptradd %11, %20\n  %34:ptr = ptradd %11, %21\n  %35:ptr = ptradd %11, %22\n  %36:ptr = ptradd %13, %23\n  %37:ptr = ptradd %13, %20\n  %38:ptr = ptradd %13, %24\n" \
+    "  store %10, %50 align 1 alias 0\n  store %30, %51 align 1 alias 0\n  store %31, %52 align 1 alias 0\n  store %32, %53 align 1 alias 0\n" \
+    "  store %11, %52 align 1 alias 0\n  store %33, %50 align 1 alias 0\n  store %34, %51 align 1 alias 0\n  store %35, %53 align 1 alias 0\n" \
+    "  %40:i64 = ptrtoint %10\n  %41:i64 = ptrtoint %11\n  %42:i64 = ptrtoint %12\n"
+    for (uint32_t p = 0u; p < BUSTER_B2X_COUNT(preds); p += 1u)
+    {
+        b2x_def(g, B2X_ANY, "vpcmpub_$a", "i64, i64, i64, i64", "i64",
+                BUSTER_B2X_BLOCKS "  store %13, %40 align 8 alias 0\n  store %36, %41 align 8 alias 0\n  x86.sys vpcmpub %13 imm $a\n  %60:i64 = load %13 align 8 alias 0\n  %61:i64 = xor %60, %2\n  ret %61\n",
+                BUSTER_B2X_ARGS(preds[p]));
+    }
+    b2x_def(g, B2X_ANY, "vpermi2b", "i64, i64, i64, i64", "void",
+            BUSTER_B2X_BLOCKS "  store %13, %40 align 8 alias 0\n  store %36, %41 align 8 alias 0\n  store %37, %40 align 8 alias 0\n  store %38, %42 align 8 alias 0\n  x86.sys vpermi2b %13\n"
+                              "  %60:ptr = ptradd %12, %21\n  %61:v128 = load %12 align 1 alias 0\n  %62:v128 = load %60 align 1 alias 0\n  %63:v128 = vec.bin psubb %61, %62 imm 0\n  %64:v128 = vec.bin paddw %63, %53 imm 0\n" BUSTER_B2X_WIDE_OUT("64"),
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "vmovdqu8", "i64, i64, i64, i64", "void",
+            BUSTER_B2X_BLOCKS "  store %13, %2 align 8 alias 0\n  store %36, %40 align 8 alias 0\n  store %37, %41 align 8 alias 0\n  store %38, %42 align 8 alias 0\n  x86.sys vmovdqu8 %13\n"
+                              "  %60:ptr = ptradd %12, %22\n  %61:v128 = load %12 align 1 alias 0\n  %62:v128 = load %60 align 1 alias 0\n  %63:v128 = vec.bin psubb %61, %62 imm 0\n  %64:v128 = vec.bin paddw %63, %50 imm 0\n" BUSTER_B2X_WIDE_OUT("64"),
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "sha256rnds2", "i64, i64, i64, i64", "void",
+            BUSTER_B2X_BLOCKS "  store %13, %50 align 16 alias 0\n  store %37, %51 align 16 alias 0\n  %60:ptr = ptradd %13, %21\n  store %60, %52 align 16 alias 0\n  x86.sys sha256rnds2 %13\n"
+                              "  %61:v128 = load %13 align 16 alias 0\n  %62:v128 = vec.bin paddd %61, %51 imm 0\n" BUSTER_B2X_WIDE_OUT("62"),
+            BUSTER_B2X_ARGS(""));
+#undef BUSTER_B2X_BLOCKS
+}
+
+static void b2x_gen_vectors(B2xGen* g)
+{
+    static const char* const small[8] = { "0", "1", "2", "3", "4", "5", "6", "7" };
+    static const char* const lanes[8] = { "0", "5", "15", "16", "27", "78", "177", "238" };
+    static const char* const bytes[8] = { "1", "3", "5", "7", "8", "10", "13", "15" }; // palignr's that take some of each
     static const char* const shuffles[8] = { "0", "8", "27", "57", "68", "177", "238", "245" };
     static const char* const scalars[2] = { "i32", "i64" };
     for (uint32_t what = WF_VEC_LAST_UN + 1u; what < WF_VEC_COUNT; what += 1u)
     {
-        const bool compares = what == WF_VEC_CMPPS || what == WF_VEC_CMPPD;
-        for (uint32_t p = 0u; p < (compares ? 8u : 1u); p += 1u)
+        const uint32_t last = wf_ir_vec_last_imm(what);
+        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u); p += 1u)
         {
-            const char* const* const args = BUSTER_B2X_ARGS(wf_ir_vec_names[what], preds[p]);
+            const char* const* const args = BUSTER_B2X_ARGS(wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? bytes[p] : last > 7u ? lanes[p] : small[p]);
             b2x_def(g, B2X_ANY, "$a_$b", "i64, i64, i64, i64", "void", BUSTER_B2X_VECTORS "  %60:v128 = vec.bin $a %50, %51 imm $b\n" BUSTER_B2X_WIDE_OUT("60"), args);
             // The operands live on, and the result can take the register of neither.
             b2x_def(g, B2X_ANY, "$a_$b_live", "i64, i64, i64, i64", "void",
@@ -1244,6 +1281,8 @@ static void b2x_gen_vectors(B2xGen* g)
                 BUSTER_B2X_ARGS(b2x_reals[t], t == 0u ? "punpckldq" : "punpcklqdq"));
         b2x_def(g, B2X_ANY, "vector_to_$a", "i64, i64", "$a", BUSTER_B2X_VECTOR("50", "0", "1") "  %60:v128 = vec.un pshufd %50 imm 78\n  %61:$a = vec.un to.fp %60 imm 0\n  ret %61\n", BUSTER_B2X_ARGS(b2x_reals[t]));
     }
+    b2x_def(g, B2X_ANY, "vector_mask", "i64, i64", "i32", BUSTER_B2X_VECTOR("50", "0", "1") "  %60:v128 = vec.un pshufd %50 imm 78\n  %61:i32 = vec.un pmovmskb %60 imm 0\n  %62:i32 = vec.un pmovmskb %50 imm 0\n  %63:i32 = sub %61, %62\n  ret %63\n", BUSTER_B2X_ARGS(""));
+    b2x_gen_vector_blocks(g);
     // As an __int128 and back, through memory at both ends, and as what a condition picks.
     b2x_def(g, B2X_ANY, "vector_i128", "i64, i64, i64, i64", "void",
             BUSTER_B2X_VECTORS "  %60:i128 = bitcast %50\n  %61:i128 = bitcast %51\n  %62:i128 = sub %60, %61\n  %63:v128 = bitcast %62\n  %64:v128 = vec.bin pxor %63, %50 imm 0\n" BUSTER_B2X_WIDE_OUT("64"), BUSTER_B2X_ARGS(""));
@@ -1308,7 +1347,7 @@ static void b2x_gen_random_vectors(B2xGen* g, uint32_t n)
             // Floating point would turn most of the bits into NaNs.
             uint32_t what = WF_VEC_PAND + b2x_pick(g, WF_VEC_COUNT - WF_VEC_PAND);
             what = what >= WF_VEC_ADDPS && what <= WF_VEC_CMPPD ? WF_VEC_PSUBB : what;
-            b2x_put(g, "  %%%u:v128 = vec.bin %s %%%u, %%%u imm 0\n", next, wf_ir_vec_names[what], a, b);
+            b2x_put(g, "  %%%u:v128 = vec.bin %s %%%u, %%%u imm %u\n", next, wf_ir_vec_names[what], a, b, b2x_pick(g, wf_ir_vec_last_imm(what) + 1u));
         }
         b2x_keep(from, next);
         next += 1u;

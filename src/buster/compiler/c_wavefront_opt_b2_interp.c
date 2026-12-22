@@ -272,13 +272,13 @@ static uint32_t wf_b2i_form(const WfOptPhysMop* pm)
 static void wf_b2i_count(WfB2iShapes* s, const WfOptPhysMop* pm)
 {
     s->ran[pm->op][wf_b2i_form(pm)][wf_b2i_width_index(pm->width)] += 1u;
-    if (wf_b2i_is_cond(pm->op) || pm->op == WF_MOP2_X86 || pm->op == WF_MOP2_VEC)
+    if (wf_b2i_is_cond(pm->op) || pm->op == WF_MOP2_X86 || pm->op == WF_MOP2_X86_SYS || pm->op == WF_MOP2_VEC)
     {
-        // Each of X86's and VEC's instructions is an operation of its own.
+        // Each of X86's, X86_SYS's and VEC's instructions is an operation of its own.
         _Static_assert(WF_X86_COUNT <= BUSTER_WF_B2I_KINDS && WF_VEC_COUNT <= BUSTER_WF_B2I_KINDS, "one count for each");
-        const uint32_t kind = pm->op == WF_MOP2_X86   ? (uint32_t)pm->imm32
-                              : pm->op == WF_MOP2_VEC ? wf_ir_vec_what((uint32_t)pm->imm32)
-                                                      : wf_b2_unpack_cc(pm->cc_scale);
+        const uint32_t kind = pm->op == WF_MOP2_X86 || pm->op == WF_MOP2_X86_SYS || pm->op == WF_MOP2_VEC
+                                  ? wf_ir_vec_what((uint32_t)pm->imm32)
+                                  : wf_b2_unpack_cc(pm->cc_scale);
         s->cond[pm->op][kind] += 1u;
     }
 }
@@ -2693,8 +2693,15 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
             wf_b2i_x86_op(m, pm);
             break;
         case WF_MOP2_X86_SYS:
-            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "an instruction with fixed registers");
+        {
+            const uint64_t at = wf_b2i_pointer(m, pm->src0_reg, "an instruction's operands' address");
+            if (m->st.res->ok)
+            {
+                wf_interp_x86_sys(&m->st, (uint32_t)pm->imm32, at);
+            }
+            wf_b2i_clobber(m);
             break;
+        }
         case WF_MOP2_I128_MAKE:
         {
             const WfB2iVal lo = wf_b2i_reg(m, pm->src0_reg, 8u);

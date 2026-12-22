@@ -260,13 +260,21 @@ static int32_t wf_ke_pool(WfEmit* e, uint64_t lo, uint64_t hi)
     return (int32_t)(k * 16u);
 }
 
-// PREFIX, or none when that is 0, then 0F OPCODE REG, RM and, when it isn't negative, IMM, an immediate byte. W is REX's.
-static void wf_ke_sse_imm(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t reg, uint8_t rm, bool w, int32_t imm)
+// PREFIX, or none when that is 0, then 0F, MAP unless it is 0, OPCODE REG, RM and, when it isn't negative, IMM, an immediate
+// byte. W is REX's.
+static void wf_ke_sse_map(WfEmit* e, uint8_t prefix, uint8_t map, uint8_t opcode, uint8_t reg, uint8_t rm, bool w, int32_t imm)
 {
     const uint32_t rex = 0x40u | (w ? 8u : 0u) | (((uint32_t)reg >> 1) & 4u) | (((uint32_t)rm >> 3) & 1u);
     const uint64_t modrm = 0xC0u | ((uint32_t)(reg & 7u) << 3) | (uint32_t)(rm & 7u);
-    uint64_t bytes = 0x0Fu | ((uint32_t)opcode << 8) | (modrm << 16) | ((uint64_t)(imm & 0xFF) << 24);
-    uint8_t n = imm >= 0 ? 4u : 3u;
+    uint64_t bytes = opcode | (modrm << 8) | ((uint64_t)(imm & 0xFF) << 16);
+    uint8_t n = imm >= 0 ? 3u : 2u;
+    if (map != 0u)
+    {
+        bytes = map | (bytes << 8);
+        n += 1u;
+    }
+    bytes = 0x0Fu | (bytes << 8);
+    n += 1u;
     if (rex != 0x40u)
     {
         bytes = rex | (bytes << 8);
@@ -283,7 +291,7 @@ static void wf_ke_sse_imm(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t reg
 
 static void wf_ke_sse(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t reg, uint8_t rm)
 {
-    wf_ke_sse_imm(e, prefix, opcode, reg, rm, false, -1);
+    wf_ke_sse_map(e, prefix, 0u, opcode, reg, rm, false, -1);
 }
 
 static void wf_ke_fconst(WfEmit* e, uint8_t reg, uint64_t lo, uint64_t hi, uint8_t width)
@@ -1201,6 +1209,10 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
         case WF_X86_CPUID:
         case WF_X86_XGETBV:
         case WF_X86_CMPXCHG16B:
+        case WF_X86_SHA256RNDS2:
+        case WF_X86_VPCMPUB:
+        case WF_X86_VPERMI2B:
+        case WF_X86_VMOVDQU8:
         case WF_X86_COUNT:
             wf_ke_refuse(e, "an instruction that the scalar path doesn't have");
             break;
@@ -1210,8 +1222,9 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
 // A vector operation: one instruction, or a move between registers for a floating point value that stays in one.
 static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
 {
-    // The instructions of vec.bin and pshufd: the prefix and the opcode after 0F.
-    static const uint8_t code[WF_VEC_COUNT][2] = {
+    // The instructions of vec.bin, pshufd and pmovmskb: the prefix, the opcode and, for one that is not in the map after 0F, its
+    // map's byte there.
+    static const uint8_t code[WF_VEC_COUNT][3] = {
         [WF_VEC_PSHUFD] = { 0x66u, 0x70u },    [WF_VEC_PAND] = { 0x66u, 0xDBu },      [WF_VEC_POR] = { 0x66u, 0xEBu },
         [WF_VEC_PXOR] = { 0x66u, 0xEFu },      [WF_VEC_PADDB] = { 0x66u, 0xFCu },     [WF_VEC_PADDW] = { 0x66u, 0xFDu },
         [WF_VEC_PADDD] = { 0x66u, 0xFEu },     [WF_VEC_PADDQ] = { 0x66u, 0xD4u },     [WF_VEC_PSUBB] = { 0x66u, 0xF8u },
@@ -1225,29 +1238,34 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
         [WF_VEC_PUNPCKLDQ] = { 0x66u, 0x62u }, [WF_VEC_PUNPCKLQDQ] = { 0x66u, 0x6Cu }, [WF_VEC_PSLLW] = { 0x66u, 0xF1u },
         [WF_VEC_PSLLD] = { 0x66u, 0xF2u },     [WF_VEC_PSLLQ] = { 0x66u, 0xF3u },     [WF_VEC_PSRLW] = { 0x66u, 0xD1u },
         [WF_VEC_PSRLD] = { 0x66u, 0xD2u },     [WF_VEC_PSRLQ] = { 0x66u, 0xD3u },     [WF_VEC_PSRAW] = { 0x66u, 0xE1u },
-        [WF_VEC_PSRAD] = { 0x66u, 0xE2u },
+        [WF_VEC_PSRAD] = { 0x66u, 0xE2u },     [WF_VEC_PMOVMSKB] = { 0x66u, 0xD7u },  [WF_VEC_PUNPCKLBW] = { 0x66u, 0x60u },
+        [WF_VEC_PUNPCKLWD] = { 0x66u, 0x61u }, [WF_VEC_PUNPCKHBW] = { 0x66u, 0x68u }, [WF_VEC_PUNPCKHWD] = { 0x66u, 0x69u },
+        [WF_VEC_PUNPCKHDQ] = { 0x66u, 0x6Au }, [WF_VEC_PUNPCKHQDQ] = { 0x66u, 0x6Du }, [WF_VEC_SHUFPS] = { 0u, 0xC6u },
+        [WF_VEC_PALIGNR] = { 0x66u, 0x0Fu, 0x3Au }, [WF_VEC_PSHUFB] = { 0x66u, 0x00u, 0x38u }, [WF_VEC_SHA1NEXTE] = { 0u, 0xC8u, 0x38u },
+        [WF_VEC_SHA1MSG1] = { 0u, 0xC9u, 0x38u }, [WF_VEC_SHA1MSG2] = { 0u, 0xCAu, 0x38u }, [WF_VEC_SHA1RNDS4] = { 0u, 0xCCu, 0x3Au },
+        [WF_VEC_SHA256MSG1] = { 0u, 0xCCu, 0x38u }, [WF_VEC_SHA256MSG2] = { 0u, 0xCDu, 0x38u },
     };
     const uint32_t what = wf_ir_vec_what((uint32_t)m.imm32);
-    const int32_t imm = (int32_t)wf_ir_vec_imm((uint32_t)m.imm32);
+    const int32_t imm = wf_ir_vec_last_imm(what) != 0u ? (int32_t)wf_ir_vec_imm((uint32_t)m.imm32) : -1;
     if (what >= WF_VEC_COUNT)
     {
         wf_ke_refuse(e, "an unknown vector operation");
     }
     else if (what == WF_VEC_FROM_INT)
     {
-        wf_ke_sse_imm(e, 0x66u, 0x6Eu, m.dst_reg, m.src0_reg, m.cc_scale == 8u, -1); // movd or movq
+        wf_ke_sse_map(e, 0x66u, 0u, 0x6Eu, m.dst_reg, m.src0_reg, m.cc_scale == 8u, -1); // movd or movq
     }
     else if (what == WF_VEC_TO_INT)
     {
-        wf_ke_sse_imm(e, 0x66u, 0x7Eu, m.src0_reg, m.dst_reg, m.width == 8u, -1);
+        wf_ke_sse_map(e, 0x66u, 0u, 0x7Eu, m.src0_reg, m.dst_reg, m.width == 8u, -1);
     }
     else if (what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP)
     {
         wf_ke_move(e, m.dst_reg, m.src0_reg, 16u);
     }
-    else if (what == WF_VEC_PSHUFD)
+    else if (what == WF_VEC_PSHUFD || what == WF_VEC_PMOVMSKB)
     {
-        wf_ke_sse_imm(e, code[what][0], code[what][1], m.dst_reg, m.src0_reg, false, imm);
+        wf_ke_sse_map(e, code[what][0], code[what][2], code[what][1], m.dst_reg, m.src0_reg, false, imm);
     }
     else if (m.dst_reg != m.src0_reg)
     {
@@ -1255,7 +1273,59 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     }
     else
     {
-        wf_ke_sse_imm(e, code[what][0], code[what][1], m.dst_reg, m.src1_reg, false, what == WF_VEC_CMPPS || what == WF_VEC_CMPPD ? imm : -1);
+        wf_ke_sse_map(e, code[what][0], code[what][2], code[what][1], m.dst_reg, m.src1_reg, false, imm);
+    }
+}
+
+// zmm(16 + K) = the 64 bytes at the address in BASE, rax, rcx or rdx, by four loads. Copies of an aggregate store 16 bytes at a
+// time, and one load of all 64 would wait until those stores have left the store buffer.
+static void wf_ke_wide_load(WfEmit* e, uint32_t k, uint8_t base)
+{
+    const uint64_t modrm = ((uint64_t)k << 3) | base;
+    wf_ke_raw(e, UINT64_C(0x006F087FE162) | (modrm << 40), 6u); // vmovdqu8 xmm, [base]
+    for (uint32_t part = 1u; part < 4u; part += 1u)
+    {
+        // vinserti32x4 zmm, zmm, [base + 16 * part], part
+        const uint64_t second = 0x7Du - 8u * k;
+        wf_ke_raw(e, UINT64_C(0x384000E362) | (second << 16) | ((modrm | 0x40u) << 40) | ((uint64_t)part << 48) | ((uint64_t)part << 56), 8u);
+    }
+}
+
+// An instruction of AVX-512 on 64 bytes, whose operands the block at AT points to. zmm16 to zmm18 and k1 are never given out, and
+// the first sixteen registers keep their high halves clean.
+static void wf_ke_x86_wide(WfEmit* e, uint32_t what, uint32_t imm, uint8_t at)
+{
+    const uint8_t rax = BUSTER_WF_EMIT_RAX;
+    const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
+    const uint8_t rdx = BUSTER_WF_B2_GPR_RDX;
+    wf_ke_load(e, 8u, rax, at, 0);
+    wf_ke_load(e, 8u, rcx, at, 8);
+    if (what == WF_X86_VPCMPUB)
+    {
+        wf_ke_wide_load(e, 0u, rax);
+        wf_ke_wide_load(e, 1u, rcx);
+        wf_ke_raw(e, UINT64_C(0xC93E407DB362) | ((uint64_t)imm << 48), 7u); // vpcmpub k1, zmm16, zmm17, imm
+        wf_ke_raw(e, UINT64_C(0xC193FBE1C4), 5u);                           // kmovq rax, k1
+        wf_ke_store(e, 8u, rax, at, 0);
+    }
+    else
+    {
+        wf_ke_load(e, 8u, rdx, at, 16);
+        if (what == WF_X86_VPERMI2B)
+        {
+            wf_ke_wide_load(e, 0u, rax);
+            wf_ke_wide_load(e, 1u, rcx);
+            wf_ke_wide_load(e, 2u, rdx);
+            wf_ke_raw(e, UINT64_C(0xC2754075A262), 6u); // vpermi2b zmm16, zmm17, zmm18
+        }
+        else
+        {
+            wf_ke_raw(e, UINT64_C(0xC892FBE1C4), 5u); // kmovq k1, rax
+            wf_ke_wide_load(e, 0u, rdx);
+            wf_ke_raw(e, UINT64_C(0x016F497FE162), 6u); // vmovdqu8 zmm16 {k1}, [rcx], which doesn't read the rest
+        }
+        wf_ke_load(e, 8u, rax, at, 24);
+        wf_ke_raw(e, UINT64_C(0x007F487FE162), 6u); // vmovdqu8 [rax], zmm16
     }
 }
 
@@ -1263,10 +1333,11 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
 // back.
 static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
 {
+    const uint32_t what = wf_ir_vec_what((uint32_t)m.imm32);
     const uint8_t at = BUSTER_WF_B2_GPR_R8;
     const uint8_t kept = BUSTER_WF_B2_GPR_R9;
     wf_ke_move(e, at, m.src0_reg, 8u);
-    if (m.imm32 == WF_X86_CPUID)
+    if (what == WF_X86_CPUID)
     {
         wf_ke_load(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
         wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
@@ -1276,8 +1347,9 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 12);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        wf_ke_store(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
     }
-    else if (m.imm32 == WF_X86_CMPXCHG16B)
+    else if (what == WF_X86_CMPXCHG16B)
     {
         const uint8_t object = BUSTER_WF_B2_GPR_R10;
         wf_ke_load(e, 8u, BUSTER_WF_EMIT_RAX, at, 0);
@@ -1289,14 +1361,28 @@ static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
         wf_ke_locked(e, 0xC70Fu, 2u, 1u, object, 8u);
         wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDX, at, 8);
         wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+        wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, at, 0);
+    }
+    else if (what == WF_X86_SHA256RNDS2)
+    {
+        const uint8_t xmm0 = BUSTER_WF_B2_XMM_BASE;
+        wf_ke_load(e, 16u, xmm0 + 1u, at, 0);
+        wf_ke_load(e, 16u, xmm0 + 2u, at, 16);
+        wf_ke_load(e, 16u, xmm0, at, 32);
+        wf_ke_raw(e, 0xCACB380Fu, 4u); // sha256rnds2 xmm1, xmm2
+        wf_ke_store(e, 16u, xmm0 + 1u, at, 0);
+    }
+    else if (what >= WF_X86_VPCMPUB && what <= WF_X86_VMOVDQU8)
+    {
+        wf_ke_x86_wide(e, what, wf_ir_vec_imm((uint32_t)m.imm32), at);
     }
     else
     {
         wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 0);
         wf_ke_raw(e, 0xD0010Fu, 3u);
         wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 4);
+        wf_ke_store(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
     }
-    wf_ke_store(e, m.imm32 == WF_X86_CMPXCHG16B ? 8u : 4u, BUSTER_WF_EMIT_RAX, at, 0);
 }
 
 // The byte form of an operation has the opcode before the wider forms'.

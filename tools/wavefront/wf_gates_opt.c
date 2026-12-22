@@ -580,8 +580,7 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const char* function;
         const char* reason;
     } cases[] = {
-        { "typedef int V __attribute__((vector_size(16)));\nint fine(int x) { return x + 1; }\nV f(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n", "'f'",
-          "a builtin B1 doesn't know, __builtin_shufflevector" },
+        { "int fine(int x) { return x + 1; }\nint f(double x) { return __builtin_signbit(x); }\n", "'f'", "unsupported atom token in B1 sink" },
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
@@ -909,10 +908,10 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
             wf_print_file_tail(log, 1024u);
         }
     }
-    // Valid functions that a checker once rejected, and vectors (#5994), at each level of the architecture: each function is
-    // optimized and verified, and does what clang's code does.
-    static const char* const programs[] = { "verified", "vectors", "vectors", "vectors" };
-    static char* const arch[] = { "-march=x86-64", "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4" };
+    // Valid functions that a checker once rejected, and vectors and their builtins (#5994), at levels of the architecture: each
+    // function is optimized and verified, and does what clang's code does.
+    static const char* const programs[] = { "verified", "vectors", "vectors", "vectors", "builtins", "builtins" };
+    static char* const arch[] = { "-march=x86-64", "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", "-march=x86-64", "-march=x86-64-v4" };
     char program[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
@@ -925,7 +924,8 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
         char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", arch[p], "--opt-strict", "--opt-verify", "-c", program, "-o", obj, NULL };
         char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", program, "-o", exe[1], NULL };
         char* ld[] = { obj, "-o", exe[0], NULL };
-        ok = (p > 1u || (wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0)) &&
+        const bool again = p != 0u && programs[p] == programs[p - 1u]; // clang's is there
+        ok = (again || (wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0)) &&
              wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
              wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1]);
         if (!ok)
@@ -936,7 +936,7 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4), "
+        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c, vectors.c and builtins.c (#5994, at x86-64, -v3 and -v4), "
                "which print what clang's code does PASS\n");
     }
     return ok;
@@ -1252,7 +1252,7 @@ static bool wf_opt_lua(const WfGateCfg* cfg, char* const* files, uint32_t count,
 }
 
 // RAD's metagen, radbin, radlink and raddbg from the optimizing driver, on the official tests 1 to 8, against the files that
-// clang's builds left in the gate's directory. It takes no -g, and RAD's thread-local and vector code takes -O0's code.
+// clang's builds left in the gate's directory. It takes no -g. No function takes -O0's code.
 static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const char* const* names, char* const* win_objects)
 {
     char exe[5][PATH_MAX], obj[PATH_MAX], log[PATH_MAX], report[PATH_MAX], b3[4][PATH_MAX], run_dir[PATH_MAX], win_dir[PATH_MAX];
@@ -1261,7 +1261,6 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
     snprintf(run_dir, sizeof(run_dir), "%s/rad_run", cfg->tmp_dir);
     snprintf(win_dir, sizeof(win_dir), "%s/win_run", cfg->tmp_dir);
     bool ok = true;
-    uint32_t fallbacks = 0u;
     const char* step = "";
     for (uint32_t b = 0u; b < 4u; b += 1u)
     {
@@ -1275,7 +1274,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         snprintf(obj, sizeof(obj), "%s/rad_%s_opt.o", cfg->tmp_dir, names[u]);
         snprintf(exe[u], sizeof(exe[u]), "%s/rad_%s_opt", cfg->tmp_dir, names[u]);
         snprintf(report, sizeof(report), "%s/rad_%s_opt.report", cfg->tmp_dir, names[u]);
-        char* av[64] = { (char*)cfg->wf_opt_cc_bin, "-c", "-w", "-O2", "--opt-verify", "--opt-report", "-mcx16" };
+        char* av[64] = { (char*)cfg->wf_opt_cc_bin, "-c", "-w", "-O2", "--opt-verify", "--opt-strict", "-mcx16" };
         (void)wf_rad_args(cfg, av, 7u, rel, obj);
         char* ld[32] = {
             "-Wl,--start-group", obj, b3[0], b3[1], b3[2], b3[3], "-latomic", "-Wl,--end-group", "-lpthread", "-lm", "-lrt", "-ldl", "-o", exe[u],
@@ -1291,7 +1290,6 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
             (void)wf_copy_file(report, log);
         }
         ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u);
-        fallbacks += wf_opt_reported(report);
     }
     char home[PATH_MAX + 16];
     snprintf(home, sizeof(home), "HOME=%s", run_dir);
@@ -1367,7 +1365,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
     }
     if (ok)
     {
-        printf("  [rad] 5/5 unity builds from buster-wf-opt -O2 + 8/8 official RAD tests PASS byte-equal (#5829; %u functions take -O0's code)\n", fallbacks);
+        printf("  [rad] 5/5 unity builds from buster-wf-opt -O2 + 8/8 official RAD tests PASS byte-equal (#5829; no function takes -O0's code, #5994)\n");
     }
     else
     {

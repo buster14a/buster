@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Unit, negative, complexity & interpreter test suite for Wavefront M1a (#5520, #5523 Opt-2.1, #5524 Opt-3.1/3.2).
 // Part of wf_opt_test.c, which includes the engine, with BUSTER_WF_OPT_TEST_METRICS, and this file (#5966).
+#include <cpuid.h>
 #include <time.h>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include <buster/compiler/c_wavefront_opt_interp.c>
@@ -2876,6 +2877,45 @@ static VecTestLane wf_test_vec_get(const uint8_t* v, const uint8_t* undef, uint3
     return x;
 }
 
+static bool wf_test_has_sha(void)
+{
+    uint32_t a = 0u;
+    uint32_t b = 0u;
+    uint32_t c = 0u;
+    uint32_t d = 0u;
+    return __get_cpuid_count(7u, 0u, &a, &b, &c, &d) != 0 && ((b >> 29) & 1u) != 0u;
+}
+
+// The sha instructions' results are the processor's own.
+__attribute__((target("sha"))) static void wf_test_vec_sha(uint32_t what, uint32_t imm, uint8_t (*in)[16], uint8_t* out)
+{
+    const __m128i a = _mm_loadu_si128((const __m128i*)in[0]);
+    const __m128i b = _mm_loadu_si128((const __m128i*)in[1]);
+    __m128i r = _mm_setzero_si128();
+    switch (what)
+    {
+        case WF_VEC_SHA1NEXTE: r = _mm_sha1nexte_epu32(a, b); break;
+        case WF_VEC_SHA1MSG1: r = _mm_sha1msg1_epu32(a, b); break;
+        case WF_VEC_SHA1MSG2: r = _mm_sha1msg2_epu32(a, b); break;
+        case WF_VEC_SHA256MSG1: r = _mm_sha256msg1_epu32(a, b); break;
+        case WF_VEC_SHA256MSG2: r = _mm_sha256msg2_epu32(a, b); break;
+        default:
+            r = imm == 0u ? _mm_sha1rnds4_epu32(a, b, 0) : imm == 1u ? _mm_sha1rnds4_epu32(a, b, 1) : imm == 2u ? _mm_sha1rnds4_epu32(a, b, 2) : _mm_sha1rnds4_epu32(a, b, 3);
+            break;
+    }
+    _mm_storeu_si128((__m128i*)out, r);
+}
+
+// The processor's sha256rnds2 on the block at DATA.
+__attribute__((target("sha"))) static void wf_test_sha256_rounds(const uint8_t* data, uint8_t* out, bool sha)
+{
+    if (sha)
+    {
+        const __m128i* const v = (const __m128i*)data;
+        _mm_storeu_si128((__m128i*)out, _mm_sha256rnds2_epu32(_mm_loadu_si128(v), _mm_loadu_si128(v + 1), _mm_loadu_si128(v + 2)));
+    }
+}
+
 static void wf_test_vec_expect(uint32_t what, uint32_t imm, uint32_t from, uint8_t (*in)[16], uint8_t (*out)[16])
 {
     const char* const name = wf_ir_vec_names[what];
@@ -2899,14 +2939,59 @@ static void wf_test_vec_expect(uint32_t what, uint32_t imm, uint32_t from, uint8
             memcpy(out[1] + 4u * k, in[2] + 4u * ((imm >> (2u * k)) & 3u), 4u);
         }
     }
-    else if (what == WF_VEC_PUNPCKLDQ || what == WF_VEC_PUNPCKLQDQ)
+    else if (strncmp(name, "punpck", 6u) == 0)
     {
-        const uint32_t lane = what == WF_VEC_PUNPCKLDQ ? 4u : 8u;
+        const uint32_t lane = name[7] == 'b' ? 1u : name[7] == 'w' ? 2u : name[7] == 'd' ? 4u : 8u;
+        const uint32_t half = name[6] == 'h' ? 8u : 0u;
         for (uint32_t k = 0u; k < 16u / lane; k += 1u)
         {
-            memcpy(out[0] + k * lane, in[k & 1u] + (k / 2u) * lane, lane);
-            memcpy(out[1] + k * lane, in[2u + (k & 1u)] + (k / 2u) * lane, lane);
+            memcpy(out[0] + k * lane, in[k & 1u] + half + (k / 2u) * lane, lane);
+            memcpy(out[1] + k * lane, in[2u + (k & 1u)] + half + (k / 2u) * lane, lane);
         }
+    }
+    else if (what == WF_VEC_SHUFPS)
+    {
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            memcpy(out[0] + 4u * k, in[k / 2u] + 4u * ((imm >> (2u * k)) & 3u), 4u);
+            memcpy(out[1] + 4u * k, in[2u + k / 2u] + 4u * ((imm >> (2u * k)) & 3u), 4u);
+        }
+    }
+    else if (what == WF_VEC_PALIGNR)
+    {
+        for (uint32_t k = 0u; k < 16u; k += 1u)
+        {
+            const uint32_t at = k + imm;
+            out[0][k] = at < 16u ? in[1][at] : at < 32u ? in[0][at - 16u] : 0u;
+            out[1][k] = at < 16u ? in[3][at] : at < 32u ? in[2][at - 16u] : 0u;
+        }
+    }
+    else if (what == WF_VEC_PSHUFB)
+    {
+        for (uint32_t k = 0u; k < 16u; k += 1u)
+        {
+            const bool lost = (in[3][k] & 0x8Fu) != 0u;
+            out[0][k] = in[1][k] >= 128u ? 0u : in[0][in[1][k] & 15u];
+            out[1][k] = lost ? 0xFFu : in[1][k] >= 128u ? 0u : in[2][in[1][k] & 15u];
+        }
+    }
+    else if (what == WF_VEC_PMOVMSKB)
+    {
+        for (uint32_t k = 0u; k < 16u; k += 1u)
+        {
+            out[0][k / 8u] = (uint8_t)(out[0][k / 8u] | (in[0][k] >> 7) << (k % 8u));
+            out[1][k / 8u] = (uint8_t)(out[1][k / 8u] | (in[2][k] >> 7) << (k % 8u));
+        }
+    }
+    else if (strncmp(name, "sha", 3u) == 0)
+    {
+        uint8_t any = 0u;
+        for (uint32_t k = 0u; k < 16u; k += 1u)
+        {
+            any |= in[2][k] | in[3][k];
+        }
+        memset(out[1], any != 0u ? 0xFF : 0, 16u);
+        wf_test_vec_sha(what, imm, in, out[0]);
     }
     else
     {
@@ -2941,17 +3026,193 @@ static bool wf_test_vec_equal(uint32_t what, const uint8_t* got, const uint8_t* 
     return same;
 }
 
+static size_t wf_test_put_hex(char* out, size_t room, const char* name, const uint8_t* bytes, uint32_t count)
+{
+    size_t n = (size_t)snprintf(out, room, "global @%s data align 16 size %u = hex \"", name, count);
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        n += (size_t)snprintf(out + n, room - n, "%02x", bytes[k]);
+    }
+    return n + (size_t)snprintf(out + n, room - n, "\"\n");
+}
+
+// The instructions of x86.sys that have a meaning in the interpreters give what the processor gives, read no byte that a mask
+// leaves out, and keep a result undefined that depends on an undefined byte.
+static bool test_wide_instructions(bool sha)
+{
+#define BUSTER_WF_TEST_BLOCK \
+    "fn @entry(i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:ptr = symaddr @a\n  %%2:ptr = symaddr @b\n  %%3:ptr = symaddr @t\n  %%4:ptr = symaddr @out\n  %%5:ptr = alloca size 32 align 16\n" \
+    "  %%6:i64 = iconst 8\n  %%7:i64 = iconst 16\n  %%8:i64 = iconst 24\n  %%9:ptr = ptradd %%5, %%6\n  %%10:ptr = ptradd %%5, %%7\n  %%11:ptr = ptradd %%5, %%8\n" \
+    "  %%12:i64 = ptrtoint %%1\n  %%13:i64 = ptrtoint %%2\n  %%14:i64 = ptrtoint %%3\n  %%15:i64 = ptrtoint %%4\n  %%16:i64 = iconst 0x%llx\n" \
+    "  store %%5, %%%u align 8 alias 0\n  store %%9, %%%u align 8 alias 0\n  store %%10, %%%u align 8 alias 0\n  store %%11, %%15 align 8 alias 0\n" \
+    "  x86.sys %s %%5%s\n  %%20:ptr = ptradd %%%u, %%0\n  %%21:i64 = load %%20 align 8 alias 0\n  ret %%21\n}\n"
+    char* const ir = (char*)malloc(16384u);
+    bool ok = ir != NULL;
+    uint64_t seed = UINT64_C(0xD1B54A32D192ED03);
+    for (uint32_t n = 0u; n < 88u && ok; n += 1u)
+    {
+        uint64_t words[25];
+        for (uint32_t k = 0u; k < 25u; k += 1u)
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            words[k] = k > 8u && k < 13u ? words[k - 8u] : seed; // half of B is A's
+        }
+        const uint8_t* const data = (const uint8_t*)words;
+        const __m512i a = _mm512_loadu_si512(data);
+        const __m512i b = _mm512_loadu_si512(data + 64);
+        const __m512i t = _mm512_loadu_si512(data + 128);
+        const uint64_t mask = words[24];
+        const uint32_t kind = n % 11u;
+        char imm[16] = "";
+        uint64_t want[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+        uint32_t from[3] = { 14u, 12u, 13u }; // vpermi2b's: the indexes and the two halves of the table
+        const char* name = "vpermi2b";
+        if (kind < 8u)
+        {
+            const __mmask64 r[8] = { _mm512_cmpeq_epu8_mask(a, b), _mm512_cmplt_epu8_mask(a, b), _mm512_cmple_epu8_mask(a, b), 0u, _mm512_cmpneq_epu8_mask(a, b),
+                                     _mm512_cmpge_epu8_mask(a, b), _mm512_cmpgt_epu8_mask(a, b), UINT64_MAX };
+            want[0] = r[kind];
+            name = "vpcmpub";
+            from[0] = 12u;
+            from[1] = 13u;
+            from[2] = 14u;
+            snprintf(imm, sizeof(imm), " imm %u", kind);
+        }
+        else if (kind == 8u)
+        {
+            _mm512_storeu_si512(want, _mm512_permutex2var_epi8(a, t, b));
+        }
+        else if (kind == 9u)
+        {
+            _mm512_storeu_si512(want, _mm512_mask_blend_epi8(mask, b, a));
+            name = "vmovdqu8";
+            from[0] = 16u;
+        }
+        else
+        {
+            name = "sha256rnds2";
+        }
+        size_t used = wf_test_put_hex(ir, 16384u, "a", data, 64u);
+        used += wf_test_put_hex(ir + used, 16384u - used, "b", data + 64, 64u);
+        used += wf_test_put_hex(ir + used, 16384u - used, "t", data + 128, 64u);
+        used += (size_t)snprintf(ir + used, 16384u - used, "global @out bss align 16 size 64\n");
+        if (kind < 10u)
+        {
+            snprintf(ir + used, 16384u - used, BUSTER_WF_TEST_BLOCK, (unsigned long long)mask, from[0], from[1], from[2], name, imm, kind < 8u ? 5u : 4u);
+        }
+        else
+        {
+            // The first 48 bytes of A are its block.
+            snprintf(ir + used, 16384u - used, "fn @entry(i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:ptr = symaddr @a\n  x86.sys sha256rnds2 %%1\n  %%2:ptr = ptradd %%1, %%0\n"
+                                               "  %%3:i64 = load %%2 align 8 alias 0\n  ret %%3\n}\n");
+            wf_test_sha256_rounds(data, (uint8_t*)want, sha);
+        }
+        const uint32_t count = kind < 8u ? 1u : kind == 10u ? 2u : 8u;
+        for (uint32_t k = 0u; k < count && ok && (kind != 10u || sha); k += 1u)
+        {
+            WfInterpVal at;
+            memset(&at, 0, sizeof(at));
+            at.ty = WF_IR_TY_I64;
+            at.v.u64 = 8u * k;
+            WfOptInterpResult r;
+            if (!wf_test_parse_verify_and_run(ir, "entry", &at, 1u, &r, true) || !r.ok || r.ret_u64 != want[k])
+            {
+                fprintf(stderr, "FAIL [wide]: %s%s: word %u is 0x%llx and not the processor's 0x%llx %s\n", name, imm, k, (unsigned long long)r.ret_u64, (unsigned long long)want[k], r.msg);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+    }
+#undef BUSTER_WF_TEST_BLOCK
+    free(ir);
+    // A load of the 32 bytes before the end of an object, and of a 33rd.
+#define BUSTER_WF_TEST_MASKED(mask) \
+    "global @end rodata align 32 size 32 page_end = hex \"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\"\nglobal @out bss align 16 size 64\n" \
+    "fn @entry() -> i64 [auto] {\nbb0:\n  %0:ptr = symaddr @end\n  %1:ptr = symaddr @out\n  %2:ptr = alloca size 32 align 16\n  %3:i64 = iconst 8\n  %4:i64 = iconst 16\n  %5:i64 = iconst 24\n" \
+    "  %6:ptr = ptradd %2, %3\n  %7:ptr = ptradd %2, %4\n  %8:ptr = ptradd %2, %5\n  %9:i64 = ptrtoint %0\n  %10:i64 = ptrtoint %1\n  %11:i64 = iconst " mask "\n" \
+    "  store %2, %11 align 8 alias 0\n  store %6, %9 align 8 alias 0\n  store %7, %10 align 8 alias 0\n  store %8, %10 align 8 alias 0\n  x86.sys vmovdqu8 %2\n" \
+    "  %12:ptr = ptradd %1, %5\n  %13:i64 = load %12 align 8 alias 0\n  ret %13\n}\n"
+    WfOptInterpResult r;
+    if (!wf_test_parse_verify_and_run(BUSTER_WF_TEST_MASKED("0xffffffff"), "entry", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != UINT64_C(0x201F1E1D1C1B1A19))
+    {
+        fprintf(stderr, "FAIL [wide]: a masked load up to the end of an object: ok=%d 0x%llx %s\n", r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+    ok = wf_test_expect_interp_err("wide_load_past_end", BUSTER_WF_TEST_MASKED("0x1ffffffff"), WF_INTERP_ERR_OOB) && ok;
+#undef BUSTER_WF_TEST_MASKED
+    // One byte of 64 without a value: its bit in the comparison may be used by nothing.
+    static const char* const undefined =
+        "fn @entry() -> i64 [auto] {\nbb0:\n  %%0:ptr = alloca size 64 align 16\n  %%1:ptr = alloca size 16 align 16\n  %%2:i32 = iconst 0\n  %%3:i64 = iconst 63\n  memset %%0, %%2, %%3\n"
+        "  %%4:i64 = iconst 8\n  %%5:ptr = ptradd %%1, %%4\n  %%6:i64 = ptrtoint %%0\n  store %%1, %%6 align 8 alias 0\n  store %%5, %%6 align 8 alias 0\n  x86.sys vpcmpub %%1 imm 0\n"
+        "  %%7:i64 = load %%1 align 8 alias 0\n  %%8:i64 = iconst %s\n  %%9:i64 = and %%7, %%8\n  %%10:i1 = icmp eq %%9, %%8\n  cond_br %%10, bb1, bb2\nbb1:\n  ret %%4\nbb2:\n  ret %%3\n}\n";
+    char some[2048];
+    snprintf(some, sizeof(some), undefined, "0x7fffffffffffffff");
+    if (!wf_test_parse_verify_and_run(some, "entry", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 8u)
+    {
+        fprintf(stderr, "FAIL [wide]: a comparison's defined bits: ok=%d %llu %s\n", r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+    snprintf(some, sizeof(some), undefined, "0xffffffffffffffff");
+    ok = wf_test_expect_interp_err("wide_undefined_byte", some, WF_INTERP_ERR_UNDEF_USE) && ok;
+    // An index, a mask and a state without a value: a branch on the result's last word, and on one that none of them reaches.
+    static const struct
+    {
+        const char* name;
+        const char* rows;
+        const char* word; // where the result has it
+        uint8_t err;
+    } lost[] = {
+        { "wide_undefined_index", "  store %1, %15 align 8 alias 0\n  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56",
+          WF_INTERP_ERR_UNDEF_USE },
+        { "wide_defined_index", "  store %1, %15 align 8 alias 0\n  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "48",
+          0u },
+        { "wide_undefined_mask", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vmovdqu8 %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
+        { "wide_undefined_address", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %1, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
+        { "rounds_undefined_constant", "  %20:i64 = iconst 39\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", WF_INTERP_ERR_UNDEF_USE },
+        { "rounds_unread_half", "  %20:i64 = iconst 40\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", 0u },
+    };
+    for (uint32_t i = 0u; i < sizeof(lost) / sizeof(lost[0]); i += 1u)
+    {
+        // %0 is 64 bytes that get zeros, or have no value until the rows give them one; the last byte at %13 never has one.
+        snprintf(some, sizeof(some),
+                 "fn @entry() -> i64 [auto] {\nbb0:\n  %%0:ptr = alloca size 64 align 16\n  %%1:ptr = alloca size 32 align 16\n  %%13:ptr = alloca size 64 align 16\n  %%2:i64 = iconst 8\n"
+                 "  %%3:i64 = iconst 16\n  %%4:i64 = iconst 24\n  %%5:ptr = ptradd %%1, %%2\n  %%6:ptr = ptradd %%1, %%3\n  %%7:ptr = ptradd %%1, %%4\n  %%8:i32 = iconst 0\n  %%9:i64 = iconst 63\n"
+                 "  memset %%13, %%8, %%9\n%s  %%14:i64 = ptrtoint %%0\n  %%15:i64 = ptrtoint %%13\n%s  %%30:i64 = iconst %s\n  %%31:ptr = ptradd %%0, %%30\n  %%32:i64 = load %%31 align 8 alias 0\n"
+                 "  %%33:i1 = icmp eq %%32, %%2\n  cond_br %%33, bb1, bb2\nbb1:\n  ret %%2\nbb2:\n  ret %%3\n}\n",
+                 strncmp(lost[i].name, "wide", 4u) == 0 ? "  %16:i64 = iconst 64\n  memset %0, %8, %16\n" : "", lost[i].rows, lost[i].word);
+        if (lost[i].err != 0u)
+        {
+            ok = wf_test_expect_interp_err(lost[i].name, some, lost[i].err) && ok;
+        }
+        else
+        {
+            if (!wf_test_parse_verify_and_run(some, "entry", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 16u)
+            {
+                fprintf(stderr, "FAIL [wide]: %s has a value: ok=%d %llu %s\n", lost[i].name, r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+    }
+    return ok;
+}
+
 static bool test_vector_operations(void)
 {
     static const uint64_t edges[] = { 0u, 1u, UINT64_MAX, UINT64_C(0x8000000000000000), UINT64_C(0x7FFFFFFF80000000), UINT64_C(0x8000000080000000), UINT64_C(0x80807F7FFF00FF01),
                                        UINT64_C(0x3FF0000000000000), UINT64_C(0x7FF8000000000000), UINT64_C(0x3F800000BF800000), 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u };
+    const bool sha = wf_test_has_sha();
     bool ok = true;
     uint32_t checked = 0u;
     uint64_t seed = UINT64_C(0x9E3779B97F4A7C15);
     for (uint32_t what = 0u; what < WF_VEC_COUNT; what += 1u)
     {
-        const bool compares = what == WF_VEC_CMPPS || what == WF_VEC_CMPPD;
-        for (uint32_t n = 0u; n < 4000u && ok; n += 1u)
+        const bool runs = strncmp(wf_ir_vec_names[what], "sha", 3u) != 0 || sha;
+        for (uint32_t n = 0u; n < 4000u && ok && runs; n += 1u)
         {
             uint64_t words[8];
             for (uint32_t k = 0u; k < 8u; k += 1u)
@@ -2967,7 +3228,8 @@ static bool test_vector_operations(void)
             uint8_t got[2][16];
             memcpy(in, words, sizeof(in));
             const uint32_t from = (n & 1u) != 0u ? 4u : 8u;
-            const uint32_t imm = what == WF_VEC_PSHUFD ? n & 255u : compares ? n & 7u : 0u;
+            // palignr's results past 32 are all zeros.
+            const uint32_t imm = what == WF_VEC_PALIGNR ? n % 40u : n & wf_ir_vec_last_imm(what);
             wf_test_vec_expect(what, imm, from, in, want);
             __m128i undef = _mm_setzero_si128();
             const __m128i r = wf_interp_vec(wf_ir_vec_pack(what, imm), from, _mm_loadu_si128((const __m128i*)in[0]), _mm_loadu_si128((const __m128i*)in[1]),
@@ -2996,9 +3258,8 @@ static bool test_vector_operations(void)
                                                                 "  %%2:v128 = fconst 0x0000000000000001 0x8000000000000002\n  %%3:f64 = vec.un to.fp %%2 imm 0\n") : 0u;
     for (uint32_t what = 0u; what < WF_VEC_COUNT && text != NULL; what += 1u)
     {
-        const uint8_t shape = wf_ir_vec_shapes[what];
-        const char* const type = what == WF_VEC_TO_INT ? "i32" : what == WF_VEC_TO_FP ? "f32" : "v128";
-        const uint32_t imm = shape == WF_VEC_SHAPE_SHUFFLE ? 177u : what == WF_VEC_CMPPS || what == WF_VEC_CMPPD ? 6u : 0u;
+        const char* const type = what == WF_VEC_TO_INT || what == WF_VEC_PMOVMSKB ? "i32" : what == WF_VEC_TO_FP ? "f32" : "v128";
+        const uint32_t imm = 178u & wf_ir_vec_last_imm(what);
         const char* const one = what == WF_VEC_FROM_INT ? "%0" : what == WF_VEC_FROM_FP ? "%3" : "%1";
         used += (size_t)snprintf(text + used, 65536u - used, "  %%%u:%s = %s %s %s%s imm %u\n", 4u + what, type, what <= WF_VEC_LAST_UN ? "vec.un" : "vec.bin", wf_ir_vec_names[what], one,
                                  what <= WF_VEC_LAST_UN ? "" : ", %2", imm);
@@ -3046,6 +3307,14 @@ static bool test_vector_operations(void)
         { "vec_predicate", "  %3:v128 = vec.bin cmpps %1, %2 imm 8\n", WF_VERIFY_ERR_TYPE_MISMATCH },
         { "vec_stray_immediate", "  %3:v128 = vec.bin paddb %1, %2 imm 1\n", WF_VERIFY_ERR_TYPE_MISMATCH },
         { "vec_wide_constant", "  %3:v256 = fconst 0x1\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_long_mask", "  %3:i64 = vec.un pmovmskb %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_mask_of_int", "  %3:i32 = vec.un pmovmskb %0 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_vector_mask", "  %3:v128 = vec.un pmovmskb %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_round_function", "  %3:v128 = vec.bin sha1rnds4 %1, %2 imm 4\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_table_immediate", "  %3:v128 = vec.bin pshufb %1, %2 imm 1\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "x86_wide_predicate", "  %3:ptr = alloca size 16 align 16\n  x86.sys vpcmpub %3 imm 8\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "x86_wide_address", "  x86.sys vpermi2b %0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "x86_wide_result", "  %3:ptr = alloca size 16 align 16\n  %4:i64 = x86.un vpcmpub %3 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
     };
     for (uint32_t i = 0u; i < sizeof(refused) / sizeof(refused[0]); i += 1u)
     {
@@ -3053,6 +3322,7 @@ static bool test_vector_operations(void)
         snprintf(ir, sizeof(ir), "fn @f(i64) -> void [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n  %%2:v128 = vec.un pshufd %%1 imm 0\n%s  ret\n}\n", refused[i].rows);
         ok = wf_test_expect_verify_err(refused[i].name, ir, refused[i].err) && ok;
     }
+    ok = test_wide_instructions(sha) && ok;
     if (ok)
     {
         printf("  [vector_operations] PASS (%u operations: %u results equal the lanes' own, their text comes back, %u malformed ones refused)\n", (uint32_t)WF_VEC_COUNT, checked,

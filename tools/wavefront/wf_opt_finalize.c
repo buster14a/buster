@@ -503,7 +503,8 @@ static void wf_fin_param(WfFin* f, const WfOptPhysMop* pm)
     }
 }
 
-_Static_assert(WF_ENC_VPSRAD - WF_ENC_VPAND == WF_VEC_PSRAD - WF_VEC_PAND && WF_ENC_VCMPPS - WF_ENC_VPAND == WF_VEC_CMPPS - WF_VEC_PAND,
+_Static_assert(WF_ENC_VPSRAD - WF_ENC_VPAND == WF_VEC_PSRAD - WF_VEC_PAND && WF_ENC_VCMPPS - WF_ENC_VPAND == WF_VEC_CMPPS - WF_VEC_PAND &&
+                   WF_ENC_VPSHUFB - WF_ENC_VPAND == WF_VEC_PSHUFB - WF_VEC_PAND && WF_ENC_SHA256MSG2 - WF_ENC_VPAND == WF_VEC_SHA256MSG2 - WF_VEC_PAND,
                "vec.bin's instructions are in the order of enum WfOptVec");
 
 // A vector operation: a move between a vector register and another, or one instruction.
@@ -527,6 +528,10 @@ static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
     else if (what == WF_VEC_PSHUFD)
     {
         wf_fin_put(f, WF_ENC_VPSHUFD, 16u, wf_fin_lane(dst), wf_fin_lane(s0))->imm = (int32_t)wf_ir_vec_imm((uint32_t)pm->imm32);
+    }
+    else if (what == WF_VEC_PMOVMSKB)
+    {
+        (void)wf_fin_put(f, WF_ENC_VPMOVMSKB, 4u, dst, wf_fin_lane(s0));
     }
     else if (what < WF_VEC_COUNT)
     {
