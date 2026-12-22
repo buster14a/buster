@@ -364,6 +364,10 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         wf_opt_report_stats_cold(&eng, stderr);
                     }
+                    if (cfg.opt_list && eng.opt->capture_active)
+                    {
+                        wf_opt_list_functions_cold(&eng, stderr);
+                    }
                 }
                 if (!done)
                 {

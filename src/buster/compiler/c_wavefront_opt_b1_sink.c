@@ -2938,8 +2938,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     }
 
     mc->last_refusal = NULL;
+    mc->last_refused = WF_B1_OK;
     WfB1FnCtx fc;
-    if (wf_b1_fn_ctx_begin(&fc, mc, fn, ps.est_blocks, ps.est_insts, ps.est_vars + nparams))
+    const uint32_t room = mc->roomy ? 8u : 1u;
+    if (wf_b1_fn_ctx_begin(&fc, mc, fn, ps.est_blocks * room, ps.est_insts * room, (ps.est_vars + nparams) * room))
     {
         fc.is_variadic = is_variadic;
         const uint32_t saved_undo = eng->undo_count;
@@ -3082,6 +3084,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             mc->stats.refused_fns += 1u;
             mc->last_refusal = fc.refuse_msg;
             const uint8_t rc = fc.refused < WF_B1_REFUSE_COUNT ? fc.refused : WF_B1_REFUSE_UNSUPPORTED_EXPR;
+            mc->last_refused = rc;
             mc->stats.refusal_counts[rc] += 1u;
             if (mc->log_refusals)
             {

@@ -141,6 +141,7 @@ struct WfOptCfg
     bool debug_info;
     bool opt_strict;
     bool opt_report; // name each function that takes -O0's code, and why
+    bool opt_list;   // name every captured function, with the index that --bisect-fn takes and whose code it has
     bool opt_verify;
     bool bisect_active;
     bool capture_stats;
@@ -348,6 +349,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_KEEP UINT16_C(0x0400)
 #define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
 #define BUSTER_WF_OPT_FN_OLD_STYLE UINT16_C(0x1000) // no prototype: arguments arrive after the default promotions (#5926)
+#define BUSTER_WF_OPT_FN_VERIFIED UINT16_C(0x2000)  // --opt-verify's checkers accepted its IR, selection and allocation
 
 typedef struct WfOptFnDesc WfOptFnDesc;
 struct WfOptFnDesc

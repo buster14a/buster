@@ -524,8 +524,8 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   which `prepare-hosted-tools.yml`'s `prepare-wavefront` job makes beside the
   main one when its caller passes `wavefront: true` (`hosted-offline.c` with
   `BUSTER_HOSTED_SET=wavefront`). Its apt closure adds the RAD Debugger's build
-  packages and `qemu-user` (`qemu-x86_64` for the start check on CPUs without
-  AVX-512) to `setup-hosted.c`'s, and its `ci` directory holds
+  packages, `qemu-user` (`qemu-x86_64` for the start check on CPUs without
+  AVX-512) and Csmith to `setup-hosted.c`'s, and its `ci` directory holds
   `tools/ci/fetch-wavefront.sh`'s corpora (the frozen corpus, c-testsuite, Lua
   5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
   them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning

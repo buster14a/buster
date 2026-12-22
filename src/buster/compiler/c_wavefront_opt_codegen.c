@@ -23,6 +23,8 @@
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_enc.c>
 #include <buster/compiler/c_wavefront_opt_emit.c>
+#include <buster/compiler/c_wavefront_opt_verify.c>
+#include <buster/compiler/c_wavefront_opt_b2_verify.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -43,6 +45,7 @@ struct WfOptCodegen
     WfOptSsaBuilder ssa;
     WfOptB2Work b2;
     WfOptIrArena arena;     // homes, the encoder's buffers
+    WfOptIrArena verify;    // the verifiers' own, with --opt-verify only
     WfOptEncWork enc;
     WfOptHome* homes;       // by IR symbol
     uint32_t* placing;      // globals whose relocations are still to be written
@@ -75,6 +78,7 @@ static void wf_opt_codegen_end(WfOptCodegen* cg)
     wf_opt_ssa_destroy(&cg->ssa);
     wf_b2_work_destroy(&cg->b2);
     wf_opt_ir_arena_destroy(&cg->arena);
+    wf_opt_ir_arena_destroy(&cg->verify);
     memset(cg, 0, sizeof(*cg));
 }
 
@@ -88,7 +92,8 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
               wf_opt_ssa_init(&cg->ssa, (size_t)1u << 30) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
               wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
               wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
-              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc);
+              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) &&
+              (!eng->opt->cfg.opt_verify || wf_opt_ir_arena_init(&cg->verify, (size_t)1u << 31));
     if (ok)
     {
         cg->b2.isa = cg->isa;
@@ -594,20 +599,75 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
 }
 
+// --opt-verify: a verifier found the step STAGE wrong in FN. That is a fault of this compiler and not of the function, so the
+// unit fails and nothing takes -O0's code instead.
+BUSTER_WF_COLD
+static void wf_opt_codegen_rejected(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const char* stage, const char* what, uint32_t at)
+{
+    const uint32_t length = eng->ident_str_len[fn->name_id];
+    snprintf(eng->opt->fallback_diag, sizeof(eng->opt->fallback_diag), "--opt-verify: '%.*s': %.24s at %u: %.80s", (int)(length < 48u ? length : 48u),
+             (const char*)wf_ident_ptr(eng, fn->name_id), stage, at, what);
+    wf_fail_cold(eng, eng->opt->fallback_diag);
+    cg->why = "a verifier rejected it";
+}
+
+// --opt-verify: what B1 built is well-formed IR.
+BUSTER_WF_COLD
+static void wf_opt_codegen_verify_ir(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint32_t fi)
+{
+    const WfOptVerifyResult r = wf_opt_verify_func(&cg->verify, &cg->mod, fi);
+    if (!r.ok)
+    {
+        wf_opt_codegen_rejected(cg, eng, fn, "the IR", r.msg, r.inst_idx);
+    }
+}
+
+// --opt-verify: B2's live rows, its selection and its allocation are right for the IR (c_wavefront_opt_b2_verify.c).
+BUSTER_WF_COLD
+static void wf_opt_codegen_verify_b2(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint32_t fi, const WfOptB2FuncOut* b2)
+{
+    const WfOptFunc* const ir = &cg->mod.funcs[fi];
+    WfOptB2VerifyErr err;
+    memset(&err, 0, sizeof(err));
+    err.ok = true;
+    if (wf_b2_verify_live_dce(&cg->verify, ir, fi, b2, &err) && wf_b2_verify_match(&cg->verify, ir, fi, b2, &err) &&
+        wf_b2_verify_ra(&cg->verify, ir, fi, b2, &err))
+    {
+        fn->flags |= BUSTER_WF_OPT_FN_VERIFIED;
+    }
+    else
+    {
+        wf_opt_codegen_rejected(cg, eng, fn, err.stage, err.msg, err.item_idx);
+    }
+}
+
 // Compiles function FI of the capture store into the object. False when the scalar path can't: cg->why says why, and the
 // object is as if it had not been tried.
 static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
 {
-    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
     const uint32_t funcs = cg->mod.func_count;
     cg->why = NULL;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
     {
         wf_flush_and_patch_tile(eng);
     }
-    if (!wf_b1_sink_lower_fn(&cg->mc, fi) || cg->mod.func_count != funcs + 1u)
+    // B1 reserves room by the token, and few functions need more than that.
+    bool built = wf_b1_sink_lower_fn(&cg->mc, fi);
+    if (!built && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
+    {
+        cg->mc.roomy = true;
+        built = wf_b1_sink_lower_fn(&cg->mc, fi);
+        cg->mc.roomy = false;
+    }
+    if (!built || cg->mod.func_count != funcs + 1u)
     {
         cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
+    }
+    const bool verify = eng->opt->cfg.opt_verify;
+    if (verify && cg->why == NULL && !eng->failed)
+    {
+        wf_opt_codegen_verify_ir(cg, eng, fn, funcs);
     }
     WfOptB2FuncOut b2;
     WfOptEmitOut emit;
@@ -620,13 +680,18 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_opt_codegen_returns_twice(&cg->mod, ir);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
-            !wf_b2_soa_run_func(&cg->b2, &soa, funcs, WF_B2_K_ALL, false, &b2))
+            !wf_b2_soa_run_func(&cg->b2, &soa, funcs, WF_B2_K_ALL, verify, &b2))
         {
             cg->why = "B2 ran out of memory";
         }
         else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, cg->mc.has_thread_locals, &emit))
         {
             cg->why = emit.refused;
+        }
+        else if (verify)
+        {
+            // Not before K-Emit: it refuses functions with vector values, whose spills B2's checker doesn't know.
+            wf_opt_codegen_verify_b2(cg, eng, fn, funcs, &b2);
         }
         cg->mod.arena.used = mark;
     }

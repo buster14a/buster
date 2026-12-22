@@ -1357,8 +1357,8 @@ static bool b1_run_refusals(void)
         "_Atomic double ad;\n"
         "void done(int *);\n"
         "int k_near(struct K *k) { return k->a; }\n"
-        "int r_straddles(struct K *k) { return k->b; }\n"
-        "void r_straddling_store(struct K *k) { k->b = 5; }\n"
+        "int k_straddles(struct K *k) { return k->b; }\n"
+        "void k_straddling_store(struct K *k) { k->b = 5; }\n"
         "int k_atomic(void) { at += 2; at--; return at |= 1; }\n"
         "int r_atomic_mul(void) { return at *= 2; }\n"
         "int r_atomic_shift(void) { return at <<= 2; }\n"
@@ -1378,10 +1378,10 @@ static bool b1_run_refusals(void)
         "int r_proto(void) { double later(float); return later(2); }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
-    static const char* const refused[] = { "r_straddles",   "r_straddling_store", "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_aligned",
-                                           "r_alignas",     "r_aligned_typedef",  "r_mode",       "r_cleanup",      "r_auto_type",     "r_vla_inner",
-                                           "r_vla_sizeof",  "r_vla_pointer",      "r_proto",      "r_quad_and",     "r_quad_pass" };
-    static const char* const built[] = { "k_near", "k_atomic", "k_attribute", "k_vla", "k_proto" };
+    static const char* const refused[] = { "r_atomic_mul",      "r_atomic_shift", "r_atomic_double", "r_aligned",   "r_alignas",
+                                           "r_aligned_typedef", "r_mode",         "r_cleanup",       "r_auto_type", "r_vla_inner",
+                                           "r_vla_sizeof",      "r_vla_pointer",  "r_proto",         "r_quad_and",  "r_quad_pass" };
+    static const char* const built[] = { "k_near", "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_vla", "k_proto" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
