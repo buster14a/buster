@@ -11502,6 +11502,42 @@ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end
     return result;
 }
 
+// Whether the argument tokens [start, end) of a builtin that ignores the argument's value can have a side effect: an
+// assignment, ++ or --, a call, a statement expression, or a va_* or atomic builtin. An argument without one needs no
+// code (#5862). `start` follows the builtin's '(' or a ',', so kinds[start - 1] is in the tile.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_arg_has_side_effect_cold(const WfEngine* eng, uint32_t start, uint32_t end)
+{
+    bool result = false;
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    for (uint32_t i = start; i < end && !result; i += 64u)
+    {
+        const __mmask64 live = _bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
+        const __m512i k = _mm512_maskz_loadu_epi8(live, kinds + i);
+        const __m512i prev = _mm512_maskz_loadu_epi8(live, kinds + i - 1u);
+        const __mmask64 lparen = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const __mmask64 after_rparen = lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_RPAREN));
+        const __mmask64 effects =
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_ASSIGN)), _mm512_set1_epi8(WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN)) |
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_DEC)), _mm512_set1_epi8(WF_TOK_INC - WF_TOK_DEC)) |
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_KW_BUILTIN_VA_START)), _mm512_set1_epi8(WF_TOK_KW_BUILTIN_VA_COPY - WF_TOK_KW_BUILTIN_VA_START)) |
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_ATOMIC_LOAD_N)), _mm512_set1_epi8(WF_TOK_KW_SYNC_SYNCHRONIZE - WF_TOK_KW_ATOMIC_LOAD_N)) |
+            _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_ATOMIC_EXCHANGE_N)), _mm512_set1_epi8(WF_TOK_KW_ATOMIC_FETCH_XOR - WF_TOK_KW_ATOMIC_EXCHANGE_N)) |
+            (lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_IDENT))) |
+            (lparen & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_RBRACKET))) |
+            (_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) & _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_LPAREN)));
+        result = effects != 0u;
+        // `)(` is a call unless the ')' ends a cast's type name, whose last token is a '*' or a type.
+        for (uint64_t m = after_rparen; m != 0u && !result; m &= m - 1u)
+        {
+            const uint32_t q = i + (uint32_t)_tzcnt_u64(m) - 2u;
+            result = kinds[q] != WF_TOK_STAR && !wf_can_start_type(eng, kinds[q], datas[q]);
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t dst_reg, uint32_t outer_live, uint32_t* out_next)
 {
@@ -11563,6 +11599,10 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
         {
             if (kw == WF_TOK_KW_BUILTIN_VA_END)
             {
+                if (BUSTER_UNLIKELY(wf_arg_has_side_effect_cold(eng, arg_s, end_p)))
+                {
+                    (void)wf_lower_expr_slice_ex(eng, arg_s, end_p, dst_reg, outer_live);
+                }
                 result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
             }
             else
@@ -11650,6 +11690,13 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                     if (kw == WF_TOK_KW_BUILTIN_EXPECT)
                                     {
                                         result = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
+                                        if (BUSTER_UNLIKELY(comma < end_p && wf_arg_has_side_effect_cold(eng, comma + 1u, end_p)))
+                                        {
+                                            // The second argument is evaluated in dst_reg and may call, so the first one's value waits
+                                            // in a frame slot.
+                                            result = wf_spill_vtop_cold(eng, result, 0u);
+                                            (void)wf_lower_expr_slice_ex(eng, comma + 1u, end_p, dst_reg, outer_live);
+                                        }
                                     }
                                     else
                                     {

@@ -141,6 +141,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
+# disturbing the first one's value (#5862).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 # element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 # casts, and the plain and literal siblings after it; checked at every tile target too.
@@ -343,6 +345,7 @@ pragma_op
 pragma_pack_body
 predefines
 prefetch
+builtin_args
 request_align
 return_expressions
 scalar_excess

@@ -723,6 +723,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     initializers to clang's exact 0/1 values. `check.sh` also checks that undeclared unknown `__builtin_*` names are
     refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
     while dormant macro bodies, skipped groups and declared functions keep compiling.
+  - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
+    `__builtin_expect` its second one, once each. An argument whose tokens hold no assignment, `++`, `--`, call,
+    statement expression, `va_*` or atomic builtin emits no code (`wf_arg_has_side_effect_cold`); the read of a
+    `volatile` object there is not seen as a side effect.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
