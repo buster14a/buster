@@ -74,10 +74,10 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // orders of the same strings.
         .name = "references",
         .sources = {
-            foreign_literals_test_references_a,
-            foreign_literals_test_references_b,
-            foreign_literals_test_references_c,
             foreign_literals_test_entry,
+            foreign_literals_test_references_c,
+            foreign_literals_test_references_b,
+            foreign_literals_test_references_a,
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -104,10 +104,10 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // The same after section GC, in a position-dependent output.
         .name = "collected",
         .sources = {
-            foreign_literals_test_references_a,
-            foreign_literals_test_references_b,
-            foreign_literals_test_references_c,
             foreign_literals_test_entry,
+            foreign_literals_test_references_c,
+            foreign_literals_test_references_b,
+            foreign_literals_test_references_a,
         },
         .options = { "--gc-sections" },
         .texts = {
@@ -133,10 +133,10 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // Absolute addresses in code, of 32 and 64 bits.
         .name = "absolute",
         .sources = {
-            "strings\n.asciz \"first\"\nown_a:\n.asciz \"second\"\nbegin check_a\nmov $own_a,%edi\nis \"second\"\nmov $.rodata.str1.1+6,%edi\nis \"second\"\n"
-            "mov $.rodata.str1.1+8,%edi\nis \"cond\"\nmovabs $.rodata.str1.1+6,%rdi\nis \"second\"\nmov $.rodata.str1.1,%rdi\nis \"first\"\nret\n",
             "strings\n.asciz \"second\"\n.asciz \"first\"\nbegin _start\ncall check_a\nmov $.rodata.str1.1+7,%rdi\nis \"first\"\nmov $.rodata.str1.1,%edi\n"
             "is \"second\"\nfinish\n",
+            "strings\n.asciz \"first\"\nown_a:\n.asciz \"second\"\nbegin check_a\nmov $own_a,%edi\nis \"second\"\nmov $.rodata.str1.1+6,%edi\nis \"second\"\n"
+            "mov $.rodata.str1.1+8,%edi\nis \"cond\"\nmovabs $.rodata.str1.1+6,%rdi\nis \"second\"\nmov $.rodata.str1.1,%rdi\nis \"first\"\nret\n",
         },
         .texts = {
             {
@@ -226,12 +226,12 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // More strings in a map's bucket than one compare reads, empty ones among them, and a string over several buckets.
         .name = "crowded",
         .sources = {
+            "strings\n.asciz \"z\"\n.asciz \"w\"\n.asciz \"\"\n.data\npointers_b:\n.quad .rodata.str1.1,.rodata.str1.1+2,.rodata.str1.1+4\nbegin _start\n"
+            "call check_a\nmov pointers_b(%rip),%rdi\nis \"z\"\nmov pointers_b+8(%rip),%rdi\nis \"w\"\nmov pointers_b+16(%rip),%rdi\nis \"\"\nfinish\n",
             "strings\n.irpc letter,abcdefghijklmnopqrstuvwxyz\n.asciz \"\\letter\"\n.endr\n.asciz \"\"\n.asciz \"\"\nlong_a:\n.rept 40\n.ascii \"0123456789\"\n"
             ".endr\n.asciz \"!\"\n.data\npointers_a:\n.quad .rodata.str1.1+44,.rodata.str1.1+50,.rodata.str1.1+53,.rodata.str1.1+54+395\nown_a:\n.quad long_a+390\n"
             "begin check_a\nmov pointers_a(%rip),%rdi\nis \"w\"\nmov pointers_a+8(%rip),%rdi\nis \"z\"\nmov pointers_a+16(%rip),%rdi\nis \"\"\n"
             "mov pointers_a+24(%rip),%rdi\nis \"56789!\"\nmov own_a(%rip),%rdi\nis \"0123456789!\"\nret\n",
-            "strings\n.asciz \"z\"\n.asciz \"w\"\n.asciz \"\"\n.data\npointers_b:\n.quad .rodata.str1.1,.rodata.str1.1+2,.rodata.str1.1+4\nbegin _start\n"
-            "call check_a\nmov pointers_b(%rip),%rdi\nis \"z\"\nmov pointers_b+8(%rip),%rdi\nis \"w\"\nmov pointers_b+16(%rip),%rdi\nis \"\"\nfinish\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -254,12 +254,12 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // Strings of two alignments: a pool for each, and in the aligned one each string at its alignment.
         .name = "aligned",
         .sources = {
-            ".section .rodata.str1.16,\"aMS\",@progbits,1\n.balign 16\n.asciz \"odd\"\n.balign 16\nown_a:\n.asciz \"aligned\"\n.balign 16\nlast_a:\n"
-            ".asciz \"last\"\nstrings\n.asciz \"x\"\nplain_a:\n.asciz \"aligned\"\nbegin check_a\nlea own_a(%rip),%rdi\ntest $15,%edi\njne failed\nis \"aligned\"\n"
-            "lea last_a(%rip),%rdi\ntest $15,%edi\njne failed\nis \"last\"\nlea plain_a(%rip),%rdi\nis \"aligned\"\nret\n",
             ".section .rodata.str1.16,\"aMS\",@progbits,1\n.balign 16\n.asciz \"aligned\"\n.balign 16\n.asciz \"odd\"\n.data\npointers_b:\n"
             ".quad .rodata.str1.16,.rodata.str1.16+16\nbegin _start\ncall check_a\nmov pointers_b(%rip),%rdi\ntest $15,%edi\njne failed\nis \"aligned\"\n"
             "mov pointers_b+8(%rip),%rdi\ntest $15,%edi\njne failed\nis \"odd\"\nfinish\n",
+            ".section .rodata.str1.16,\"aMS\",@progbits,1\n.balign 16\n.asciz \"odd\"\n.balign 16\nown_a:\n.asciz \"aligned\"\n.balign 16\nlast_a:\n"
+            ".asciz \"last\"\nstrings\n.asciz \"x\"\nplain_a:\n.asciz \"aligned\"\nbegin check_a\nlea own_a(%rip),%rdi\ntest $15,%edi\njne failed\nis \"aligned\"\n"
+            "lea last_a(%rip),%rdi\ntest $15,%edi\njne failed\nis \"last\"\nlea plain_a(%rip),%rdi\nis \"aligned\"\nret\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -282,10 +282,10 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // Debug information's references to literals, through the section's symbol and by one of their own (#5875).
         .name = "debug",
         .sources = {
-            "strings\n.asciz \"other\"\nown_a:\n.asciz \"debugged\"\n.section .debug_info,\"\",@progbits\n.quad .rodata.str1.1+6,own_a,.rodata.str1.1+8\n.rept 40\n"
-            ".quad .rodata.str1.1+6\n.endr\nbegin check_a\nlea own_a(%rip),%rdi\nis \"debugged\"\nret\n",
             "strings\n.asciz \"debugged\"\n.asciz \"other\"\n.section .debug_info,\"\",@progbits\n.quad .rodata.str1.1,.rodata.str1.1,.rodata.str1.1+2\n.rept 40\n"
             ".quad .rodata.str1.1\n.endr\nbegin _start\ncall check_a\nfinish\n",
+            "strings\n.asciz \"other\"\nown_a:\n.asciz \"debugged\"\n.section .debug_info,\"\",@progbits\n.quad .rodata.str1.1+6,own_a,.rodata.str1.1+8\n.rept 40\n"
+            ".quad .rodata.str1.1+6\n.endr\nbegin check_a\nlea own_a(%rip),%rdi\nis \"debugged\"\nret\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -506,6 +506,7 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
         const ExecutableTestImage before = executable_test_image_of(plain, type);
         foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(plain, &before, fixture->texts), "debug information has its literals' addresses", name);
         String8 first = { 0 };
+        String8 first_map = { 0 };
         ForeignTestPath map;
         snprintf(map, sizeof(map), "%s/literals_%s.map", directory, fixture->name);
         for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
@@ -519,9 +520,11 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
             arguments[count + 3] = (char*)"-Map";
             arguments[count + 4] = map;
             const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 5, true, 42, arena);
+            const String8 listed = foreign_test_read(arena, map);
             if (l == 0)
             {
                 first = merged;
+                first_map = listed;
                 const ExecutableTestImage image = executable_test_image_of(merged, type);
                 const Elf64_Shdr* strings = executable_test_section(&image, ".rodata");
                 for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(fixture->texts) && fixture->texts[t].text != 0; t += 1)
@@ -530,13 +533,13 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
                                         "a literal is kept as often as it must be", fixture->texts[t].text);
                 }
                 foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(merged, &image, fixture->texts), "debug information has its merged literals' addresses", name);
-                const String8 listed = foreign_test_read(arena, map);
                 foreign_test_expect(tally, fixture->script || (listed.pointer != 0 && strstr(listed.pointer, "\n <internal>(.rodata.str1.") != 0), "the map lists the merged strings", name);
                 foreign_test_expect(tally, fixture->script == foreign_driver_test_same(plain, merged), "the option merges what a script's layout doesn't", name);
             }
             else
             {
                 foreign_test_expect(tally, foreign_driver_test_same(first, merged), "every lane count merges the same bytes", name);
+                foreign_test_expect(tally, fixture->script || foreign_driver_test_same(first_map, listed), "every lane count writes the same map", name);
             }
         }
         arena_pop_to(arena, saved);
