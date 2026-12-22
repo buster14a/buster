@@ -6,7 +6,7 @@
 #     #else (taken, skipped, and nested in a skipped group), and the same per header: a header may not close, or
 #     leave open, a level its includer opened; a guarded header is checked on its first, full, entry, also when its
 #     guard is predefined so that only the skip sees it; the repeated #else 63, 64, 69 and 99 levels into a skip, at and past
-#     the skip's 64-bit mask; a guarded header left open, included twice, alone, in a batch and over --hdr-cache;
+#     the skip's 64-bit mask; a guarded header left open, included twice, alone and in a batch;
 #  2. a batch stops at its malformed unit, after valid units that recorded headers;
 #  3. good.c's valid conditionals (chains, nested skipped groups, guarded, dispatch and balanced headers included
 #     several times) and good_deep.c's (100 levels in a skip, 60 live) give clang's symbols, alone and in a batch;
@@ -149,15 +149,13 @@ while IFS='|' read -r unit opt msg; do
     fi
 done < "$out/cases"
 
-# The header left open, through the header cache on disk: a second process must still fail.
-mkdir "$out/hc"
-for run in 1 2; do
-    if "$cc" --hdr-cache "$out/hc" -c "$here/hdr_open_twice.c" -o "$out/wf.o" > "$out/err" 2>&1; then
-        fail "buster-wf-cc --hdr-cache accepted hdr_open_twice.c (run $run)"
-    fi
-done
+# The header left open, in a batch, where headers are recorded and replayed.
 if (cd "$out" && "$cc" -c "$here/good.c" "$here/hdr_open_twice.c") > "$out/err" 2>&1; then
     fail "a batch with hdr_open_twice.c succeeded"
+elif ! grep -q 'hdr_open_twice.c.*unterminated conditional directive\|open_guarded.h.*unterminated conditional directive' "$out/err"; then
+    fail "a batch with hdr_open_twice.c failed without naming it: $(head -1 "$out/err")"
+elif [ -e "$out/hdr_open_twice.o" ]; then
+    fail "a batch wrote an object for hdr_open_twice.c"
 fi
 
 symbols() { nm "$1" | awk '{print $NF}' | sort | tr '\n' ' '; }

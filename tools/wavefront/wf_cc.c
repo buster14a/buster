@@ -70,7 +70,6 @@ BUSTER_WF_COLD
 static bool wf_cc_opt_takes_operand_cold(const char* a)
 {
     static const char* const exact[] = {
-        "--hdr-cache",
         "--tile-target",
         "--lanes",
         "--lane-cpus",
@@ -168,8 +167,6 @@ static int wf_cc_main(int argc, char** argv)
     int result;
     bool done = false;
     WfCli* const cli = &wf_cc_cli;
-    const char* hdr_cache_dir = NULL;
-    bool hdr_cache_enabled = false;
     bool preamble_pool = true;
     bool preamble_stats = false;
     uint32_t tile_target = 0u;
@@ -180,17 +177,7 @@ static int wf_cc_main(int argc, char** argv)
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
-        if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
-        {
-            hdr_cache_dir = argv[++i];
-            hdr_cache_enabled = (hdr_cache_dir != NULL && hdr_cache_dir[0] != '\0');
-        }
-        else if (strcmp(a, "--no-hdr-cache") == 0)
-        {
-            hdr_cache_dir = NULL;
-            hdr_cache_enabled = false;
-        }
-        else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
         {
             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
@@ -249,13 +236,10 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng.elf_direct_data = true;
-                eng.hdr_cache_dir = hdr_cache_dir;
-                eng.hdr_cache_enabled = hdr_cache_enabled;
                 wf_cli_apply(cli, &eng);
                 if (manifest.any_dep)
                 {
                     eng.dep_track = true;
-                    eng.hdr_cache_enabled = false;
                 }
                 eng.tile_target = tile_target;
                 eng.pipe_mode = pipe_mode;
@@ -456,8 +440,6 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng.elf_direct_data = true;
-                eng.hdr_cache_dir = hdr_cache_dir;
-                eng.hdr_cache_enabled = hdr_cache_enabled;
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
                 eng.pipe_mode = pipe_mode;

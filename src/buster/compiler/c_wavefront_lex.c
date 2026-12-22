@@ -5171,13 +5171,18 @@ static inline uint32_t wf_punct_tok_len(uint8_t k)
 }
 
 // A character constant as clang decodes it (#5419): the offset past its closing quote, its value's 32 bits and its
-// type, 0 for int (a plain or L constant) or the type of char16_t (u) or char32_t (U).
+// type, 0 for int (a plain or L constant), the type of char16_t (u) or char32_t (U), or BUSTER_WF_CHAR_BAD for a
+// constant that clang refuses and wf_char_const_cold was asked to keep (#5895).
 typedef struct
 {
     uint64_t end;
     uint32_t value;
     uint32_t ty;
 } WfCharConst;
+#define BUSTER_WF_CHAR_BAD UINT32_MAX
+// The value wf_scan_char gives for such a constant. It is negative, and a caller decodes a negative one again on its
+// cold path, so a kept constant costs the others no test.
+#define BUSTER_WF_CHAR_BAD_VALUE UINT32_C(0x80000000)
 
 // The encoding prefix ending just before the quote at src[pos]: 'L', 'u', 'U', '8' for u8, or 0. The lexer drops the
 // prefix token, so it is read back from the source, where it ends an identifier only when nothing joins it on the left.
@@ -5221,9 +5226,12 @@ static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len
 // that char (signed) as an int, of more its bytes, the last four of them, in an int. Where clang refuses the constant
 // (an escape or a character too large for its type, a bad universal character name, an empty constant, several
 // characters in a prefixed one, u8 before C23, or one cut short by a newline or the end), the unit fails with
-// clang's reason.
+// clang's reason. But a constant needs a value only if it survives macro expansion or stands in a #if: `keep` is for
+// the callers that make a token before that is known, and gives a closed constant as BUSTER_WF_CHAR_BAD, without
+// failing (#5895). Its token is a WF_TOK_SPELL, which `#` spells, an unused argument drops, and
+// wf_pp_spell_lit_value_cold decodes again, without `keep`, where its value is read.
 BUSTER_WF_PRESERVE_COLD
-static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len)
+static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, bool keep)
 {
     const uint8_t prefix = wf_char_src_prefix(src, pos);
     const bool narrow = prefix == 0u || prefix == '8';
@@ -5241,7 +5249,8 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
         const uint32_t c = src[p];
         uint32_t unit = c;
         p += 1u;
-        if (c == '\\' && (p = wf_spl_skip(src, p, len)) < len)
+        // A `\` that a splice leaves before a raw line end escapes nothing: the constant is cut short there.
+        if (c == '\\' && (p = wf_spl_skip(src, p, len)) < len && src[p] != '\n' && src[p] != '\r')
         {
             const uint8_t e = src[p];
             p += 1u;
@@ -5359,7 +5368,11 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
         {
             err = "wide character literals may not contain multiple characters";
         }
-        if (err != NULL)
+        if (err != NULL && keep)
+        {
+            result.ty = BUSTER_WF_CHAR_BAD;
+        }
+        else if (err != NULL)
         {
             wf_fail_cold(eng, err);
         }
@@ -5379,13 +5392,19 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
 // The token for a decoded character constant: WF_TOK_INT64 naming the value's pool entry and type for a u or U
 // constant, whose type is unsigned and not int, and for a negative int, since an INT token's value is below 2^31
 // ('\377' and L'\xffffffff' are -1, #5419); a nonnegative plain or L constant is WF_TOK_SPELL at src_off, so `#`
-// keeps its exact source spelling at every macro level with no pool entry (#5448). src_off is where the constant,
-// prefix included, is spelled in eng->src, or UINT32_MAX (#5448).
+// keeps its exact source spelling at every macro level with no pool entry (#5448), and so is a kept bad constant
+// (#5895), whose src_off is never UINT32_MAX. src_off is where the constant, prefix included, is spelled in eng->src,
+// or UINT32_MAX (#5448).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
 {
     uint32_t data = cc.value;
-    if (cc.ty != 0u || (int32_t)cc.value < 0)
+    if (cc.ty == BUSTER_WF_CHAR_BAD)
+    {
+        *out_kind = WF_TOK_SPELL;
+        data = src_off;
+    }
+    else if (cc.ty != 0u || (int32_t)cc.value < 0)
     {
         *out_kind = plain;
         if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
@@ -5418,26 +5437,13 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
     return data;
 }
 
-// wf_scan_char's reading of the constants it does not read itself: stores the value to *out_val and returns the offset
-// past the closing quote.
+// wf_scan_char's reading of the constants it does not read itself: stores the value, or BUSTER_WF_CHAR_BAD_VALUE for
+// one that clang refuses (#5895), to *out_val and returns the offset past the closing quote.
 BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
-    const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);
-    *out_val = cc.value;
-    return cc.end;
-}
-
-// The prefixed character constant whose quote is at src[pos], for a caller that stores an INT token: stores its value
-// to *out_val, or, for an INT64 (wf_char_const_tok_cold), its pool entry with bit 31 set, and returns the offset past
-// its closing quote. Its prefix starts at src[start], and src_off is where it may be spelled in eng->src (#5448).
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static uint64_t wf_char_tok_tagged_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val, uint64_t start, uint32_t src_off)
-{
-    const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);
-    uint8_t kind = WF_TOK_INT;
-    const uint32_t data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_INT, &kind, wf_lit_src_at(eng, src + start, src_off, (uint32_t)(cc.end - start)));
-    *out_val = kind == WF_TOK_INT64 ? data | 0x80000000u : data;
+    const WfCharConst cc = wf_char_const_cold(eng, src, pos, len, true);
+    *out_val = cc.ty == BUSTER_WF_CHAR_BAD ? BUSTER_WF_CHAR_BAD_VALUE : cc.value;
     return cc.end;
 }
 
@@ -5546,7 +5552,7 @@ static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint
     if (idx != count)
     {
         const uint32_t src_off = tile->data[idx];
-        const WfCharConst cc = wf_char_const_cold(eng, eng->src, lit_pos, (uint64_t)eng->cur_src_end);
+        const WfCharConst cc = wf_char_const_cold(eng, eng->src, lit_pos, (uint64_t)eng->cur_src_end, true);
         data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, src_off);
     }
     else if ((int32_t)val >= 0)
@@ -5652,7 +5658,8 @@ static uint64_t wf_lex_string_line_cold(WfEngine* eng, uint64_t pos, uint64_t en
 }
 
 // The character constant just emitted as the tile's last token, of a negative value ('\377', #5419): a plain one
-// becomes an int WF_TOK_INT64, since an INT token's value is below 2^31.
+// becomes an int WF_TOK_INT64, since an INT token's value is below 2^31, and one that clang refuses a WF_TOK_SPELL
+// (#5895).
 BUSTER_WF_PRESERVE_FE_COLD
 static void wf_lex_char_neg_cold(WfEngine* eng, uint32_t pos)
 {
@@ -5660,7 +5667,7 @@ static void wf_lex_char_neg_cold(WfEngine* eng, uint32_t pos)
     const uint32_t last = tile->count - 1u;
     if (tile->kind[last] == WF_TOK_CHAR && (int32_t)tile->data[last] < 0)
     {
-        const WfCharConst cc = { .end = 0u, .value = tile->data[last], .ty = 0u };
+        const WfCharConst cc = wf_char_const_cold(eng, eng->src, pos, (uint64_t)eng->cur_src_end, true);
         uint8_t kind = WF_TOK_CHAR;
         tile->data[last] = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, pos);
         tile->kind[last] = kind;
@@ -5668,9 +5675,9 @@ static void wf_lex_char_neg_cold(WfEngine* eng, uint32_t pos)
 }
 
 // A character constant at pos that wf_lex_tile_core leaves to wf_consume_special_rare (an escape, or more than one
-// character): emits it and returns where lexing goes on. An escape is 4 bytes long ('\n'); a longer constant may hold
-// a splice (#5312), which the rewrite moves past the closing quote before the constant is lexed again. Out of line,
-// so that wf_consume_special_rare keeps its registers.
+// character): emits it and returns where lexing goes on. An escape is 4 bytes long ('\n'); a longer constant, or an
+// empty one, which clang refuses (#5895), may hold a splice (#5312), which the rewrite moves past the closing quote
+// before the constant is lexed again. Out of line, so that wf_consume_special_rare keeps its registers.
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
 {
@@ -5679,7 +5686,7 @@ static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
     uint32_t cval = 0u;
     const uint64_t end = wf_scan_char(eng, src, pos, (uint64_t)eng->cur_src_end, &cval);
     uint64_t next = pos;
-    if (BUSTER_LIKELY(end - pos == 4u) || !wf_splice_char_cold(eng, pos, end))
+    if (BUSTER_LIKELY(end - pos == 4u && (int32_t)cval >= 0) || !wf_splice_char_cold(eng, pos, end))
     {
         tile->count = wf_lex_char_tok(eng, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos, (uint32_t)(end - pos), cval);
         if (BUSTER_UNLIKELY((int32_t)cval < 0))
@@ -5732,60 +5739,10 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     return next;
 }
 
-// Whether the tile's token at the end of its tokens may sit inside the argument list of a macro invocation: an
-// unclosed '(' that follows a defined macro's name or a ')'. Only a stray byte (wf_lex_stray_cold) or an open string
-// (wf_lex_open_string_cold) asks, so it scans back.
-BUSTER_WF_COLD
-static bool wf_lex_in_macro_args_cold(WfEngine* eng)
-{
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const src = eng->src;
-    bool found = false;
-    uint32_t depth = 0u;
-    uint32_t i = tile->count;
-    while (i > 0u && !found)
-    {
-        i -= 1u;
-        const uint8_t k = tile->kind[i];
-        if (k == WF_TOK_RPAREN)
-        {
-            depth += 1u;
-        }
-        else if (k == WF_TOK_LPAREN && depth > 0u)
-        {
-            depth -= 1u;
-        }
-        else if (k == WF_TOK_LPAREN && i > 0u && tile->kind[i - 1u] == WF_TOK_RPAREN)
-        {
-            // `ID(F)(`: an earlier invocation may leave a macro's name here. If not, the token is refused in its tile.
-            found = true;
-        }
-        else if (k == WF_TOK_LPAREN && i > 0u && i <= eng->lex_start_count)
-        {
-            // Tokens before this lex, of an invocation that began in an earlier tile, are interned: a name's data is
-            // its identifier.
-            const uint32_t id = tile->data[i - 1u];
-            const uint8_t nk = tile->kind[i - 1u];
-            found = nk == WF_TOK_MACRO_IDENT || (nk == WF_TOK_IDENT && id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        }
-        else if (k == WF_TOK_LPAREN && i > 0u && tile->kind[i - 1u] == WF_TOK_IDENT)
-        {
-            const uint32_t name = tile->data[i - 1u];
-            uint32_t name_len = 0u;
-            while (wf_ident_char_lut[src[name + name_len]] != 0u || src[name + name_len] == '$')
-            {
-                name_len += 1u;
-            }
-            found = wf_is_macro_defined(eng, src + name, name_len);
-        }
-    }
-    return found;
-}
-
 // A byte that begins no C token in active code (#5450): '@', '`', a '\' that splices nothing, or a non-ASCII byte.
-// A '\' followed by blanks and a newline is a splice to clang. A stray byte in a macro invocation's arguments is kept
-// as a WF_TOK_STRAY token so the preprocessor can discard it, spell it in '#', or let it reach the cold rejection;
-// anything else fails here at once. The caller skips the byte either way.
+// A '\' followed by blanks and a newline is a splice to clang. A stray byte is kept as a WF_TOK_STRAY token, so that
+// the preprocessor can discard it, spell it in '#', or let it reach the cold rejection. Whether it stands in a macro's
+// arguments is the expander's to say: in `C(D)(@)` it may, after C's expansion ends in D (#5895).
 BUSTER_WF_PRESERVE_COLD
 static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
 {
@@ -5800,43 +5757,28 @@ static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
     const bool blank_splice = c0 == '\\' && (src[q] == '\n' || (src[q] == '\r' && src[q + 1u] == '\n'));
     if (!blank_splice)
     {
-        if (wf_lex_in_macro_args_cold(eng))
-        {
-            const uint32_t idx = tile->count;
-            tile->kind[idx] = WF_TOK_STRAY;
-            tile->tok_len[idx] = 1u;
-            tile->data[idx] = (uint32_t)pos;
-            tile->count = idx + 1u;
-            eng->saw_stray = true;
-        }
-        else
-        {
-            wf_fail_cold(eng, wf_stray_reason(c0));
-        }
-    }
-}
-
-// A string literal at pos that its logical line leaves open (#5894). To clang the rest of the line is one invalid token
-// with its prefix: harmless in a macro argument that is discarded, spelled by '#', and an error anywhere else. So in a
-// macro invocation's arguments it is a WF_TOK_STRAY token at its quote, as a stray byte is (#5450); anywhere else the
-// compile fails here. Returns the end of the line.
-BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_lex_open_string_cold(WfEngine* eng, uint64_t pos)
-{
-    WfTile* const tile = eng->tile;
-    if (wf_lex_in_macro_args_cold(eng))
-    {
-        const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
+        const uint32_t idx = tile->count;
         tile->kind[idx] = WF_TOK_STRAY;
         tile->tok_len[idx] = 1u;
         tile->data[idx] = (uint32_t)pos;
         tile->count = idx + 1u;
         eng->saw_stray = true;
     }
-    else
-    {
-        wf_fail_cold(eng, wf_stray_reason('"'));
-    }
+}
+
+// A string literal at pos that its logical line leaves open (#5894). To clang the rest of the line is one invalid token
+// with its prefix: harmless in a macro argument that is discarded, spelled by '#', and an error anywhere else. So it is
+// a WF_TOK_STRAY token at its quote, as a stray byte is (#5450), and refused where it survives. Returns the line's end.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_lex_open_string_cold(WfEngine* eng, uint64_t pos)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
+    tile->kind[idx] = WF_TOK_STRAY;
+    tile->tok_len[idx] = 1u;
+    tile->data[idx] = (uint32_t)pos;
+    tile->count = idx + 1u;
+    eng->saw_stray = true;
     return wf_spl_literal(eng->src, pos, (uint64_t)eng->cur_src_end).end;
 }
 

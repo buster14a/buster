@@ -1383,7 +1383,7 @@ static void wf_label_data_resolve_cold(WfEngine* eng)
         }
         else if (a + lf.add <= INT32_MAX)
         {
-            eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)(a + lf.add);
+            (lf.is_tls ? eng->init_other.relocs : eng->data_relocs)[lf.data_reloc_idx].addend = (int32_t)(a + lf.add);
         }
         else
         {
@@ -1461,6 +1461,48 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;
     wf_perf_pop(eng, prev_stg);
+}
+
+// The largest alignment a declaration of the function asked for with `aligned`, 0 when none did (#5861). The id list is
+// a whole number of vectors, so the last load stays inside it.
+BUSTER_WF_COLD
+static uint32_t wf_fn_align_of_cold(const WfEngine* eng, uint32_t name_id)
+{
+    _Static_assert(BUSTER_WF_MAX_FN_ALIGNS % 16u == 0u, "whole vectors");
+    const uint32_t n = eng->fn_align_count;
+    const __m512i want = _mm512_set1_epi32((int)name_id);
+    __m512i best = _mm512_setzero_si512();
+    for (uint32_t i = 0u; i < n; i += 16u)
+    {
+        const __mmask16 live = n - i >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << (n - i)) - 1u);
+        const __mmask16 hit = _mm512_mask_cmpeq_epi32_mask(live, _mm512_loadu_si512((const void*)(eng->fn_align_ids + i)), want);
+        best = _mm512_mask_max_epu32(best, hit, best, _mm512_loadu_si512((const void*)(eng->fn_align_vals + i)));
+    }
+    return _mm512_reduce_max_epu32(best);
+}
+
+// Pads .text with int3 up to the alignment the function about to be lowered asked for (#5861). Everything before it
+// is encoded and patched first, so its labels, symbol, .eh_frame record and relocations take their place from the
+// padded end. Encoded bytes do not depend on where flushes fall, so the object is the same at every tile target.
+BUSTER_WF_COLD
+static void wf_place_aligned_fn_cold(WfEngine* eng, uint32_t name_id)
+{
+    const uint32_t align = wf_fn_align_of_cold(eng, name_id);
+    if (align > 1u)
+    {
+        wf_flush_and_patch_tile(eng);
+        const uint32_t pad = (0u - eng->text_used) & (align - 1u);
+        const uint64_t need = (uint64_t)eng->text_used + pad + 64u;
+        if (need > (uint64_t)eng->text_cap && !wf_elf_map_grow_text_cold(eng, need))
+        {
+            wf_fail_cold(eng, "text section overflow");
+        }
+        else
+        {
+            memset(eng->text + eng->text_used, 0xCC, pad);
+            eng->text_used += pad;
+        }
+    }
 }
 
 // Zero-copy symbol registration: stores tagged ident_id (or asm label str_pool offset) in WfObjSym.name_off.
@@ -1555,10 +1597,11 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
             if (eng->data_relocs[i - 1u].offset == data_off)
             {
                 eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
+                const bool is_tls = eng->data_sec == eng->tdata; // the other section's table keeps its order (#5850)
                 for (uint32_t f = 0u; f < eng->label_data_fixup_count; f += 1u)
                 {
                     WfLabelDataFixup* const lf = &eng->label_data_fixups[f];
-                    lf->data_reloc_idx = lf->data_reloc_idx == eng->data_reloc_count ? i - 1u : lf->data_reloc_idx;
+                    lf->data_reloc_idx = lf->is_tls == is_tls && lf->data_reloc_idx == eng->data_reloc_count ? i - 1u : lf->data_reloc_idx;
                 }
                 break;
             }
@@ -2593,6 +2636,17 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* 
     }
 }
 
+// .rela.tdata: the address constants of thread-local objects (#5850).
+BUSTER_WF_COLD
+static void wf_write_tdata_relas_cold(const WfEngine* eng, Elf64_Rela* relas)
+{
+    for (uint32_t i = 0u; i < eng->init_other.reloc_count; i += 1u)
+    {
+        const WfObjReloc* const r = &eng->init_other.relocs[i];
+        relas[i] = wf_extra_rela(eng, r, r->offset);
+    }
+}
+
 // Attribute `weak` on any declaration of a name (#5572): its global symbols are bound STB_WEAK, defined or not, as
 // clang binds a name one of whose declarations is weak; on a static one it fails, as in clang.
 BUSTER_WF_COLD
@@ -2681,6 +2735,28 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
     return tsym;
 }
 
+// The section alignment that the unit's `aligned` functions need, and the check that each of them which has an address
+// in .text got what it asked for (#5861). One that did not fails the unit: an alias of a function with a smaller
+// alignment, or a function whose declaration with the attribute came after its definition was lowered.
+BUSTER_WF_COLD
+static void wf_check_fn_aligns_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->fn_align_count && !eng->failed; i += 1u)
+    {
+        const uint32_t id = eng->fn_align_ids[i];
+        const uint32_t align = eng->fn_align_vals[i];
+        const uint32_t si = eng->ident_sym_idx[id];
+        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx == BUSTER_WF_SH_TEXT)
+        {
+            if ((eng->syms[si].value & (align - 1u)) != 0u)
+            {
+                wf_fail_ident_cold(eng, id, ": the aligned attribute on an alias or after the function's definition is not supported");
+            }
+            eng->text_align = align > eng->text_align ? align : eng->text_align;
+        }
+    }
+}
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -2704,6 +2780,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 
         static const char shstrtab[] =
             "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
+        static const char tdata_rela_name[] = ".rela.tdata";
         static const char comment[] = "buster wavefront";
 
         // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
@@ -2766,6 +2843,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_apply_attr_weak_cold(eng);
         }
+        if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
+        {
+            wf_check_fn_aligns_cold(eng);
+        }
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
             wf_fold_local_text_relocs(eng);
@@ -2789,7 +2870,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             uint32_t measured_size = 0u;
             uint32_t measured_fdes = 0u;
-            ok = wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
+            // A unit that the checks above refused builds no output.
+            ok = !eng->failed && wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
             eh_layout.frame_size = measured_size;
             eh_layout.fdes = measured_fdes;
         }
@@ -2813,6 +2895,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh_layout.sh_frame = sh_count++;
             eh_layout.sh_rela = sh_count++;
         }
+        const uint32_t ntrel = eng->init_other.reloc_count;
+        const bool has_trel = ntrel != 0u;
+        const uint32_t sh_trel = has_trel ? sh_count++ : 0u;
         const uint32_t sh_extra = sh_count;
         sh_count += xl != NULL ? xl->sh_count : 0u;
 
@@ -2824,7 +2909,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
         const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
         const uint32_t data_rela_size = kept_drel * (uint32_t)sizeof(Elf64_Rela);
-        eh_layout.frame_off = (data_rela_off + data_rela_size + 7u) & ~7u;
+        const uint32_t tdata_rela_off = data_rela_off + data_rela_size;
+        const uint32_t tdata_rela_size = ntrel * (uint32_t)sizeof(Elf64_Rela);
+        eh_layout.frame_off = (tdata_rela_off + tdata_rela_size + 7u) & ~7u;
         const uint32_t eh_frame_slack = eh_layout.fdes != 0u ? BUSTER_WF_EH_FDE_SLACK : 0u;
         eh_layout.rela_off = (eh_layout.frame_off + eh_layout.frame_size + eh_frame_slack + 7u) & ~7u;
         eh_layout.rela_size = eh_layout.fdes * (uint32_t)sizeof(Elf64_Rela);
@@ -2837,7 +2924,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t shstrtab_base_size = (eh_layout.fdes != 0u)
             ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
             : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
-        const uint32_t shstrtab_size = shstrtab_base_size + (xl != NULL ? xl->names_size : 0u);
+        const uint32_t shstrtab_std_size = shstrtab_base_size + (has_trel ? (uint32_t)sizeof(tdata_rela_name) : 0u);
+        const uint32_t shstrtab_size = shstrtab_std_size + (xl != NULL ? xl->names_size : 0u);
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
@@ -3059,6 +3147,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                     }
 
+                    if (BUSTER_UNLIKELY(has_trel))
+                    {
+                        wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
+                        memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
+                    }
+
                     if (eh_layout.fdes != 0u)
                     {
                         const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
@@ -3079,7 +3173,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
                     memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
 
-                    sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = wf_sec_align(eng->text_align) };
                     sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = wf_sec_align(eng->rodata_align) };
                     sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = wf_sec_align(eng->data_align) };
                     sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = wf_sec_align(eng->bss_align) };
@@ -3106,13 +3200,17 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         sh[eh_layout.sh_frame] = (Elf64_Shdr){ .sh_name = 112, .sh_type = SHT_X86_64_UNWIND, .sh_flags = SHF_ALLOC, .sh_offset = eh_layout.frame_off, .sh_size = eh_layout.frame_size, .sh_addralign = 8 };
                         sh[eh_layout.sh_rela] = (Elf64_Shdr){ .sh_name = 122, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = eh_layout.rela_off, .sh_size = eh_layout.rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = eh_layout.sh_frame, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
                     }
+                    if (BUSTER_UNLIKELY(has_trel))
+                    {
+                        sh[sh_trel] = (Elf64_Shdr){ .sh_name = shstrtab_base_size, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = tdata_rela_off, .sh_size = tdata_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = sh_tdata, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                    }
                     if (BUSTER_UNLIKELY(xl != NULL))
                     {
                         if (extra_off > eh_layout.rela_off + eh_layout.rela_size)
                         {
                             memset(out + eh_layout.rela_off + eh_layout.rela_size, 0, extra_off - (eh_layout.rela_off + eh_layout.rela_size));
                         }
-                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_base_size, shstrtab_base_size, sh, sh_extra,
+                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_std_size, shstrtab_std_size, sh, sh_extra,
                                             (Elf64_Sym*)(out + symtab_off));
                         wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
                     }
