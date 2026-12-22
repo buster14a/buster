@@ -30036,6 +30036,12 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
 }
 #endif
 
+// Whether a statement, or a file-scope declaration, may start at p, by the token before it.
+static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_t* kinds, uint32_t p)
+{
+    return (wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) != 0u;
+}
+
 // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
 static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
@@ -30065,15 +30071,16 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 p += 1u;
             }
         }
+        // Every statement and every `}` starts where the one before it ended. A reader that stopped short of its
+        // statement's end, or stepped past it, is refused here, whichever it was (#5836). The production build asks this
+        // only after the readers out of this loop: those in it end at a `;` that they have seen.
+        if (trace_on)
+        {
+            wf_expect(eng, wf_stmt_can_start(kinds, p), p);
+        }
 #else
         BUSTER_UNUSED(trace_on);
 #endif
-        // Every statement and every `}` starts where the one before it ended. A reader that stopped short of its
-        // statement's end, or stepped past it, is refused here, whichever it was (#5836).
-        if (BUSTER_UNLIKELY((wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) == 0u))
-        {
-            wf_expect(eng, false, p);
-        }
         const uint8_t k = kinds[p];
 
         // #1 hottest: IDENT (label, typedef local decl, ultra-tiny `x = imm;` / `x = y;`, or general expr stmt)
@@ -30383,6 +30390,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const uint64_t cr = wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
             p = (uint32_t)cr;
             ctrl_st = (uint32_t)(cr >> 32);
+            wf_expect(eng, wf_stmt_can_start(kinds, p), p);
             continue;
         }
 
@@ -30415,7 +30423,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         }
     }
     // The body's tokens are all read, the last statement ended, and every block and controlled statement was closed.
-    wf_expect(eng, p == body_end && (wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) != 0u && (ctrl_st >> 8) == 1u, p);
+    wf_expect(eng, p == body_end && wf_stmt_can_start(kinds, p) && (ctrl_st >> 8) == 1u, p);
 }
 
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
@@ -35563,13 +35571,6 @@ static void wf_fail_unclosed_cold(WfEngine* eng)
 
 #include <buster/compiler/c_wavefront_decl_phrase.c>
 
-// Whether a file-scope declaration can end at a token of kind k (or an item that is read on its own, such as a pragma):
-// each one must start where the one before it ended (#5836).
-static inline __attribute__((always_inline)) bool wf_ends_external_decl(uint8_t k)
-{
-    return k == WF_TOK_SEMI || k == WF_TOK_RBRACE || k == WF_TOK_PRAGMA_PACK || k == WF_TOK_KW_EXTENSION;
-}
-
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
     uint32_t result;
@@ -35635,7 +35636,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         break;
                     }
                 }
-                wf_expect(eng, p == 0u || wf_ends_external_decl(kinds[p - 1u]), p);
+                wf_expect(eng, p == 0u || wf_stmt_can_start(kinds, p), p);
                 const uint8_t k0 = kinds[p];
                 if (k0 == WF_TOK_SEMI)
                 {
@@ -36437,9 +36438,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
 #endif
                         }
-                        else if (p < count)
+                        else
                         {
-                            // The reader lost its place in the declarator: a definition skipped here would be missing
+                            // The unit ends here, or the reader lost its place in the declarator: a definition skipped here would be missing
                             // from the object with exit 0 (#5881).
                             wf_fail_cold(eng, "expected a function body, ',' or ';' after a function declarator");
                             p = count;
@@ -36481,7 +36482,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #endif
             }
 
-            wf_expect(eng, p == 0u || wf_ends_external_decl(kinds[p - 1u]), p);
+            wf_expect(eng, p == 0u || wf_stmt_can_start(kinds, p), p);
             if (eng->qfn_count != 0u)
             {
                 wf_flush_queued_fns(eng);
