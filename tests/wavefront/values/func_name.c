@@ -45,9 +45,19 @@ int fn_type_checks(void)
     ok &= sizeof __func__[0] == 1;
     ok &= sizeof(&__func__) == sizeof(void *);
     ok &= sizeof *(&__func__) == sizeof __func__;
+    ok &= _Alignof(__func__) == 1;
+    ok &= _Alignof(__func__[0]) == 1;
     ok &= __func__[0] == 'f';
     ok &= __func__[sizeof __func__ - 1] == '\0';
     ok &= strlen(__func__) + 1 == sizeof __func__;
+    ok &= _Generic(__func__, const char *: 1, default: 0);
+    ok &= _Generic(__func__, char *: 1, default: 0) == 0;
+    ok &= _Generic(&__func__, const char (*)[15]: 1, default: 0);
+    ok &= _Generic(&__func__, char (*)[15]: 1, default: 0) == 0;
+    ok &= _Generic(&__func__[0], const char *: 1, default: 0);
+    ok &= _Generic(__func__[0], char: 1, default: 0);
+    typedef __typeof__(__func__) FnNameArray;
+    ok &= sizeof(FnNameArray) == sizeof __func__;
     return ok;
 }
 
@@ -78,6 +88,9 @@ int fn_static_init_checks(void)
     static const char *const table[] = { __func__, __func__ + 3, __FUNCTION__ };
     static const char (*const arrp)[22] = &__func__;
     static const struct FnRecord rec = { __func__, sizeof __func__ };
+    static const char *const conditional = 1 ? __func__ : "else";
+    static const char *const other = 0 ? __func__ : "else";
+    static const char *const last = &__func__[sizeof __func__ - 1];
     static int lens[sizeof __func__];
     int ok = 1;
     ok &= where == __func__;
@@ -89,6 +102,9 @@ int fn_static_init_checks(void)
     ok &= (*arrp)[0] == 'f';
     ok &= rec.name == __func__;
     ok &= rec.len == sizeof __func__;
+    ok &= conditional == __func__;
+    ok &= strcmp(other, "else") == 0;
+    ok &= last == __func__ + sizeof __func__ - 1 && *last == '\0';
     ok &= sizeof lens == sizeof __func__ * sizeof(int);
     {
         static const char *const inner = __func__ + 3;

@@ -255,6 +255,9 @@ struct WfB1FnCtx
     // Current block terminator tracking (prevents emitting instructions after terminator in a block)
     bool cur_terminated;
 
+    // Module symbol for this function's lazily created __func__ array object.
+    uint32_t func_name_mod_sym;
+
     // Refusal state
     uint8_t refused;
     const char* refuse_msg;
@@ -1041,6 +1044,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->int_flags = (fc->opt != NULL && fc->opt->cfg.wrapv) ? BUSTER_WF_IR_F_WRAP : 0u;
     fc->ind_hub_bb = BUSTER_WF_IR_BB_NONE;
     fc->ind_target_var = UINT32_MAX;
+    fc->func_name_mod_sym = BUSTER_WF_IR_SYM_NONE;
 
     if (wf_opt_ssa_begin_func(fc->ssa, max_blocks, max_insts, max_vars))
     {

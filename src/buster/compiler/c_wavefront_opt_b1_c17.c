@@ -975,7 +975,10 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
     bool found = false;
     for (uint32_t q = s; q + 1u < e; q += 1u)
     {
-        if (kinds[q] == WF_TOK_LAND && kinds[q + 1u] == WF_TOK_IDENT)
+        const uint8_t pk = q > 0u ? kinds[q - 1u] : WF_TOK_EOF;
+        const bool after_value = pk == WF_TOK_INT || pk == WF_TOK_CHAR || pk == WF_TOK_INT64 || pk == WF_TOK_FLOAT ||
+                                 pk == WF_TOK_STR || pk == WF_TOK_IDENT || pk == WF_TOK_RPAREN || pk == WF_TOK_RBRACKET;
+        if (!after_value && kinds[q] == WF_TOK_LAND && kinds[q + 1u] == WF_TOK_IDENT)
         {
             found = true;
             break;
@@ -1044,6 +1047,86 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
         }
     }
     return ok;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1d_func_name_mod_sym(WfB1FnCtx* fc)
+{
+    uint32_t result = fc->func_name_mod_sym;
+    if (result == BUSTER_WF_IR_SYM_NONE)
+    {
+        WfEngine* const eng = fc->eng;
+        const uint32_t low = eng->cur_fn_name_sym;
+        if (low != 0u && low < eng->sym_count)
+        {
+            const WfObjSym* const s = &eng->syms[low];
+            if (s->shndx == BUSTER_WF_SH_RODATA && (uint64_t)s->value + (uint64_t)s->size <= (uint64_t)eng->rodata_used)
+            {
+                char sname[48];
+                const int sn = snprintf(sname, sizeof(sname), "__wf_fn_%u", fc->mc->anon_str_seq++);
+                result = wf_opt_mod_add_global_unique(fc->mc->mod, sname, (uint32_t)(sn > 0 ? sn : 0),
+                                                      WF_IR_SYM_GLOBAL_RODATA, 1u, eng->rodata + s->value, s->size);
+                if (result != BUSTER_WF_IR_SYM_NONE)
+                {
+                    fc->mc->mod->syms[result].flags |= BUSTER_WF_IR_SYM_STATIC;
+                    fc->func_name_mod_sym = result;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1d_lower_sym_to_mod(WfB1FnCtx* fc, uint32_t low)
+{
+    uint32_t result = BUSTER_WF_IR_SYM_NONE;
+    if (low != 0u && low == fc->eng->cur_fn_name_sym)
+    {
+        result = wf_b1d_func_name_mod_sym(fc);
+    }
+    else if (low != 0u && low < fc->mc->objsym_cap && low < fc->eng->sym_count)
+    {
+        const uint32_t mapped = fc->mc->objsym_to_sym[low];
+        if (mapped != BUSTER_WF_IR_SYM_NONE && mapped < fc->mc->mod->sym_count)
+        {
+            result = mapped;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static bool wf_b1d_tokens_have_func_name(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas,
+                                         uint32_t s, uint32_t e)
+{
+    bool result = false;
+    if (eng->cur_fn_name_id != 0u)
+    {
+        for (uint32_t p = s; p < e && !result; p += 1u)
+        {
+            result = kinds[p] == WF_TOK_IDENT && wf_func_name_is_ident(eng, datas[p]);
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds, uint32_t s, uint32_t e)
+{
+    uint32_t result = 1u;
+    for (uint32_t p = s; p < e; p += 1u)
+    {
+        if (kinds[p] == WF_TOK_STR)
+        {
+            const uint32_t width = wf_str_adj_width(eng, p, e);
+            if (width > result)
+            {
+                result = width;
+            }
+        }
+    }
+    return result;
 }
 
 BUSTER_WF_COLD
@@ -1155,7 +1238,115 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             uint32_t rel_sym[64];
             int64_t rel_add[64];
             uint32_t nrel = 0u;
-            if (kinds[init_s] != WF_TOK_LBRACE)
+            const bool has_func_name = wf_b1d_tokens_have_func_name(fc->eng, kinds, datas, init_s, init_e);
+            if (has_func_name)
+            {
+                // Let Wavefront's static initializer evaluator lay out the aggregate and resolve __func__ addresses.
+                WfEngine* const eng = fc->eng;
+                const uint32_t ro_align = wf_b1d_init_str_align(eng, kinds, init_s, init_e);
+                const uint32_t saved_ro_used = eng->rodata_used;
+                const uint32_t slice_ro_off = (saved_ro_used + ro_align - 1u) & ~(ro_align - 1u);
+                bool ro_ok = slice_ro_off >= saved_ro_used;
+                if (ro_ok && slice_ro_off > saved_ro_used)
+                {
+                    if (slice_ro_off <= eng->rodata_cap)
+                    {
+                        memset(eng->rodata + saved_ro_used, 0, (size_t)(slice_ro_off - saved_ro_used));
+                        eng->rodata_used = slice_ro_off;
+                    }
+                    else
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "rodata capacity exceeded in static initializer");
+                        ro_ok = false;
+                    }
+                }
+                uint8_t* const saved_ds = eng->data_sec;
+                const uint32_t saved_dc = eng->data_cap;
+                const uint32_t saved_du = eng->data_used;
+                WfObjReloc* const saved_drs = eng->data_relocs;
+                const uint32_t saved_drc_cap = eng->data_reloc_cap;
+                const uint32_t saved_drc = eng->data_reloc_count;
+                const uint32_t saved_drm = eng->data_reloc_max_off;
+                WfObjReloc temp_relocs[64];
+                eng->data_sec = buf;
+                eng->data_cap = sz;
+                eng->data_used = 0u;
+                eng->data_relocs = temp_relocs;
+                eng->data_reloc_cap = (uint32_t)(sizeof(temp_relocs) / sizeof(temp_relocs[0]));
+                eng->data_reloc_count = 0u;
+                eng->data_reloc_max_off = 0u;
+                uint32_t init_p = init_s;
+                const uint32_t wr = ro_ok ? wf_init_global_mem_cold(eng, 0u, wty, &init_p, init_e) : 0u;
+                const WfObjReloc* const init_relocs = eng->data_relocs;
+                const uint32_t init_reloc_count = eng->data_reloc_count;
+                eng->data_sec = saved_ds;
+                eng->data_cap = saved_dc;
+                eng->data_used = saved_du;
+                eng->data_relocs = saved_drs;
+                eng->data_reloc_cap = saved_drc_cap;
+                eng->data_reloc_count = saved_drc;
+                eng->data_reloc_max_off = saved_drm;
+                uint32_t new_ro_sym = BUSTER_WF_IR_SYM_NONE;
+                const uint32_t new_ro_len = eng->rodata_used > slice_ro_off ? eng->rodata_used - slice_ro_off : 0u;
+                if (wr > sz)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "static initializer larger than object");
+                }
+                if (init_reloc_count > 64u)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "static initializer relocation capacity exceeded");
+                }
+                for (uint32_t ri = 0u; ri < init_reloc_count && ri < 64u && wf_b1_ok(fc); ri += 1u)
+                {
+                    const WfObjReloc r = init_relocs[ri];
+                    uint32_t tsym = BUSTER_WF_IR_SYM_NONE;
+                    int64_t tadd = (int64_t)r.addend;
+                    if ((r.sym_idx & UINT32_C(0x80000000)) != 0u)
+                    {
+                        const uint32_t sec = r.sym_idx & UINT32_C(0x7fffffff);
+                        if (sec == BUSTER_WF_SH_RODATA && r.addend >= 0)
+                        {
+                            if ((uint32_t)r.addend < slice_ro_off)
+                            {
+                                tsym = fc->mc->sym_rodata;
+                            }
+                            else if ((uint32_t)r.addend >= slice_ro_off && new_ro_len != 0u)
+                            {
+                                if (new_ro_sym == BUSTER_WF_IR_SYM_NONE)
+                                {
+                                    char rname[48];
+                                    const int rn = snprintf(rname, sizeof(rname), "__wf_fn_ro_%u", fc->mc->anon_str_seq++);
+                                    new_ro_sym = wf_opt_mod_add_global_unique(fc->mc->mod, rname, (uint32_t)(rn > 0 ? rn : 0),
+                                                                              WF_IR_SYM_GLOBAL_RODATA, ro_align,
+                                                                              eng->rodata + slice_ro_off, new_ro_len);
+                                    if (new_ro_sym != BUSTER_WF_IR_SYM_NONE)
+                                    {
+                                        fc->mc->mod->syms[new_ro_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
+                                    }
+                                }
+                                tsym = new_ro_sym;
+                                tadd = (int64_t)((uint32_t)r.addend - slice_ro_off);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        tsym = wf_b1d_lower_sym_to_mod(fc, r.sym_idx);
+                    }
+                    if (tsym == BUSTER_WF_IR_SYM_NONE)
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported static initializer address target in B1");
+                    }
+                    else
+                    {
+                        rel_off[nrel] = (uint32_t)r.offset;
+                        rel_sym[nrel] = tsym;
+                        rel_add[nrel] = tadd;
+                        nrel += 1u;
+                    }
+                }
+            }
+            else if (kinds[init_s] != WF_TOK_LBRACE)
             {
                 if (kinds[init_s] == WF_TOK_STR && (wty & BUSTER_WF_TY_PTR_MASK) != 0u)
                 {
@@ -1543,30 +1734,9 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
                 eng->last_ty_extra = 0u;
                 if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
                 {
-                    const uint8_t aex = eng->last_ty_extra;
-                    bool a_fnptr = wf_ty_is_fnptr(aty);
-                    if (tp < te && kinds[tp] == WF_TOK_LPAREN)
-                    {
-                        uint32_t k2 = tp + 1u;
-                        bool has_star = false;
-                        while (k2 < te && kinds[k2] != WF_TOK_RPAREN)
-                        {
-                            if (kinds[k2] == WF_TOK_STAR)
-                            {
-                                has_star = true;
-                            }
-                            k2 += 1u;
-                        }
-                        if (has_star && k2 + 1u < te && kinds[k2 + 1u] == WF_TOK_LPAREN)
-                        {
-                            aty = wf_ty_fnptr_sig_cold(eng, aty, 0u);
-                            a_fnptr = true;
-                        }
-                    }
-                    else if (tp < te && kinds[tp] == WF_TOK_LBRACKET)
-                    {
-                        aty = wf_make_array_type_cold(eng, aty, 1u);
-                    }
+                    uint8_t aex = eng->last_ty_extra;
+                    wf_parse_abstract_declarator_cold(eng, &tp, te, &aty, &aex);
+                    const bool a_fnptr = wf_ty_is_fnptr(aty);
                     bool eq = ((aex & 24u) == 0u) && ((aty & BUSTER_WF_TY_ARRAY) == 0u);
                     if (eq)
                     {
@@ -1667,7 +1837,12 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 else if (id <= fc->eng->ident_count)
                 {
-                    wty = wf_val_type(fc->eng->binds[id]);
+                    WfBind b = fc->eng->binds[id];
+                    if (BUSTER_UNLIKELY(b == 0u && wf_func_name_is_ident(fc->eng, id)))
+                    {
+                        b = wf_func_name_lookup_cold(fc->eng, id);
+                    }
+                    wty = wf_val_type(b);
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
             }
@@ -1681,7 +1856,12 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 else if (id <= fc->eng->ident_count)
                 {
-                    wty = wf_val_type(fc->eng->binds[id]);
+                    WfBind b = fc->eng->binds[id];
+                    if (BUSTER_UNLIKELY(b == 0u && wf_func_name_is_ident(fc->eng, id)))
+                    {
+                        b = wf_func_name_lookup_cold(fc->eng, id);
+                    }
+                    wty = wf_val_type(b);
                 }
                 const uint32_t dty = wf_ty_deref_ext(fc->eng, (wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, wty) : wty);
                 sz = is_alignof ? wf_type_align(fc->eng, dty) : wf_type_byte_size(fc->eng, dty);

@@ -374,21 +374,18 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_BUILTIN, "unsupported __builtin_* in B1");
         }
     }
-    else if ((nl == 8u && memcmp(nm, "__func__", 8u) == 0) ||
-             (nl == 12u && memcmp(nm, "__FUNCTION__", 12u) == 0) ||
-             (nl == 19u && memcmp(nm, "__PRETTY_FUNCTION__", 19u) == 0))
+    else if (wf_func_name_is_ident(eng, id))
     {
-        const char* const fnm = (const char*)wf_ident_ptr(eng, fc->fn_desc->name_id);
-        const uint32_t flen = (uint32_t)eng->ident_str_len[fc->fn_desc->name_id];
-        char sname[48];
-        const int sn = snprintf(sname, sizeof(sname), "__wf_fn_%u", fc->mc->anon_str_seq++);
-        uint8_t tmp[256];
-        const uint32_t clen = flen < 255u ? flen : 255u;
-        memcpy(tmp, fnm, clen);
-        tmp[clen] = 0u;
-        const uint32_t sym = wf_opt_mod_add_global_unique(fc->mc->mod, sname, (uint32_t)(sn > 0 ? sn : 0),
-                                                          WF_IR_SYM_GLOBAL_RODATA, 1u, tmp, clen + 1u);
-        iv = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, wf_ty_ptr(wf_ty_scalar(0u, false), 0u) | BUSTER_WF_TY_ARRAY, 0u, 0u);
+        const WfBind fb = wf_func_name_lookup_cold(eng, id);
+        const uint32_t sym = wf_b1d_func_name_mod_sym(fc);
+        if (fb != 0u && sym != BUSTER_WF_IR_SYM_NONE)
+        {
+            iv = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, wf_val_type(fb), 0u, 0u);
+        }
+        else
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "function name symbol import failed in B1");
+        }
     }
     else if (is_call_site)
     {
@@ -602,13 +599,23 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             else
             {
-                while (p < limit && (wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_UNARY) != 0u)
+                bool got_primary = false;
+                while (p < limit && !got_primary)
                 {
-                    p += 1u;
-                }
-                if (p < limit)
-                {
-                    p += 1u;
+                    if ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_UNARY) != 0u)
+                    {
+                        p += 1u;
+                    }
+                    else if (kinds[p] == WF_TOK_LPAREN)
+                    {
+                        p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+                        got_primary = true;
+                    }
+                    else
+                    {
+                        p += 1u;
+                        got_primary = true;
+                    }
                 }
                 while (p < limit && (wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
                 {
@@ -3020,11 +3027,20 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag = eng->tag_undo_count;
         const uint8_t saved_pack = eng->pragma_pack;
+        const uint32_t saved_fn_name_id = eng->cur_fn_name_id;
+        const uint32_t saved_fn_name_sym = eng->cur_fn_name_sym;
+        const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
         eng->pragma_pack = fn->pragma_pack;
+        eng->cur_fn_name_id = fn->name_id;
+        eng->cur_fn_name_sym = 0u;
+        eng->cur_fn_name_ty = 0u;
         if (wf_b1_ok(&fc) && fn->tok_count >= 2u)
         {
             wf_lower_function_body_fast(eng, tile, 1u, fn->tok_count - 1u);
         }
+        eng->cur_fn_name_id = saved_fn_name_id;
+        eng->cur_fn_name_sym = saved_fn_name_sym;
+        eng->cur_fn_name_ty = saved_fn_name_ty;
         eng->opt->b1_sink = NULL;
         eng->pragma_pack = saved_pack;
         wf_bind_pop_to(eng, saved_undo);
