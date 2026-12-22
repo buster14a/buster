@@ -874,7 +874,7 @@ static bool b2x_covers(const WfB2iShapes* ran, const WfOptModule* mod)
                 missing += 1u;
             }
         }
-        for (uint32_t cc = 0u; cc < 16u; cc += 1u)
+        for (uint32_t cc = 0u; cc < BUSTER_WF_B2I_KINDS; cc += 1u)
         {
             const uint64_t n = has->cond[op][cc];
             shapes += n != 0u ? 1u : 0u;

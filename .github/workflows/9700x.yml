@@ -350,6 +350,14 @@ jobs:
           tmp_root=$(mktemp -d /tmp/g.XXXXXX)
           trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
+          # A fixture that hangs fails by name (#5963): it is killed, with what it runs, after fixture_limit seconds or
+          # when the step is suite_limit seconds old, whichever comes first, and one that hasn't started by then fails
+          # without running. That leaves the logs below about 90 s of the job's 10 minutes on a runner whose checkout is
+          # quick; nothing guarantees it on a slower one. `nightly`, the longest, took at most 142 s in 44 runs of
+          # 22 December 2026. tests/ci/glue-deadline.c runs this step's text with short limits.
+          fixture_limit=360
+          suite_limit=480
+
           # Ordered longest-first (LPT) so 4-way execution minimizes tail latency while keeping every fixture identical.
           # build-scenarios.c qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
           fixtures=(
@@ -374,6 +382,7 @@ jobs:
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
+            'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror tests/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
             'vector-runtime|node tests/ci/vector-runtime.cjs'
           )
 
@@ -391,6 +400,11 @@ jobs:
               : > "$run_dir/$name/github-output"
               : > "$run_dir/$name/github-summary"
               : > "$run_dir/$name/github-path"
+              if [ "$((SECONDS - suite_start))" -ge "$suite_limit" ]; then
+                  printf 'not run: the step was %s s old\n' "$((SECONDS - suite_start))" > "$run_dir/$name.status"
+                  printf '0\n' > "$run_dir/$name.seconds"
+                  continue
+              fi
               (
                   set +e
                   export RUNNER_TEMP="$run_dir/$name/runner"
@@ -400,8 +414,15 @@ jobs:
                   export GITHUB_STEP_SUMMARY="$run_dir/$name/github-summary"
                   export GITHUB_PATH="$run_dir/$name/github-path"
                   started=$SECONDS
+                  limit=$((suite_limit - (started - suite_start)))
+                  if [ "$limit" -gt "$fixture_limit" ]; then limit=$fixture_limit; fi
+                  if [ "$limit" -lt 1 ]; then limit=1; fi
                   status=0
-                  bash -euo pipefail -c "$cmd" > "$run_dir/$name.log" 2>&1 || status=$?
+                  timeout --kill-after=10 "$limit" bash -euo pipefail -c "$cmd" > "$run_dir/$name.log" 2>&1 || status=$?
+                  # timeout's own statuses: 124, or 137 where the fixture ignored SIGTERM.
+                  if [ "$((SECONDS - started))" -ge "$limit" ] && { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; }; then
+                      status="timed out after $limit s"
+                  fi
                   printf '%s\n' "$status" > "$run_dir/$name.status"
                   printf '%s\n' "$((SECONDS - started))" > "$run_dir/$name.seconds"
                   exit 0
@@ -442,7 +463,7 @@ jobs:
               printf '\n=== CI glue fixture: %s (status=%s, %ss) ===\n' "$name" "$status" "$secs"
               cat "$run_dir/$name.log" 2>/dev/null || true
               if [ "$status" != 0 ]; then
-                  printf '::error title=CI glue fixture failed::%s exited with status %s\n' "$name" "$status"
+                  printf '::error title=CI glue fixture failed::%s: status %s\n' "$name" "$status"
                   failures=$((failures + 1))
               fi
           done
@@ -540,6 +561,8 @@ jobs:
       # The data-movement tracer (#5687) rides along, since nothing else builds it: its harness is compiled and runs its
       # self-test (plain C on a made-up trace: no Pin, no AVX-512), and its stage-marked driver, wf_cc.c with the engine's
       # trace hooks, is checked with -fsyntax-only so that an engine rename it depends on fails here.
+      # The benchmark tool runs its self-test here too (#5936), which needs no perf, AVX-512 or pinned CPU: the other jobs
+      # that build it only time with it.
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -590,8 +613,15 @@ jobs:
           }
           wf_memtrace > "$out/wf_memtrace.log" 2>&1 &
           memtrace=$!
+          wf_bench()
+          {
+              clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o "$out/wf_bench" -lm || return 1
+              "$out/wf_bench" --self-test
+          }
+          wf_bench > "$out/wf_bench.log" 2>&1 &
+          bench=$!
           status=0
-          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace"; do
+          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace" "wf_bench:$bench"; do
               name=${job%%:*}
               if wait "${job#*:}"; then
                   echo "$name: built"

@@ -846,10 +846,10 @@ static bool test_verifier_negative_suite(void)
         { "abi_too_few", WF_VERIFY_ERR_OPERAND_RANGE, "call @g(%0, %0) abi 16:5" },
         { "abi_none_to_describe", WF_VERIFY_ERR_OPERAND_RANGE, "call @h(%1) abi 16:5" },
         { "abi_wrong_size", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 24:2" },
-        { "abi_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:14" },
+        { "abi_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:16" },
         { "abi_no_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:0, 16:5" },
         { "abi_of_an_integer", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:i32 = va_arg %1 abi 4" },
-        { "abi_va_arg_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 16 abi 14" },
+        { "abi_va_arg_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 16 abi 16" },
     };
     for (uint32_t i = 0u; i < sizeof(passed) / sizeof(passed[0]); i += 1u)
     {
@@ -2745,6 +2745,322 @@ static bool test_c_op_family_opt1_integration(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 14: vector operations (#5994, #6036)
+// ---------------------------------------------------------------------------
+
+// What one of x86-64's instructions on 16 bytes does, from its mnemonic and one lane at a time, to compare wf_interp_vec with:
+// the lane's width comes from the last letter, or the last two of ps and pd.
+typedef struct VecTestLane VecTestLane;
+struct VecTestLane
+{
+    uint64_t v;
+    uint64_t undef;
+};
+
+static uint32_t wf_test_vec_lane_bytes(const char* name)
+{
+    const size_t n = strlen(name);
+    const bool packed = name[n - 1u] == 's' || (name[n - 2u] == 'p' && name[n - 1u] == 'd' && name[0] != 'p');
+    return packed                 ? (name[n - 1u] == 's' ? 4u : 8u)
+           : name[n - 1u] == 'b' ? 1u
+           : name[n - 1u] == 'w' ? 2u
+           : name[n - 1u] == 'd' ? (strcmp(name, "pand") == 0 ? 8u : 4u)
+                                 : 8u;
+}
+
+static double wf_test_vec_real(uint64_t v, uint32_t lane)
+{
+    float f = 0.0f;
+    double d = 0.0;
+    memcpy(&f, &v, 4u);
+    memcpy(&d, &v, 8u);
+    return lane == 4u ? (double)f : d;
+}
+
+// A lane of a float or double operation: the result in the lane's own precision.
+static uint64_t wf_test_vec_float(const char* name, uint32_t imm, uint32_t lane, uint64_t x, uint64_t y)
+{
+    const double a = wf_test_vec_real(x, lane);
+    const double b = wf_test_vec_real(y, lane);
+    uint64_t r = 0u;
+    if (strncmp(name, "cmp", 3u) == 0)
+    {
+        const uint32_t kind = imm & 3u;
+        const bool holds = kind == 0u ? a == b : kind == 1u ? a < b : kind == 2u ? a <= b : a != a || b != b;
+        r = holds != ((imm & 4u) != 0u) ? UINT64_MAX : 0u;
+    }
+    else if (lane == 4u)
+    {
+        // Twice the precision and one more rounding give the float operation's result.
+        const float f = (float)(name[0] == 'a' ? a + b : name[0] == 's' ? a - b : name[0] == 'm' ? a * b : a / b);
+        memcpy(&r, &f, 4u);
+    }
+    else
+    {
+        const double d = name[0] == 'a' ? a + b : name[0] == 's' ? a - b : name[0] == 'm' ? a * b : a / b;
+        memcpy(&r, &d, 8u);
+    }
+    return r;
+}
+
+// The bits of a lane that an instruction reads: pmuludq the low half.
+static VecTestLane wf_test_vec_lane(const char* name, uint32_t imm, uint32_t lane, VecTestLane a, VecTestLane b, VecTestLane count)
+{
+    const uint32_t bits = 8u * lane;
+    const uint64_t mask = bits == 64u ? UINT64_MAX : (UINT64_C(1) << bits) - 1u;
+    const uint64_t sign = UINT64_C(1) << (bits - 1u);
+    const int64_t sx = (int64_t)((a.v ^ sign) - sign);
+    const int64_t sy = (int64_t)((b.v ^ sign) - sign);
+    const bool any = (a.undef | b.undef) != 0u;
+    VecTestLane r = { 0u, any ? mask : 0u };
+    if (strcmp(name, "pand") == 0)
+    {
+        r = (VecTestLane){ a.v & b.v, (a.undef & b.undef) | (a.undef & b.v) | (a.v & b.undef) };
+    }
+    else if (strcmp(name, "por") == 0)
+    {
+        r = (VecTestLane){ a.v | b.v, (a.undef & b.undef) | (a.undef & ~b.v) | (~a.v & b.undef) };
+    }
+    else if (strcmp(name, "pxor") == 0)
+    {
+        r = (VecTestLane){ a.v ^ b.v, a.undef | b.undef };
+    }
+    else if (strncmp(name, "padd", 4u) == 0)
+    {
+        r.v = a.v + b.v;
+    }
+    else if (strncmp(name, "psub", 4u) == 0)
+    {
+        r.v = a.v - b.v;
+    }
+    else if (strcmp(name, "pmullw") == 0)
+    {
+        r.v = a.v * b.v;
+    }
+    else if (strcmp(name, "pmuludq") == 0)
+    {
+        r = (VecTestLane){ (a.v & UINT32_MAX) * (b.v & UINT32_MAX), ((a.undef | b.undef) & UINT32_MAX) != 0u ? mask : 0u };
+    }
+    else if (strncmp(name, "pcmpeq", 6u) == 0)
+    {
+        r.v = a.v == b.v ? mask : 0u;
+    }
+    else if (strncmp(name, "pcmpgt", 6u) == 0)
+    {
+        r.v = sx > sy ? mask : 0u;
+    }
+    else if (strncmp(name, "ps", 2u) == 0)
+    {
+        const bool arithmetic = name[3] == 'a';
+        const uint32_t by = count.v < bits ? (uint32_t)count.v : arithmetic ? bits - 1u : 64u;
+        const int64_t su = (int64_t)((a.undef ^ sign) - sign);
+        r.v = arithmetic ? (uint64_t)(sx >> by) : by == 64u ? 0u : name[2] == 'l' ? a.v << by : a.v >> by;
+        r.undef = arithmetic ? (uint64_t)(su >> by) : by == 64u ? 0u : name[2] == 'l' ? a.undef << by : a.undef >> by;
+        r.undef = count.undef != 0u ? mask : r.undef;
+    }
+    else
+    {
+        r.v = wf_test_vec_float(name, imm, lane, a.v, b.v);
+    }
+    r.v &= mask;
+    r.undef &= mask;
+    return r;
+}
+
+static VecTestLane wf_test_vec_get(const uint8_t* v, const uint8_t* undef, uint32_t k, uint32_t lane)
+{
+    VecTestLane x = { 0u, 0u };
+    memcpy(&x.v, v + k * lane, lane);
+    memcpy(&x.undef, undef + k * lane, lane);
+    return x;
+}
+
+static void wf_test_vec_expect(uint32_t what, uint32_t imm, uint32_t from, uint8_t (*in)[16], uint8_t (*out)[16])
+{
+    const char* const name = wf_ir_vec_names[what];
+    memset(out, 0, 32u);
+    if (what == WF_VEC_FROM_INT || what == WF_VEC_FROM_FP)
+    {
+        memcpy(out[0], in[0], from);
+        memset(out[1] + from, what == WF_VEC_FROM_FP ? 0xFF : 0, 16u - from);
+        memcpy(out[1], in[2], from);
+    }
+    else if (what == WF_VEC_TO_INT || what == WF_VEC_TO_FP)
+    {
+        memcpy(out[0], in[0], 16u);
+        memcpy(out[1], in[2], 16u);
+    }
+    else if (what == WF_VEC_PSHUFD)
+    {
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            memcpy(out[0] + 4u * k, in[0] + 4u * ((imm >> (2u * k)) & 3u), 4u);
+            memcpy(out[1] + 4u * k, in[2] + 4u * ((imm >> (2u * k)) & 3u), 4u);
+        }
+    }
+    else if (what == WF_VEC_PUNPCKLDQ || what == WF_VEC_PUNPCKLQDQ)
+    {
+        const uint32_t lane = what == WF_VEC_PUNPCKLDQ ? 4u : 8u;
+        for (uint32_t k = 0u; k < 16u / lane; k += 1u)
+        {
+            memcpy(out[0] + k * lane, in[k & 1u] + (k / 2u) * lane, lane);
+            memcpy(out[1] + k * lane, in[2u + (k & 1u)] + (k / 2u) * lane, lane);
+        }
+    }
+    else
+    {
+        const uint32_t lane = wf_test_vec_lane_bytes(name);
+        const VecTestLane count = wf_test_vec_get(in[1], in[3], 0u, 8u);
+        for (uint32_t k = 0u; k < 16u / lane; k += 1u)
+        {
+            const VecTestLane r = wf_test_vec_lane(name, imm, lane, wf_test_vec_get(in[0], in[2], k, lane), wf_test_vec_get(in[1], in[3], k, lane), count);
+            memcpy(out[0] + k * lane, &r.v, lane);
+            memcpy(out[1] + k * lane, &r.undef, lane);
+        }
+    }
+}
+
+// The bytes of GOT and WANT are the same, but for a lane where both are NaNs, whose payloads the processor picks by the order of
+// the operands and C doesn't say.
+static bool wf_test_vec_equal(uint32_t what, const uint8_t* got, const uint8_t* want)
+{
+    const bool fp = what >= WF_VEC_ADDPS && what <= WF_VEC_DIVPD;
+    const uint32_t lane = fp ? wf_test_vec_lane_bytes(wf_ir_vec_names[what]) : 16u;
+    bool same = true;
+    for (uint32_t k = 0u; k < 16u / lane; k += 1u)
+    {
+        uint64_t g = 0u;
+        uint64_t w = 0u;
+        memcpy(&g, got + k * lane, lane < 8u ? lane : 8u);
+        memcpy(&w, want + k * lane, lane < 8u ? lane : 8u);
+        const double x = fp ? wf_test_vec_real(g, lane) : 0.0;
+        const double y = fp ? wf_test_vec_real(w, lane) : 0.0;
+        same = same && ((x != x && y != y) || memcmp(got + k * lane, want + k * lane, lane) == 0);
+    }
+    return same;
+}
+
+static bool test_vector_operations(void)
+{
+    static const uint64_t edges[] = { 0u, 1u, UINT64_MAX, UINT64_C(0x8000000000000000), UINT64_C(0x7FFFFFFF80000000), UINT64_C(0x8000000080000000), UINT64_C(0x80807F7FFF00FF01),
+                                       UINT64_C(0x3FF0000000000000), UINT64_C(0x7FF8000000000000), UINT64_C(0x3F800000BF800000), 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u };
+    bool ok = true;
+    uint32_t checked = 0u;
+    uint64_t seed = UINT64_C(0x9E3779B97F4A7C15);
+    for (uint32_t what = 0u; what < WF_VEC_COUNT; what += 1u)
+    {
+        const bool compares = what == WF_VEC_CMPPS || what == WF_VEC_CMPPD;
+        for (uint32_t n = 0u; n < 4000u && ok; n += 1u)
+        {
+            uint64_t words[8];
+            for (uint32_t k = 0u; k < 8u; k += 1u)
+            {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                const uint64_t edge = edges[(seed >> 20) % (sizeof(edges) / sizeof(edges[0]))];
+                words[k] = k < 4u ? ((seed >> 9) & 1u) != 0u ? edge : seed : ((seed >> 9) & 3u) != 0u ? 0u : UINT64_C(1) << ((seed >> 30) & 63u);
+            }
+            uint8_t in[4][16]; // the operands, and their undefined bits
+            uint8_t want[2][16];
+            uint8_t got[2][16];
+            memcpy(in, words, sizeof(in));
+            const uint32_t from = (n & 1u) != 0u ? 4u : 8u;
+            const uint32_t imm = what == WF_VEC_PSHUFD ? n & 255u : compares ? n & 7u : 0u;
+            wf_test_vec_expect(what, imm, from, in, want);
+            __m128i undef = _mm_setzero_si128();
+            const __m128i r = wf_interp_vec(wf_ir_vec_pack(what, imm), from, _mm_loadu_si128((const __m128i*)in[0]), _mm_loadu_si128((const __m128i*)in[1]),
+                                            _mm_loadu_si128((const __m128i*)in[2]), _mm_loadu_si128((const __m128i*)in[3]), &undef);
+            _mm_storeu_si128((__m128i*)got[0], r);
+            _mm_storeu_si128((__m128i*)got[1], undef);
+            // An undefined bit may have either value.
+            for (uint32_t k = 0u; k < 16u; k += 1u)
+            {
+                got[0][k] = (uint8_t)(got[0][k] & ~want[1][k]);
+                want[0][k] = (uint8_t)(want[0][k] & ~want[1][k]);
+            }
+            if (!wf_test_vec_equal(what, got[0], want[0]) || memcmp(got[1], want[1], 16u) != 0)
+            {
+                fprintf(stderr, "FAIL [vector]: %s imm %u: a lane differs from the one computed by itself, in its %s\n", wf_ir_vec_names[what], imm,
+                        memcmp(got[1], want[1], 16u) != 0 ? "undefined bits" : "value");
+                ok = false;
+            }
+            checked += 1u;
+        }
+    }
+    // Every operation's text comes back as it was written.
+    char* const text = (char*)malloc(65536u);
+    char* const again = (char*)malloc(65536u);
+    size_t used = text != NULL ? (size_t)snprintf(text, 65536u, "fn @f(i64) -> void [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n"
+                                                                "  %%2:v128 = fconst 0x0000000000000001 0x8000000000000002\n  %%3:f64 = vec.un to.fp %%2 imm 0\n") : 0u;
+    for (uint32_t what = 0u; what < WF_VEC_COUNT && text != NULL; what += 1u)
+    {
+        const uint8_t shape = wf_ir_vec_shapes[what];
+        const char* const type = what == WF_VEC_TO_INT ? "i32" : what == WF_VEC_TO_FP ? "f32" : "v128";
+        const uint32_t imm = shape == WF_VEC_SHAPE_SHUFFLE ? 177u : what == WF_VEC_CMPPS || what == WF_VEC_CMPPD ? 6u : 0u;
+        const char* const one = what == WF_VEC_FROM_INT ? "%0" : what == WF_VEC_FROM_FP ? "%3" : "%1";
+        used += (size_t)snprintf(text + used, 65536u - used, "  %%%u:%s = %s %s %s%s imm %u\n", 4u + what, type, what <= WF_VEC_LAST_UN ? "vec.un" : "vec.bin", wf_ir_vec_names[what], one,
+                                 what <= WF_VEC_LAST_UN ? "" : ", %2", imm);
+    }
+    WfOptModule mod;
+    WfOptIrArena scratch;
+    char perr[256] = "";
+    size_t len = 0u;
+    const bool opened = text != NULL && again != NULL && snprintf(text + used, 65536u - used, "  ret\n}\n") > 0 && wf_opt_mod_init(&mod, UINT64_C(16) << 20) &&
+                        wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20);
+    const bool same = opened && wf_opt_parse_ir(text, strlen(text), &mod, perr, sizeof(perr)) && wf_opt_verify_module(&scratch, &mod).ok && wf_opt_print_ir(&mod, again, 65536u, &len) &&
+                      strstr(again, strstr(text, "  %1:v128")) != NULL;
+    if (!same)
+    {
+        fprintf(stderr, "FAIL [vector]: the operations' text did not come back as it was: %s\n", perr);
+        ok = false;
+    }
+    if (opened)
+    {
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(text);
+    free(again);
+    // The verifier refuses an operation on lanes, a class of value or a count of them that it doesn't have.
+    static const struct
+    {
+        const char* name;
+        const char* rows;
+        uint8_t err;
+    } refused[] = {
+        { "vec_narrow_scalar", "  %3:i16 = vec.un to.int %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_real_to_int", "  %3:i64 = vec.un to.fp %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_int_to_real", "  %3:f32 = vec.un to.int %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_from_real", "  %3:f64 = vec.un to.fp %1 imm 0\n  %4:v128 = vec.un from.int %3 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_from_vector", "  %3:v128 = vec.un from.int %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_scalar_shuffle", "  %3:v128 = vec.un pshufd %0 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_too_many_lanes", "  %3:v256 = vec.un pshufd %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_wide_lanes", "  %3:v256 = vec.bin paddb %1, %2 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_other_operand", "  %3:i128 = bitcast %2\n  %4:v128 = vec.bin paddb %1, %3 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_mask_type", "  %3:i32 = vec.bin pcmpeqd %1, %2 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_mask_register", "  %3:k16 = vec.bin pcmpeqb %1, %2 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_two_of_one", "  %3:v128 = vec.bin pshufd %1, %2 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_one_of_two", "  %3:v128 = vec.un paddb %1 imm 0\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_predicate", "  %3:v128 = vec.bin cmpps %1, %2 imm 8\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_stray_immediate", "  %3:v128 = vec.bin paddb %1, %2 imm 1\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "vec_wide_constant", "  %3:v256 = fconst 0x1\n", WF_VERIFY_ERR_TYPE_MISMATCH },
+    };
+    for (uint32_t i = 0u; i < sizeof(refused) / sizeof(refused[0]); i += 1u)
+    {
+        char ir[512];
+        snprintf(ir, sizeof(ir), "fn @f(i64) -> void [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n  %%2:v128 = vec.un pshufd %%1 imm 0\n%s  ret\n}\n", refused[i].rows);
+        ok = wf_test_expect_verify_err(refused[i].name, ir, refused[i].err) && ok;
+    }
+    if (ok)
+    {
+        printf("  [vector_operations] PASS (%u operations: %u results equal the lanes' own, their text comes back, %u malformed ones refused)\n", (uint32_t)WF_VEC_COUNT, checked,
+               (uint32_t)(sizeof(refused) / sizeof(refused[0])));
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -2763,10 +3079,11 @@ static bool wf_opt_ir_test_run(void)
     ok = test_interp_t3_mapped_page_and_bounds() && ok;
     ok = test_interp_libc_allowlist_and_refusal() && ok;
     ok = test_interp_definedness_5568() && ok;
+    ok = test_vector_operations() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 14 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {

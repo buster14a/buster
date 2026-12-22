@@ -145,7 +145,7 @@ struct WfB2SoaCtx
     bool has_any_call;
     bool has_bmi1;
     bool unshared_slots;
-    bool has_wide; // a live row has an __int128 or long double result
+    bool has_wide; // a live row has an __int128, long double or 16-byte vector result
 };
 
 // ---------------------------------------------------------------------------
@@ -2016,6 +2016,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     else
     {
         uint8_t mop = WF_MOP2_FENCE;
+        uint8_t fl = se_fl;
+        uint8_t from = 0u;
         uint32_t s0 = ni;
         uint32_t s1 = ni;
         uint32_t s2 = ni;
@@ -2058,6 +2060,15 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s0 = sf->op0[i];
             s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
         }
+        else if (op == WF_IR_OP_VEC_UN || op == WF_IR_OP_VEC_BIN)
+        {
+            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            mop = WF_MOP2_VEC;
+            s0 = sf->op0[i];
+            s1 = op == WF_IR_OP_VEC_BIN ? sf->op1[i] : ni;
+            from = op == WF_IR_OP_VEC_UN ? wf_b2_type_width(sf->ty[s0]) : 0u;
+            fl |= op == WF_IR_OP_VEC_BIN ? BUSTER_WF_VMOP_F_TWO_ADDR : 0u;
+        }
         else if (op >= WF_IR_OP_VA_START && op <= WF_IR_OP_VA_END)
         {
             mop = op == WF_IR_OP_VA_START ? WF_MOP2_VA_START
@@ -2067,7 +2078,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s1 = op == WF_IR_OP_VA_COPY ? sf->op1[i] : ni;
         }
         const uint8_t mw = op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(sf->ty[s1]) : w; // its row has no result
-        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, 0u, se_fl, i, vd, s0, s1, s2, 0, ma);
+        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, from, fl, i, vd, s0, s1, s2, 0, ma);
     }
     return cur_m;
 }
@@ -2174,7 +2185,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     const bool returns_agg = sf->ty[i] == WF_IR_TY_AGG && next != NULL;
     const uint32_t ret_size = returns_agg ? (uint32_t)next->lo : 0u;
     const uint8_t ret_cls = returns_agg ? (uint8_t)next->hi : (uint8_t)WF_IR_ABI_NONE;
-    const bool hidden = ret_cls == WF_IR_ABI_MEMORY || ret_cls == WF_IR_ABI_MEMORY16;
+    const bool hidden = wf_ir_abi_in_memory(ret_cls);
     const int32_t result = returns_agg ? wf_b2_soa_frame_object(frame_off, ret_size) : 0;
     next += returns_agg ? 1 : 0;
     WfOptMop regs[80];
@@ -2201,6 +2212,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
         const uint8_t cls = agg                        ? (uint8_t)next->hi
                             : ty == WF_IR_TY_I128      ? (uint8_t)WF_IR_ABI_INT_INT
                             : ty == WF_IR_TY_F80       ? (uint8_t)WF_IR_ABI_X87
+                            : ty == WF_IR_TY_V128      ? (uint8_t)WF_IR_ABI_VEC16
                             : wf_b2_type_rclass(ty) == WF_B2_RC_XMM ? (uint8_t)WF_IR_ABI_SSE
                                                                       : (uint8_t)WF_IR_ABI_INT;
         const uint32_t g0 = gprs;
@@ -2237,8 +2249,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
         }
         else
         {
-            const bool aligned = cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 || ty == WF_IR_TY_I128;
-            stk = aligned ? (stk + 15) & ~15 : stk;
+            const int32_t align = ty == WF_IR_TY_I128 ? 16 : (int32_t)wf_ir_abi_align(cls);
+            stk = (stk + align - 1) & -align;
             if (agg && size != 0u)
             {
                 const uint8_t mop = size <= BUSTER_WF_B2_SMALL_COPY ? WF_MOP2_COPY : WF_MOP2_MEMCPY;
@@ -2282,12 +2294,14 @@ static inline bool wf_b2_soa_call_is_plain(const WfOptSoAFunc* sf, const WfB2Soa
     return (sf->meta[i] >> BUSTER_WF_IR_CALL_ABI_SHIFT) == 0u && !ctx->has_wide;
 }
 
-// Whether row I computes on __int128 or long double: only moves, loads, stores and constants of those are plain.
+// Whether row I computes on __int128 or long double: only moves, loads, stores and constants of those are plain. A bitcast
+// between an __int128 and a vector is a move.
 static inline bool wf_b2_soa_is_wide(const WfOptSoAFunc* sf, uint32_t i, uint8_t op)
 {
     const bool halves = op >= WF_IR_OP_I128_MAKE && op <= WF_IR_OP_I128_HI;
     const bool computes = (op >= WF_IR_OP_ADD && op <= WF_IR_OP_FCMP && !halves) || (op >= WF_IR_OP_TRUNC && op <= WF_IR_OP_BITCAST);
-    return computes && (wf_b2_type_is_wide(sf->ty[i]) || wf_b2_type_is_wide(sf->ty[sf->op0[i]]));
+    return computes && (wf_b2_type_is_wide(sf->ty[i]) || wf_b2_type_is_wide(sf->ty[sf->op0[i]])) &&
+           sf->ty[i] != WF_IR_TY_V128 && sf->ty[sf->op0[i]] != WF_IR_TY_V128;
 }
 
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_wide(const WfOptSoAFunc* sf, WfOptMop* cur_m, uint32_t i, uint8_t op,
@@ -2613,15 +2627,17 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_ext_rm(const WfOptSoAFunc* s
                             sf->inst_count, am.disp, wf_b2_soa_folded_aux(&am, s));
 }
 
+// Whether a row has a type of 16 bytes, whose arguments and arithmetic K-Match's common paths don't know.
 static bool wf_b2_soa_any_wide(const WfOptSoAFunc* sf)
 {
     const __m512i v_i128 = _mm512_set1_epi8((char)WF_IR_TY_I128);
     const __m512i v_f80 = _mm512_set1_epi8((char)WF_IR_TY_F80);
+    const __m512i v_v128 = _mm512_set1_epi8((char)WF_IR_TY_V128);
     uint64_t any = 0u;
     for (uint32_t i = 0u; i < sf->inst_pad; i += 64u)
     {
         const __m512i ty = _mm512_load_si512((const void*)(sf->ty + i));
-        any |= _mm512_cmpeq_epi8_mask(ty, v_i128) | _mm512_cmpeq_epi8_mask(ty, v_f80);
+        any |= _mm512_cmpeq_epi8_mask(ty, v_i128) | _mm512_cmpeq_epi8_mask(ty, v_f80) | _mm512_cmpeq_epi8_mask(ty, v_v128);
     }
     return any != 0u;
 }
@@ -3045,6 +3061,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 const uint8_t cls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT)
                                                     : ty == WF_IR_TY_F80  ? (uint8_t)WF_IR_ABI_X87
                                                     : ty == WF_IR_TY_I128 ? (uint8_t)WF_IR_ABI_INT_INT
+                                                    : ty == WF_IR_TY_V128 ? (uint8_t)WF_IR_ABI_VEC16
                                                                           : 0u;
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_VA_ARG, w, cls,
                                                          (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | (agg ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u)),
