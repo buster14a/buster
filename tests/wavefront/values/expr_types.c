@@ -157,6 +157,32 @@ void et_builtins(int i, char c)
     P(-__atomic_load_n(&c, 0)); P(c ? __atomic_load_n(&vl, 0) : 1); P(__builtin_offsetof(S, h) ? 1 : 1.0);
 }
 
+// 36 declarations before the ones that matter: each name's qualifiers go with its scope, however many there are.
+#define MANY \
+    const char* v1 = 0; const char* v2 = 0; const char* v3 = 0; const char* v4 = 0; const char* v5 = 0; const \
+    char* v6 = 0; const char* v7 = 0; const char* v8 = 0; const char* v9 = 0; const char* v10 = 0; const char* v11 \
+    = 0; const char* v12 = 0; const char* v13 = 0; const char* v14 = 0; const char* v15 = 0; const char* v16 = 0; \
+    const char* v17 = 0; const char* v18 = 0; const char* v19 = 0; const char* v20 = 0; const char* v21 = 0; const \
+    char* v22 = 0; const char* v23 = 0; const char* v24 = 0; const char* v25 = 0; const char* v26 = 0; const char* \
+    v27 = 0; const char* v28 = 0; const char* v29 = 0; const char* v30 = 0; const char* v31 = 0; const char* v32 = \
+    0; const char* v33 = 0; const char* v34 = 0; const char* v35 = 0; const char* v36 = 0;
+
+// Declarations in nested statement expressions hide the names outside them, qualifiers included, until their `})`.
+void et_scopes(int i, char c)
+{
+    char* p = 0;
+    const char* q = 0;
+    char* v1 = 0;
+    char* v36 = 0;
+    P(({ const char* p = 0; p; })); P(p); P(({ char* q = 0; q; })); P(q);
+    P(({ const char* p = 0; ({ char* p = 0; p; }); p; })); P(({ const char* p = 0; ({ char* p = 0; p; }); }));
+    P(({ const char* p = 0; ({ short p = 0; ({ double p = 0; p; }) + p; }) + (p == 0); })); P(p);
+    P(({ short p = 1; p; }) + (p == 0)); P(_Generic(({ const char* p = 0; p; }), const char*: p, default: 1)); P(p);
+    P(({ const char* const p = 0; &p; })[0]); P(*({ const char* p[2] = {0}; p; })); P(__atomic_load_n(&pc, 0)); P(p);
+    et_report("many", 0, 0, TYPE(({ MANY v36; })) + 100 * TYPE(({ MANY const char* p = 0; p; })) + 10000 * TYPE(v1));
+    et_report("after", 0, 0, TYPE(v36) + 100 * TYPE(({ MANY ({ char* v36 = 0; v36; }); })) + 10000 * TYPE(p));
+}
+
 // What a function designator's size and alignment are differs between clang and gcc; its type does not.
 void et_functions(int i)
 {
@@ -184,6 +210,7 @@ void et_run(void)
     et_generic(1, 2);
     et_statements(1, 2);
     et_builtins(1, 2);
+    et_scopes(1, 2);
     et_functions(1);
     et_auto(1, 2);
 }
