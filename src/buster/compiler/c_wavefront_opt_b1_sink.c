@@ -2690,7 +2690,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             while (p < body_end && kinds[p] != WF_TOK_SEMI && wf_b1_ok(fc))
             {
                 const WfB1dDeclarator d =
-                    wf_b1d_parse_declarator(fc, kinds, datas, ds.wf_ty, ds.opt_ty, &p, body_end, &sink->structured);
+                    wf_b1d_parse_declarator(fc, kinds, datas, ds.wf_ty, ds.opt_ty, ds.ex, &p, body_end, &sink->structured);
                 if (!wf_b1_ok(fc))
                 {
                     break;
@@ -2769,7 +2769,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     }
                     else if (has_init && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
                     {
-                        (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, v_oty, init_s, init_e);
+                        (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d.ex, v_oty, init_s, init_e);
                     }
                     else
                     {

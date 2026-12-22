@@ -198,6 +198,7 @@ struct WfB1dDeclSpec
 {
     uint32_t wf_ty;
     uint32_t opt_ty;
+    WfTyEx ex; // the type's extras
     uint8_t quals;
     bool is_static;
     bool is_extern;
@@ -424,8 +425,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else if (k == WF_TOK_KW_TYPEOF)
         {
             wf_b1d_ensure_structured(eng, io_structured);
-            WfTyEx ex = 0u;
-            ds.wf_ty = wf_parse_typeof_cold(eng, &p, limit, &ex);
+            ds.wf_ty = wf_parse_typeof_cold(eng, &p, limit, &ds.ex);
             has_explicit_ty = true;
             ds.seen = true;
         }
@@ -445,6 +445,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
             }
             ds.wf_ty = wf_val_type(eng->binds[tid]);
+            ds.ex = (WfTyEx)(eng->ident_ty_extra[tid] & BUSTER_WF_IDENT_TY_MASK);
             ds.over_aligned = wf_bind_td_align(eng->binds[tid]) != 0u;
             if (tid < fc->mc->ident_cap && (fc->mc->loc_flags[tid] & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
             {
@@ -516,7 +517,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
     }
-    // long long and signed char have the engine types of long and char; _Generic tells them apart by the optimizing type.
+    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, (ds.quals & BUSTER_WF_OPT_Q_CONST) != 0u,
+                        (ds.quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u);
+    // long long and signed char have the engine types of long and char.
     const bool shares = !has_explicit_ty && ((long_cnt >= 2u && !saw_double) || (saw_char && saw_signed));
     if (ds.seen && opt != NULL && shares)
     {
@@ -769,11 +772,11 @@ struct WfB1dDeclarator
 // pointer to a function in its type. False when it can't be read or has an extent that may not be constant.
 BUSTER_WF_COLD
 static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                            uint32_t base_oty, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
+                                            uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
 {
     WfDeclItem item;
     memset(&item, 0, sizeof(item));
-    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, wf_b1_opt_ty_ex(fc->opt, base_oty), WF_DECL_MODE_FILE, &item);
+    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_ex, WF_DECL_MODE_FILE, &item);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
@@ -831,13 +834,14 @@ static bool wf_b1d_declarator_is_grouped(const uint8_t* kinds, uint32_t p, uint3
 }
 
 static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                                     uint32_t base_oty, uint32_t* pos_io, uint32_t limit)
+                                                     uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit)
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
     uint32_t p = *pos_io;
     uint32_t wty = base_wty;
     uint32_t oty = base_oty;
+    d.ex = base_ex;
     p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
 
     // Leading pointers
@@ -875,6 +879,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
         }
         wty = wf_ty_ptr(wty, 0u);
         oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
+        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_spec_ex(0u, 2u, false, 0u, (pq & BUSTER_WF_OPT_Q_CONST) != 0u, (pq & BUSTER_WF_OPT_Q_VOLATILE) != 0u));
     }
 
     if (p < limit && kinds[p] == WF_TOK_IDENT)
@@ -947,14 +952,13 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
     d.wf_ty = wty;
     d.opt_ty = oty;
-    d.ex = wf_b1_opt_ty_ex(fc->opt, oty);
     d.ex = d.is_vla ? wf_tyex_ptr(d.ex) : d.ex;
     *pos_io = p;
     return d;
 }
 
 static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                               uint32_t base_oty, uint32_t* pos_io, uint32_t limit, bool* io_structured)
+                                               uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit, bool* io_structured)
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
@@ -962,11 +966,11 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
     {
         *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit);
         wf_b1d_ensure_structured(fc->eng, io_structured);
-        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, pos_io, limit, &d);
+        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_ex, pos_io, limit, &d);
     }
     else
     {
-        d = wf_b1d_parse_plain_declarator(fc, kinds, datas, base_wty, base_oty, pos_io, limit);
+        d = wf_b1d_parse_plain_declarator(fc, kinds, datas, base_wty, base_oty, base_ex, pos_io, limit);
     }
     return d;
 }
@@ -996,7 +1000,7 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
 
 BUSTER_WF_COLD
 static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                              uint32_t name_id, uint32_t var_wty, uint32_t var_oty,
+                                              uint32_t name_id, uint32_t var_wty, WfTyEx var_ex, uint32_t var_oty,
                                               uint32_t init_s, uint32_t init_e)
 {
     // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
@@ -1067,7 +1071,7 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
                     t += 1u;
                 }
             }
-            wf_b1_loc_bind(fc, name_id, vid, UINT32_MAX, arr_wty, wf_b1_opt_ty_ex(fc->opt, var_oty), var_oty, 0u);
+            wf_b1_loc_bind(fc, name_id, vid, UINT32_MAX, arr_wty, var_ex, var_oty, 0u);
             ok = wf_b1_ok(fc);
         }
     }

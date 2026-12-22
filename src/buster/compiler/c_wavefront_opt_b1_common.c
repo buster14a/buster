@@ -1135,30 +1135,6 @@ static bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
     return binary128 || complex;
 }
 
-// The type extras of an optimizer type (BUSTER_WF_TYEX_*).
-static WfTyEx wf_b1_opt_ty_ex(const WfOptCtx* opt, uint32_t oty)
-{
-    uint32_t ex = 0u;
-    uint32_t level = 0u;
-    bool returned = false; // the type is a function's return type, whose own qualifiers don't count
-    bool more = opt != NULL;
-    while (more && oty != 0u && oty < opt->type_count)
-    {
-        const WfOptType* const t = &opt->types[oty];
-        const uint32_t top_c = !returned && (t->quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u;
-        const uint32_t top_v = !returned && (t->quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u;
-        ex |= ((top_c << level) & BUSTER_WF_TYEX_CONSTS) | ((top_v << level) & BUSTER_WF_TYEX_VOLATILES);
-        ex |= t->kind == WF_OPT_TY_SCHAR ? BUSTER_WF_TYEX_SIGNED_CHAR : 0u;
-        ex |= t->kind == WF_OPT_TY_LLONG || t->kind == WF_OPT_TY_ULLONG ? BUSTER_WF_TYEX_LONG_LONG : 0u;
-        returned = t->kind == WF_OPT_TY_FUNC;
-        more = returned || t->kind == WF_OPT_TY_POINTER || t->kind == WF_OPT_TY_ARRAY;
-        const bool to_function = t->kind == WF_OPT_TY_POINTER && t->target < opt->type_count && opt->types[t->target].kind == WF_OPT_TY_FUNC;
-        level += t->kind == WF_OPT_TY_POINTER && !to_function ? 1u : 0u;
-        oty = t->target;
-    }
-    return (WfTyEx)ex;
-}
-
 // Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
 // have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
 // go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
