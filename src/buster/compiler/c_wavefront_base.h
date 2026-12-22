@@ -2067,16 +2067,17 @@ struct WfStreamInit
 };
 
 // A compound literal a static initializer's scalar names, `(T){...}` or `&(T){...}`, reserved in .data at `aoff` and
-// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold relocates
-// the pointer at `ptr_off` to it (#5443).
+// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold re-evaluates
+// the scalar at `expr_p` with the literal's `lbrace`/end mapped to it and stores its value at `ptr_off` (#5443).
 typedef struct WfGlobalLit WfGlobalLit;
 struct WfGlobalLit
 {
     uint32_t ptr_off;
     uint32_t aoff;
     uint32_t cty;
-    uint32_t open_parens;
-    bool amp;
+    uint32_t target_ty;
+    uint32_t expr_p;
+    uint32_t lbrace;
 };
 
 // A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
