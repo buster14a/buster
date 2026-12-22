@@ -334,6 +334,23 @@ static inline bool wf_b1_wfty_is_unsigned(uint32_t wty)
     return (base & BUSTER_WF_TY_PTR_MASK) != 0u || (base & BUSTER_WF_TY_UNSIGNED) != 0u || wf_ty_is_bool(base);
 }
 
+// The type of an argument of type wty after the default argument promotions (C17 6.5.2.2p6): float becomes double and
+// an integer narrower than int becomes int; any other type stays.
+static inline uint32_t wf_b1_default_arg_wty(uint32_t wty)
+{
+    uint32_t out = wty;
+    if (wf_ty_is_float(wty) && !wf_ty_is_f64(wty))
+    {
+        out = wf_ty_float(true);
+    }
+    else if ((wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT)) == 0u && !wf_ty_is_float(wty) &&
+             !wf_ty_is_ldouble(wty) && !wf_ty_is_i128(wty) && wf_ty_size_log2(wty) < 2u)
+    {
+        out = wf_ty_scalar(2u, false);
+    }
+    return out;
+}
+
 static inline uint32_t wf_b1_pow2_align(uint32_t a)
 {
     uint32_t out = a;
@@ -3196,16 +3213,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 else if ((is_variadic && i >= fixed_params) || (wf_sig == NULL && opt_sig == NULL))
                 {
-                    // C17 §6.5.2.2p6 default argument promotions: float -> double, integer < int -> int!
-                    if (wf_ty_is_float(aty) && !wf_ty_is_f64(aty))
+                    const uint32_t pty = wf_b1_default_arg_wty(aty);
+                    if (pty != aty)
                     {
-                        aid = wf_b1_convert_id(fc, aid, aty, wf_ty_float(true));
-                    }
-                    else if ((aty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT)) == 0u &&
-                             !wf_ty_is_float(aty) && !wf_ty_is_ldouble(aty) && !wf_ty_is_i128(aty) &&
-                             wf_ty_size_log2(aty) < 2u)
-                    {
-                        aid = wf_b1_convert_id(fc, aid, aty, wf_ty_scalar(2u, false));
+                        aid = wf_b1_convert_id(fc, aid, aty, pty);
                     }
                 }
                 else if (opt_sig != NULL && i < opt_sig->nparams)
