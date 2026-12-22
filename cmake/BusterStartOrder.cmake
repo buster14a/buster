@@ -18,7 +18,7 @@
 #
 #   buster_start_order_files(LIST SCRIPT SYMBOLS SHIFT_SOURCE)
 #
-# writes SCRIPT, a linker script for lld that places each `UNIT NAME` line's function by its unit's object and its
+# writes SCRIPT, a linker script for lld and buster-ld that places each `UNIT NAME` line's function by its unit's object and its
 # section, which every unit compiled with -ffunction-sections has (.text.NAME, or .text.unlikely.NAME for a cold one,
 # .text.hot.NAME for a hot one): one unit's copy of a static helper moves, the other units' copies don't, as a symbol
 # ordering file, which names symbols, would move all of them. The object is the unit's own (*/UNIT.c.o) or its parallel
@@ -35,6 +35,12 @@
 # The small writable state of a compile (lane.c's BUSTER_START_DATA) shares one page after .bss, separate from the
 # large arrays of the driver, tests and benchmarks. It stays NOBITS and between __bss_start and _end, so the compile's
 # existing advice keeps it in base pages too. A new object that overfills that page fails the link.
+
+#   buster_start_order_names(SYMBOLS LIST...)
+#
+# writes SYMBOLS, a symbol ordering file of the `- NAME` lines of each LIST in turn, for an executable of one unit, whose
+# local functions a name finds as well: buster-ld's (cmake/BusterLdStartOrder.txt, then BusterStartOrder.txt's for the C
+# library's variants of the 9700X, where that list was traced). A name the link doesn't have is passed over.
 
 function(buster_start_order_write path text)
     set(current "")
@@ -96,4 +102,19 @@ function(buster_start_order_files list script symbols shift_source)
     # Whether SHIFT_SOURCE's padding goes before its functions here, so that a shifted link needs the second padding
     # to move .text (a source with no start-ordered function has its padding right before its objects in .text).
     set(buster_start_order_shift_padded ${padded} PARENT_SCOPE)
+endfunction()
+
+function(buster_start_order_names symbols)
+    set(names "")
+    foreach(list IN LISTS ARGN)
+        file(STRINGS "${list}" lines REGEX "^- [A-Za-z_.][A-Za-z0-9_.@]*$")
+        if(NOT lines)
+            message(FATAL_ERROR "buster: ${list} has no `- NAME` line")
+        endif()
+        list(TRANSFORM lines REPLACE "^- " "")
+        list(APPEND names ${lines})
+    endforeach()
+    list(REMOVE_DUPLICATES names)
+    list(JOIN names "\n" text)
+    buster_start_order_write("${symbols}" "${text}\n")
 endfunction()

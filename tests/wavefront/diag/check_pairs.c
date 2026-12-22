@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// C17 diagnostic pairs (#5636), compiled and run by tests/wavefront/diag/check.sh.
+// C17 diagnostic pairs (#5636), compiled and run by wf_gates --fixture diag.
 //
 //   check_pairs SHARD_DIR WORK_DIR CLANG CANDIDATE [REPORT]
 //
@@ -24,7 +24,7 @@
 // check the shard. The self-test, run first, feeds the judge a missing diagnostic, a rejected control, a pair rejected
 // on both halves, a wrong diagnostic, a token only in a file or directory name or before the label, a warning that
 // does not refuse and stale outputs, and runs `true` as a candidate; each must fail. The exit status covers those; the
-// candidate's results are advisory (they print and go to REPORT) until every pair passes and check.sh makes them
+// candidate's results are advisory (they print and go to REPORT) until every pair passes and the suite makes them
 // required.
 //
 // Layout: SHA-256 (sha256_*); the manifest (PairUnit, pairs_read_manifest); a run (PairRun, pairs_spawn,

@@ -1,0 +1,43 @@
+#ifndef H_CONTIG_GUARD
+#define H_CONTIG_GUARD
+#define HC_0 10
+#define HC_1 11
+#define HC_2 12
+#define HC_3 13
+#define HC_4 14
+#define HC_5 15
+#define HC_6 16
+#define HC_7 17
+#define HC_8 18
+#define HC_9 19
+#define HC_10 20
+#define HC_11 21
+#define HC_12 22
+#define HC_13 23
+#define HC_14 24
+#define HC_15 25
+#define HC_16 26
+#define HC_17 27
+#define HC_18 28
+#define HC_19 29
+#define HC_20 30
+#define HC_21 31
+#define HC_22 32
+#define HC_23 33
+#define HC_24 34
+#define HC_25 35
+#define HC_26 36
+#define HC_27 37
+#define HC_28 38
+#define HC_29 39
+#define HC_30 40
+#define HC_31 41
+#define HC_32 42
+#define HC_33 43
+#define HC_34 44
+#define HC_35 45
+#define HC_36 46
+#define HC_37 47
+#define HC_38 48
+#define HC_39 49
+#endif

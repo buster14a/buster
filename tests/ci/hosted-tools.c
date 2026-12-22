@@ -1267,6 +1267,68 @@ int main(void)
     {
         fail("LLVM libraries were extracted without them");
     }
+    // The reduced inputs (#5967): the same tree from the installed members alone, and every other use refused.
+    char reduced_inputs[PATH_MAX];
+    char reduced_log[PATH_MAX];
+    char reduced_tree[PATH_MAX];
+    snprintf(reduced_inputs, sizeof(reduced_inputs), "%s/reduced-inputs", work);
+    snprintf(reduced_log, sizeof(reduced_log), "%s/reduced.log", work);
+    snprintf(reduced_tree, sizeof(reduced_tree), "%s/reduced-tree", work);
+    if (run("'%s' reduce '%s' '%s'", release_tool, real_inputs, reduced_inputs) != 0 ||
+        run("test ! -e '%s/llvm' && tar --zstd -tf '%s/llvm-tools' > '%s'", reduced_inputs, reduced_inputs, reduced_log) != 0 ||
+        !file_contains(reduced_log, "bin/clang-23") || file_contains(reduced_log, "libLLVM") ||
+        file_contains(reduced_log, "libclangfixture"))
+    {
+        fail("the reduced archive doesn't hold exactly the installed members");
+    }
+    if (run("'%s' verify '%s' 2> /dev/null", release_tool, reduced_inputs) == 0 ||
+        run("'%s' reduce '%s' '%s/again' 2> /dev/null", release_tool, reduced_inputs, work) == 0)
+    {
+        fail("reduced inputs passed for the official ones");
+    }
+    if (run("'%s' verify-once '%s' 2> /dev/null", release_tool, reduced_inputs) != 0 ||
+        run("'%s' verify-once '%s' 2> '%s'", release_tool, reduced_inputs, reduced_log) != 0 ||
+        !file_contains(reduced_log, "earlier on this machine"))
+    {
+        fail("verify-once did not take the reduced inputs and its own receipt");
+    }
+    if (run("BUSTER_HOSTED_LLVM_LIBRARIES=0 BUSTER_HOSTED_RELEASES='%s' '%s' '%s'",
+            reduced_inputs, install_hosted_tools, reduced_tree) != 0 ||
+        run("for tree in '%s' '%s'; do (cd \"$tree\" && find . -printf '%%y %%m %%p %%l\\n' | LC_ALL=C sort && "
+            "find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > \"$tree.inventory\" || exit 1; done; "
+            "cmp '%s.inventory' '%s.inventory'",
+            no_libraries, reduced_tree, no_libraries, reduced_tree) != 0)
+    {
+        fail("the reduced inputs installed another tree");
+    }
+    if (run("BUSTER_HOSTED_LLVM_LIBRARIES=1 BUSTER_HOSTED_RELEASES='%s' '%s' '%s/reduced-libraries' 2> /dev/null",
+            reduced_inputs, install_hosted_tools, work) == 0 ||
+        run("test ! -e '%s/reduced-libraries'", work) != 0)
+    {
+        fail("the reduced inputs installed without the static libraries asked for");
+    }
+    // One damage each, on a fresh copy: the archive, the record's official digest, member list and absence, another
+    // component, and an official archive beside it, which alone then counts.
+    static const char* const reduced_damages[] = {
+        "printf x >> llvm-tools",
+        "sed -i 's/^official ./official z/' llvm-tools.record",
+        "sed -i 's/^members ./members z/' llvm-tools.record",
+        "rm llvm-tools.record",
+        "printf x >> cmake",
+        "printf x > llvm",
+    };
+    for (size_t i = 0; i < sizeof(reduced_damages) / sizeof(reduced_damages[0]); i += 1)
+    {
+        if (run("rm -rf '%s/damaged' && cp -a '%s' '%s/damaged' && cd '%s/damaged' && %s", work, reduced_inputs, work, work,
+                reduced_damages[i]) != 0)
+        {
+            fail("cannot damage the reduced inputs: %s", reduced_damages[i]);
+        }
+        if (run("'%s' verify-once '%s/damaged' 2> /dev/null", release_tool, work) == 0)
+        {
+            fail("damaged reduced inputs were accepted: %s", reduced_damages[i]);
+        }
+    }
     char bad_libraries[PATH_MAX];
     snprintf(bad_libraries, sizeof(bad_libraries), "%s/bad-libraries", work);
     if (run("BUSTER_HOSTED_LLVM_LIBRARIES=2 BUSTER_HOSTED_RELEASES='%s' '%s' '%s'",

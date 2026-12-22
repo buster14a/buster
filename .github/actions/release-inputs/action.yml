@@ -1,0 +1,63 @@
+name: Cached hosted release inputs
+description: Restore the pinned release inputs from the Actions caches and verify them, the reduced ones first where asked. It acquires nothing. Where an entry verifies, it sets BUSTER_HOSTED_RELEASES to its directory for every later step.
+inputs:
+  reduced:
+    description: Whether this job installs none of LLVM's static libraries ('true'), so that it can read the reduced inputs (#5967; docs/hosted-toolchain.md, "Reduced inputs").
+    required: true
+  reduced-key:
+    description: Another key for the reduced inputs, for hosted-inputs-drill.yml's damaged entry; empty for the real one.
+    required: false
+    default: ''
+outputs:
+  ready:
+    description: "'true' when an entry verified; otherwise the caller acquires the full inputs in RUNNER_TEMP/hosted-release-inputs."
+    value: ${{ steps.reduced.outputs.ready == 'true' || steps.full.outputs.ready == 'true' }}
+runs:
+  using: composite
+  steps:
+    - name: Restore the reduced release inputs
+      id: reduced-cache
+      if: inputs.reduced == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/hosted-release-tools
+        key: ${{ inputs.reduced-key || format('hosted-tools-v1-linux-x64-{0}', hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c')) }}
+    # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.c and
+    # install-hosted-tools.c skip hashing the same files twice more on this runner (#4617).
+    - name: Verify the reduced inputs
+      id: reduced
+      if: steps.reduced-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+        if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-tools"; then
+            printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-tools" >> "$GITHUB_ENV"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+        else
+            rm -rf -- "$RUNNER_TEMP/hosted-release-tools"
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+        fi
+    # A reduced entry that is absent, or that didn't verify, leaves the full one to decide.
+    - name: Restore release input cache
+      if: steps.reduced.outputs.ready != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/hosted-release-inputs
+        key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+    - name: Verify cached inputs
+      id: full
+      if: steps.reduced.outputs.ready != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+        if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"; then
+            printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-inputs" >> "$GITHUB_ENV"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+        else
+            rm -rf -- "$RUNNER_TEMP/hosted-release-inputs"
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+        fi

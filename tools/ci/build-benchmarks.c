@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../wavefront/wf_driver_flags.h"
 
 static char control[4096];
 static char root[4096];
@@ -461,77 +462,168 @@ static bool publish_wavefront_binary(const char* source, const char* name)
     return published;
 }
 
-static bool build_wavefront_binary(const char* sysroot_argument, const char* gcc_argument, const char* directory,
-    const char* name, char** arguments, size_t count)
+// The flags of the drivers of a tree from before drivers.flags (#5964): those the guide's recipe had when the file was
+// added. Frozen: a change to a driver's flags is made in tools/wavefront/drivers.flags alone. An older tree's own recipe
+// may have had fewer (before #5821 and #5823, for example), so a comparison with one can't qualify a change to them.
+static const char fixed_driver_flags[] =
+    "buster-wf compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
+    "-mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie\n"
+    "buster-wf link -no-pie -lm\n"
+    "buster-wf-cc compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
+    "-mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie\n"
+    "buster-wf-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start\n";
+
+// Whether the tree at PATH has its drivers' flags, or is built with the fixed copy above. Only a missing file is one from
+// before it: a file that is there and can't be used fails the build.
+static bool tree_has_driver_flags(const char* path)
 {
-    char output[4096];
-    format_text(output, sizeof(output), "%s/%s", directory, name);
-    char* command[64];
-    // Beside the arguments: clang, the sysroot's two, -o, the output and the NULL.
-    const bool fits = count + 6 <= sizeof(command) / sizeof(command[0]);
-    size_t at = 0;
-    command[at++] = "clang";
-    if (sysroot_argument[0] != 0)
-    {
-        command[at++] = (char*)sysroot_argument;
-        command[at++] = (char*)gcc_argument;
-    }
-    for (size_t i = 0; fits && i < count; i += 1)
-    {
-        command[at++] = arguments[i];
-    }
-    command[at++] = "-o";
-    command[at++] = output;
-    command[at] = NULL;
-    return fits && run_argv(command, NULL, NULL, NULL, false) == 0;
+    char list[4096];
+    format_text(list, sizeof(list), "%s/" BUSTER_WF_DRIVER_FLAGS_PATH, path);
+    struct stat info;
+    return lstat(list, &info) == 0 || errno != ENOENT;
 }
 
-// The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 (#5827); tools/ci/changes.c's
-// self-test keeps them in step.
-#define BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS "-march=x86-64-v4", "-maes", "-mgfni", "-mvaes", "-mavx512vbmi", "-mavx512vbmi2", "-mavx512vpopcntdq", "-mavx512bitalg", "-mavx512vnni", "-mtune=znver5"
-
-static bool build_wavefront_binaries(const char* directory)
+static const char* driver_flags_source(const char* path)
 {
-    bool ok = true;
+    return tree_has_driver_flags(path) ? "tree" : "fixed copy";
+}
+
+typedef struct WavefrontArguments WavefrontArguments;
+struct WavefrontArguments
+{
+    // Room for the target's flags, a driver's two lists and what a build adds; add_argument checks it.
+    char* items[192];
+    size_t count;
+    bool fits;
+};
+
+static void add_argument(WavefrontArguments* arguments, char* value)
+{
+    // The last place is the NULL's.
+    arguments->fits = arguments->fits && arguments->count + 1 < sizeof(arguments->items) / sizeof(arguments->items[0]);
+    if (arguments->fits)
+    {
+        arguments->items[arguments->count++] = value;
+        arguments->items[arguments->count] = NULL;
+    }
+}
+
+static void add_flags(WavefrontArguments* arguments, const WfFlagList* list)
+{
+    for (uint32_t i = 0; i < list->count; i += 1)
+    {
+        add_argument(arguments, list->items[i]);
+    }
+}
+
+// The target of a tree's builds: clang, the sysroot's arguments and the host target's flags as the tree's own build.sh
+// prints them, NUL-terminated, in HOST_TEXT.
+static bool wavefront_target_arguments(WavefrontArguments* arguments, char** host_text)
+{
+    static char sysroot_argument[4096];
+    static char gcc_argument[4096];
     const char* sysroot = getenv("BUSTER_SYSROOT");
     const char* gcc_toolchain = getenv("BUSTER_GCC_TOOLCHAIN");
-    bool have_sysroot = sysroot != NULL && sysroot[0] != 0;
-    bool have_gcc = gcc_toolchain != NULL && gcc_toolchain[0] != 0;
-    ok = ok && have_sysroot == have_gcc;
-    char sysroot_argument[4096] = { 0 };
-    char gcc_argument[4096] = { 0 };
+    const bool have_sysroot = sysroot != NULL && sysroot[0] != 0;
+    const bool have_gcc = gcc_toolchain != NULL && gcc_toolchain[0] != 0;
+    bool ok = have_sysroot == have_gcc;
+    memset(arguments, 0, sizeof(*arguments));
+    arguments->fits = true;
+    add_argument(arguments, "clang");
     if (ok && have_sysroot)
     {
         format_text(sysroot_argument, sizeof(sysroot_argument), "--sysroot=%s", sysroot);
         format_text(gcc_argument, sizeof(gcc_argument), "--gcc-toolchain=%s", gcc_toolchain);
+        add_argument(arguments, sysroot_argument);
+        add_argument(arguments, gcc_argument);
     }
-    char* driver[] = {
-        "-O3", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
-        "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
-        "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
-        "-fno-pie", "-static", "-Isrc", "tools/wavefront/wf_driver.c", "-lm"
-    };
-    char* compact[] = {
-        "-O3", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-mllvm", "-enable-ipra",
-        "-mllvm", "-phi-node-folding-threshold=8", "-mllvm", "-two-entry-phi-node-folding-threshold=16",
-        "-mllvm", "-enable-ext-tsp-block-placement", "-mllvm", "-inline-threshold=100",
-        "-fno-pie", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info", "-Wl,-e,wf_cc_start",
-        "-Isrc", "tools/wavefront/wf_cc.c"
-    };
-    char* gates[] = {
-        "-O2", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_gates.c"
-    };
-    char* bench[] = {
-        "-O2", BUSTER_BUILD_BENCHMARKS_ZEN5_FLAGS, "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_bench.c", "-lm"
-    };
-    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "buster-wf", driver,
-        sizeof(driver) / sizeof(driver[0]));
-    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "buster-wf-cc", compact,
-        sizeof(compact) / sizeof(compact[0]));
-    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "wf_gates", gates,
-        sizeof(gates) / sizeof(gates[0]));
-    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "wf_bench", bench,
-        sizeof(bench) / sizeof(bench[0]));
+    char* print_arguments[] = { "./build.sh", "print-host-flags", NULL };
+    size_t length = 0;
+    ok = ok && run_argv(print_arguments, NULL, host_text, &length, false) == 0 && length != 0 && (*host_text)[length - 1] == 0;
+    for (size_t at = 0; ok && at < length; at += strlen(*host_text + at) + 1)
+    {
+        add_argument(arguments, *host_text + at);
+    }
+    return ok;
+}
+
+// Builds SOURCE as DIRECTORY/NAME with TARGET's arguments, FLAGS' two lists where it isn't NULL, and ADDED's words, which
+// follow the compile's list so that its -Wall doesn't undo them.
+static bool build_wavefront_binary(const WavefrontArguments* target, const char* directory, const char* name, const char* source,
+    const char* const* added, const WfDriverFlags* flags)
+{
+    char output[4096];
+    format_text(output, sizeof(output), "%s/%s", directory, name);
+    WavefrontArguments command = *target;
+    if (flags != NULL)
+    {
+        add_flags(&command, &flags->compile);
+    }
+    for (size_t i = 0; added[i] != NULL; i += 1)
+    {
+        add_argument(&command, (char*)added[i]);
+    }
+    add_argument(&command, "-Isrc");
+    add_argument(&command, (char*)source);
+    add_argument(&command, "-o");
+    add_argument(&command, output);
+    if (flags != NULL)
+    {
+        add_flags(&command, &flags->link);
+    }
+    else
+    {
+        add_argument(&command, "-lm");
+    }
+    if (!command.fits)
+    {
+        fprintf(stderr, "build-benchmarks: %s has too many arguments\n", name);
+    }
+    return command.fits && run_argv(command.items, NULL, NULL, NULL, false) == 0;
+}
+
+// The flags of the current directory's tree for DRIVER: its own list, or the fixed copy. TEXT holds them.
+static bool read_driver_flags(const char* driver, char* text, size_t capacity, WfDriverFlags* flags)
+{
+    bool ok = true;
+    if (tree_has_driver_flags("."))
+    {
+        ok = wf_driver_flags_read(BUSTER_WF_DRIVER_FLAGS_PATH, text, capacity);
+    }
+    else
+    {
+        format_text(text, capacity, "%s", fixed_driver_flags);
+    }
+    ok = ok && wf_driver_flags_parse(text, driver, flags);
+    if (!ok)
+    {
+        fprintf(stderr, "build-benchmarks: " BUSTER_WF_DRIVER_FLAGS_PATH " has no usable list for %s\n", driver);
+    }
+    return ok;
+}
+
+// The current directory's drivers with its own flags (#5964), so that a comparison's two builds differ where their
+// trees' flags do. buster-wf is linked statically: the hosted bundle's runs on the 9700X, without the sysroot's glibc.
+static bool build_wavefront_binaries(const char* directory)
+{
+    static char driver_text[8192];
+    static char compact_text[8192];
+    WfDriverFlags driver;
+    WfDriverFlags compact;
+    WavefrontArguments target;
+    char* host_text = NULL;
+    static const char* const tool[] = { "-O2", "-Wall", "-Wextra", "-Werror", "-static", NULL };
+    // clang warns of the list's -no-pie beside -static, which overrides it.
+    static const char* const static_link[] = { "-static", "-Wno-unused-command-line-argument", NULL };
+    static const char* const none[] = { NULL };
+    bool ok = read_driver_flags("buster-wf", driver_text, sizeof(driver_text), &driver) &&
+              read_driver_flags("buster-wf-cc", compact_text, sizeof(compact_text), &compact) &&
+              wavefront_target_arguments(&target, &host_text);
+    ok = ok && build_wavefront_binary(&target, directory, "buster-wf", "tools/wavefront/wf_driver.c", static_link, &driver);
+    ok = ok && build_wavefront_binary(&target, directory, "buster-wf-cc", "tools/wavefront/wf_cc.c", none, &compact);
+    ok = ok && build_wavefront_binary(&target, directory, "wf_gates", "tools/wavefront/wf_gates.c", tool, NULL);
+    ok = ok && build_wavefront_binary(&target, directory, "wf_bench", "tools/wavefront/wf_bench.c", tool, NULL);
+    free(host_text);
     const char* names[] = { "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench" };
     for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
     {
@@ -559,6 +651,28 @@ static void compiler_action(const char* path)
     if (!wavefront_output_directory(directory, sizeof(directory)) || !build_wavefront_binaries(directory))
     {
         exit(1);
+    }
+}
+
+// Says, in the log and the job's summary, that a tree's drivers were built with the fixed copy of their flags.
+static void report_driver_flags(const char* side, const char* path)
+{
+    if (!tree_has_driver_flags(path))
+    {
+        const char* summary = getenv("GITHUB_STEP_SUMMARY");
+        FILE* files[] = { stdout, summary != NULL && summary[0] != 0 ? fopen(summary, "ab") : NULL };
+        for (size_t i = 0; i < 2; i += 1)
+        {
+            if (files[i] != NULL)
+            {
+                fprintf(files[i], "The %s's buster-wf and buster-wf-cc have the fixed copy of the drivers' flags in tools/ci/build-benchmarks.c: "
+                    "the tree has no " BUSTER_WF_DRIVER_FLAGS_PATH ". Its own recipe may have differed, so this comparison can't qualify a change to the flags.\n", side);
+            }
+        }
+        if (files[1] != NULL)
+        {
+            fclose(files[1]);
+        }
     }
 }
 
@@ -757,6 +871,11 @@ static void prepare_action(void)
         free(compiler);
         prepare_failure(1);
     }
+    report_driver_flags("head", root);
+    if (base)
+    {
+        report_driver_flags("base", base_path);
+    }
     const char* environment_path = require_env("GITHUB_ENV");
     FILE* environment = fopen(environment_path, "ab");
     if (environment == NULL || fprintf(environment, "BUSTER_COMPILER=%s\nBUSTER_BENCHMARK_BUILDS=%s\n", compiler, directory_path) < 0 ||
@@ -833,6 +952,14 @@ int main(int argc, char** argv)
         }
         compiler_action(arguments[0]);
     }
+    else if (strcmp(action, "driver-flags") == 0)
+    {
+        if (extra != 1 || !is_directory(arguments[0]))
+        {
+            exit(1);
+        }
+        printf("%s\n", driver_flags_source(arguments[0]));
+    }
     else if (strcmp(action, "prepare") == 0)
     {
         if (extra != 0)
@@ -843,7 +970,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: build-benchmarks [--source-root DIR] [prepare|cleanup DIRECTORY|config-id COMMIT|compiler DIR]\n", stderr);
+        fputs("usage: build-benchmarks [--source-root DIR] [prepare|cleanup DIRECTORY|config-id COMMIT|compiler DIR|driver-flags DIR]\n", stderr);
         exit(2);
     }
     return result;

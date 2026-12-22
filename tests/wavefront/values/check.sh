@@ -123,6 +123,8 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
+# and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 # local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
 # designators, bit-field widths and the types a body declares (#5958); at every tile target too.
 # enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
@@ -235,6 +237,10 @@
 # typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 # is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 # target too.
+# sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
+# functions and constant expressions; at every tile target too.
+# index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
+# index, pointer and element; at every tile target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -243,6 +249,9 @@
 # decl_phrase.c covers #5928: prototypes, typedefs, `extern` objects and inline functions with types, pointers,
 # qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
 # their calls; also checked at every tile target.
+# type_quals.c covers #5959: `const` and `volatile` at every level of a pointer, and `signed char` and `long long` behind
+# one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions; also
+# checked at every tile target.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
 # (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
 # conditional address initializers, using defined non-crashing checks only.
@@ -271,6 +280,9 @@
 # 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
 # comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
 # range, nonzero divisors, shift counts below the lane width).
+# baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
+# comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
+# values in every rounding mode, which its harness sets, so the units link with -lm.
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -330,6 +342,7 @@ attr_init
 atomic_layout
 atomic_rmw
 auto_type
+baseline_isa
 bitfield_promote
 bool_conversion
 builtins
@@ -341,6 +354,7 @@ call_conversion
 callee_save
 case_range
 complex
+const_fold
 char_const
 char_const_crlf
 char_residual
@@ -377,6 +391,7 @@ hide_chain
 holes
 i128_array
 if_depth
+index_first
 init_addr
 init_arith
 init_string
@@ -410,6 +425,7 @@ builtin_args
 request_align
 return_expressions
 scalar_excess
+sizeof_operand
 spell_batch
 splice_skip
 splice_skip_crlf
@@ -440,6 +456,7 @@ tiles
 tls_addr
 tls_label
 two_phase
+type_quals
 ucn
 uint_fold
 unity
@@ -459,6 +476,7 @@ attr_cleanup
 attr_init
 atomic_layout
 auto_type
+baseline_isa
 bitfield_promote
 brace_depth
 call_abi
@@ -467,6 +485,7 @@ callee_save
 char_const
 char_const_crlf
 complex
+const_fold
 char_residual
 cl_elide
 compact_encode
@@ -498,6 +517,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+index_first
 init_addr
 init_arith
 init_string
@@ -521,6 +541,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 scalar_excess
+sizeof_operand
 spell_batch
 splice_skip
 splice_skip_crlf
@@ -546,6 +567,7 @@ tiles
 tls_addr
 tls_label
 two_phase
+type_quals
 unity
 va_opt
 zero_fill
@@ -578,10 +600,10 @@ value_unit()
     {
         "$clang" -w $oracle_flags -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
             "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang" &&
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -lm -o "$out/$unit-clang" &&
             "$out/$unit-clang" > "$out/$unit-clang.txt" &&
             "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -lm -o "$out/$unit-wf"
     } > "$out/$unit.msg" 2>&1 || { echo "$unit: a build or the clang run failed" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; }
     if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; fi
     if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
