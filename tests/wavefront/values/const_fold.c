@@ -190,23 +190,37 @@ static int pairs_u64(U64* out, int n)
     return n;
 }
 
-// A constant that leaves X as it is, clears it or makes the operation another one.
-#define KEEPS(T, M)                                                                                                          \
+// A constant that leaves X as it is, clears it or makes the operation another one, and the ones next to it. P is T's promoted
+// type without its sign: a signed product may not overflow here, and a negative value may not be shifted left, even by zero.
+#define KEEPS(T, P, M)                                                                                                       \
     static U64 keeps_##T(T x)                                                                                                \
     {                                                                                                                        \
-        const U64 same = (U64)(x + 0) + (U64)(x - 0) * 3u + (U64)(x | 0) * 5u + (U64)(x ^ 0) * 7u + (U64)(x << 0) * 11u +    \
-                         (U64)(x >> 0) * 13u + (U64)(x * 1) * 17u + (U64)(x / 1) * 19u + (U64)(x & M) * 23u;                 \
-        const U64 none = (U64)(x * 0) + (U64)(x & 0) + (U64)(x % 1) + (U64)(x & 0x7fff) + (U64)(x & 0xffffff) * 3u;                                                         \
-        const U64 powers = (U64)(x * 2u) + (U64)(x * 4u) * 3u + (U64)(x * 8u) * 5u + (U64)(x * 1024u) * 7u +                 \
-                           (U64)(x * 0x80000000u) * 11u + (U64)(x * 0x8000000000000000u) * 13u + (U64)(4u * x) * 17u;        \
-        return same ^ (none + 1u) * 29u ^ powers * 31u;                                                                      \
+        const U64 same = (U64)(x + 0) + (U64)(x - 0) * 3u + (U64)(x | 0) * 5u + (U64)(x ^ 0) * 7u + (U64)((P)x << 0) * 11u + \
+                         (U64)(x > 0 ? x << 0 : 1) * 37u + (U64)(x >> 0) * 13u + (U64)(x * 1) * 17u + (U64)(x / 1) * 19u +   \
+                         (U64)(x & M) * 23u;                                                                                 \
+        const U64 none = (U64)(x * 0) + (U64)(x & 0) + (U64)(x % 1) + (U64)(x & 0x7fff) + (U64)(x & 0xffffff) * 3u;          \
+        const P u = (P)x;                                                                                                    \
+        const U64 powers = (U64)(u * 2u) + (U64)(u * 4u) * 3u + (U64)(u * 8u) * 5u + (U64)(u * 1024u) * 7u +                 \
+                           (U64)(u * 0x80000000u) * 11u + (U64)(u * 0x8000000000000000u) * 13u + (U64)(4u * u) * 17u;        \
+        const U64 near = (U64)(u * 6u) + (U64)(u * 12u) * 3u + (U64)(u << 1) * 5u + (U64)(u >> 1) * 7u + (U64)(x >> 1) * 11u +\
+                         (U64)(x & 0xffff) * 13u + (U64)(x & 0xffffffffu) * 17u + (U64)(u / 2u) * 19u;                       \
+        return same ^ (none + 1u) * 29u ^ powers * 31u ^ near * 37u;                                                         \
     }
-KEEPS(I16, ~0)
-KEEPS(U16, 0xffffffffu)
-KEEPS(int, -1)
-KEEPS(U32, 0xffffffffu)
-KEEPS(I64, -1ll)
-KEEPS(U64, ~0ull)
+KEEPS(I16, U32, ~0)
+KEEPS(U16, U32, 0xffffffffu)
+KEEPS(int, U32, -1)
+KEEPS(U32, U32, 0xffffffffu)
+KEEPS(I64, U64, -1ll)
+KEEPS(U64, U64, ~0ull)
+
+// Signed products by powers of two, which have a result for every X. The least X gives the least int and the least I64.
+static U64 signed_powers(I16 x)
+{
+    const int i = x;
+    const I64 l = x;
+    const U64 narrow = (U64)(i * 2) + (U64)(i * 4) * 3u + (U64)(8 * i) * 5u + (U64)(i * 65536) * 7u;
+    return narrow ^ ((U64)(l * 2) + (U64)(4 * l) * 3u + (U64)(l * 2147483648ll) * 5u + (U64)(l * 281474976710656ll) * 7u) * 11u;
+}
 
 // Lua's and SQLite's kinds of masks, and an index whose scale an address holds.
 #define MASK1(n, p) ((~((~(U32)0) << (n))) << (p))
@@ -263,6 +277,7 @@ int cf_results(U64* out)
         out[n++] = keeps_I16((I16)(xs[i] >> 3)) + keeps_U16((U16)xs[i]);
         out[n++] = keeps_int((int)(xs[i] >> 34)) + keeps_U32((U32)xs[i]);
         out[n++] = keeps_I64(xs[i] >> 2) + keeps_U64((U64)xs[i]);
+        out[n++] = signed_powers((I16)xs[i]);
         out[n++] = fields((U32)xs[i] * 2654435761u, cells, k, w, h);
     }
     out[n++] = (U64)guarded(0);

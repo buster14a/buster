@@ -807,19 +807,31 @@ static bool enc_write_object(const char* path, const EncStream* s, const EncOutp
     return ok;
 }
 
-// Whether branch A, longer than LLVM's, has to be: rel8 doesn't reach its target in this object. The two forms that
-// enc_no_longer allows for lie between the two and make it a byte or more further. A forward target moves with the branch's
-// end when the branch gets shorter, and a backward one doesn't.
-static bool enc_out_of_reach(const WfObjInsn* a)
+// Whether A is a branch with rel32 that has to be, where LLVM's has rel8: rel8 doesn't reach A's target in this object. The
+// two forms that enc_insn_no_longer allows for lie between the two and make it a byte or more further. A forward target moves
+// with the branch's end when the branch gets shorter, and a backward one doesn't. An indirect jump has no address to read
+// and no short form.
+static bool enc_out_of_reach(const WfObjInsn* a, const WfObjInsn* b)
 {
-    const int64_t target = (int64_t)strtoull(a->operands, NULL, 16);
+    char* end = NULL;
+    const int64_t target = (int64_t)strtoull(a->operands, &end, 16);
+    const bool direct = end != a->operands && (*end == ' ' || *end == 0) && a->rel_count == 0u;
+    const bool jump = strcmp(a->mnemonic, "jmp") == 0;
+    const bool rel32 = a->mnemonic[0] == 'j' && a->size == (jump ? 5u : 6u) && b->size == 2u;
     const int64_t from = (int64_t)a->addr + (target > (int64_t)a->addr ? (int64_t)a->size : 2);
-    return a->mnemonic[0] == 'j' && (target - from < -128 || target - from > 127);
+    return direct && rel32 && (target - from < -128 || target - from > 127);
 }
 
 // The judge accepts any encoding of an instruction, so this checks the lengths: no instruction is longer than LLVM's,
 // but for two forms that the encoder leaves out, each a byte shorter: xchg with %rax (B2 swaps registers 65 times in
 // sqlite3.c) and a shift by one, and the branches that these put out of rel8's reach.
+static bool enc_insn_no_longer(const WfObjInsn* a, const WfObjInsn* b)
+{
+    const char* const m = a->mnemonic;
+    const bool leaves = strncmp(m, "xchg", 4u) == 0 || strncmp(m, "sh", 2u) == 0 || strncmp(m, "sar", 3u) == 0;
+    return a->size <= b->size + (leaves ? 1u : 0u) || enc_out_of_reach(a, b);
+}
+
 static bool enc_no_longer(const WfObj* ours, const WfObj* llvm)
 {
     const WfObjInsn* const a = (const WfObjInsn*)ours->insns.data;
@@ -827,13 +839,11 @@ static bool enc_no_longer(const WfObj* ours, const WfObj* llvm)
     bool ok = ours->insns.count == llvm->insns.count;
     for (uint32_t i = 0u; i < ours->insns.count && ok; i += 1u)
     {
-        const char* const m = a[i].mnemonic;
-        const bool leaves = strncmp(m, "xchg", 4u) == 0 || strncmp(m, "sh", 2u) == 0 || strncmp(m, "sar", 3u) == 0;
-        ok = a[i].size <= b[i].size + (leaves ? 1u : 0u) || enc_out_of_reach(&a[i]);
+        ok = enc_insn_no_longer(&a[i], &b[i]);
         if (!ok)
         {
-            fprintf(stderr, "'%s %s' at %#lx takes %u bytes, and LLVM's at %#lx %u\n", m, a[i].operands, (unsigned long)a[i].addr,
-                    a[i].size, (unsigned long)b[i].addr, b[i].size);
+            fprintf(stderr, "'%s %s' at %#lx takes %u bytes, and LLVM's at %#lx %u\n", a[i].mnemonic, a[i].operands,
+                    (unsigned long)a[i].addr, a[i].size, (unsigned long)b[i].addr, b[i].size);
         }
     }
     return ok;
@@ -1757,6 +1767,48 @@ static bool enc_work(WfOptIrArena* arena, WfOptEncWork* work, uint32_t cap)
     return wf_opt_ir_arena_init(arena, (size_t)cap * 72u + (size_t)(1u << 20)) && wf_opt_enc_work_init(work, arena, cap);
 }
 
+// The length check's own cases: each instruction is at 0x1000 in our object, with its size there and LLVM's.
+static bool enc_test_lengths(void)
+{
+    static const struct
+    {
+        const char* mnemonic;
+        const char* operands;
+        uint8_t ours;
+        uint8_t llvm;
+        bool ok;
+    } cases[] = {
+        { "addq", "%rax, %rcx", 3u, 3u, true },
+        { "addq", "$0x1, %rcx", 7u, 4u, false },
+        { "shlq", "%rcx", 4u, 3u, true },
+        { "shlq", "%rcx", 5u, 3u, false },
+        { "jmp", "0x1085 <j0+0x85>", 5u, 2u, true },
+        { "jmp", "0x1084 <j0+0x84>", 5u, 2u, false },
+        { "jne", "0x1086 <j0+0x86>", 6u, 2u, true },
+        { "jne", "0x1085 <j0+0x85>", 6u, 2u, false },
+        { "jmp", "0xf81 <j0+0x1>", 5u, 2u, true },
+        { "jmp", "0xf82 <j0+0x2>", 5u, 2u, false },
+        { "jmp", "0x2000 <j0+0x1000>", 6u, 5u, false },
+        { "jmpq", "*%rax", 3u, 2u, false },
+        { "jmpq", "*%rax", 5u, 2u, false },
+        { "jmpq", "*(%rax,%rcx,8)", 7u, 3u, false },
+        { "jmpq", "*0x2000(%rip)", 6u, 2u, false },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]) && ok; i += 1u)
+    {
+        const WfObjInsn a = { .addr = 0x1000u, .mnemonic = cases[i].mnemonic, .operands = cases[i].operands, .size = cases[i].ours };
+        const WfObjInsn b = { .addr = 0x1000u, .mnemonic = cases[i].mnemonic, .operands = cases[i].operands, .size = cases[i].llvm };
+        ok = enc_insn_no_longer(&a, &b) == cases[i].ok;
+        if (!ok)
+        {
+            fprintf(stderr, "the length check %s '%s %s' in %u bytes for LLVM's %u\n", cases[i].ok ? "refuses" : "takes",
+                    cases[i].mnemonic, cases[i].operands, cases[i].ours, cases[i].llvm);
+        }
+    }
+    return ok;
+}
+
 static bool enc_self_test(const EncTools* tools, bool quiet)
 {
     EncStream ops;
@@ -1768,7 +1820,7 @@ static bool enc_self_test(const EncTools* tools, bool quiet)
     WfOptIrArena arena;
     WfOptEncWork work;
     bool ok = enc_work(&arena, &work, ops.op_count + 64u);
-    ok = ok && enc_test_refusals(&work, quiet) && enc_test_pages(&work, quiet);
+    ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_pages(&work, quiet);
     ok = ok && enc_check_stream(tools, &ops, &work, "ops", quiet);
     ok = ok && enc_check_stream(tools, &branches, &work, "branches", quiet);
     wf_opt_ir_arena_destroy(&arena);
