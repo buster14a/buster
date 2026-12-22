@@ -2895,19 +2895,23 @@ bound to an unsigned integer of their size by the header's typedefs; the type it
 ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
 What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
-`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select. Items past the end of a braced initializer are stepped over, as clang
-discards them, and an attribute's own arguments are read only for the attributes that change the object.
+`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.
+Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
+are read only for the attributes that change the object.
 
 - **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 275 invalid one-line units, each refused by clang and gcc, and
   `tokens-ok.txt` 106 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
-- **Cost** on the 9700X against `16318df9b`: 0.89% more user instructions on `sqlite3.c` (0.76% on `shell.c`, 0.86% on
-  Lua and on musl, 0.13% on a hello), about half of them the pairs'; mispredicts are level on `sqlite3.c` and 0.7% to 1.5%
-  fewer elsewhere. Wall time by `wf_bench --pair --copies 4` at pads 0, 528, 1056 and 1584 averages 1.004 on `sqlite3.c`,
-  1.003 on `shell.c`, 1.000 on Lua and 1.004 on musl. At the shipping layout it is 1.004, 0.999, 0.996 and 0.998; the
-  highest ratio is musl's 1.014 at pad 1056. Asking before every statement in the production build costs another 0.28% of
-  `sqlite3.c`'s instructions
+- **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
+  Lua, 0.61% on musl and 0.09% on a hello. Mispredicts are level, but for 0.7% more on Lua. Wall time by `wf_bench
+  --pair --copies 4` over the standard eight pads averages 1.003 on `sqlite3.c` and `shell.c` and 1.004 on Lua and
+  musl; at the shipping layout it is 1.007, 1.003, 1.003 and 1.002. One cell of the 32 is over 1%, musl's at pad 1056:
+  1.011, and 1.014 to 1.015 with three times the rounds. Base is 0.65% faster there than its own mean, and head is at
+  its own
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5836-skipped-tokens-2026-12-22)).
+- **Kept out of the hot functions.** `wf_eval_expr` has no refusal of its own: a call there, which valid code never
+  makes, costs 0.08-0.25% in register allocation, so a token that starts no operand goes to the rare atom's reader.
+  Asking before every statement in the production build would cost another 0.28% of `sqlite3.c`'s instructions.
 
 ## Where a `#` starts a directive (#5912)
 
