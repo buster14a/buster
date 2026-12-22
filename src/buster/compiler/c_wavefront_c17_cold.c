@@ -4558,9 +4558,9 @@ static bool wf_generic_types_match_cold(const WfEngine* eng, uint32_t ctrl_ty, W
 }
 
 // The association of `_Generic` that the converted controlling type picks from [q, end): the one that matches, else
-// `default`, else the first. False when there is none.
+// `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e)
+static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint8_t* const depth = eng->tile->paren_depth;
@@ -4621,9 +4621,51 @@ static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32
     }
     const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
     const uint32_t pick_e = match_e > match_s ? match_e : (def_e > def_s ? def_e : first_e);
+    const bool chosen = match_e > match_s || def_e > def_s;
     *out_s = pick_s;
     *out_e = pick_e;
-    return pick_e > pick_s;
+    return pick_e > pick_s ? (chosen ? BUSTER_WF_GENERIC_CHOSEN : BUSTER_WF_GENERIC_FIRST) : BUSTER_WF_GENERIC_NONE;
+}
+
+#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
+#endif
+
+// The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
+// kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
+// malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
+// specifiers' extras and typedef alignment the types read here must leave alone.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    bool result = false;
+    if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
+    {
+        const uint32_t close = wf_group_end(kinds, p + 1u, limit);
+        const uint32_t ctrl_s = p + 2u;
+        const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, close - 1u);
+        if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
+        {
+            const WfTyEx saved_extra = eng->last_ty_extra;
+            const uint32_t saved_align = eng->spec_td_align;
+#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+            // B1 gives a body's tile its parenthesis depths only when something needs them, as the associations do.
+            if (!wf_checks_on(eng))
+            {
+                bool structured = false;
+                wf_b1d_ensure_structured(eng, &structured);
+            }
+#endif
+            WfTyEx ctrl_ex = 0u;
+            const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex);
+            result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, ctrl_ty, ctrl_ex, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
+            eng->last_ty_extra = saved_extra;
+            eng->spec_td_align = saved_align;
+            *out_next = close;
+        }
+    }
+    return result;
 }
 
 // `_Generic` lowering is cold; keep its expanded signature-matching code out of the hot sections.
