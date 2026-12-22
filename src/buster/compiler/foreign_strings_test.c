@@ -1864,20 +1864,20 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
                 {
                     // A legal Link object alias that includes the following independently merged string.
                     link.symbols.size[symbols[1]] = 6;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                 }
                 else if (bad == 1 || bad == 2)
                 {
                     // This is the final fixup, after several earlier section expressions have translated.
                     link.fixups.addend[fixups[11]] = bad == 1 ? (int32_t)sizeof(second) : -1;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                     foreign_strings_test_expect(test, link_check(&link) == LINK_ERROR_NONE,
                                                 "one-past and before-section absolute expressions remain valid unmerged Link inputs", way * 100 + bad);
                 }
                 else if (bad == 3 || bad == 4)
                 {
                     link.fixups.kind[fixups[11]] = bad == 3 ? BUSTER_LINK_FIXUP_PC32 : BUSTER_LINK_FIXUP_PC64;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_PC_RELATIVE;
                 }
                 else if (bad == 5)
                 {
@@ -1888,7 +1888,7 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
                     // One-past symbols are valid Link records, but there is no input byte to translate.
                     link.symbols.value[symbols[6]] = sizeof(second);
                     link.symbols.size[symbols[6]] = 0;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                 }
                 else if (bad < 10)
                 {
@@ -1896,7 +1896,7 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
                     link.fixups.target[fixups[11]] = symbols[1];
                     link.fixups.kind[fixups[11]] = direct_kinds[bad - 7];
                     link.fixups.addend[fixups[11]] = 5;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                 }
                 else if (bad < 16)
                 {
@@ -1905,20 +1905,20 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
                     link.fixups.target[fixups[11]] = symbols[1];
                     link.fixups.kind[fixups[11]] = bad < 13 ? BUSTER_LINK_FIXUP_PC32 : BUSTER_LINK_FIXUP_CALL;
                     link.fixups.addend[fixups[11]] = addends[(bad - 10) % 3];
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_PC_RELATIVE;
                 }
                 else if (bad < 19)
                 {
                     link.fixups.target[fixups[11]] = bad == 18 ? symbols[6] : symbols[1];
                     link.fixups.kind[fixups[11]] = BUSTER_LINK_FIXUP_PC64;
                     link.fixups.addend[fixups[11]] = bad == 16 ? 5 : -1;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_EXPRESSION;
                 }
                 else
                 {
                     link.fixups.kind[fixups[11]] = BUSTER_LINK_FIXUP_CALL;
                     link.fixups.addend[fixups[11]] = 0;
-                    wanted = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                    wanted = FOREIGN_STRINGS_ERROR_PC_RELATIVE;
                 }
                 memcpy(before, test->model.base + mark, columns_size);
                 const ForeignStringsError error = foreign_strings_apply(&link, &strings, atom_inputs, section_symbols);
