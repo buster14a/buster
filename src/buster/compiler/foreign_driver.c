@@ -2159,7 +2159,7 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
     uint32_t total = 0;
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
-        if (foreign->objects[id].library == 0)
+        if (foreign->objects[id].library == 0 && (foreign->objects[id].rare & BUSTER_FOREIGN_RARE_WARNING) != 0)
         {
             for (uint32_t section = 1; section < foreign->objects[id].elf.section_count; section += 1)
             {
@@ -2182,7 +2182,7 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
         uint32_t at = 0;
         for (uint32_t id = 1; id < foreign->object_count && warnings != 0; id += 1)
         {
-            if (foreign->objects[id].library != 0)
+            if (foreign->objects[id].library != 0 || (foreign->objects[id].rare & BUSTER_FOREIGN_RARE_WARNING) == 0)
             {
                 continue;
             }

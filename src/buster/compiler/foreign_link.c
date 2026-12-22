@@ -303,7 +303,7 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
         const ForeignObject* object = &foreign->objects[id];
-        if (object->library != 0)
+        if (object->library != 0 || (object->rare & BUSTER_FOREIGN_RARE_VERSIONED) == 0)
         {
             continue;
         }
@@ -395,7 +395,8 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
         {
             const uint32_t kept_alloc = input->alloc_section_count >= input->discarded_alloc_count ? input->alloc_section_count - input->discarded_alloc_count : 0;
             uint32_t kept_nonalloc = 0;
-            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+            const uint32_t nonalloc_end = (input->rare & BUSTER_FOREIGN_RARE_UNALLOCATED) != 0 ? input->elf.section_count : 0;
+            for (uint32_t section = 1; section < nonalloc_end; section += 1)
             {
                 if (input->discarded != 0 && input->discarded[section] != 0)
                 {
@@ -612,7 +613,8 @@ static ImportResult foreign_link_recover_nonalloc(ForeignLink* output, const For
     ImportResult result = { 0 };
     ImportObject* object = &output->objects[id];
     Link* link = &output->link;
-    for (uint32_t section = 1; result.error == IMPORT_ERROR_NONE && section < input->elf.section_count; section += 1)
+    const uint32_t section_end = (input->rare & BUSTER_FOREIGN_RARE_UNALLOCATED) != 0 ? input->elf.section_count : 0;
+    for (uint32_t section = 1; result.error == IMPORT_ERROR_NONE && section < section_end; section += 1)
     {
         if (object->section_atoms[section] != 0 || (discarded != 0 && discarded[section] != 0))
         {
@@ -3212,7 +3214,8 @@ static String8 foreign_link_abi_note(const Foreign* foreign)
 static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena)
 {
     const uint8_t* result = input->discarded;
-    if (foreign_link_abi_note(foreign).length != 0)
+    // The header pass found the object's first section of the name, or that it has none.
+    if (input->abi_note_section != 0 && foreign_link_abi_note(foreign).length != 0)
     {
         bool any = false;
         for (uint32_t section = 1; section < input->elf.section_count && !any; section += 1)
@@ -4033,7 +4036,8 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
             ForeignLinkPropertyGeneric object_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
             uint32_t object_and_count = 0;
             uint32_t object_or_count = 0;
-            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+            const uint32_t section_end = (input->rare & BUSTER_FOREIGN_RARE_NOTE) != 0 ? input->elf.section_count : 0;
+            for (uint32_t section = 1; section < section_end; section += 1)
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
                 String8 name = { 0 };

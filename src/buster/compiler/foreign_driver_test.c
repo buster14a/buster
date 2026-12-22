@@ -20,6 +20,9 @@
 
 #define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
 
+#define BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME "driver_long_0123456789012345678901234567890123456789012345678901234567"
+_Static_assert(sizeof(BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME) == 71, "a base of 70 bytes");
+
 typedef enum ForeignDriverTestFixture
 {
     FOREIGN_DRIVER_TEST_START,
@@ -67,6 +70,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_PROPERTY_CET,
     FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
+    FOREIGN_DRIVER_TEST_SYMVER_LONG,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
@@ -236,6 +240,15 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_symver_def",
         .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
                 ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The same with a base of 70 bytes, its '@' past the first 64 the symbols pass reads (#5955), alone in its object
+    // but for .covrec_dot, an unallocated section kept by its symbol alone (#5069): a name with a dot keeps none.
+    [FOREIGN_DRIVER_TEST_SYMVER_LONG] = {
+        .name = "fdriver_symver_long",
+        .text = ".text\n.globl driver_long_old\n.type driver_long_old,@function\ndriver_long_old:\nmov $10,%eax\nret\n"
+                ".size driver_long_old,.-driver_long_old\n.symver driver_long_old," BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME "@VER_1\n"
+                ".section .covrec_dot,\"\",@progbits\n.globl covrec_dot\n.type covrec_dot,@object\ncovrec_dot:\n.quad 1\n.size covrec_dot,8\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A writable+executable section (#5022): refused by name rather than placed read-only.
@@ -5289,6 +5302,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 interpreter.pointer,
                 files->objects[FOREIGN_DRIVER_TEST_START],
                 files->objects[FOREIGN_DRIVER_TEST_SYMVER_DEF],
+                files->objects[FOREIGN_DRIVER_TEST_SYMVER_LONG],
             };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, "symver_def", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
             bool placed = false;
@@ -5301,9 +5315,12 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     found_section = found_section || memcmp(bytes.pointer + at, ".gnu.version_d", 14) == 0;
                     found_node = found_node || (at + 5 <= bytes.length && memcmp(bytes.pointer + at, "VER_1", 5) == 0);
                 }
-                placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+                placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick") &&
+                         foreign_driver_test_dynamic_exported(bytes, BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME);
             }
             foreign_test_expect(tally, placed, "a .symver definition writes its version definition", "symver_def");
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            foreign_test_expect(tally, executable_test_section(&image, ".covrec_dot") != 0, "an unallocated section is kept for the symbol in it", "symver_def");
         }
         {
             // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
