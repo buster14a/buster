@@ -280,6 +280,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
     { "vector_arith", 53u, "", 0u },
+    { "vector_cast", 127u, "", 0u },
     { "vector_div", 14u, "", 0u },
     { "vector_divmod", 46u, "", 0u },
     { "vector_mul", 22u, "", 0u },

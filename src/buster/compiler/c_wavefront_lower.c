@@ -8231,6 +8231,10 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
     {
         result = wf_emit_cx_incdec_cold(eng, lhs, is_inc, true);
     }
+    else if (wf_ty_is_vector(eng, clean_ty))
+    {
+        result = wf_emit_vec_incdec_cold(eng, lhs, is_inc, true);
+    }
     else
     {
         const uint32_t lsz = wf_ty_size_log2(clean_ty);
@@ -8733,7 +8737,8 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
             {
                 if (wf_ty_is_vector(eng, rty))
                 {
-                    result = wf_emit_vec_unary_cold(eng, kind, rhs);
+                    result = kind == WF_TOK_INC || kind == WF_TOK_DEC ? wf_emit_vec_incdec_cold(eng, rhs, kind == WF_TOK_INC, false)
+                                                                     : wf_emit_vec_unary_cold(eng, kind, rhs);
                 }
                 else if ((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, rty))
                 {
@@ -12218,7 +12223,9 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         const uint8_t sbase = wf_val_is_stack(base_v) ? WF_REG_RBP : wf_val_reg(base_v);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, sbase, 0u, 0u, wf_val_disp(base_v)));
         const uint32_t ety = wf_vec_elem_ty(eng, bty);
-        const uint32_t elog2 = wf_ty_size_log2(ety);
+        // A wide lane is 16 bytes, twice what an index's SIB scale reaches (#6038).
+        const bool is_wide = wf_vec_elem_is_wide(eng, ety);
+        const uint32_t elog2 = is_wide ? 4u : wf_ty_size_log2(ety);
         if (wf_val_is_imm(idx_v))
         {
             const uint32_t ity = wf_ty_strip_bitfield(wf_val_type(idx_v));
@@ -12241,7 +12248,11 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVSXD_RR, 3u, ireg, ireg, 0u, 0u, 0));
             }
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_SIB, elog2, breg, breg, ireg, 0u, 0));
+            if (is_wide)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, ireg, 0u, 0u, 0u, 1));
+            }
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_SIB, is_wide ? 3u : elog2, breg, breg, ireg, 0u, 0));
             result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, ety, 0);
         }
     }
@@ -23367,6 +23378,41 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
     return p;
 }
 
+// The integer type of a vector's size, whose static initializer `(V)5` the constant evaluator can read, or 0 for a type
+// that is no vector and a vector wider than every integer.
+BUSTER_WF_COLD
+static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t sz = wf_ty_is_vector(eng, ty) ? wf_type_byte_size(eng, ty) : 0u;
+    uint32_t result = 0u;
+    if (sz == 16u)
+    {
+        result = wf_ty_i128(false);
+    }
+    else if (sz != 0u && sz <= 8u)
+    {
+        result = wf_ty_scalar((uint32_t)__builtin_ctz(sz), false);
+    }
+    return result;
+}
+
+// The type to read a static vector's element or member as when it has no braces: an expression of a vector type gives
+// the whole vector and is read as an integer of its size; 0 where brace elision gives the lanes their values (#6038).
+BUSTER_WF_COLD
+static uint32_t wf_init_elided_vec_ty_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t target_ty)
+{
+    uint32_t result = 0u;
+    const uint32_t int_ty = wf_vec_int_ty_cold(eng, target_ty);
+    if (int_ty != 0u)
+    {
+        const WfTile* const tile = eng->tile;
+        const uint32_t end = wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
+        const uint32_t ety = wf_infer_expr_type_cold(eng, p, end, NULL, NULL);
+        result = wf_ty_is_vector(eng, ety) ? int_ty : 0u;
+    }
+    return result;
+}
+
 // Unified iterative C17 global/static initializer returning bytes written (relative to data_off).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, uint32_t* pos_io, uint32_t limit)
@@ -23426,7 +23472,8 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
             else
             {
                 WfGlobalLit lit = { 0 };
-                if (wf_eval_global_scalar_cold(eng, data_off, ty, &p, limit, &lit))
+                const uint32_t vec_int_ty = wf_vec_int_ty_cold(eng, ty);
+                if (wf_eval_global_scalar_cold(eng, data_off, vec_int_ty != 0u ? vec_int_ty : ty, &p, limit, &lit))
                 {
                     const uint32_t base = eng->ginit_top;
                     WfGInitLevel* const root = wf_ginit_push_cold(eng);
@@ -27018,6 +27065,22 @@ static uint32_t wf_init_global_step_cold(
                 wf_init_anon_frame_global_cold(eng, st, &sp, p + 1u, target_off, target_ty, data_off, &written))
             {
                 p += 1u;
+                continue;
+            }
+            const uint32_t vec_int_ty = braced || !t_is_st ? 0u : wf_init_elided_vec_ty_cold(eng, p, limit, target_ty);
+            if (BUSTER_UNLIKELY(vec_int_ty != 0u))
+            {
+                *rs = (WfGInitScalar){
+                    .op = op,
+                    .target_off = target_off,
+                    .target_ty = vec_int_ty,
+                    .range_cnt = range_cnt,
+                    .range_stride = range_stride,
+                    .val_p = p,
+                    .ri = 0u,
+                    .scalar_braced = false,
+                };
+                lit_pending = wf_init_global_scalar_run_cold(eng, rs, data_off, &written, &p, limit, lit_out);
                 continue;
             }
             const uint32_t tsz = wf_push_init_frame_inline(eng, &st[sp], (int32_t)target_off, target_ty, braced);
