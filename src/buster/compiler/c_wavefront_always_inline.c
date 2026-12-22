@@ -599,6 +599,13 @@ static WfBind wf_ai_argument_cold(WfEngine* eng, const WfAlwaysInline* st, const
     return result;
 }
 
+// Binds id to b with the type extras of ex, as the identifier's or a parameter's word holds them.
+static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, uint32_t ex)
+{
+    wf_bind_push(eng, id, b, 0u);
+    (void)wf_swap_local_ex(eng, id, (uint16_t)ex);
+}
+
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
 // name may be another's, whose own meaning is then hidden from a body that doesn't use it.
 BUSTER_WF_COLD
@@ -617,7 +624,7 @@ static void wf_ai_hide_caller_cold(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_bind_push(eng, entry.ident_id, entry.prev, entry.prev_ex);
+                wf_ai_bind(eng, entry.ident_id, entry.prev, entry.prev_ex);
             }
         }
     }
@@ -640,7 +647,7 @@ static void wf_ai_hide_caller_cold(WfEngine* eng, const WfAlwaysInlineFn* f)
     }
 }
 
-// The value v of a `return` as one of type ty in dst, or in memory for a struct or vector.
+// The value v of a `return` as one of type ty in dst, or in the frame for a struct or vector.
 BUSTER_WF_COLD
 static WfVal wf_ai_returned_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
 {
@@ -663,16 +670,17 @@ static WfVal wf_ai_returned_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t ds
         {
             wf_fail_cold(eng, "a returned value's type is incompatible with the function's structure or vector type");
         }
-        const uint8_t base = wf_val_reg(v);
-        if (wf_val_is_stack(v) || base == WF_REG_RBX || base == WF_REG_RBP || base >= WF_REG_R12)
+        int32_t slot = wf_val_disp(v);
+        if (!wf_val_is_stack(v))
         {
-            result = wf_val_pack(base, (uint32_t)v & 0xf0u, ty, wf_val_disp(v));
+            // An object behind an address is read now: another operand's call may change it before the value is used.
+            const uint32_t size = wf_type_byte_size(eng, ty);
+            eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+            slot = wf_frame_sub(eng, size == 0u ? 16u : (size + 15u) & ~15u);
+            wf_maybe_flush_mops(eng);
+            wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, wf_val_reg(v), wf_val_disp(v), size);
         }
-        else
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst, base, 0u, 0u, wf_val_disp(v)));
-            result = wf_val_pack(dst, BUSTER_WF_VAL_LVAL, ty, 0);
-        }
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
     }
     else
     {
@@ -803,7 +811,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
         const uint32_t id = word & BUSTER_WF_PARAM_ID_MASK;
         if (id != 0u)
         {
-            wf_bind_push(eng, id, bound[a], (WfTyEx)(word >> BUSTER_WF_PARAM_EX_SHIFT));
+            wf_ai_bind(eng, id, bound[a], word >> BUSTER_WF_PARAM_EX_SHIFT);
         }
     }
     st->active[st->depth] = fi;

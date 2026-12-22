@@ -24,9 +24,12 @@ typedef unsigned int Word;
 
 void ai_report(const char* text, double alone, double after_call, double beside);
 int ai_id(int x);
+V4 ai_change(V4* p);
+int ai_change_struct(S48* p);
 double ai_pair(double x, double y);
 void ai_store(int* p, int v);
 
+int (*ai_pick(int (*f)(int)))(int);
 int ai_g = 11;
 _Complex double ai_z;
 int ai_seq;
@@ -143,6 +146,59 @@ void ai_pokes(void)
 {
     B64 z = bset(3);
     R(bpoke(z, 9) + z[9]); R(bpoke(bsame(z), 0) + z[0]);
+}
+
+// A returned object is its value at the return, whatever a later operand does to the object. Either operand may come
+// first, so each check asks whether the value and what the other call saw fit one order.
+int ai_order;
+AI V4 vsnap(V4* p) { ai_order++; return *p; }
+AI S48 snap48(S48* p) { ai_order++; return *p; }
+AI S48 again48(S48* p) { return snap48(p); }
+
+int ai_snapshots(void)
+{
+    V4 v = { 1 };
+    S48 s = { { 1 }, 0 };
+    int r = 0;
+    V4 t = vsnap(&v) + ai_change(&v);
+    r = r * 2 + (t[0] == (t[1] ? 1 : 101));
+    ai_order = 0; v[0] = 1; t = ai_change(&v) + vsnap(&v);
+    r = r * 2 + (t[0] == (t[1] ? 1 : 101));
+    ai_order = 0; v[0] = 1; t = vadd(vsnap(&v), ai_change(&v));
+    r = r * 2 + (t[0] == (t[1] ? 1 : 101));
+    ai_order = 0; v[0] = 1; t = (ai_id(1) ? vsnap(&v) : t) + ({ ai_change(&v); });
+    r = r * 2 + (t[0] == (t[1] ? 1 : 101));
+    ai_order = 0;
+    struct { S48 s; int saw; } a = { snap48(&s), ai_change_struct(&s) };
+    r = r * 2 + (a.s.a[0] == (a.saw ? 1 : 101));
+    s.a[0] = 1;
+    const S48 kept = again48(&s);
+    s.a[0] = 5;
+    return r * 2 + (kept.a[0] == 1 && same48(s).a[0] == 5);
+}
+
+// Parameters of nested and qualified declarators.
+#define KIND(e) _Generic((e), int*: 1, const int*: 2, int* const*: 3, const int* const*: 4, volatile int*: 5, int (*)[3]: 6, const int (*)[3]: 7, \
+                         int (*)(int): 8, int (**)(int): 9, default: 10)
+AI int kinds(int* a, const int* b, int* const* c, const int* const* const d, volatile int* e)
+{
+    return KIND(a) + KIND(b) * 11 + KIND(c) * 121 + KIND(d) * 1331 + KIND(e) * 14641 + *a + *b * 2 + **c * 3 + **d * 4 + *e * 5;
+}
+AI int array_kinds(int f[3], int (*g)[3], const int (*h)[3]) { return KIND(f) + KIND(g) * 11 + KIND(h) * 121 + f[2] * 6 + (*g)[1] * 7 + (*h)[0] * 8; }
+AI int function_kinds(int i(int), int (*const* j)(int), int (*(*k)(int (*)(int)))(int))
+{
+    return KIND(i) + KIND(*j) * 11 + KIND(&*k) * 121 + i(3) + (*j)(4) + k(i)(5);
+}
+static int (*const ai_ids[1])(int) = { ai_id };
+AI int inner_kinds(int* const p, const int* q)
+{
+    return kinds(p, q, &p, &q, p) + array_kinds(p, (int (*)[3])p, (const int (*)[3])q) * 3 + function_kinds(ai_id, ai_ids, ai_pick) * 5;
+}
+int ai_declarators(int x)
+{
+    const char a = 3, q = 4;
+    int v[3] = { x, 8, 9 };
+    return inner_kinds(v, v + 0) + a + q + (int)sizeof a;
 }
 
 // The body's names are the file's, whatever the caller calls its own.

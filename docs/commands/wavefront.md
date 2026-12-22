@@ -537,7 +537,8 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
 - **The expansion** (`wf_ai_expand_cold`) is a statement expression whose block is the kept-back body, lowered from a slice
   of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
   the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
-  `return` is converted to the function's type. A struct or vector stays where it is, without a copy.
+  `return` is converted to the function's type. A struct or vector that is in the frame stays there, and one behind an
+  address is copied into it, since another operand's call may change the object before the value is used.
 - **An argument that is the parameter:** when the body assigns nothing and takes no address, a variable of the
   parameter's type is bound as it is, if nothing in the caller takes its address. A vector's elements can be addressed
   without a mark, so a vector is bound so only for a body that can reach no memory: no pointer parameter, no global and
@@ -546,7 +547,8 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   `cleanup` or its own `va_start`; a variadic function, and one that returns an `__int128` or a `long double`; one that is
   being expanded already; and a call before the definition. A body with a loop or a return before its last statement, or
   with more than 512 tokens, is called too, since the expansion's variables have no registers, but not when it is a C17
-  inline definition, which has nothing to call.
+  inline definition, which has nothing to call. One of those that can't be expanded is still called, as another unit may
+  have its external definition; without one, the linker names it. A function whose address is taken has its copy too.
 - **Limits:** eight levels, 16,384 body tokens for one outermost call and 65,536 for one function, and 512 expansions in a
   unit of bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on
   the function and the definitions before it, so objects are the same at every tile target.

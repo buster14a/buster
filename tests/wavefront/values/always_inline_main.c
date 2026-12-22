@@ -8,6 +8,8 @@ void ai_structs(void);
 void ai_vectors(void);
 void ai_bytes(void);
 void ai_pokes(void);
+int ai_snapshots(void);
+int ai_declarators(int x);
 int ai_names(int a, int b);
 int ai_parameters(int x);
 int ai_calls(int x);
@@ -42,6 +44,29 @@ void ai_store(int* p, int v)
     *p = v;
 }
 
+typedef int V4 __attribute__((vector_size(16)));
+typedef struct { long a[5]; short z; } S48;
+extern int ai_order;
+
+V4 ai_change(V4* p)
+{
+    const int saw = ai_order;
+    (*p)[0] += 100;
+    return (V4){ 0, saw };
+}
+
+int ai_change_struct(S48* p)
+{
+    const int saw = ai_order;
+    p->a[0] += 100;
+    return saw;
+}
+
+int (*ai_pick(int (*f)(int)))(int)
+{
+    return f;
+}
+
 int main(void)
 {
     ai_scalars();
@@ -49,6 +74,7 @@ int main(void)
     ai_vectors();
     ai_bytes();
     ai_pokes();
+    printf("%d %d\n", ai_snapshots(), ai_declarators(6));
     for (int x = -1; x < 5; x += 1)
     {
         printf("%d: %d %d %d %d %d\n", x, ai_names(x, x * 3), ai_parameters(x), ai_calls(x + 1), ai_aligned_caller(x), ai_deep(x, x + 2));
