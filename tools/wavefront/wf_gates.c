@@ -709,11 +709,11 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467) run only where the list names them: `all` is the eleven gates every pull request runs, and they are the
-// merge queue's items.
+// gates (#5467) and the csmith gate (#5524) run only where the list names them: `all` is the eleven gates every pull request
+// runs, msan and tsan are the merge queue's items, and csmith needs Csmith.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
-    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0;
+    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0;
     const bool every = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
     return ((every && !explicit_only) || wf_list_holds(cfg->only, name)) && !wf_list_holds(cfg->except, name);
 }
@@ -1103,12 +1103,12 @@ static const char* const wf_build_logs[21] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[21] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",tsan",
+    BUSTER_WF_PROGRAM_GATES ",tsan,csmith",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,rad",
+    "self,ctest,sqlite,lua,musl,rad,csmith",
     "opt",
     "san",
     "opt",
@@ -1124,14 +1124,17 @@ static const char* const wf_build_users[21] = {
     "opt",
     "san",
 };
-static const char* const wf_gate_names[14] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "opt", "san", "msan", "tsan" };
+static const char* const wf_gate_names[] = {
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "opt", "san", "msan", "tsan", "csmith",
+};
+#define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
 // Whether build I is one the selected gates use. ALONE, if not NULL, gets whether no gate but build is selected.
 static bool wf_build_wanted(const WfGateCfg* cfg, uint32_t i, bool* alone)
 {
     bool others = false;
     bool used = false;
-    for (uint32_t g = 2u; g < 14u; g += 1u)
+    for (uint32_t g = 2u; g < BUSTER_WF_GATE_NAMES; g += 1u)
     {
         const bool selected = wf_gate_selected(cfg, wf_gate_names[g]);
         others = others || selected;
@@ -3995,6 +3998,8 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                     wf_print_file_tail(log, 2048u);
                     ok = false;
                 }
+                char* options[] = { "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6 };
+                ok = ok && wf_opt_musl(cfg, files, cnt, options, 12u, run_units, 9u, drv_o, out_c);
             }
             for (uint32_t i = 0u; i < cnt; i += 1u)
             {
@@ -5865,7 +5870,7 @@ int main(int argc, char** argv)
             const char* const comma = strchr(p, ',');
             const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
             bool known = false;
-            for (uint32_t g = list; g < 14u && !known; g += 1u)
+            for (uint32_t g = list; g < BUSTER_WF_GATE_NAMES && !known; g += 1u)
             {
                 known = strlen(wf_gate_names[g]) == len && memcmp(wf_gate_names[g], p, len) == 0;
             }
@@ -5953,7 +5958,7 @@ int main(int argc, char** argv)
         {
             const char* name;
             bool (*fn)(const WfGateCfg*);
-        } gates[13] = {
+        } gates[] = {
             { "build", wf_gate_build },
             { "self", wf_gate_self },
             { "tile", wf_gate_tile },
@@ -5967,10 +5972,11 @@ int main(int argc, char** argv)
             { "san", wf_gate_san },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
+            { "csmith", wf_gate_csmith },
         };
 
         bool all_ok = true;
-        for (uint32_t g = 0u; g < 13u; g += 1u)
+        for (uint32_t g = 0u; g < sizeof(gates) / sizeof(gates[0]); g += 1u)
         {
             if (g > 0u && !wf_gate_selected(&cfg, gates[g].name))
             {
