@@ -22,7 +22,13 @@ when the command line names a dynamic linker or a shared library, with neither
 `-static` nor `-pie`, #5050) named `a.out`, entry `_start`, the lanes
 its objects pay for (below), and all optional transformations disabled but the
 debug sections' strings' merge ("Merged debug strings";
-`--no-merge-debug-strings` concatenates them). `-pie` makes a dynamic PIE,
+`--no-merge-debug-strings` concatenates them). `--merge-strings` merges
+nothing where a PC-relative reference reaches a literal, as in a PIE or a
+shared library that compilers' objects make: the link succeeds with every copy
+kept and one note on standard error that names the reason, which
+`--fatal-warnings` doesn't count
+([#5845](https://github.com/buster14a/buster/issues/5845); [foreign string
+merging](foreign-string-merging.md)'s "Refusals"). `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of
@@ -87,7 +93,9 @@ start), the interpreter's discovery, the first inputs' opening, with their
 objects' bytes when they chose the lanes, the resolution with each of its phases on the
 slowest lane, the conversion, the optional passes, the write with each of the
 writer's phases on lane 0, and the release), as wild's `--time` and mold's
-`--perf` report theirs. `--startup-applies-irelative` says that a static link's own startup
+`--perf` report theirs. `--dedup-unwind` has no stage of its own since #5897:
+its cost is in the write's `count`, `layout` and `chunks`, and is the
+difference to the same link without the option. `--startup-applies-irelative` says that a static link's own startup
 applies its `IRELATIVE` relocations (below, "What a static executable and a
 static PIE hold"). `--help` describes the supported
 command forms. The entry is a forced undefined reference during resolution,
@@ -370,20 +378,23 @@ explicit, constructor/destructor, retained and dynamic-export roots. Its
 deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
-Optional CIE pooling follows GC and returns a terminal-executable link.
-Optional literal pooling follows CIE pooling. Unsupported pooling inputs
-leave the prior link intact; malformed input, memory and capacity failures
-stop the command. Literal pooling does not authorize replay of original
-relocations or unwind offsets. No such pass runs after it. The final writer
-uses the selected lane count.
+Optional literal pooling follows GC. Unsupported pooling inputs leave the
+prior link intact; malformed input, memory and capacity failures stop the
+command. Literal pooling does not authorize replay of original relocations or
+unwind offsets. No such pass runs after it. The final writer uses the selected
+lane count, and with `--dedup-unwind` pools the CIEs as it lays `.eh_frame`
+out ("Pooling CIEs" in `docs/object-writer-and-linker.md`): in executables and
+shared libraries, after literal pooling and with or without `.eh_frame_hdr`,
+but not with a linker script, in a 32-bit output or with `--emit-relocs`, which
+keep every CIE. (`--emit-relocs` has a fault of its own, pooling or not: on more
+than one lane its relocations' addresses are wrong,
+[#5932](https://github.com/buster14a/buster/issues/5932).)
 
 The original `Foreign`, its input mappings, the names arena, every compact
 link and the CIE history remain alive through writing. A caller that goes on
 running (the tests, and before #5156 the C source driver's mixed links) releases them after the
 writer returns, including error paths; `link-foreign`'s own process leaves
-them to its exit ("Memory and the process's exit"). The terminal CIE
-result is a caller contract, not a runtime type barrier; it must not go to
-ET_REL output or another GC/original-import pass.
+them to its exit ("Memory and the process's exit").
 
 ## Debug information
 

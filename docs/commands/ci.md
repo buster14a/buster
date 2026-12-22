@@ -266,9 +266,9 @@ build configuration such as libFuzzer needs its own analysis invocation.
 The same job then compiles and links the wavefront drivers (`buster-wf`,
 `buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
 [the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
-the analysis failed. They are no `build.sh` units. It builds them for `znver5`
-and does not run them; the `wavefront` job runs them, built for the vector
-target, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
+the analysis failed. They are no `build.sh` units. It builds them with the
+Zen 5 version's flags and does not run them; the `wavefront` job runs them, built with
+the same flags, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
 The step also builds the data-movement tracer's harness (`tools/wavefront/wf_memtrace.c`, #5687), runs its
 `--self-test` (plain C on a made-up trace, without Pin) and checks its stage-marked driver
 (`tools/wavefront/wf_memtrace_cc.c`) with `-fsyntax-only`, since nothing else builds them.
@@ -828,6 +828,9 @@ never ones that failed, so green keeps meaning the tests passed.
   job and test step keep their names, and `rerun.yml` watches exactly the
   workflows that call `hosted-correctness.yml` and re-runs only failed first
   attempts. A renamed setup step fails it until the list follows.
+  It reads the files as text, so `changes` first parses every YAML file under
+  `.github` with the runner's `yq`: `rerun.yml` didn't parse from 2026-12-19 to
+  12-22, and GitHub ran none of its `workflow_run` triggers (#5962).
   `tests/ci/rerun.c`, in the `CI glue fixtures` job, also runs
   the cases recorded from the API in `tests/ci/rerun/cases.tsv` against their
   reports and Markdown: the 2026-11-11 outage's push and pull request, test,

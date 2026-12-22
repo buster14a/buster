@@ -3541,16 +3541,31 @@ static bool executable_test_frames(uint64_t seed)
                     const uint32_t read_again = executable_eh_frame(&link, atom, again, &plain_again, &shared);
                     executable_test_expect(&tally, read_again == read && plain_again == plain && memcmp(again, marks, sizeof(marks)) == 0, "the count by the CIEs found before", round);
                     executable_test_expect(&tally, plain == vector, vector ? "the vector path takes an atom of one CIE and its FDEs" : "the vector path leaves it to the walk", round);
-                    // The walk's marks: the FDEs' fixups and no other, and no byte past the atom's.
+                    // The walk's marks: the FDEs' fixups and no other, each with its CIE's place among the atom's, and no
+                    // byte past the atom's; and the CIEs' offsets, unless they are too many.
                     if (walked != UINT32_MAX && !vector)
                     {
                         memset(marked, 0, frames->fixup_count);
                     }
-                    for (uint32_t j = 0; walked != UINT32_MAX && !vector && j < walked; j += 1)
+                    uint32_t cie_count = 0;
+                    bool places = true;
+                    for (uint32_t offset = 0; walked != UINT32_MAX && !vector && frames->size - offset >= 8 && executable_load32(frames->bytes + offset) != 0;
+                         offset += 4 + executable_load32(frames->bytes + offset))
                     {
-                        marked[frames->fde_fixups[j]] = 1;
+                        const bool cie_record = executable_load32(frames->bytes + offset + 4) == 0;
+                        for (uint32_t j = 0; cie_record && j < walked; j += 1)
+                        {
+                            if (frames->fdes[j] + 4 - executable_load32(frames->bytes + frames->fdes[j] + 4) == offset)
+                            {
+                                marked[frames->fde_fixups[j]] = (uint8_t)(cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES ? 1 + cie_count : 33);
+                            }
+                        }
+                        places = places && (!cie_record || cie_count >= BUSTER_EXECUTABLE_EH_FRAME_CIES || fresh.walked_count > BUSTER_EXECUTABLE_EH_FRAME_CIES ||
+                                            fresh.walked_cies[cie_count] == offset);
+                        cie_count += cie_record ? 1 : 0;
                     }
                     executable_test_expect(&tally, walked == UINT32_MAX || memcmp(marks, marked, sizeof(marks)) == 0, vector ? "the vector path writes no marks" : "the walk's marks", round);
+                    executable_test_expect(&tally, walked == UINT32_MAX || vector || (places && fresh.walked_count == cie_count), "the CIEs the walk met", round);
                     // With entries: the reference's, from the FDEs before any terminator, or refused.
                     for (uint32_t j = 0; walked != UINT32_MAX && j < walked; j += 1)
                     {
@@ -3562,12 +3577,14 @@ static bool executable_test_frames(uint64_t seed)
                     memset(vector_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
                     // A walked atom's entries, from the fixups its marks have.
                     const bool counted = walked != UINT32_MAX && read == walked && !plain;
-                    const bool given = counted && executable_eh_frame_entries(&link, atom, walked, marks, walk_entries, header, address);
+                    const FixupId first = link.atoms.fixup_begin[atom];
+                    const uint32_t fixup_count = link.atoms.fixup_count[atom];
+                    const bool given = counted && executable_eh_frame_entries(&link, first, fixup_count, walked, marks, walk_entries, header, address);
                     executable_test_expect(&tally, !counted || (given == !refused && (refused || memcmp(walk_entries, expected, 8 * (uint64_t)walked) == 0)),
                                            refused ? "the marks' entries refuse one outside int32" : "the marks' entries", round);
                     // The vector path's atom's entries, from every fixup.
                     const bool taken = walked != UINT32_MAX && plain;
-                    const bool fits = taken && executable_eh_frame_entries(&link, atom, walked, 0, vector_entries, header, address);
+                    const bool fits = taken && executable_eh_frame_entries(&link, first, fixup_count, walked, 0, vector_entries, header, address);
                     executable_test_expect(&tally, !taken || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
                                            refused ? "the fixups' entries refuse one outside int32" : "the fixups' entries", round);
                     vector_taken += vector ? 1 : 0;
@@ -3910,6 +3927,65 @@ static bool executable_test_load_layout(const ExecutableTestDirectory* directory
     return executable_test_report(&tally);
 }
 
+// The link's writes that pool its CIEs (ExecutableOptions.pool_cies), staged and patched in place, on 1 and 3 lanes and
+// again: the same bytes each time, an .eh_frame smaller than without, a header that finds every FDE, and a program that
+// runs; and then a write without pooling, which gives the bytes it gave before them, since the link is as it was.
+static void executable_test_unwind_pooled(const ExecutableTestDirectory* directory, ExecutableTestTally* tally, Link* link, SymbolId start, String8 path)
+{
+    Scratch scratch = scratch_begin(0);
+    ExecutableResult result = { 0 };
+    const bool plain_written = executable_test_write(link, start, path, 1, &result, 0, 0);
+    const String8 plain = plain_written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+    const uint64_t fdes = result.fdes;
+    String8 first = { 0 };
+    for (uint32_t way = 0; way < 6; way += 1)
+    {
+        ExecutableTestWrite write = {
+            .link = link,
+            .options = {
+                .path = path,
+                .entry = start,
+                .pool_cies = true,
+                .stage = way % 2 != 0,
+            },
+        };
+        const bool written = lane_run(way < 4 ? 1 : 3, executable_test_lane_main, &write, 0) && write.succeeded;
+        const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+        executable_test_expect(tally, written && write.result.fdes == fdes, "a write that pools the CIEs", way);
+        first = way == 0 ? file : first;
+        executable_test_expect(tally, file.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0, "every write pools the same bytes", way);
+        executable_test_expect(tally, written && executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0), "the pooled program runs", way);
+    }
+    const ExecutableTestImage plain_image = executable_test_image(plain);
+    const ExecutableTestImage image = executable_test_image(first);
+    const Elf64_Shdr* plain_frames = executable_test_section(&plain_image, ".eh_frame");
+    const Elf64_Shdr* frames = executable_test_section(&image, ".eh_frame");
+    executable_test_expect(tally, plain_frames != 0 && frames != 0 && frames->sh_size < plain_frames->sh_size, "a smaller .eh_frame", 0);
+    // The walk of the output that every other write's has: each FDE's CIE, and the header's entries.
+    const uint64_t capacity = frames != 0 ? frames->sh_size / 8 + 1 : 0;
+    uint64_t* cies = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, capacity);
+    ExecutableTestFde* walked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ExecutableTestFde, capacity);
+    const uint64_t count = capacity != 0 && cies != 0 && walked != 0
+                               ? executable_test_walk_frames((const uint8_t*)first.pointer + frames->sh_offset, frames->sh_size, frames->sh_addr, cies, walked, capacity)
+                               : UINT64_MAX;
+    executable_test_expect(tally, count == fdes, "each pooled FDE points back to a CIE", count);
+    const Elf64_Shdr* header = executable_test_section(&image, ".eh_frame_hdr");
+    bool indexed = count == fdes && header != 0 && header->sh_size == BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes;
+    for (uint64_t i = 0; indexed && i < fdes; i += 1)
+    {
+        int32_t entry[2];
+        memcpy(entry, first.pointer + header->sh_offset + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * i, sizeof(entry));
+        const uint64_t fde = executable_test_fde_at(walked, count, (uint64_t)((int64_t)header->sh_addr + entry[1]));
+        indexed = fde < count && walked[fde].initial == (int64_t)header->sh_addr + entry[0];
+    }
+    executable_test_expect(tally, indexed, "the header finds every pooled FDE", 0);
+    const bool again = executable_test_write(link, start, path, 1, &result, 0, 0);
+    const String8 file = again ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+    executable_test_expect(tally, plain.pointer != 0 && file.pointer != 0 && file.length == plain.length && memcmp(file.pointer, plain.pointer, plain.length) == 0,
+                           "pooling leaves the link as it was", 0);
+    scratch_end(scratch);
+}
+
 static bool executable_test_unwind_links(const ExecutableTestDirectory* directory)
 {
     ExecutableTestTally tally = {
@@ -3934,6 +4010,7 @@ static bool executable_test_unwind_links(const ExecutableTestDirectory* director
         executable_test_expect(&tally, result.fdes == BUSTER_EXECUTABLE_TEST_UNWIND_FUNCTIONS + 1 && !result.fdes_in_order, "every FDE, out of order", result.fdes);
         printf("  functions out of their FDEs' order: %llu FDEs in %u atoms, %s\n", (unsigned long long)result.fdes, BUSTER_EXECUTABLE_TEST_UNWIND_ATOMS,
                result.fdes_in_order ? "in order" : "sorted");
+        executable_test_unwind_pooled(directory, &tally, &test.link, start, path);
     }
     if (frames != 0)
     {
@@ -4803,6 +4880,122 @@ static bool executable_test_parse_u64(const char* text, uint64_t* value)
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+// #5843: slots (ExecutableOptions.slot_sizes) in a link-order link, whose atoms are all in runs, and in one that isn't,
+// where only `mytab`'s are: every atom gets its slot, the unnamed ones of a class lie a slot and an alignment gap apart
+// in link order, and what the capture says each may fill in place overlaps no other atom and stays in its section. The
+// atoms' sizes differ, so that a slot tells whose it is after the writer moves the atoms.
+static bool executable_test_slots(const ExecutableTestDirectory* directory)
+{
+    ExecutableTestTally tally = {
+        .check = "slots",
+    };
+    static const uint8_t classes[] = { BUSTER_LINK_CLASS_TEXT, BUSTER_LINK_CLASS_DATA, BUSTER_LINK_CLASS_RODATA, BUSTER_LINK_CLASS_BSS, BUSTER_LINK_CLASS_DATA };
+    const uint32_t count = 75;
+    const String8 table = { .pointer = "mytab", .length = 5 };
+    char path_bytes[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    const String8 path = executable_test_path(directory, "slots", path_bytes);
+    for (uint32_t order = 0; order < 2; order += 1)
+    {
+        const LinkCapacity capacity = {
+            .names = 4,
+            .atoms = count + 2,
+            .symbols = 4,
+            .fixups = 16,
+        };
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin_with(&test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+        Link* link = &test.link;
+        Scratch scratch = scratch_begin(0);
+        const SymbolId entry = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        uint64_t* slots = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, count + 2);
+        built = built && entry != 0 && slots != 0;
+        for (uint32_t i = 0; built && i < count; i += 1)
+        {
+            // Every fifth atom is one of mytab's, a table without slots; the others' slots are their sizes and more.
+            const uint8_t class = classes[i % 5];
+            const uint8_t alignment = (uint8_t)(i % 7);
+            const uint64_t size = 1 + 3 * (uint64_t)i;
+            const AtomId atom = class == BUSTER_LINK_CLASS_BSS ? link_add_atom(link, class, alignment, size, 0, 0) : executable_test_data(&test, class, alignment, size, 0, 0);
+            built = atom != 0 && (i % 5 != 4 || link_set_atom_section(link, atom, table));
+            slots[atom] = i % 5 != 4 ? 2 * size + 64 : 0;
+        }
+        ExecutableTestCode code = { 0 };
+        executable_test_exit(&code, 0);
+        const AtomId start = built ? executable_test_code(&test, 16, &code, 1, entry) : 0;
+        built = start != 0 && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the fixture's link", order);
+        if (built)
+        {
+            slots[0] = 0;
+            slots[start] = 0;
+        }
+        String8 first = { 0 };
+        for (uint32_t l = 0; built && l < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); l += 1)
+        {
+            const uint32_t lanes = executable_test_lane_counts[l];
+            ExecutableCapture capture = {
+                .arena = scratch.arena,
+            };
+            ExecutableTestWrite write = {
+                .link = link,
+                .options = {
+                    .path = path,
+                    .entry = entry,
+                    .link_order = order != 0,
+                    .slot_sizes = slots,
+                    .capture = &capture,
+                },
+            };
+            const bool written = lane_run(lanes, executable_test_lane_main, &write, 0) && write.succeeded && capture.captured;
+            const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+            executable_test_expect(&tally, written && file.pointer != 0 && (first.pointer == 0 || (file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0)),
+                                   "every lane count writes the same file", lanes);
+            first = first.pointer == 0 ? file : first;
+            // The last unnamed atom of each class, in id order: a link-order run's in address order.
+            AtomId last[BUSTER_LINK_CLASS_COUNT] = { 0 };
+            uint32_t slotted = 0;
+            for (AtomId atom = 1; written && atom < link->atoms.count; atom += 1)
+            {
+                const uint8_t class = link->atoms.class[atom];
+                const uint64_t size = link->atoms.size[atom];
+                const uint64_t address = link->atoms.address[atom];
+                const uint64_t reserved = capture.atom_padded_sizes[atom];
+                const uint32_t section = executable_class_section(class, false);
+                const bool named = link->atoms.section[atom].length != 0;
+                const uint64_t extent = slots[atom] > size ? slots[atom] : size;
+                executable_test_expect(&tally, slots[atom] == 0 || (!named && slots[atom] == 2 * size + 64), "a slot stays its atom's", atom);
+                executable_test_expect(&tally, reserved >= extent && (order == 0 || reserved == extent), "the capture has an atom's slot", atom);
+                executable_test_expect(&tally, address >= capture.section_addresses[section] && address + reserved <= capture.section_addresses[section] + capture.section_sizes[section],
+                                       "what an atom may fill is its section's", atom);
+                bool alone = true;
+                for (AtomId other = 1; other < link->atoms.count; other += 1)
+                {
+                    alone = alone && (other == atom || link->atoms.address[other] >= address + reserved || link->atoms.address[other] + link->atoms.size[other] <= address);
+                }
+                executable_test_expect(&tally, alone, "what an atom may fill is no other atom's", atom);
+                if (order != 0 && !named)
+                {
+                    const AtomId before = last[class];
+                    const uint64_t end = before != 0 ? link->atoms.address[before] + capture.atom_padded_sizes[before] : address;
+                    const uint32_t log2 = executable_alignment_log2(class, link->atoms.alignment_log2[atom], size, false);
+                    executable_test_expect(&tally, address == executable_align(end, 1ull << log2), "a run's atoms lie a slot apart", atom);
+                    last[class] = atom;
+                }
+                slotted += slots[atom] != 0 ? 1 : 0;
+            }
+            executable_test_expect(&tally, written && slotted == count - count / 5, "every slot is there", lanes);
+            executable_test_expect(&tally, written && executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0), "the executable runs", lanes);
+        }
+        scratch_end(scratch);
+        executable_test_link_end(&test);
+    }
+    if (!directory->keep)
+    {
+        unlink(path.pointer);
+    }
+    return executable_test_report(&tally);
+}
+
 // The image offsets of the atoms of `section`: the lowest and the highest end, or false for a section without atoms.
 static bool executable_test_section_span(const Link* link, String8 section, uint64_t* start, uint64_t* end)
 {
@@ -5135,6 +5328,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_hash(seed) && passed;
         passed = executable_test_programs(&directory, seed, id_order, (uint32_t)functions) && passed;
         passed = executable_test_bound_sections(&directory) && passed;
+        passed = executable_test_slots(&directory) && passed;
         passed = executable_test_bound_conflict(&directory) && passed;
         passed = executable_test_bound_priorities() && passed;
         passed = executable_test_chunks(&directory) && passed;

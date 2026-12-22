@@ -126,7 +126,9 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
-  GC, literal pooling and CIE pooling are off by default; the debug
+  GC, literal pooling and CIE pooling are off by default, and
+  `--merge-strings` leaves a PIE's or a shared library's literals unmerged with
+  a note on standard error, not a warning (#5845); the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would

@@ -1721,6 +1721,12 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
         snprintf(log, sizeof(log), "%s/link", place);
         incremental = mkdir(place, 0755) == 0 && foreign_corpus_link(corpus, program, "buster-incremental", "--lanes=1", kind, link_inputs, link_count, output, log);
         foreign_test_expect(&corpus->tally, incremental, "link the corpus program with --incremental", what);
+        // And there must be slack: an --incremental link that reserves none is the plain link's bytes (#5843).
+        const DynamicTestImage plain_image = foreign_corpus_image(files[0]);
+        const DynamicTestImage slack_image = foreign_corpus_image(incremental ? foreign_test_read(arena, output) : (String8){ 0 });
+        const Elf64_Shdr* plain_text = dynamic_test_section(&plain_image, ".text");
+        const Elf64_Shdr* slack_text = dynamic_test_section(&slack_image, ".text");
+        foreign_test_expect(&corpus->tally, plain_text != 0 && slack_text != 0 && slack_text->sh_size >= plain_text->sh_size + 256, "--incremental reserves slack in .text", what);
     }
     // The shared kind's PIE, against the first reference linker's library, in every linker's directory.
     bool runnable = linked[0];

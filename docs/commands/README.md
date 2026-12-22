@@ -38,7 +38,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `foreign-gc` (section GC) | `foreign_gc.c` | [foreign-gc](foreign-gc.md) |
 | `benchmark-foreign-strings` | `foreign_strings.c` | [foreign-strings](foreign-strings.md) |
 | `foreign-unwind` (COMDAT unwind pruning) | `foreign_unwind.c` | [foreign-unwind](foreign-unwind.md) |
-| `foreign-unwind-dedup` (terminal CIE pooling) | `foreign_unwind_dedup.c` | [foreign-unwind-dedup](foreign-unwind-dedup.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
 | `test-link` | `link.c` | [link](link.md) |

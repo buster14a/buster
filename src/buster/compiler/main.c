@@ -146,8 +146,6 @@ int run_executable_benchmark(int argc, char** argv);
 #include <buster/compiler/foreign_link.c>
 #include <buster/compiler/foreign_relink.c>
 #include <buster/compiler/foreign_gc_link.c>
-#include <buster/compiler/foreign_unwind_dedup.c>
-#include <buster/compiler/foreign_unwind_dedup_link.c>
 #include <buster/compiler/foreign_strings.c>
 #include <buster/compiler/foreign_strings_link.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
@@ -187,15 +185,6 @@ int main_unit_link(int argc, char** argv, bool* found);
 int main_unit_executable(int argc, char** argv, bool* found);
 int main_unit_dynamic(int argc, char** argv, bool* found);
 int main_foreign_link_command(int count, char** arguments);
-
-#if !BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-// The foreign fixtures supply this shared helper's callers. Keep its semantic reference in the other units without
-// parsing the fixtures or emitting code; the executable unit still checks the real callers with unused warnings on.
-static BUSTER_MAYBE_UNUSED void main_foreign_test_interfaces(void)
-{
-    (void)&foreign_unwind_dedup_section_offset;
-}
-#endif
 
 // Runs the command argv[1] names if it is one of this unit's (*found). Each branch first tests the unit whose code it
 // is, so that the other units' branches fold to false (at the top). noinline keeps this function's frame, the tests'

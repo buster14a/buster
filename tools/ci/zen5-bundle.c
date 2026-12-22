@@ -2602,6 +2602,7 @@ static void snapshot_revision(const char* source, const char* side, const char* 
     bool flags_ok = flags_text != NULL;
     bool has_sysroot = false;
     bool has_gcc = false;
+    // The Zen 5 version's flags, or -march=znver5 in a tree from before #5827.
     bool has_znver5 = false;
     bool has_native = false;
     if (flags_ok)
@@ -2611,7 +2612,7 @@ static void snapshot_revision(const char* source, const char* side, const char* 
         {
             has_sysroot = has_sysroot || strcmp(line, sysroot_flag) == 0;
             has_gcc = has_gcc || strcmp(line, gcc_flag) == 0;
-            has_znver5 = has_znver5 || strcmp(line, "-march=znver5") == 0;
+            has_znver5 = has_znver5 || strcmp(line, "-mtune=znver5") == 0 || strcmp(line, "-march=znver5") == 0;
             has_native = has_native || strcmp(line, "-march=native") == 0 || strcmp(line, "-mtune=native") == 0;
         }
     }
@@ -2638,9 +2639,10 @@ static void snapshot_revision(const char* source, const char* side, const char* 
     char* gcc_quoted = shell_quote(gcc_toolchain);
     char* target_quoted = shell_quote(target_path);
     format_text(command, sizeof(command),
-        "set -euo pipefail; clang --target=x86_64-unknown-linux-gnu --sysroot=%s --gcc-toolchain=%s "
-        "-march=znver5 -dM -E -x c /dev/null | LC_ALL=C sort > %s",
-        sysroot_quoted, gcc_quoted, target_quoted);
+        "set -euo pipefail; cd %s; mapfile -d '' -t host_flags < <(./build.sh print-host-flags); test \"${#host_flags[@]}\" -gt 0; "
+        "clang --target=x86_64-unknown-linux-gnu --sysroot=%s --gcc-toolchain=%s "
+        "\"${host_flags[@]}\" -dM -E -x c /dev/null | LC_ALL=C sort > %s",
+        source_quoted, sysroot_quoted, gcc_quoted, target_quoted);
     free(sysroot_quoted);
     free(gcc_quoted);
     free(target_quoted);

@@ -130,6 +130,14 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Check that every workflow and action file parses
+        # GitHub drops the triggers of a file on main that doesn't parse, and says so only in a failed run without jobs:
+        # rerun.yml re-ran nothing for three days (#5962). The policy checks below read these files as text.
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z '.github/*.yml' '.github/*.yaml' | xargs -0 yq . > /dev/null
+
       - name: Build the selector and check it against this workflow and the sources
         # tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables against the
         # workflow (each output a step reads, each MEASURE name, each gated step changed alone) and the sources (each
@@ -318,8 +326,9 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && needs.changes.outputs.glue != 'false') || github.event_name == 'merge_group') }}
     runs-on: ubuntu-26.04
-    # The full offline inventory can exceed ten minutes, including its deliberate timeout and cleanup cases.
-    timeout-minutes: 20
+    # GitHub ends a job whose runner died only at this limit, and 5 minutes later (#5963): it is what one costs the
+    # merge queue. The longest of 497 passing runs (15-22 December 2026) took 5.4 minutes.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -490,7 +499,9 @@ jobs:
           test -s "$report/flags.nul"
           test -s "$report/sources.nul"
           printf '%s\0' src/buster/compiler/buster_ld.c tools/wavefront/wf_cc.c tools/wavefront/wf_driver.c >> "$report/sources.nul"
-          printf '%s\0' -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc > "$report/wavefront-flags.nul"
+          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+          test "${#host_flags[@]}" -gt 0
+          printf '%s\0' -O3 "${host_flags[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -Isrc > "$report/wavefront-flags.nul"
 
           analyze_unit()
           {
@@ -512,8 +523,8 @@ jobs:
           exit "$status"
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
       # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with the guide's flags and
-      # the pinned Clang, so that a change that breaks their build fails here. They are built for znver5 and not run:
-      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
+      # the pinned Clang, so that a change that breaks their build fails here. They are built with the Zen 5 version's flags
+      # and not run: nothing here needs an AVX-512 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
       # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
       # against the glibc functions it may call before glibc has initialised (tools/wavefront/wf_cc_glibc.allow, #5465).
       # The data-movement tracer (#5687) rides along, since nothing else builds it: its harness is compiled and runs its
@@ -523,12 +534,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          BUSTER_TOOLCHAIN: path
+          BUSTER_HOST_ARCH: vector
           LC_ALL: C
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/wavefront"
           mkdir -p "$out"
-          flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc)
+          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+          test "${#host_flags[@]}" -gt 0
+          flags=(-O3 "${host_flags[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc)
           clang "${flags[@]}" -no-pie tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
           wf=$!
           wf_cc()
@@ -710,7 +725,7 @@ jobs:
     # the plain configuration alone; the runs that run the sanitizer rows call it once with the plain and the three
     # sanitizer configurations as one pool. The hosted `native` plain row, which every run but a pull request kept
     # beside the pool, is gone (#5464): it drew 12 candidates and built its own compiler on 4 of them to run the
-    # inventory the pool's plain item runs, and the 9700X's -march=znver5 build (benchmark-prepare's native correctness)
+    # inventory the pool's plain item runs, and the 9700X's build of the same flags (benchmark-prepare's native correctness)
     # is the native coverage. The vector pool's sanitizer configurations replaced the `native` sanitizer rows (#2032, the
     # owner's go-ahead on 2026-11-14): each of their shards built its own instrumented compiler on whatever CPU it drew,
     # 35% of a merged candidate's runner time (#2703), and their MSan or TSan shard finished last in 18 of 43.

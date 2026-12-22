@@ -3438,7 +3438,7 @@ section.
 The selected section-to-atom map decides whether that FDE survives. A
 canonical symbol with the same name in a winning COMDAT group cannot keep
 the losing group's FDE alive. The pass also drops CIEs no retained FDE uses;
-deduplicating compatible live CIEs is a separate pass.
+the writer pools those that stay ("Pooling CIEs" below).
 
 The supported input is DWARF32 CIE version 1 or 3 with `zR`/`zPLR` augmentation
 and the optional signal-frame marker, and PC-relative signed four- or
@@ -3604,95 +3604,46 @@ remain separate decisions.
 Complete original build/test/benchmark logs and the frozen source manifest
 are retained in [the GC measurement directory](https://github.com/buster14a/buster-performance/tree/85fbcec02dafec90652bc56c24513e2622c06f61/docs/measurements/foreign-gc-2026-10-23).
 
-#### Foreign terminal CIE pooling
+#### Pooling CIEs
 
-`foreign_unwind_dedup_plan` considers EH atoms in their emitted order after
-COMDAT pruning and optional collection. Consecutive eligible fragments can
-share one byte-identical CIE only when its canonical fixup targets, kinds,
-relative offsets and full addends also match. A pool contains at most one
-distinct CIE, preserving the executable writer's single-CIE vector path.
-FDE order and the relative order of non-EH atoms remain unchanged. Variable
-record traversal and ordered pool formation are shared; bounded byte/fixup
-comparisons have exact and vector paths.
+Every object repeats the few CIEs its compiler gives its FDEs. With
+`--dedup-unwind` (`ExecutableOptions.pool_cies`) the writer leaves out all but
+the first of those that are alike, the same bytes and the same fixups, and
+points the others' FDEs to it, as lld, mold and GNU ld do
+([#5897](https://github.com/buster14a/buster/issues/5897), from the
+[measured design](https://github.com/buster14a/buster/issues/5846#issuecomment-7937269449)
+on #5846). It replaced a pass that copied the whole link to do so
+(`foreign_unwind_dedup.c`, 984 lines), took only atoms of one kind of CIE and
+refused shared libraries. "Pooling CIEs" in `executable_impl.c` describes the
+steps.
 
-Terminators, explicit/automatic roots, observable named anchors, references
-into unwind bytes and incompatible CIEs prevent unsafe pooling. A successful
-no-savings plan remains valid. An aliased CIE is distinct from a discarded
-record: its offset still maps to the retained CIE. Every original section
-has an explicit mapped endpoint, so a one-past symbol does not acquire the
-endpoint of a later fragment in the same pool. Pool alignment preserves the
-maximum input section alignment. Individual translated record positions
-preserve the writer's effective fragment requirement, `min(alignment, 4)`:
-the existing executable writer places EH fragments without inter-fragment
-padding. Tests include mixed 4-, 8- and 16-byte section alignments and
-multiple identical CIE records within one atom.
+- **The link isn't changed.** An atom that loses a CIE is written as runs of
+  whole records, each a piece of the file whose `ExecutableFrameRun` holds the
+  address the atom would have if all of it were where the run is. A field's
+  address, and an FDE's in `.eh_frame_hdr`, are then computed as in any atom.
+  The header has as many entries as without pooling.
+- **`.eh_frame`'s atoms are counted and placed by the lanes that read their
+  frames**, whose shares are contiguous in id order, as the section is. No
+  lane waits for another more than in a link without pooling, unless an input
+  has a symbol for its `.eh_frame` section (an older GNU `as` gives every
+  section one): one more pass over the fixups then finds the atoms they reach.
+- **An atom keeps its CIEs** when a symbol names a place in it, or a fixup
+  reaches it through its section's symbol, since its offsets then have to stay
+  the atom's (the C runtime's `__EH_FRAME_BEGIN__`); in a position-independent
+  output, when it has an absolute 64-bit field, which the loader relocates at
+  the atom's address; when it has more than 8 CIEs, as `ld -r` merges them;
+  and when a CIE's length isn't a multiple of 4.
+- **A scripted, a 32-bit and an `--emit-relocs` output keep every CIE**, and
+  `-r` refuses the option. The daemon links in full on every request of such a
+  link (#5900).
+- A write that patches in place, one in order or without
+  `ExecutableOptions.stage`, patches a copy of `.eh_frame`: the FDEs of the
+  link's own bytes still point to their atoms' CIEs, by which another write
+  counts them.
 
-`foreign_unwind_dedup_link` returns a distinct wrapper with fresh mutable
-Link columns, bytes, object maps, root/export arrays and historical unwind
-record maps. Symbol and name IDs remain stable. The wrapper's section maps
-are authoritative for original-ELF-to-pooled byte offsets; historical unwind
-plans retain pre-pooling coordinates, with remapped code-owner atom IDs.
-Immutable library metadata and historical unwind bytes remain borrowed, so
-the `Foreign`, input and both output arenas must outlive the result. Input
-and output are distinct. Any failure rolls arena lengths back and preserves
-both caller objects. `UNSUPPORTED` permits an unchanged-input fallback; it
-does not authorize ignoring malformed input or memory failures.
-
-The output is terminal: it may go to compatible string pooling and the
-executable writer, never back to GC, original relocation import or ET_REL
-writing. Shared-object output is outside this initial contract. A pooled
-wrapper documents this caller contract; its embedded `Link` is not a runtime
-tag that prevents misuse by an unrelated consumer. A pooled
-EH atom uses unit zero; only an EH pool as the source of a reference may
-refer to its constituent units' locals. A local target inside an EH pool
-does not gain a cross-unit exception. The adapter copies the whole link
-for transactional publication, including successful no-savings cases; that
-cost is part of acceptance rather than assumed negligible.
-
-`test-foreign --cross-check` checks plans, capacities, rollback, exact/vector
-agreement, record and endpoint mappings, fixup signatures, pins and alignment.
-The integrated fixture composes losing COMDAT pruning, GC and CIE pooling,
-then runs an original C++ throw/catch/destructor program with personality
-and LSDA records. That runtime gate is separate from the synthetic timing
-fixture and does not establish general C++ corpus coverage.
-
-`benchmark-foreign-unwind-dedup --counts 8,1024 --runs 21` compares exact and
-vector whole links with pooling on/off. Its original static leaf objects
-have either identical CIEs or different code-alignment factors unused by
-their instruction-free FDEs. An independent original-section/FDE map replay,
-runtime checksum and full output-byte comparison run outside timing. Unique
-CIE outputs must match across pooling states as well as paths. Timed work
-includes fresh arenas, input mapping/resolution, conversion, optional
-pooling, writer close and cleanup. Fixture/command generation, output unlink,
-conditioning and validation are excluded; input files and scratch caches
-are warm. Retained arena lengths exclude mappings and transient scratch and
-are not peak RSS. Wall spread, reference TSC ticks, removed records/bytes
-and output size accompany phase and total medians.
-
-Run independently started repetitions under the shared 9700X lock on CPU 2,
-varying `--order`/`--schedule` and optionally `--after-scalar`. Phase medians
-need not add to the total median. This original single-lane static fixture
-supplies no dynamic, COMDAT, personality/LSDA, corpus or scaling performance
-claim. The isolated slice passed its build, full foreign cross-check and
-call-graph gate on the locked 9700X, including 812 pooling checks, 136
-COMDAT/GC/CIE composition checks and 72 C++ unwind runtime checks. Three
-independently started CPU-2 benchmark processes each passed 1,118 pipeline
-checks. The [retained evidence and precise process-median tables](https://github.com/buster14a/buster-performance/blob/85fbcec02dafec90652bc56c24513e2622c06f61/docs/measurements/foreign-cie-2026-10-23/README.md)
-identify the frozen source/binary and timing boundaries; host input identity
-receipts remain pending.
-
-At 1,024 leaves, duplicate-CIE whole-link medians fall by 18.13% on the exact
-path and 19.14% on the vector path, while retained arena bytes increase.
-The unique-CIE control also gets faster with no records or bytes removed:
-the adapter copies the link and changes memory placement, so these figures
-do not establish a CIE-only or SIMD-only cause. Peak RSS was not measured;
-the eight-leaf changes remain limited observations at the recorded spread.
-These isolated runs use the newer writer's additional 4,096-byte file gap
-and are not mixed with earlier composed-snapshot timings. Performance
-qualification remains pending: all three processes used `--after-scalar 0`;
-bounded repeated `--after-scalar 100` processes and review of the exact
-build's emitted assembly remain before final SIMD-state acceptance. Broader
-corpus and scaling acceptance remain open. Pooling stays opt-in.
+`.eh_frame` comes out at lld's size on #4273's inputs: 4,608,712 bytes for 512
+C objects, where 514 CIEs become 1, and 736,352 for 128 C++ objects, where 259
+become 2 (the pass before it removed none of these).
 
 #### Steps 1 to 5, as built
 
@@ -4564,7 +4515,8 @@ Three things differ from the RAD Debugger, each measured below:
 - **The barrier waits before it sleeps.** On Linux the RAD Debugger's barrier
   is `pthread_barrier_wait`, which sleeps in the kernel at every wait. Here a
   waiting lane spins for 128 pauses (1.5 µs on the 9700X), then waits in
-  `mwaitx` for the generation word's line to be written, for up to 1 ms,
+  `mwaitx` for the generation word's line to be written (in the shipped build,
+  which has no `mwaitx`, it goes on spinning, #5827), for up to 1 ms,
   before it sleeps ("How long to wait before sleeping" below). It sets a bit
   in the generation word first, so a sync at which no lane slept makes no
   system call.
@@ -4781,8 +4733,8 @@ the futex:
 CPUs the process may run on (`lane_group_shares_cpus`: one `sched_getaffinity`
 as it starts, 0.40 µs, and a group of one lane or one pinned to a CPU per lane
 makes none) skips the wait in `mwaitx`, and the spin that takes its place in a
-build without it (every Intel host, and a baseline `-march=x86-64` build on AMD
-too), for `lane_sleep` at once: either holds a CPU a lane that hasn't arrived
+build without it (every Intel host, and since #5827 the shipped `znver5` and
+`vector` builds on AMD too), for `lane_sleep` at once: either holds a CPU a lane that hasn't arrived
 needs, for up to 1 ms, so that every sync costs a timeslice. On a two-core,
 four-CPU set of the development host (a Ryzen 9 7940HS, so these are not 9700X
 figures), `test-lanes`' eight lanes and 10,000 rounds took 97.8 s before the

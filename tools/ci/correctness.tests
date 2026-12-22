@@ -62,7 +62,8 @@ clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-fu
 # objects through --daemon: after an equal-size edit the daemon's patched output must be a fresh link's bytes and run
 # as it does, for a thread-local program, one without external symbols and one with constructors and data pointers,
 # PIE and not, plain and --incremental, and with --entries 2 evicting entries (#5397, tests/foreign/daemon.c); -v, -V and
-# --version print and link through a client as without a daemon (#5844). Only an
+# --version print and link through a client as without a daemon (#5844). Edits that change a C++ unit's sizes must be
+# patched in --incremental's slack, and match a fresh link (#5843). Only an
 # installed product (BUSTER_PRODUCT) without one, packed by a revision before it, builds it here as before.
 ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
 if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then

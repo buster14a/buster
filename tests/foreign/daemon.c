@@ -10,12 +10,25 @@
 // a PIE and as a position-dependent executable, plain and --incremental. The daemon used to patch other atoms than the
 // edited ones once the writer had reordered the atoms, and --incremental to pad .init_array with null entries. Then a
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
-// edit after must still match a fresh link. Last, -v, -V and --version, on the line and in a response file, must print
-// through a daemon's client what they print without a daemon, and link or not alike (#5844).
+// edit after must still match a fresh link. Links whose literals --merge-strings can't merge get the linker's note
+// (#5845) from the daemon as well, also when it keeps an unchanged output, and none once they merge. Last, -v, -V and
+// --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
+// and link or not alike (#5844).
+//
+// The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
+// between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
+// any slack, as a PIE, a position-dependent executable and a shared library, plain, with --incremental, --gc-sections
+// and --dedup-unwind. --incremental must reserve slack in .text, .rodata, .data and .bss, and the daemon must patch the
+// edits that fit it: the C unit after stays where it was, while a fresh link of the grown unit moves it, since the
+// slack grows with the section. So a patched output's bytes are its own, and its runs, its symbols, its line tables and
+// llvm-dwarfdump --verify's verdict must be the fresh link's. Every other output must be the fresh link's bytes, with
+// --incremental beside --gc-sections, --dedup-unwind, --merge-strings and -Map too, whose map must match as well. A link
+// that reserves nothing, or a daemon that relinks for each growth, writes correct outputs and fails here.
 //
 // daemon BUSTER_LD [CLANG]
 
 #define _GNU_SOURCE
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -332,6 +345,468 @@ static bool daemon_test_stop(DaemonTest* test)
     return stopped && exited;
 }
 
+// The edited unit's edits (its EDIT). A step's edit takes the object the step before linked.
+typedef enum DaemonTestEdit
+{
+    DAEMON_TEST_EDIT_BASE,
+    DAEMON_TEST_EDIT_EQUAL,
+    DAEMON_TEST_EDIT_GROWN,
+    DAEMON_TEST_EDIT_SHRUNK,
+    DAEMON_TEST_EDIT_OUTGROWN,
+    DAEMON_TEST_EDITS,
+} DaemonTestEdit;
+
+// -O0 keeps an edit to the sizes it means to change: the unit's sections and symbols, its unwind records and its
+// .debug_info stay, whatever the compiler, and its .debug_line grows, which the daemon appends anew. `first` changes its
+// size, so `second` to `total` move within .text, `behind` within .data and `behind_room` within .bss; `second`'s
+// catch and `third`'s throw read .eh_frame, .eh_frame_hdr and .gcc_except_table after the move. The arrays' alignment
+// is their own, since clang's follows the size and the daemon relinks a section whose alignment changes, as it does one
+// with -fPIC's general-dynamic thread-local accesses: hence initial-exec. The catch names no type, whose pointer in .data
+// a PIE's loader relocates, since the daemon relinks a section with such a pointer.
+static const char daemon_test_edited_source[] =
+    "extern \"C\" int printf(const char*, ...);\n"
+    "#define TWO(x) x x\n"
+    "#define FOUR(x) TWO(x) TWO(x)\n"
+    "#define SIXTEEN(x) FOUR(FOUR(x))\n"
+    "#if EDIT == 0\n"
+    "#define STEPS FOUR(r = r * 3 + 1;)\n"
+    "#define VALUES 1, 2, 3, 4, 5, 6\n"
+    "#define LABEL \"base label\"\n"
+    "#define ROOM 48\n"
+    "#elif EDIT == 1\n"
+    "#define STEPS FOUR(r = r * 3 + 2;)\n"
+    "#define VALUES 1, 2, 3, 4, 5, 7\n"
+    "#define LABEL \"even label\"\n"
+    "#define ROOM 48\n"
+    "#elif EDIT == 2\n"
+    "#define STEPS FOUR(TWO(r = r * 3 + 3;))\n"
+    "#define VALUES 1, 2, 3, 4, 5, 6, 7, 8, 9, 10\n"
+    "#define LABEL \"a label that has grown by some words\"\n"
+    "#define ROOM 90\n"
+    "#elif EDIT == 3\n"
+    "#define STEPS r = r * 3 + 4;\n"
+    "#define VALUES 9, 8, 7\n"
+    "#define LABEL \"small\"\n"
+    "#define ROOM 20\n"
+    "#else\n"
+    "#define STEPS SIXTEEN(FOUR(FOUR(r = r * 3 + 5;)))\n"
+    "#define VALUES 5, 4, 3, 2\n"
+    "#define LABEL \"a unit larger than its slot\"\n"
+    "#define ROOM 48\n"
+    "#endif\n"
+    "extern \"C\" __thread int depth;\n"
+    "static __thread int calls;\n"
+    "#pragma GCC visibility push(hidden)\n"
+    "extern \"C\" { extern const char label[]; extern int values[]; extern int behind; extern unsigned char room[]; extern int behind_room;\n"
+    "int second(int x); int third(int x); int total(void); }\n"
+    "#pragma GCC visibility pop\n"
+    "__attribute__((aligned(16))) const char label[] = LABEL;\n"
+    "__attribute__((aligned(16))) int values[] = { VALUES };\n"
+    "int behind = 77;\n"
+    "__attribute__((aligned(16))) unsigned char room[ROOM];\n"
+    "int behind_room;\n"
+    "extern \"C\" int first(int x) { int r = x; calls += 1; STEPS return r; }\n"
+    "int third(int x) { if (x > 1) throw x + (int)sizeof(values); return first(x); }\n"
+    "int second(int x) { int r = 0; try { r = third(x); } catch (...) { r = 1000 + x; depth += 1; } return r; }\n"
+    "int total(void)\n"
+    "{\n"
+    "    int sum = behind + behind_room * 10000 + calls * 100;\n"
+    "    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i += 1) sum += values[i];\n"
+    "    for (unsigned i = 0; i < sizeof(room); i += 1) { sum += room[i] * 1000000; room[i] = 1; }\n"
+    "    behind_room += 1;\n"
+    "    printf(\"%s %d\\n\", label, depth);\n"
+    "    return sum;\n"
+    "}\n";
+
+// The unit after the edited one, whose atoms' places tell a patch from a relink.
+static const char daemon_test_after_source[] =
+    "int printf(const char*, ...);\n"
+    "__thread int depth = 3;\n"
+    "__attribute__((visibility(\"hidden\"))) extern int behind;\n"
+    "__attribute__((visibility(\"hidden\"))) int second(int x);\n"
+    "__attribute__((visibility(\"hidden\"))) int total(void);\n"
+    "int first(int x);\n"
+    "__attribute__((visibility(\"hidden\"))) const char after_label[] = \"after\";\n"
+    "__attribute__((visibility(\"hidden\"))) int after_values[] = { 40, 2 };\n"
+    "__attribute__((visibility(\"hidden\"))) int after_room[4];\n"
+    "int entry(void)\n"
+    "{\n"
+    "    after_room[1] += behind + after_values[0];\n"
+    "    for (int i = 0; i < 4; i += 1) printf(\"%d %d \", first(i), second(i));\n"
+    "    int sum = total();\n"
+    "    sum += total();\n"
+    "    printf(\"%s %d %d %d\\n\", after_label, sum, after_room[1], after_room[2]);\n"
+    "    return 0;\n"
+    "}\n"
+    "int main(void) { return entry(); }\n";
+
+// Runs a shared library's `entry`.
+static const char daemon_test_host_source[] =
+    "#include <dlfcn.h>\n"
+    "int main(int argc, char** argv)\n"
+    "{\n"
+    "    void* library = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n"
+    "    int (*entry)(void) = library ? (int (*)(void))dlsym(library, \"entry\") : 0;\n"
+    "    return entry ? entry() : 99;\n"
+    "}\n";
+
+// Compiles `source` (NAME.EXTENSION, already written) to `object` with `options`, up to a null one.
+static bool daemon_test_build(const DaemonTest* test, const char* source, const char* object, const char* const* options)
+{
+    char* arguments[16] = { (char*)test->clang };
+    uint32_t count = 1;
+    for (uint32_t i = 0; options[i] != NULL && count + 4 < 16; i += 1)
+    {
+        arguments[count] = (char*)options[i];
+        count += 1;
+    }
+    arguments[count] = (char*)source;
+    arguments[count + 1] = "-o";
+    arguments[count + 2] = (char*)object;
+    return daemon_test_spawn(test, arguments, environ, NULL) == 0;
+}
+
+// The section `name`'s index in an ELF file's bytes, or 0.
+static uint32_t daemon_test_section(const char* bytes, uint64_t length, const char* name)
+{
+    uint32_t result = 0;
+    const Elf64_Ehdr* header = (const Elf64_Ehdr*)(const void*)bytes;
+    if (bytes != NULL && length >= sizeof(*header) && header->e_shoff + header->e_shnum * sizeof(Elf64_Shdr) <= length && header->e_shstrndx < header->e_shnum)
+    {
+        const Elf64_Shdr* sections = (const Elf64_Shdr*)(const void*)(bytes + header->e_shoff);
+        for (uint32_t i = 1; result == 0 && i < header->e_shnum; i += 1)
+        {
+            result = strcmp(bytes + sections[header->e_shstrndx].sh_offset + sections[i].sh_name, name) == 0 ? i : 0;
+        }
+    }
+    return result;
+}
+
+// The symbol `name` of the table `table` (.symtab or .dynsym) in an ELF file's bytes, or null.
+static const Elf64_Sym* daemon_test_symbol(const char* bytes, uint64_t length, const char* table, const char* name)
+{
+    const Elf64_Sym* result = NULL;
+    const uint32_t index = daemon_test_section(bytes, length, table);
+    if (index != 0)
+    {
+        const Elf64_Shdr* sections = (const Elf64_Shdr*)(const void*)(bytes + ((const Elf64_Ehdr*)(const void*)bytes)->e_shoff);
+        const Elf64_Sym* symbols = (const Elf64_Sym*)(const void*)(bytes + sections[index].sh_offset);
+        const char* names = bytes + sections[sections[index].sh_link].sh_offset;
+        for (uint64_t i = 1; result == NULL && i < sections[index].sh_size / sizeof(Elf64_Sym); i += 1)
+        {
+            result = symbols[i].st_shndx != SHN_UNDEF && strcmp(names + symbols[i].st_name, name) == 0 ? &symbols[i] : NULL;
+        }
+    }
+    return result;
+}
+
+static uint64_t daemon_test_address(const char* bytes, uint64_t length, const char* name)
+{
+    const Elf64_Sym* symbol = daemon_test_symbol(bytes, length, ".symtab", name);
+    return symbol != NULL ? symbol->st_value : 0;
+}
+
+// The edited unit's last atom of each class that has slack, the unit after's first, and the least slack between them.
+typedef struct DaemonTestSlack DaemonTestSlack;
+struct DaemonTestSlack
+{
+    const char* last;
+    const char* next;
+    uint64_t least;
+};
+
+static const DaemonTestSlack daemon_test_slacks[] = {
+    { "total", "entry", 256 },
+    { "label", "after_label", 64 },
+    { "behind", "after_values", 64 },
+    { "behind_room", "after_room", 64 },
+};
+
+#define DAEMON_TEST_SLACKS (sizeof(daemon_test_slacks) / sizeof(daemon_test_slacks[0]))
+
+static const char* const daemon_test_symbols[] = {
+    "first", "second", "third", "total", "label", "values", "behind", "room", "behind_room", "entry", "main", "after_label", "after_values", "after_room",
+};
+
+#define DAEMON_TEST_SYMBOLS (sizeof(daemon_test_symbols) / sizeof(daemon_test_symbols[0]))
+
+// Whether both outputs give each of the program's symbols one size and one type, and .dynsym's too where they have one.
+static bool daemon_test_same_symbols(const char* a, uint64_t a_length, const char* b, uint64_t b_length)
+{
+    static const char* const tables[] = { ".symtab", ".dynsym" };
+    bool result = daemon_test_symbol(a, a_length, ".symtab", "first") != NULL;
+    for (uint32_t t = 0; t < 2; t += 1)
+    {
+        for (uint32_t i = 0; i < DAEMON_TEST_SYMBOLS; i += 1)
+        {
+            const Elf64_Sym* one = daemon_test_symbol(a, a_length, tables[t], daemon_test_symbols[i]);
+            const Elf64_Sym* other = daemon_test_symbol(b, b_length, tables[t], daemon_test_symbols[i]);
+            result = result && (one == NULL) == (other == NULL) && (one == NULL || (one->st_size == other->st_size && one->st_info == other->st_info));
+        }
+    }
+    return result;
+}
+
+// Runs llvm-dwarfdump with `option` on the output `name`, its text in `text` (which the caller frees) and its status.
+static int daemon_test_dwarfdump(const DaemonTest* test, const char* option, const char* name, char** text, uint64_t* length)
+{
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(output, sizeof(output), "%s/%s.dwarf", test->directory, name);
+    char* arguments[] = { "llvm-dwarfdump", (char*)option, (char*)name, NULL };
+    const int result = daemon_test_spawn(test, arguments, environ, output);
+    *text = daemon_test_read(output, length);
+    if (*text != NULL)
+    {
+        (*text)[*length] = 0;
+    }
+    return result;
+}
+
+// The rows of the line tables that the output's units name (DW_AT_stmt_list), as FUNCTION+OFFSET and the row's own line,
+// column and flags, in a buffer the caller frees: the same text for two layouts of one program. A daemon's output may
+// hold a table that no unit names any more, whose rows aren't the program's.
+static char* daemon_test_lines(const DaemonTest* test, const char* name, uint32_t* rows)
+{
+    char elf_path[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(elf_path, sizeof(elf_path), "%s/%s", test->directory, name);
+    uint64_t elf_length = 0;
+    uint64_t info_length = 0;
+    uint64_t line_length = 0;
+    char* elf = daemon_test_read(elf_path, &elf_length);
+    char* info = NULL;
+    char* lines = NULL;
+    const bool dumped = daemon_test_dwarfdump(test, "--debug-info", name, &info, &info_length) == 0 && daemon_test_dwarfdump(test, "--debug-line", name, &lines, &line_length) == 0;
+    char* result = NULL;
+    size_t result_length = 0;
+    FILE* out = dumped && elf != NULL && info != NULL && lines != NULL ? open_memstream(&result, &result_length) : NULL;
+    *rows = 0;
+    for (const char* unit = out != NULL ? strstr(info, "DW_AT_stmt_list") : NULL; unit != NULL; unit = strstr(unit + 1, "DW_AT_stmt_list"))
+    {
+        const char* offset = strstr(unit, "(0x");
+        char header[64];
+        snprintf(header, sizeof(header), "debug_line[0x%08llx]", offset != NULL ? strtoull(offset + 1, NULL, 16) : ~0ull);
+        const char* table = strstr(lines, header);
+        const char* end = table != NULL ? strstr(table + 1, "debug_line[0x") : NULL;
+        end = end != NULL ? end : lines + line_length;
+        fprintf(out, "unit\n");
+        for (const char* row = table != NULL ? strstr(table, "\n0x") : NULL; row != NULL && row < end; row = strstr(row + 1, "\n0x"))
+        {
+            char* rest = NULL;
+            const uint64_t address = strtoull(row + 1, &rest, 16);
+            const char* function = "none";
+            uint64_t start = 0;
+            for (uint32_t i = 0; i < DAEMON_TEST_SYMBOLS; i += 1)
+            {
+                const Elf64_Sym* symbol = daemon_test_symbol(elf, elf_length, ".symtab", daemon_test_symbols[i]);
+                const bool nearer = symbol != NULL && ELF64_ST_TYPE(symbol->st_info) == STT_FUNC && symbol->st_value <= address && symbol->st_value > start;
+                function = nearer ? daemon_test_symbols[i] : function;
+                start = nearer ? symbol->st_value : start;
+            }
+            fprintf(out, "%s+%llu%.*s\n", function, (unsigned long long)(address - start), (int)strcspn(rest, "\n"), rest);
+            *rows += 1;
+        }
+    }
+    if (out != NULL)
+    {
+        fclose(out);
+    }
+    free(elf);
+    free(info);
+    free(lines);
+    return result;
+}
+
+// Whether two outputs have the same line tables, by function and offset, and the same verdict of llvm-dwarfdump --verify.
+static bool daemon_test_same_debug(const DaemonTest* test, const char* a, const char* b)
+{
+    uint32_t a_rows = 0;
+    uint32_t b_rows = 0;
+    char* a_lines = daemon_test_lines(test, a, &a_rows);
+    char* b_lines = daemon_test_lines(test, b, &b_rows);
+    char* verdicts[2] = { NULL, NULL };
+    uint64_t length = 0;
+    const int a_status = daemon_test_dwarfdump(test, "--verify", a, &verdicts[0], &length);
+    const int b_status = daemon_test_dwarfdump(test, "--verify", b, &verdicts[1], &length);
+    const bool result = a_lines != NULL && b_lines != NULL && a_rows > 30 && a_rows == b_rows && strcmp(a_lines, b_lines) == 0 && a_status == 0 && b_status == 0;
+    free(a_lines);
+    free(b_lines);
+    free(verdicts[0]);
+    free(verdicts[1]);
+    return result;
+}
+
+// Links edited.o and after.o into `output`: `kind` is clang's -pie, -no-pie or -shared, `option` the linker's or null.
+static bool daemon_test_resize_link(DaemonTest* test, const char* kind, const char* option, bool daemon, const char* output)
+{
+    char ld_path[PATH_MAX + 16];
+    char linker_option[128];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(linker_option, sizeof(linker_option), "-Wl,%s", option != NULL ? option : "");
+    snprintf(log, sizeof(log), "%s/%s.link", test->directory, output);
+    char* arguments[] = { (char*)test->clang, (char*)kind, ld_path, "edited.o", "after.o", "-lstdc++", "-o", (char*)output, option != NULL ? linker_option : NULL, NULL };
+    const bool result = daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log) == 0;
+    if (!result)
+    {
+        uint64_t length = 0;
+        char* text = daemon_test_read(log, &length);
+        printf("  daemon: link of %s failed:\n%.*s\n", output, (int)(length < 2048 ? length : 2048), text != NULL ? text : "");
+        free(text);
+    }
+    return result;
+}
+
+// Runs an output, a shared one in the host.
+static void daemon_test_resize_run(const DaemonTest* test, const char* name, bool shared, DaemonTestRun* run)
+{
+    if (shared)
+    {
+        char output[DAEMON_TEST_PATH_BYTES + 64];
+        char library[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(output, sizeof(output), "%s/%s.out", test->directory, name);
+        snprintf(library, sizeof(library), "./%s", name);
+        char* arguments[] = { "./host", library, NULL };
+        run->status = daemon_test_spawn(test, arguments, environ, output);
+        uint64_t length = 0;
+        char* bytes = daemon_test_read(output, &length);
+        run->length = length < sizeof(run->output) ? length : sizeof(run->output);
+        if (bytes != NULL)
+        {
+            memcpy(run->output, bytes, run->length);
+        }
+        free(bytes);
+    }
+    else
+    {
+        daemon_test_execute(test, name, run);
+    }
+}
+
+// The edits of a size of their own as one kind of output with one option: `flavor` names the edited unit's objects.
+// --incremental with another option (after a comma) still reserves slack, but the daemon relinks a new size, and writes
+// the map again where the link has one (resize.map).
+static void daemon_test_resize_case(DaemonTest* test, const char* kind, const char* option, const char* flavor)
+{
+    // The first growth follows an edit of the seed that kept its size: a relink would hide that a slot has no room.
+    static const DaemonTestEdit incremental_steps[] = {
+        DAEMON_TEST_EDIT_BASE, DAEMON_TEST_EDIT_EQUAL, DAEMON_TEST_EDIT_GROWN, DAEMON_TEST_EDIT_SHRUNK,
+        DAEMON_TEST_EDIT_GROWN, DAEMON_TEST_EDIT_OUTGROWN, DAEMON_TEST_EDIT_SHRUNK,
+    };
+    static const char* const names[DAEMON_TEST_EDITS] = { "base", "equal", "grown", "shrunk", "outgrown" };
+    const bool incremental = option != NULL && strncmp(option, "--incremental", 13) == 0;
+    const bool patches = incremental && option[13] == 0;
+    const bool mapped = option != NULL && strstr(option, "-Map=") != NULL;
+    const bool shared = strcmp(kind, "-shared") == 0;
+    const uint32_t steps = patches ? sizeof(incremental_steps) / sizeof(incremental_steps[0]) : 4;
+    char object[DAEMON_TEST_PATH_BYTES + 64];
+    char patched_path[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_path[DAEMON_TEST_PATH_BYTES + 64];
+    char map_path[DAEMON_TEST_PATH_BYTES + 64];
+    char patched[128];
+    snprintf(map_path, sizeof(map_path), "%s/resize.map", test->directory);
+    snprintf(object, sizeof(object), "%s/edited.o", test->directory);
+    snprintf(patched, sizeof(patched), "resize%s%s", kind, option != NULL ? option : "");
+    snprintf(patched_path, sizeof(patched_path), "%s/%s", test->directory, patched);
+    snprintf(fresh_path, sizeof(fresh_path), "%s/resize-fresh", test->directory);
+    // Where the last relink put the unit after's first atoms, which patches keep.
+    uint64_t places[DAEMON_TEST_SLACKS] = { 0 };
+    DaemonTestRun before = { 0 };
+    bool linked = true;
+    for (uint32_t step = 0; linked && step < steps; step += 1)
+    {
+        const DaemonTestEdit edit = incremental_steps[step];
+        char what[256];
+        char source[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(what, sizeof(what), "%s %s, step %u, %s", kind, option != NULL ? option : "plain", step, names[edit]);
+        snprintf(source, sizeof(source), "%s/edited-%s-%d.o", test->directory, flavor, (int)edit);
+        uint64_t length = 0;
+        char* bytes = daemon_test_read(source, &length);
+        linked = bytes != NULL && daemon_test_write(object, bytes, length) && daemon_test_resize_link(test, kind, option, true, patched);
+        uint64_t patched_map_length = 0;
+        char* patched_map = linked && mapped ? daemon_test_read(map_path, &patched_map_length) : NULL;
+        linked = linked && daemon_test_resize_link(test, kind, option, false, "resize-fresh");
+        uint64_t fresh_map_length = 0;
+        char* fresh_map = linked && mapped ? daemon_test_read(map_path, &fresh_map_length) : NULL;
+        const bool same_map = !mapped || (patched_map != NULL && fresh_map != NULL && fresh_map_length != 0 && patched_map_length == fresh_map_length &&
+                                          memcmp(patched_map, fresh_map, fresh_map_length) == 0);
+        daemon_test_expect(test, same_map, "the daemon's map is the fresh link's", what);
+        free(patched_map);
+        free(fresh_map);
+        free(bytes);
+        daemon_test_expect(test, linked, "the edited unit links through the daemon and without it", what);
+        if (linked)
+        {
+            uint64_t patched_length = 0;
+            uint64_t fresh_length = 0;
+            char* patched_bytes = daemon_test_read(patched_path, &patched_length);
+            char* fresh_bytes = daemon_test_read(fresh_path, &fresh_length);
+            // A seed and an edit past the slack are linked in full, and an edit of the same size keeps their bytes.
+            const bool full = step == 0 || edit == DAEMON_TEST_EDIT_OUTGROWN;
+            const bool resized = patches && step > 1 && !full;
+            bool slack = true;
+            bool kept = true;
+            bool moved = true;
+            for (uint32_t i = 0; i < DAEMON_TEST_SLACKS; i += 1)
+            {
+                const Elf64_Sym* last = daemon_test_symbol(fresh_bytes, fresh_length, ".symtab", daemon_test_slacks[i].last);
+                const uint64_t next = daemon_test_address(fresh_bytes, fresh_length, daemon_test_slacks[i].next);
+                const uint64_t place = daemon_test_address(patched_bytes, patched_length, daemon_test_slacks[i].next);
+                slack = slack && last != NULL && next >= last->st_value + last->st_size + daemon_test_slacks[i].least;
+                places[i] = full ? place : places[i];
+                kept = kept && place != 0 && place == places[i];
+                moved = moved && next != place;
+            }
+            daemon_test_expect(test, slack == incremental, incremental ? "--incremental reserves slack after the unit's sections" : "only --incremental reserves slack", what);
+            if (resized)
+            {
+                daemon_test_expect(test, kept && moved, "the daemon patches the resized unit in its slots", what);
+                daemon_test_expect(test, daemon_test_same_symbols(patched_bytes, patched_length, fresh_bytes, fresh_length), "the patched output's symbols are the fresh link's", what);
+                daemon_test_expect(test, daemon_test_same_debug(test, patched, "resize-fresh"), "the patched output's line tables are the fresh link's", what);
+            }
+            else
+            {
+                const bool same = patched_bytes != NULL && fresh_bytes != NULL && patched_length == fresh_length && memcmp(patched_bytes, fresh_bytes, fresh_length) == 0;
+                daemon_test_expect(test, same, "the daemon's output is the fresh link's bytes", what);
+            }
+            DaemonTestRun after = { 0 };
+            DaemonTestRun reference = { 0 };
+            daemon_test_resize_run(test, patched, shared, &after);
+            daemon_test_resize_run(test, "resize-fresh", shared, &reference);
+            daemon_test_expect(test, reference.status == 0 && reference.length != 0 && daemon_test_same_run(&after, &reference), "the daemon's output runs as the fresh link's", what);
+            daemon_test_expect(test, step == 0 || !daemon_test_same_run(&before, &after), "the edit shows in the run", what);
+            before = after;
+            free(patched_bytes);
+            free(fresh_bytes);
+        }
+    }
+}
+
+// Compiles the units of the edits of a size of their own once: whole sections, and a section a function and a variable.
+static bool daemon_test_resize_prepare(DaemonTest* test)
+{
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/edited.cc", test->directory);
+    bool result = daemon_test_write(path, daemon_test_edited_source, sizeof(daemon_test_edited_source) - 1);
+    snprintf(path, sizeof(path), "%s/after.c", test->directory);
+    result = result && daemon_test_write(path, daemon_test_after_source, sizeof(daemon_test_after_source) - 1);
+    snprintf(path, sizeof(path), "%s/host.c", test->directory);
+    result = result && daemon_test_write(path, daemon_test_host_source, sizeof(daemon_test_host_source) - 1);
+    static const char* const after_options[] = { "-O0", "-g", "-fPIC", "-ftls-model=initial-exec", "-c", NULL };
+    static const char* const host_options[] = { "-O1", "-ldl", NULL };
+    result = result && daemon_test_build(test, "after.c", "after.o", after_options) && daemon_test_build(test, "host.c", "host", host_options);
+    for (uint32_t i = 0; result && i < 2 * DAEMON_TEST_EDITS; i += 1)
+    {
+        const bool sections = i >= DAEMON_TEST_EDITS;
+        char edit[32];
+        char object[64];
+        snprintf(edit, sizeof(edit), "-DEDIT=%u", i % DAEMON_TEST_EDITS);
+        snprintf(object, sizeof(object), "edited-%s-%u.o", sections ? "sections" : "whole", i % DAEMON_TEST_EDITS);
+        const char* options[] = { "-O0", "-g", "-fPIC", "-ftls-model=initial-exec", "-c", edit, sections ? "-ffunction-sections" : NULL, "-fdata-sections", NULL };
+        result = daemon_test_build(test, "edited.cc", object, options);
+    }
+    return result;
+}
+
 // One program as one kind of output: seed through the daemon, edit, link through the daemon again, then fresh.
 static void daemon_test_case(DaemonTest* test, const DaemonTestProgram* program, bool pie, bool incremental, bool seed)
 {
@@ -370,6 +845,64 @@ static void daemon_test_case(DaemonTest* test, const DaemonTestProgram* program,
             daemon_test_expect(test, reference.status < 128 && daemon_test_same_run(&after, &reference), "the daemon's output runs as the fresh link's", what);
             daemon_test_expect(test, !daemon_test_same_run(&before, &after), "the edit shows in the run", what);
         }
+    }
+}
+
+// How many times `needle` is in the file, which may hold any bytes.
+static uint32_t daemon_test_count(const char* path, const char* needle)
+{
+    uint32_t count = 0;
+    uint64_t length = 0;
+    char* text = daemon_test_read(path, &length);
+    const uint64_t size = strlen(needle);
+    const char* at = text != NULL ? memmem(text, length, needle, size) : NULL;
+    while (at != NULL)
+    {
+        count += 1;
+        at += size;
+        at = memmem(at, length - (uint64_t)(at - text), needle, size);
+    }
+    free(text);
+    return count;
+}
+
+// --merge-strings' note (#5845) through the daemon, under --fatal-warnings: two objects that share a literal are linked
+// by one command into one output, first compiled so that a RIP-relative reference refuses the pool, then so that it is
+// applied, then refused again, each twice, the second time unchanged. Every link must report its own outcome, not a kept
+// link's, and leave the literal as often as it says. Without the option the refused objects get no note.
+static void daemon_test_strings_note(DaemonTest* test)
+{
+    static const char literal[] = "a literal both objects have";
+    static const char note[] = "note: --merge-strings left the string literals unmerged";
+    static const char first[] = "#include <stdio.h>\nvoid other(void);\nint main(void) { puts(\"a literal both objects have\"); other(); return 0; }\n";
+    static const char second[] = "#include <stdio.h>\nvoid other(void) { puts(\"a literal both objects have\"); }\n";
+    char ld_path[DAEMON_TEST_PATH_BYTES + 16];
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(output, sizeof(output), "%s/strings-note", test->directory);
+    snprintf(log, sizeof(log), "%s/strings-note.link", test->directory);
+    snprintf(path, sizeof(path), "%s/note-first.c", test->directory);
+    bool written = daemon_test_write(path, first, sizeof(first) - 1);
+    snprintf(path, sizeof(path), "%s/note-second.c", test->directory);
+    written = written && daemon_test_write(path, second, sizeof(second) - 1);
+    daemon_test_expect(test, written, "the note's sources are written", test->directory);
+    char* link[] = { (char*)test->clang, "-no-pie", ld_path, "note-first.o", "note-second.o", "-o", "strings-note", "-Wl,--fatal-warnings", "-Wl,--merge-strings", NULL };
+    for (uint32_t step = 0; written && step < 7; step += 1)
+    {
+        static const char* const whats[] = { "refused", "refused, unchanged", "merged", "merged, unchanged", "refused again", "refused again, unchanged", "without the option" };
+        const bool merged = step / 2 == 1;
+        const bool asked = step < 6;
+        if (step % 2 == 0 && asked)
+        {
+            char* compile[] = { (char*)test->clang, "-O1", merged ? "-fno-pie" : "-fPIE", "-c", "note-first.c", "note-second.c", NULL };
+            daemon_test_expect(test, daemon_test_spawn(test, compile, environ, NULL) == 0, "the note's objects compile", whats[step]);
+        }
+        link[8] = asked ? "-Wl,--merge-strings" : NULL;
+        daemon_test_expect(test, daemon_test_spawn(test, link, test->client_environment, log) == 0, "a link succeeds whatever --merge-strings did", whats[step]);
+        daemon_test_expect(test, daemon_test_count(log, note) == (asked && !merged ? 1 : 0), "the client gets this link's note, or none", whats[step]);
+        daemon_test_expect(test, daemon_test_count(output, literal) == (merged ? 1 : 2), "the output has the literal once merged and twice otherwise", whats[step]);
     }
 }
 
@@ -493,6 +1026,27 @@ int main(int argc, char** argv)
             }
             daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon stops with status 0", "after its links");
         }
+        // The edits of a size of their own, one daemon for them all: each kind and option is a link of its own.
+        static const char* const resize_kinds[] = { "-pie", "-no-pie", "-shared" };
+        static const char* const resize_options[] = { NULL, "--incremental", "--gc-sections", "--dedup-unwind" };
+        const bool resizable = daemon_test_resize_prepare(&test);
+        daemon_test_expect(&test, resizable, "the units of the edits of a size of their own compile", test.clang);
+        const bool resizing = resizable && daemon_test_start(&test, NULL);
+        daemon_test_expect(&test, resizing || !resizable, "the daemon starts", test.socket);
+        for (uint32_t i = 0; resizing && i < 12; i += 1)
+        {
+            daemon_test_resize_case(&test, resize_kinds[i % 3], resize_options[i / 3], i % 3 == 1 ? "sections" : "whole");
+        }
+        // --incremental beside the options the daemon doesn't patch: each on one kind of output, then all on another.
+        static const char* const resize_combined[] = {
+            "--incremental,--dedup-unwind", "--incremental,--merge-strings", "--incremental,-Map=resize.map",
+            "--incremental,--gc-sections,--dedup-unwind,--merge-strings,-Map=resize.map",
+        };
+        for (uint32_t i = 0; resizing && i < 4; i += 1)
+        {
+            daemon_test_resize_case(&test, resize_kinds[i % 3], resize_combined[i], i % 3 == 1 ? "sections" : "whole");
+        }
+        daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or
         // reseeded; its output must still be the fresh link's.
         const bool started = daemon_test_start(&test, "2");
@@ -507,6 +1061,10 @@ int main(int argc, char** argv)
         for (uint32_t p = 0; started && p < DAEMON_TEST_PROGRAMS; p += 1)
         {
             daemon_test_case(&test, &daemon_test_programs[p], true, false, false);
+        }
+        if (started)
+        {
+            daemon_test_strings_note(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);
