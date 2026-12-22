@@ -11,7 +11,9 @@
 #  3. good.c's valid conditionals (chains, nested skipped groups, guarded, dispatch and balanced headers included
 #     several times) and good_deep.c's (100 levels in a skip, 60 live) give clang's symbols, alone and in a batch;
 #  4. good_skip.c's groups hold comments, quotes, splices and digraphs around the directives that a skip must see or
-#     pass over, each group behind 0 to 63 bytes of text, so that every construct crosses a 64-byte block (#5264).
+#     pass over, each group behind 0 to 63 bytes of text, so that every construct crosses a 64-byte block (#5264);
+#  5. good_long.c's skipped groups hold 600,000 directives inside one comment, and 300,000 lines `#/**/define`, within
+#     a time that only a skip that looks back over the same text again and again exceeds.
 # The deep units (gen/) are written here at run time.
 set -eu
 cc="$1"; clang="${2:-clang}"
@@ -119,6 +121,13 @@ deep deep99_elif_after_else.c 99 "#elif 1
     done
 } > "$out/gen/good_skip.c"
 sed 's/$/\r/' "$out/gen/good_skip.c" > "$out/gen/good_skip_crlf.c"
+awk 'BEGIN {
+    print "#if 0\n/* commented-out code:"
+    for (i = 0; i < 300000; i++) print "#if defined(A)\nint a = 1; // text\n#endif"
+    print "*/\n#else\nint long_a;\n#endif\n#if 0"
+    for (i = 0; i < 300000; i++) print "#/**/define A"
+    print "#else\nint long_b;\n#endif"
+}' > "$out/gen/good_long.c"
 unit_path() { case "$1" in gen/*) echo "$out/$1" ;; *) echo "$here/$1" ;; esac; }
 
 n=0
@@ -152,10 +161,10 @@ if (cd "$out" && "$cc" -c "$here/good.c" "$here/hdr_open_twice.c") > "$out/err" 
 fi
 
 symbols() { nm "$1" | awk '{print $NF}' | sort | tr '\n' ' '; }
-for unit in good_deep good_skip good_skip_crlf; do
+for unit in good_deep good_skip good_skip_crlf good_long; do
     "$clang" -std=c17 -w -c "$out/gen/$unit.c" -o "$out/$unit-clang.o"
-    if ! "$cc" -c "$out/gen/$unit.c" -o "$out/$unit-wf.o" 2> "$out/err"; then
-        fail "$unit.c: $(head -1 "$out/err")"
+    if ! timeout 10 "$cc" -c "$out/gen/$unit.c" -o "$out/$unit-wf.o" 2> "$out/err"; then
+        fail "$unit.c (or over 10 s): $(head -1 "$out/err")"
     elif [ "$(symbols "$out/$unit-wf.o")" != "$(symbols "$out/$unit-clang.o")" ]; then
         fail "$unit.c: symbols differ from clang's"
     fi

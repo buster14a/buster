@@ -2566,10 +2566,12 @@ static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint
 }
 
 // Where a skip knows its text's state: `pos` lies outside comments and literals, `first` when only whitespace and
-// comments stand before it on its logical line.
+// comments stand before it on its logical line. `settled` is outside comments too, at `pos` or behind it, and every '#'
+// before it has been taken or lies in a comment or a literal.
 typedef struct WfSkipLex
 {
     uint64_t pos;
+    uint64_t settled;
     bool first;
 } WfSkipLex;
 
@@ -2620,6 +2622,7 @@ static bool wf_skip_lex_to_cold(const uint8_t* src, uint64_t len, uint64_t to, W
         }
     }
     lex->pos = p;
+    lex->settled = p;
     lex->first = first;
     return p == to && first;
 }
@@ -2643,15 +2646,40 @@ static bool wf_skip_star_spliced_cold(const uint8_t* src, uint64_t stars, uint64
     return found;
 }
 
+// The position behind the block comment that is open at `from`, or `len`.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_skip_comment_end_cold(const uint8_t* src, uint64_t len, uint64_t from)
+{
+    const __m512i vstar = _mm512_set1_epi8('*');
+    const __m512i vslash = _mm512_set1_epi8('/');
+    const __m512i vbackslash = _mm512_set1_epi8('\\');
+    uint64_t result = len;
+    bool closed = false;
+    for (uint64_t p = from; p < len && !closed; p += 64u)
+    {
+        const __mmask64 star = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + p)), vstar);
+        const __m512i after = _mm512_loadu_si512((const void*)(src + p + 1u));
+        uint64_t ends = (uint64_t)_kor_mask64(_mm512_mask_cmpeq_epi8_mask(star, after, vslash), _mm512_mask_cmpeq_epi8_mask(star, after, vbackslash));
+        for (; ends != 0u && !closed; ends &= ends - 1u)
+        {
+            const uint64_t slash = wf_after_splices(src, p + (uint64_t)_tzcnt_u64(ends) + 1u);
+            closed = src[slash] == '/' && slash < len;
+            result = closed ? wf_after_splices(src, slash + 1u) : len;
+        }
+    }
+    return result;
+}
+
 // Whether the '#' at hash_pos, first on its unspliced line, lies outside block comments. The nearest comment delimiter
 // before it decides: after a close it does, after an open it doesn't, unless a quote or a line comment on the open's
-// line may hide it, or its slash belongs to another delimiter: then the text is lexed.
+// line may hide it, or its slash belongs to another delimiter: then the text is lexed. The comment that holds the '#'
+// is settled to its end, so that the next '#' in it takes no look back.
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_skip_outside_comment_cold(const uint8_t* src, uint64_t len, uint64_t hash_pos, WfSkipLex* lex)
 {
     const __m512i vslash = _mm512_set1_epi8('/');
     const __m512i vbackslash = _mm512_set1_epi8('\\');
-    const uint64_t from = lex->pos;
+    const uint64_t from = lex->settled;
     bool outside = true;
     bool done = false;
     uint64_t p = hash_pos;
@@ -2687,7 +2715,16 @@ static bool wf_skip_outside_comment_cold(const uint8_t* src, uint64_t len, uint6
                 const uint64_t ends = nl != 0u ? w + (63u - (uint32_t)_lzcnt_u64(nl)) : from;
                 const bool known = (nl != 0u || w == from) && (hides & line) == 0u && ((closes >> b) & 1u) == 0u && src[slash - 1u] != '*' &&
                                    (nl == 0u || ((src[ends - 1u] & 0xAEu) != 0x0Cu));
-                outside = !known && wf_skip_lex_to_cold(src, len, hash_pos, lex);
+                if (known)
+                {
+                    // The open may itself lie in a comment, so its line doesn't tell what comes first behind the close.
+                    lex->settled = wf_skip_comment_end_cold(src, len, hash_pos);
+                    outside = false;
+                }
+                else
+                {
+                    outside = wf_skip_lex_to_cold(src, len, hash_pos, lex);
+                }
             }
             done = true;
         }
@@ -2704,7 +2741,7 @@ BUSTER_WF_PRESERVE_FE_COLD
 static uint64_t wf_skip_hash_name_cold(WfEngine* eng, const uint8_t* src, uint64_t len, uint64_t hash_pos, uint64_t name, WfSkipLex* lex)
 {
     uint64_t result = 0u;
-    if (lex->pos <= hash_pos)
+    if (lex->settled <= hash_pos)
     {
         uint64_t start = hash_pos;
         while (src[start - 1u] == ' ' || src[start - 1u] == '\t')
@@ -2724,6 +2761,9 @@ static uint64_t wf_skip_hash_name_cold(WfEngine* eng, const uint8_t* src, uint64
         }
         if (directive)
         {
+            lex->pos = hash_pos;
+            lex->settled = hash_pos;
+            lex->first = false;
             bool unclosed = false;
             const uint64_t q = wf_skip_hash_gap_cold(src, name, len, &unclosed);
             const uint8_t c = src[q];
@@ -2798,6 +2838,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     // source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
     WfSkipLex lex = {
         .pos = pos,
+        .settled = pos,
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
@@ -2831,8 +2872,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             {
                 continue;
             }
-            const bool plain = named && src[hpos - 1u] == '\n' && src[hpos - 2u] != '\\' && (src[hpos - 2u] != '\r' || src[hpos - 3u] != '\\') && lex.pos <= hpos;
-            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.pos, hpos)))
+            const bool plain = named && src[hpos - 1u] == '\n' && src[hpos - 2u] != '\\' && (src[hpos - 2u] != '\r' || src[hpos - 3u] != '\\') && lex.settled <= hpos;
+            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
             {
                 q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
                 if (BUSTER_UNLIKELY(eng->failed))
@@ -2843,10 +2884,17 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 }
                 if (q == 0u)
                 {
+                    if (lex.settled >= pos)
+                    {
+                        // The rest of these 64 bytes, and maybe more, lies in the comment or literal around this '#'.
+                        pos = lex.settled;
+                        break;
+                    }
                     continue;
                 }
             }
             lex.pos = hpos;
+            lex.settled = hpos;
             lex.first = false;
             uint16_t d2 = 0u;
             if (q + 1u < len)
@@ -2957,6 +3005,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     else
                     {
                         lex.pos = pos;
+                        lex.settled = pos;
                         lex.first = true;
                         break;
                     }

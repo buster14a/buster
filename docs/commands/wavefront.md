@@ -2063,13 +2063,15 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   is unterminated. The bits live in the engine, not in a register; the new calls are `preserve_most`.
 - **How the skip finds its directives** ([#5264](https://github.com/buster14a/buster/issues/5264)). It looks for `#`
   and `%:` alone, 64 bytes at a time. A hit is dropped unless a conditional's name can follow it, and only then does
-  the text before it matter: a `#` at the start of an unspliced line is a directive unless a comment is open there, and
-  none is without a `*` beside a slash since the last accepted directive, nor when the last such `*` closes a comment.
-  `wf_skip_hash_name_cold` settles the rest: the nearest comment delimiter where it can, else `wf_skip_lex_to_cold`, an
-  exact lexer of phases 2 and 3 that resumes where it stopped, so that a skip stays linear. So a comment, a form feed
-  or a vertical tab before the `#` leaves it a directive, and a splice inside a comment delimiter is seen. The former
-  scan kept comment, quote and line state for every byte it passed. `sqlite3.c`'s 57,388 skipped blocks hold 9,675
-  `#`, of which 5,231 name a conditional.
+  the text before it matter: a `#` at the start of an unspliced line is a directive unless a comment is open there,
+  and none is without a `*` beside a slash since the last accepted directive, nor when the last such `*` closes a
+  comment. `wf_skip_hash_name_cold` settles the rest: the nearest comment delimiter where it can, else
+  `wf_skip_lex_to_cold`, an exact lexer of phases 2 and 3 that resumes where it stopped. A `#` found inside a comment
+  settles the text up to the comment's end (`WfSkipLex`'s `settled`), and no look back passes a settled place, so a
+  skip stays linear however many directives a commented-out stretch holds. So a comment, a form feed or a vertical tab
+  before the `#` leaves it a directive, and a splice inside a comment delimiter is seen. The former scan kept comment,
+  quote and line state for every byte it passed. `sqlite3.c`'s 57,388 skipped blocks hold 9,675 `#`, of which 5,231
+  name a conditional.
 - A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
   entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
 
@@ -2083,8 +2085,9 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
   do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
   `// /*`, `it's /*` and `'"' /*`, directives behind comments, `/*/` and `*/*`, spliced comment delimiters, literals,
-  `//` lines and `#define`s, and a digraph, each behind 0 to 63 bytes of text. `check.sh` writes the deep units and
-  `good_skip.c` (`gen/`) at run time.
+  `//` lines and `#define`s, and a digraph, each behind 0 to 63 bytes of text. `good_long.c`'s 600,000 directives in
+  one comment and 300,000 lines `#/**/define` must compile within 10 s. `check.sh` writes the deep units, `good_skip.c`
+  and `good_long.c` (`gen/`) at run time.
 
 ## Required diagnostics (#5564)
 
