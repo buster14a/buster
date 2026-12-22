@@ -6738,7 +6738,11 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     {
         main_response_release(&main_response_arguments);
     }
-    daemon_entry_budget(daemon, current, !done_fast);
+    // A declined line made and used no link: with no current one to protect, the budget could evict the last kept (#5844).
+    if (!*declined)
+    {
+        daemon_entry_budget(daemon, current, !done_fast);
+    }
 
     scratch_end(req_scratch);
     return exit_code;
