@@ -2730,6 +2730,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     if (v_id != 0u && !d.is_fn_proto)
                     {
                         const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
+                        if (ds.is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
+                        {
+                            wf_b1_mark_thread_local(fc->mc, sym);
+                        }
                         wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, v_oty, 2u);
                     }
                 }
@@ -2780,7 +2784,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                                                                             has_init, init_s, init_e);
                         if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
                         {
-                            fc->mc->mod->syms[sym].flags |= ds.is_thread_local ? BUSTER_WF_IR_SYM_TLS : 0u;
+                            if (ds.is_thread_local)
+                            {
+                                wf_b1_mark_thread_local(fc->mc, sym);
+                            }
                             wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, v_oty, 2u);
                         }
                     }

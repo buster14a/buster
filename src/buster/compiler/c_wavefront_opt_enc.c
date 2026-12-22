@@ -581,8 +581,11 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
 
         const __mmask64 k_mach = _mm512_movepi8_mask(op);
         const __mmask64 k_mem = _mm512_test_epi8_mask(flags, b02) | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_LEA_SIB));
-        const __mmask64 k_rip = _mm512_mask_test_epi8_mask(k_mem, flags, b04);
-        const __mmask64 k_frame = _mm512_mask_test_epi8_mask(k_mem, flags, b08);
+        const __mmask64 k_sym = _mm512_mask_test_epi8_mask(k_mem, flags, b04);
+        const __mmask64 k_not_reg = _mm512_mask_test_epi8_mask(k_mem, flags, b08);
+        const __mmask64 k_tpoff = k_sym & k_not_reg;
+        const __mmask64 k_rip = k_sym & ~k_tpoff;
+        const __mmask64 k_frame = k_not_reg & ~k_tpoff;
         const __mmask64 k_w8 = _mm512_cmpeq_epi8_mask(width, b08);
 
         // The form: the op's first one, stepped by its rule.
@@ -616,7 +619,8 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
         const __m512i rm = _mm512_mask_blend_epi8(k_m1, _mm512_maskz_mov_epi8(k_m0, dst), _mm512_mask_blend_epi8(k_m0, src0, src1));
         const __m512i vvvv = _mm512_mask_blend_epi8(k_v1, _mm512_maskz_mov_epi8(k_v0, dst), _mm512_mask_blend_epi8(k_v0, src0, src1));
         const __m512i index = _mm512_mask_blend_epi8(k_m0, src1, idx);
-        const __m512i base = _mm512_mask_mov_epi8(rm, k_rip | k_frame, b05);
+        const __mmask64 k_no_base = _mm512_mask_test_epi8_mask(k_tpoff, rm, b80);
+        const __m512i base = _mm512_mask_mov_epi8(rm, k_rip | k_frame | k_no_base, b05);
         const __mmask64 k_index = _mm512_mask_testn_epi8_mask(k_mem, index, b80);
 
         // Displacement and immediate sizes.
@@ -624,8 +628,8 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
         const __mmask64 k_disp0 = wf_opt_enc_mask(_mm512_testn_epi32_mask(disp[0], disp[0]), _mm512_testn_epi32_mask(disp[1], disp[1]), _mm512_testn_epi32_mask(disp[2], disp[2]), _mm512_testn_epi32_mask(disp[3], disp[3]));
         const __mmask64 k_disp8 = wf_opt_enc_fits8(disp);
         const __mmask64 k_imm8 = wf_opt_enc_fits8(immv);
-        const __mmask64 k_d0 = _mm512_mask_cmpneq_epi8_mask(k_mem & k_disp0, base7, b05);
-        const __mmask64 k_d8 = k_mem & k_disp8 & ~(k_d0 | k_rip);
+        const __mmask64 k_d0 = _mm512_mask_cmpneq_epi8_mask(k_mem & k_disp0 & ~k_tpoff, base7, b05);
+        const __mmask64 k_d8 = k_mem & k_disp8 & ~(k_d0 | k_sym);
         const __mmask64 k_d32 = k_mem & ~(k_d0 | k_d8);
         const __mmask64 k_short_imm = _mm512_mask_test_epi8_mask((k_mem & k_imm8) | (~k_mem & k_disp8), fd, b80);
         const __mmask64 k_acc = _mm512_mask_testn_epi8_mask(_mm512_mask_test_epi8_mask(~(k_mem | k_short_imm), ff, b40), rm, rm);
@@ -647,14 +651,14 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
         uint64_t wrong = _mm512_test_epi8_mask(err, err) | _mm512_mask_test_epi8_mask(k_no_width, rule, rule);
         wrong |= _mm512_cmpgt_epu8_mask(width, b10) | _mm512_mask_testn_epi8_mask(k_raw, raw, raw);
         wrong |= _mm512_mask_cmpeq_epi8_mask(k_index, index, b04) | _mm512_mask_test_epi8_mask(k_index, index, b10);
-        wrong |= (k_rip & (k_index | k_frame)) | _mm512_mask_test_epi8_mask(k_rip, imm, imm) | (k_label & ~k_rip);
+        wrong |= (k_rip & k_index) | _mm512_mask_test_epi8_mask(k_sym, imm, imm) | (k_label & ~k_rip);
         wrong |= _mm512_test_epi8_mask(fd, _mm512_mask_blend_epi8(k_mem, b10, b20)) | _mm512_mask_test_epi8_mask(_mm512_cmpneq_epi8_mask(dst, src0), fd, b08);
 
-        // ModRM and SIB.
-        const __mmask64 k_sib = (k_index | _mm512_mask_cmpeq_epi8_mask(k_mem, base7, b04)) & ~k_rip;
+        // ModRM and SIB. Without a base, SIB's base 5 under mod 0 is the displacement alone.
+        const __mmask64 k_sib = ((k_index | _mm512_mask_cmpeq_epi8_mask(k_mem, base7, b04)) & ~k_rip) | k_no_base;
         __m512i mod = _mm512_mask_mov_epi8(bc0, k_mem, zero);
         mod = _mm512_mask_mov_epi8(mod, k_d8, b40);
-        mod = _mm512_mask_mov_epi8(mod, k_d32 & ~k_rip, b80);
+        mod = _mm512_mask_mov_epi8(mod, k_d32 & ~(k_rip | k_no_base), b80);
         const __m512i reg3 = _mm512_ternarylogic_epi32(_mm512_slli_epi16(reg, 3), ff, b38, 0xA8);
         const __m512i modrm = _mm512_ternarylogic_epi32(mod, reg3, _mm512_mask_mov_epi8(base7, k_sib, b04), 0xFE);
         const __m512i index3 = _mm512_mask_mov_epi8(b20, k_index, _mm512_and_si512(_mm512_slli_epi16(index, 3), b38));
@@ -732,7 +736,7 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
 
         const uint64_t jcc = _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_JCC));
         const uint64_t branches = jcc | k_label | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_JMP));
-        const uint64_t relocated = (k_rip & ~k_label) | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_CALL_REL));
+        const uint64_t relocated = (k_sym & ~k_label) | _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_MOP2_CALL_REL));
         w->batch_br[batch] = nbr;
         w->batch_bm[batch] = branches;
         w->batch_jm[batch] = jcc;
@@ -946,12 +950,15 @@ static __attribute__((noinline)) void wf_opt_enc_places(const WfOptEncJob* job, 
             const uint32_t at = b + (uint32_t)__builtin_ctzll(left);
             const WfOptPhysMop* const m = &job->ops[at];
             const uint32_t field = wf_opt_enc_offset(w, at + 1u) - 4u;
+            const bool tpoff = (m->flags & BUSTER_WF_ENC_F_MEM_TPOFF) == BUSTER_WF_ENC_F_MEM_TPOFF; // not from the field
             left &= left - 1u;
             memset(job->out + field, 0, 4u);
             rel->offset = job->text_base + field;
             rel->sym_idx = (uint32_t)m->imm32;
-            rel->addend = m->disp - 4;
-            rel->type = m->op == WF_MOP2_CALL_REL ? BUSTER_WF_ENC_RELOC_PLT32 : BUSTER_WF_ENC_RELOC_PC32;
+            rel->addend = m->disp - (tpoff ? 0 : 4);
+            rel->type = m->op == WF_MOP2_CALL_REL ? BUSTER_WF_ENC_RELOC_PLT32
+                        : tpoff                   ? BUSTER_WF_ENC_RELOC_TPOFF32
+                                                  : BUSTER_WF_ENC_RELOC_PC32;
             rel += 1;
         }
     }
