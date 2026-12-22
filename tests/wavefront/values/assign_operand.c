@@ -104,6 +104,8 @@ static void pairs(int x, int y, unsigned long u)
     PAIRS(c2); PAIRS(s2); PAIRS(i2); PAIRS(l2);
     R(s, (void)0, (s = 0) < ((x | 0) == i));
     R(u, u = 1, 1 + (u = vd * 5e18)); R(u, u = 1, 1 + (u = vf * 4)); R(u, u = 1, (l = x) + (u += vd * 5e18) / 2);
+    R(d, (void)0, 1 + !(d -= 0.5)); R(d, (void)0, !(d = zero / zero) + 1); R(f, (void)0, 1 + !(f -= 1.5f));
+    R(f, (void)0, (l = x) - !(f = zero / zero)); R(f, (void)0, (l = x) - !(f *= 0)); R(d, (void)0, 1 + !(d -= x));
     R(d, (void)0, (d = x) - (f = y)); R(f, (void)0, (d *= x) - (f /= y)); R(d, (void)0, d++ * f--); R(f, (void)0, ++d / --f);
 }
 
