@@ -551,24 +551,30 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `opt`, `san` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
-  and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the ten gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
+  The default (`all`) runs the eleven gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
   their own drivers (plus `buster-wf-cc` for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `tests/wavefront/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
     `fetch-wavefront.sh` does not pin its system/GUI headers, so its counts are a record observation instead.
+  - `opt` ([#5966](https://github.com/buster14a/buster/issues/5966)) runs the optimizing compiler's `wf_opt_*` suites, which
+    the `self`, `ctest`, `sqlite`, `lua` and `rad` gates ran before: each suite's own tests, B1 and B2 over c-testsuite,
+    `sqlite3.c`, `lvm.c` and `raddbg_main.c`, and the encoders against LLVM. It needs none of the programs the other
+    gates run. A check that runs `buster-wf-opt` itself belongs in those gates, not here.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
@@ -593,9 +599,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
   c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
   build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
-  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
-  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and waits
-  for `buster-wf` and `buster-wf-cc` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's items do, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles at once what the selected gates use (all but the MSan and TSan
+  drivers when it runs alone) and waits for `buster-wf`, `buster-wf-cc` and `buster-wf-opt` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
   `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
@@ -1507,7 +1513,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **Refused programs** (`b1_b2_refusals`): two op-families name a thread-local object, whose address B2 makes as if it
     were an ordinary one (#5829). The other 23 of the 25 op-families match, and 219 of c-testsuite's 220; `00144.c` is
     stopped by the IR interpreter.
-  - `wf_gates` runs all of these; its `sqlite` gate has the `--dump` form, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
   #4967 T1.1):**
@@ -1525,7 +1531,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   the inner loop), `bound` (the inner trip count may move with the outer index), `stride` (an operand or the result is
   not affine with unit stride across the outer index, as in matrix times vector) or `unit` (a T1 candidate; overlap
   stays a run-time check). `--t1-list` prints one `t1-sum` line a sum (unit, function, shape, `reg`/`mem`, type).
-  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' self step runs `--t1-self-test`'s 15 shape
+  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' `opt` gate runs `--t1-self-test`'s 15 shape
   fixtures with `--op-families`. The census over the corpora, its clang 23 remark cross-check and the scripts that
   rerun both are in
   [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).

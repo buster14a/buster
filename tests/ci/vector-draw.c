@@ -2569,17 +2569,17 @@ static void test_wavefront_draw(void)
     set_artifacts(5, probes);
     set_jobs(1, 0, NULL);
     reset_output();
-    if (draw_command(NULL, "assign 1 3 4") != 0)
+    if (draw_command(NULL, "assign 1 6 4") != 0)
     {
         fail("the wavefront gates' collector");
     }
-    expect_output("name", "wavefront-1-assign-1-w1x1", "the wavefront gates' assignment");
+    expect_output("name", "wavefront-1-assign-1-w1x1-w2x3", "the wavefront gates' assignment");
     expect_output("count", "0", "the wavefront gates' assignment count");
-    if (draw_command(NULL, "assign 1 2 4") == 0)
+    if (draw_command(NULL, "assign 1 5 4") == 0)
     {
-        fail("a first draw of the wavefront item with 2 candidates");
+        fail("a first draw of the two wavefront items with 5 candidates");
     }
-    const char* assign_names[] = { "wavefront-1-assign-1-w1x1", "fuzz-1-assign-1-fl1x1" };
+    const char* assign_names[] = { "wavefront-1-assign-1-w1x1-w2x3", "fuzz-1-assign-1-fl1x1" };
     set_artifacts(2, assign_names);
     if (fixture_take("1", "1", "qualified") != 0)
     {
@@ -2587,43 +2587,49 @@ static void test_wavefront_draw(void)
     }
     expect_setting("BUSTER_VECTOR_ITEM", "w1", "the wavefront item");
     expect_setting("BUSTER_SHARD", "1", "the wavefront item shard");
-    expect_setting("BUSTER_VECTOR_SHARDS", "1", "the wavefront item shards");
+    expect_setting("BUSTER_VECTOR_SHARDS", "2", "the wavefront item shards");
     expect_setting("BUSTER_VECTOR_BUILDER", "0", "the wavefront item builder");
     if (file_contains(env_path, "BUSTER_SANITIZER="))
     {
         fail("the wavefront item sets a sanitizer");
     }
     expect_setting("BUSTER_DRAW_CONFIGURATION", "wavefront", "the wavefront item's configuration");
-    if (!file_contains(log_path, "Vector item w1: wavefront, shard 1 of 1"))
+    if (!file_contains(log_path, "Vector item w1: wavefront, shard 1 of 2"))
     {
         fail("the wavefront item's line");
     }
-    // On runs that run the sanitizer configurations, the wavefront row holds w1, m1 and t1 (#5467).
+    if (fixture_take("1", "3", "qualified") != 0)
+    {
+        fail("the wavefront candidate that takes w2");
+    }
+    expect_setting("BUSTER_VECTOR_ITEM", "w2", "the second wavefront item");
+    expect_setting("BUSTER_DRAW_CONFIGURATION", "wavefront", "the second wavefront item's configuration");
+    // On runs that run the sanitizer configurations, the wavefront row holds w1, w2, m1 and t1 (#5467, #5966).
     set_value("BUSTER_DRAW_CONFIGURATIONS", "wavefront memory thread");
     const char* san_probes[] = {
         "wavefront-1-probe-1-1-yes", "wavefront-1-probe-1-2-no", "wavefront-1-probe-1-4-yes",
-        "wavefront-1-probe-1-7-yes", "wavefront-1-probe-1-9-yes", "fuzz-1-probe-1-3-yes"
+        "wavefront-1-probe-1-7-yes", "wavefront-1-probe-1-9-yes", "wavefront-1-probe-1-12-yes", "fuzz-1-probe-1-3-yes"
     };
-    set_artifacts(6, san_probes);
+    set_artifacts(7, san_probes);
     set_jobs(1, 0, NULL);
     reset_output();
-    if (draw_command(NULL, "assign 1 9 4") != 0)
+    if (draw_command(NULL, "assign 1 12 4") != 0)
     {
         fail("the wavefront sanitizer collector");
     }
-    expect_output("name", "wavefront-1-assign-1-w1x1-m1x4-t1x7", "the wavefront sanitizer assignment");
+    expect_output("name", "wavefront-1-assign-1-w1x1-w2x4-m1x7-t1x9", "the wavefront sanitizer assignment");
     expect_output("count", "0", "the wavefront sanitizer assignment count");
-    if (draw_command(NULL, "assign 1 8 4") == 0)
+    if (draw_command(NULL, "assign 1 11 4") == 0)
     {
-        fail("a first draw of the three wavefront items with 8 candidates");
+        fail("a first draw of the four wavefront items with 11 candidates");
     }
-    if (!file_contains(log_path, "at least 3 per item (w1 m1 t1)"))
+    if (!file_contains(log_path, "at least 3 per item (w1 w2 m1 t1)"))
     {
         fail("the wavefront sanitizer refused draw unexplained");
     }
-    const char* san_assign[] = { "wavefront-1-assign-1-w1x1-m1x4-t1x7" };
+    const char* san_assign[] = { "wavefront-1-assign-1-w1x1-w2x4-m1x7-t1x9" };
     set_artifacts(1, san_assign);
-    if (fixture_take("1", "4", "qualified") != 0)
+    if (fixture_take("1", "7", "qualified") != 0)
     {
         fail("the wavefront MSan candidate that takes m1");
     }
@@ -2636,7 +2642,7 @@ static void test_wavefront_draw(void)
     {
         fail("the wavefront MSan item's line");
     }
-    if (fixture_take("1", "7", "qualified") != 0)
+    if (fixture_take("1", "9", "qualified") != 0)
     {
         fail("the wavefront TSan candidate that takes t1");
     }

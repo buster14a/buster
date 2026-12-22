@@ -4143,8 +4143,8 @@ static const char* changes_step_holding(const char* after, const char* name, con
 }
 
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
-// has 3 candidates per item, which tools/ci/vector-draw.c's table names: a job's one, the fuzz row's two items fl1
-// and fw1 (#5468), and the build's regressions' three, each running its shard of build_regression.c's checks by the
+// has 3 candidates per item, which tools/ci/vector-draw.c's table names: the fuzz row's two items fl1
+// and fw1 (#5468), the wavefront row's w1 and w2 (#5966), and the build's regressions' three, each running its shard of build_regression.c's checks by the
 // take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own
 // steps, between the draw's record and the item's evidence, run only for a candidate that took an item; and its
 // ledgers and verdict are the job's row's. The fuzz row's fl1 item runs the expanded linker fuzzer in one tree for the
@@ -4156,15 +4156,16 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // tools/wavefront/wf_fuzz.c with clang for the same target, seeds it from tests/wavefront, fuzzes it and proves its
 // planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
 // executables.
-// The wavefront row's item (#5466) runs wf_gates' every gate for the explicit vector target, without LLVM's static
+// The wavefront row's items (#5466, #5966) run wf_gates' every gate between them, w1 all that w2 doesn't name, for the
+// explicit vector target, without LLVM's static
 // libraries, from its corpora in the row's own offline bundle, and a failed run keeps its working directory.
 #define BUSTER_CHANGES_DRAWN_WORKFLOW ".github/workflows/drawn.yml"
 static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}\n",
-        "\n      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3') }}\n",
+        "\n        candidate: ${{ fromJSON(inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]' || (inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3, 4, 5, 6]')) }}\n",
+        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6') }}\n",
         "\n  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n",
         "\n          TMPDIR=\"$RUNNER_TEMP\" \"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n",
         "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
@@ -4198,7 +4199,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "            every_items[2] = format_alloc(\"%s\", \"r3\");\n"
         "            every_count = 3;\n"
         "        }\n";
-    // The wavefront row's items (#5467): w1 alone, or w1 with the MSan and TSan items m1 and t1, as its caller asks.
+    // The wavefront row's items: w1 and w2 (#5966) alone, or with the MSan and TSan items m1 and t1, as its caller asks
+    // (#5467).
     static const char wavefront_table[] =
         "\n        else if (strcmp(draw_row, \"wavefront\") == 0)\n"
         "        {\n"
@@ -4221,9 +4223,10 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "                exit(1);\n"
         "            }\n"
         "            every_items[0] = format_alloc(\"%s\", \"w1\");\n"
-        "            every_items[1] = format_alloc(\"%s\", \"m1\");\n"
-        "            every_items[2] = format_alloc(\"%s\", \"t1\");\n"
-        "            every_count = 3;\n"
+        "            every_items[1] = format_alloc(\"%s\", \"w2\");\n"
+        "            every_items[2] = format_alloc(\"%s\", \"m1\");\n"
+        "            every_items[3] = format_alloc(\"%s\", \"t1\");\n"
+        "            every_count = 4;\n"
         "        }\n";
     valid = valid && strstr(script_text, fuzz_table) != NULL && strstr(script_text, regressions_table) != NULL &&
             strstr(script_text, wavefront_table) != NULL;
@@ -4244,7 +4247,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n              w1) gates=(--except opt,san) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
     };
@@ -4279,7 +4283,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     valid = valid && strstr(text, "\n                  if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi\n") != NULL;
     const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
-    gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, " --only ");
+    gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, NULL);
     gates = changes_step_holding(gates, "Set fatal sanitizer policy and verify the wavefront item's detector", wavefront_policy, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under MemorySanitizer", wavefront_msan, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under ThreadSanitizer on the two-thread pipeline", wavefront_tsan, NULL);
@@ -4439,16 +4443,15 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         const char* after;
         const char* name;
     } mutants[] = {
-        { 0, "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}\n", "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2]')) }}\n", "a draw of fewer than 3 candidates" },
-        { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
-        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3') }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
-        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3')", "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '2')", "a job's collector waiting for fewer candidates than the draw's" },
+        { 0, "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3, 4, 5, 6]')) }}\n", "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]')) }}\n", "a two-item row drawn with three candidates" },
+        { 0, "&& '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "&& '[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6') }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '6')", "inputs.configurations == 'wavefront memory thread' && '12' || (inputs.row == 'regressions' && '9' || '5')", "a job's collector waiting for fewer candidates than the draw's" },
         { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_items[1] = format_alloc(\"%s\", \"fw1\");\n            every_count = 2;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_count = 1;\n", "the fuzz campaigns drawn as one item again" },
-        { 0, "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}", "|| '[1, 2, 3]') }}", "the fuzz row's two items drawn with three candidates" },
         { 1, "            every_items[0] = format_alloc(\"%s\", \"r1\");\n            every_items[1] = format_alloc(\"%s\", \"r2\");\n            every_items[2] = format_alloc(\"%s\", \"r3\");\n", "            every_items[0] = format_alloc(\"%s\", \"r1\");\n", "the build's regressions drawn as one item again" },
-        { 1, "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"m1\");\n            every_items[2] = format_alloc(\"%s\", \"t1\");\n            every_count = 3;\n", "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_count = 1;\n", "the wavefront gates without their sanitizer items" },
+        { 1, "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w2\");\n            every_items[2] = format_alloc(\"%s\", \"m1\");\n            every_items[3] = format_alloc(\"%s\", \"t1\");\n            every_count = 4;\n", "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"w2\");\n            every_count = 2;\n", "the wavefront gates without their sanitizer items" },
         { 1, "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configurations[1] = format_alloc(\"%s\", \"memory\");\n                configurations[2] = format_alloc(\"%s\", \"thread\");\n                configuration_count = 3;\n            }\n", "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configuration_count = 1;\n            }\n", "the wavefront row's sanitizer configurations dropped" },
-        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "a draw of fewer than 3 candidates per wavefront item" },
+        { 0, "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'", "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "a draw of fewer than 3 candidates per wavefront item" },
         { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build --arch vector", "the MemorySanitizer item running no MSan gate" },
@@ -4456,10 +4459,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },
-        { 0, "inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n", "inputs.row == 'wavefront'\n", "the ten gates on a sanitizer item too" },
+        { 0, "inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n", "inputs.row == 'wavefront'\n", "the wavefront gates on a sanitizer item too" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
+        { 0, "w1) gates=(--except opt,san) ;;", "w1) gates=(--except opt,san,rad) ;;", "a wavefront gate that neither item runs" },
+        { 0, "w2) gates=(--only build,opt,san) ;;", "w2) gates=(--only build,san) ;;", "the optimizing compiler's suites that neither item runs" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
