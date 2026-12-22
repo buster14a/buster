@@ -56,6 +56,7 @@
 #define BUSTER_DIFF_MAX_KNOWN 4096u
 #define BUSTER_DIFF_NAME_BYTES 128u
 #define BUSTER_DIFF_PROGRAM_SECONDS 1u // Csmith's programs end within milliseconds, or never
+#define BUSTER_DIFF_YARPGEN_SECONDS 5u // YARPGen's always end, but their arrays take some of them about a second
 #define BUSTER_DIFF_SLOW_SECONDS 20u
 #define BUSTER_DIFF_COMPILE_SECONDS 60u
 #define BUSTER_DIFF_NOTHING UINT32_C(1000000000) // a --bisect-fn index that no function has
@@ -510,12 +511,13 @@ static DiffLeftOut diff_reference(const DiffCfg* cfg, const char* unit, const ch
     snprintf(out, sizeof(out), "%s/clang.out", dir);
     snprintf(log, sizeof(log), "%s/clang.log", dir);
     snprintf(include, sizeof(include), "-I%s", cfg->csmith_include);
+    const uint32_t seconds = cfg->from_yarpgen ? BUSTER_DIFF_YARPGEN_SECONDS : BUSTER_DIFF_PROGRAM_SECONDS;
     DiffLeftOut left_out = DIFF_USED;
     for (uint32_t i = 0u; i < 2u && left_out == DIFF_USED; i += 1u)
     {
         char* argv[] = { (char*)cfg->clang, BUSTER_DIFF_FLAGS, (char*)levels[i], include, (char*)unit, "-lm", "-o", exe, NULL };
         const bool built = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0;
-        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? BUSTER_DIFF_PROGRAM_SECONDS : BUSTER_DIFF_SLOW_SECONDS) : -1;
+        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? seconds : BUSTER_DIFF_SLOW_SECONDS) : -1;
         left_out = !built || got == 127 ? DIFF_NO_PROGRAM : got == BUSTER_DIFF_TIMEOUT ? DIFF_NO_END : DIFF_USED;
         if (i == 0u)
         {

@@ -1964,7 +1964,7 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_diff.c -o build/wf_opt_di
 # Csmith's programs for the seeds 1 to 1000 (Ubuntu: apt install csmith libcsmith-dev)
 build/wf_opt_diff csmith --seeds 1..1000 --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
 # YARPGen's, with the generator at the revision below
-build/wf_opt_diff yarpgen --seeds 1..1000 --yarpgen BIN --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
+build/wf_opt_diff yarpgen --seeds 1..1400 --known tests/wavefront/opt_exec/yarpgen_known.tsv --yarpgen BIN --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
 build/wf_opt_diff units --wf-opt build/buster-wf-opt a.c b.c    # given programs
 # A unit of a larger program: COMMAND ends with 0 when the program with the object $OBJECT is right
 build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJECT"' -- -O2 -c unit.c
@@ -1995,7 +1995,10 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   and gets `--std=c --out-dir=. --check-algo=hash --seed=N`. Ubuntu has no package of it, so `--yarpgen` names a build. It writes
   `init.h`, `func.c` and `driver.c`. `case.c` includes `func.c` and then `driver.c`, so a program is one unit, and the search
   for a wrong function covers both files. The self-test runs the mode with a script in the generator's place. No gate runs it.
-  Its seeds are also Csmith's, so its known failures need a list of their own, never `csmith_known.tsv`.
+  Its seeds are also Csmith's, so its known failures have a list of their own, `opt_exec/yarpgen_known.tsv`, for the seeds 1 to 1400.
+  Build it with `cmake -DCMAKE_CXX_COMPILER=g++`: clang 23 has a warning that its `-Werror` stops at. Those seeds took 18 minutes
+  on 4 CPUs and gave 1,101 compared programs, none wrong. Of the rest, 277 have more data than clang links in the small code
+  model and 22 don't end in time ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-yarpgen-6036-2026-12-22)).
 - **A generated program is always new.** With `--dir`, a seed's files from an earlier run are removed before it is generated again.
 - **`--dir DIR`** keeps the files of a failed program: the source as `case.c`, each compiler's object, output and messages.
 
