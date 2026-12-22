@@ -4979,32 +4979,21 @@ static uint32_t wf_pp_copy_spliced_cold(const uint8_t* src, uint64_t p, uint64_t
             p += pre;
             w += pre;
         }
-        if (p + 1u < end && src[p + 1u] == '\n')
-        {
-            p += 2u;
-        }
-        else if (p + 2u < end && src[p + 1u] == '\r' && src[p + 2u] == '\n')
-        {
-            p += 3u;
-        }
-        else
+        const uint32_t k = wf_spl_len(src, p, end);
+        p += k;
+        if (k == 0u)
         {
             dst[w++] = src[p++];
         }
     }
     while (p < end && w + 2u < cap)
     {
-        if (src[p] == '\\' && p + 1u < end && src[p + 1u] == '\n')
+        const uint32_t k = wf_spl_len(src, p, end);
+        p += k;
+        if (k == 0u)
         {
-            p += 2u;
-            continue;
+            dst[w++] = src[p++];
         }
-        if (src[p] == '\\' && p + 2u < end && src[p + 1u] == '\r' && src[p + 2u] == '\n')
-        {
-            p += 3u;
-            continue;
-        }
-        dst[w++] = src[p++];
     }
     dst[w] = '\0';
     return w;
@@ -5499,6 +5488,68 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_scan_ident_end_padde
     return res;
 }
 
+// Whether the string literal at buf[p], which wf_scan_string ended at the buffer's end, is left open there (#5894). The
+// buffer is one logical line (a replacement list, a directive's operand) with its splices removed.
+BUSTER_WF_COLD
+static bool wf_pp_string_open_cold(WfEngine* eng, const uint8_t* buf, uint32_t p, uint32_t end)
+{
+    const bool open = wf_spl_literal(buf, p, end).open;
+    eng->saw_stray = eng->saw_stray || open;
+    return open;
+}
+
+// The kind of the string literal at buf[p] of a buffer of len bytes, which wf_scan_string ended at `end`: WF_TOK_STR,
+// or WF_TOK_STRAY for one left open, whose text the caller copies to the source arena as it does a literal's (#5894).
+static inline uint8_t wf_pp_string_kind(WfEngine* eng, const uint8_t* buf, uint32_t p, uint32_t end, uint32_t len)
+{
+    const bool closed = end != len || (end - p >= 2u && buf[end - 1u] == '"' && buf[end - 2u] != '\\');
+    return BUSTER_LIKELY(closed) || !wf_pp_string_open_cold(eng, buf, p, end) ? WF_TOK_STR : WF_TOK_STRAY;
+}
+
+// The spelling of a WF_TOK_STRAY token whose byte is at eng->src[off], without a prefix: the byte, or for a string its
+// line leaves open (#5894) the text up to the end of that line, or of its copy in the source arena, less its splices.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_stray_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t len = eng->src_arena_cap;
+    uint32_t n = 0u;
+    if (cap != 0u && off < len)
+    {
+        dst[n++] = src[off];
+        if (src[off] == '"')
+        {
+            uint64_t p = wf_spl_skip(src, (uint64_t)off + 1u, len);
+            while (n < cap && p < len && src[p] != '\n' && src[p] != 0u && !(src[p] == '\r' && p + 1u < len && src[p + 1u] == '\n'))
+            {
+                dst[n++] = src[p];
+                p = wf_spl_skip(src, p + 1u, len);
+            }
+        }
+    }
+    return n;
+}
+
+// '#' of an open string (#5894), spelled sp[0, sl): clang and gcc keep its backslashes as they are, so its escapes are
+// decoded; a quote gets one unless it has its own. Appends to buf at w, below cap - 4, and returns the new w.
+BUSTER_WF_COLD
+static uint32_t wf_pp_stringize_open_cold(const uint8_t* sp, uint32_t sl, uint8_t* buf, uint32_t w, uint32_t cap)
+{
+    bool escaped = false;
+    for (uint32_t j = 0u; j < sl && w + 4u < cap; j += 1u)
+    {
+        if (sp[j] == '"' && !escaped)
+        {
+            buf[w++] = '\\';
+        }
+        buf[w++] = sp[j];
+        escaped = sp[j] == '\\' && !escaped;
+    }
+    // A backslash left last would take the character after the text; clang and gcc drop it.
+    w -= escaped ? 1u : 0u;
+    return w;
+}
+
 // A stray byte in a directive or pasted buffer (#5450): keep its byte in the source arena as a WF_TOK_STRAY token so
 // macro expansion can discard or stringize it and a surviving copy still fails with the same diagnostic.
 BUSTER_WF_COLD
@@ -5621,7 +5672,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                         const uint32_t slen = q - qpos;
                         uint32_t soff = in_src_arena ? (base_src_off + qpos)
                                                      : wf_src_arena_copy_literal_cold(eng, buf + qpos, slen, lit_pref == 1u ? c : 2u);
-                        out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
+                        const uint8_t sk = wf_pp_string_kind(eng, buf, qpos, q, len);
+                        out[n++] = (WfPpTok){ .kind = sk, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                         p = q;
                         continue;
                     }
@@ -5712,7 +5764,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 const uint32_t q = (uint32_t)wf_scan_string(buf, (uint64_t)p, (uint64_t)len);
                 const uint32_t slen = q - p;
                 uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_literal_cold(eng, buf + p, slen, 0u);
-                out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
+                const uint8_t sk = wf_pp_string_kind(eng, buf, p, q, len);
+                out[n++] = (WfPpTok){ .kind = sk, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                 p = q;
                 continue;
             }
@@ -6006,15 +6059,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                     {
                         if (k == WF_TOK_STRAY)
                         {
-                            if (cap != 0u && t->data < eng->src_arena_cap)
-                            {
-                                dst[0] = eng->src[t->data];
-                                result = 1u;
-                            }
-                            else
-                            {
-                                result = 0u;
-                            }
+                            result = wf_pp_spell_stray_cold(eng, t->data, dst, cap);
                         }
                         else if (k == WF_TOK_STR)
                         {
@@ -6156,7 +6201,12 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         }
         uint8_t sp[1024];
         const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
-        if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
+        if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+        {
+            w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
+            w = wf_pp_stringize_open_cold(sp, sl, buf, w, (uint32_t)sizeof(buf));
+        }
+        else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
             toks[i].kind == WF_TOK_STRAY)
         {
             if (toks[i].kind == WF_TOK_STR)
@@ -8888,7 +8938,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                             const uint32_t q = (uint32_t)wf_scan_string(bp, (uint64_t)qpos, (uint64_t)body_bytes);
                             const uint32_t slen = q - qpos;
                             const uint32_t soff = wf_src_arena_copy_literal_cold(eng, bp + qpos, slen, lit_pref == 1u ? c : 2u);
-                            tk[tw] = WF_TOK_STR;
+                            tk[tw] = wf_pp_string_kind(eng, bp, qpos, q, body_bytes);
                             tl[tw] = (uint8_t)(slen < 255u ? slen : 255u);
                             tfl[tw] = fl;
                             td[tw] = soff;
@@ -9237,8 +9287,9 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 {
                     const uint32_t q = (uint32_t)wf_scan_string(bp, (uint64_t)p, (uint64_t)body_bytes);
                     const uint32_t slen = q - p;
+                    const uint8_t sk = wf_pp_string_kind(eng, bp, p, q, body_bytes);
                     uint32_t soff;
-                    if (work == src + after_name && slen >= 2u && bp[q - 1u] == '"' &&
+                    if (work == src + after_name && sk == WF_TOK_STR &&
                         cur_off >= BUSTER_WF_VFS_ARENA_BASE + 2u &&
                         cur_off + slen <= BUSTER_WF_VFS_ARENA_BASE + eng->vfs_used &&
                         src[cur_off - 1u] != 'L' && src[cur_off - 1u] != 'u' &&
@@ -9250,7 +9301,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     {
                         soff = wf_src_arena_copy_literal_cold(eng, bp + p, slen, 0u);
                     }
-                    tk[tw] = WF_TOK_STR;
+                    tk[tw] = sk;
                     tl[tw] = (uint8_t)(slen < 255u ? slen : 255u);
                     tfl[tw] = fl;
                     td[tw] = soff;
@@ -14206,6 +14257,10 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     WfPpTok exp[64];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)q, false, raw, 64u);
     const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 64u, false, NULL, NULL);
+    if (BUSTER_UNLIKELY(eng->saw_stray) && ne >= 2u && exp[1].kind == WF_TOK_STRAY && eng->src[exp[1].data] == '"')
+    {
+        wf_fail_cold(eng, "invalid filename for #line directive"); // clang's diagnostic for an open one (#5894)
+    }
     const bool stray = BUSTER_UNLIKELY(eng->saw_stray) && wf_pp_reject_stray_tokens_cold(eng, exp, ne);
     if (!stray && ne != 0u)
     {
@@ -14299,6 +14354,10 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             }
             else
             {
+                if (toks[start].kind == WF_TOK_STRAY)
+                {
+                    wf_fail_cold(eng, wf_stray_reason(eng->src[toks[start].data])); // `__has_include("x.h)` (#5894)
+                }
                 result = 0;
                 done = true;
             }
@@ -16347,7 +16406,9 @@ static inline uint8_t wf_pp_space_flag_at(
     }
     else if (pk == WF_TOK_STRAY)
     {
-        prev_len = 1u;
+        // An open string (#5894) goes on to its line's newline.
+        const bool open = prev_pos < eng->src_arena_cap && eng->src[prev_pos] == '"';
+        prev_len = BUSTER_UNLIKELY(open) ? (uint32_t)(wf_spl_literal(eng->src, prev_pos, eng->cur_src_end).end - prev_pos) : 1u;
         prev_off = prev_pos < eng->src_arena_used && prev_pos + 1u <= eng->src_arena_used;
     }
     else if (pk == WF_TOK_STR && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
@@ -16675,7 +16736,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 {
                     sp_fl = eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE;
                 }
-                else if (BUSTER_UNLIKELY(k == WF_TOK_STR))
+                else if (BUSTER_UNLIKELY(k == WF_TOK_STR || (k == WF_TOK_STRAY && eng->src[datas[ti]] == '"')))
                 {
                     sp_fl = wf_pp_str_space_flag_cold(eng, kinds, datas, ti);
                 }
@@ -16729,7 +16790,12 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                     sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
                     lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
                 }
-                if (k == WF_TOK_STR || lit_raw)
+                if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+                {
+                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
+                    w = wf_pp_stringize_open_cold(sp, sl, buf, w, (uint32_t)sizeof(buf));
+                }
+                else if (k == WF_TOK_STR || lit_raw)
                 {
                     if (k == WF_TOK_STR)
                     {

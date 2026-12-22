@@ -39,8 +39,8 @@ producer also builds `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` for
 `znver5` alongside `buster-ld` and `build/compiler`; `measurement-bundle`
 requires all six executables on each side of the bundle.
 
-A generic hosted CPU cannot safely execute `-march=znver5`, even if it passes
-the vector row's weaker probe, and the build doesn't run the compiler it links
+A generic hosted CPU cannot safely execute this build unless it passes the vector
+row's probe, or at all where the base is from before #5827 and is `-march=znver5`, and the build doesn't run the compiler it links
 (it baked tables with it until #5396). LLVM splitters remain host tools. No target compiler
 executes during preparation, packing, transfer or installation. An older base
 that lacks the explicit sysroot interface is rejected; it is never silently

@@ -103,6 +103,10 @@
 # arrays and functions adjusted to pointers, several declarators in one declaration, any declaration order, promoted
 # char, short and float parameters, and more than six integer and eight floating arguments. Every pairing of the two
 # built by wavefront, clang and gcc must print the same, and both are checked at every tile target too.
+# proto_declarator_callee.c and proto_declarator_caller.c are the same for prototyped definitions (#5880, #5881): named
+# and abstract declarators, functions and arrays adjusted to pointers, names in parentheses, typedef names in a list
+# and as a parameter's name, and block-scope prototypes, members and pointers to functions with such lists. Lists that
+# can't be read must fail the compile, each with its diagnostic and no object.
 # fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
 # declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
 # with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
@@ -151,6 +155,10 @@
 # behind tokens, in macro arguments and in object-like bodies, where it is a punctuator that `#` spells.
 # splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
 # bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
+# open_string.c (LF and CRLF, #5894) holds strings a line leaves open where clang accepts them, and strings continued
+# with a splice that has blanks before its newline; at every tile target too. The open_string rows below must be refused
+# with clang's diagnostic or compile to clang's symbols, LF and CRLF, and a sweep moves an open string's quote and
+# newline over a 64-byte block edge.
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -210,6 +218,11 @@
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).
+# paren_str.c initializes character arrays from string literals in parentheses (#5892), directly and by macros, nested,
+# concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
+# literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
+# file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
+# included.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -372,6 +385,7 @@ nested_regs
 numeric_literals
 packed_bitfield
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -385,6 +399,8 @@ scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+open_string
+open_string_crlf
 splice_escape
 splice_escape_crlf
 hash_line
@@ -481,6 +497,7 @@ narrow_cast
 nested_regs
 numeric_literals
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -488,6 +505,8 @@ scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+open_string
+open_string_crlf
 splice_escape
 splice_escape_crlf
 hash_line
@@ -511,6 +530,7 @@ vector_arith
 vector_div
 vector_divmod
 vector_mul
+stray
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -576,6 +596,71 @@ if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
     echo "predefines: an unsupported compiler-capability macro is defined"
     bad=$((bad + 1))
 fi
+# A string literal in parentheses initializes a character array as the bare literal does (#5892): the same object, so
+# the same section bytes, offsets and symbol sizes.
+cat > "$out/paren_str_same.c" <<'EOF'
+char a[] = P("ab");
+char b[] = P("cd");
+static char c[] = P("ef");
+char d[4] = P("gh");
+unsigned long n = sizeof a;
+const char e[] = P(P("i" "j"));
+__WCHAR_TYPE__ w[] = P(L"kl");
+char f[] = {P("mn"),};
+char g[][4] = {P("op"), {P("q")}};
+struct { char s[4]; int n; } r[] = {P("r"), 1, {P("s"), 2}};
+_Thread_local char t[] = P("tu");
+char* p = c;
+EOF
+if ! "$cc" -c -w '-DP(s)=(s)' "$out/paren_str_same.c" -o "$out/paren_str_same_paren.o" ||
+   ! "$cc" -c -w '-DP(s)=s' "$out/paren_str_same.c" -o "$out/paren_str_same_bare.o" ||
+   ! cmp "$out/paren_str_same_paren.o" "$out/paren_str_same_bare.o"; then
+    echo "paren_str: parentheses around a string literal initializer change the object"
+    bad=$((bad + 1))
+fi
+# A literal in parentheses that doesn't fit the array's element type is refused, as clang refuses it: outside braces, and
+# in braces where its address doesn't fit the element (#5892).
+while IFS= read -r body; do
+    printf '%s\n' "$body" > "$out/paren_str_bad.c"
+    rm -f "$out/paren_str_bad.o"
+    if "$clang" -w -c "$out/paren_str_bad.c" -o "$out/paren_str_bad_clang.o" 2> /dev/null; then
+        echo "paren_str: clang compiles $body"
+        bad=$((bad + 1))
+    fi
+    if "$cc" -c -w "$out/paren_str_bad.c" -o "$out/paren_str_bad.o" > "$out/paren_str_bad.txt" 2>&1 ||
+       [ -e "$out/paren_str_bad.o" ] || ! grep -q "wavefront compile failed" "$out/paren_str_bad.txt"; then
+        echo "paren_str: not refused with a diagnostic and no object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+float a[] = ("ab");
+float a[3] = ("ab");
+_Bool a[3] = ("ab");
+long a[] = ("ab");
+char a[] = (L"ab");
+int a[] = ("ab");
+int a[4] = (("a" "b"));
+short a[] = (L"ab");
+int a[] = (u"ab");
+char a[2][4] = ("ab");
+char a[][4] = ("ab");
+char* a[2] = ("ab");
+struct { int s[4]; } a = {("ab")};
+int a[2][4] = {("ab")};
+struct { char s[4]; } a = {(L"ab")};
+char a[2][4] = {(L"ab")};
+struct { unsigned s[4]; } a = {(L"ab")};
+struct { int s[4]; } a = {(U"ab")};
+struct { short s[4]; } a = {(u"ab")};
+void f(void) { float a[] = ("ab"); }
+void f(void) { float a[3] = {("ab")}; }
+void f(void) { struct { float f[3]; } a = {("ab")}; }
+void f(void) { char a[] = (L"ab"); }
+void f(void) { int a[4] = ("ab"); }
+void f(void) { static float a[3] = ("ab"); }
+void f(void) { static _Thread_local char a[3] = (L"ab"); }
+void f(void) { (void)(float[]){("ab")}; }
+UNITS
 # Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
 # instead of compiling to an undefined call. Supported builtins stay accepted (builtins.c, prefetch.c), and an unused
 # macro body, skipped group, stringized name or explicitly declared user function named __builtin_* still compiles.
@@ -835,6 +920,125 @@ if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
     splice_check escape_refused_later 'const char s[] = "p\\\\\n\\"q"; const char t[] = "x";\nint after = 2;\n'
     splice_check escape_refused_wide 'const int s[] = L"p\\\\\n\\"q";\nint after = 2;\n'
     splice_check escape_refused_open 'const char s[] = "p\\\\\nq;\nconst char t[] = "x";\n'
+fi
+# #5894: a string literal its logical line leaves open. Each row is a printf %b text, compiled as LF and as CRLF: a refuse
+# row must fail in clang and fail here with the diagnostic and no object; an accept row must define clang's symbols, with
+# their sizes. Without the check the string ran to the next quote and the declarations between them were lost.
+open_string_bad=0
+open_string_rows=0
+open_string_syms() { nm -S --defined-only "$1" | awk '$NF !~ /^\.L/ { print $NF, (NF > 3 ? $2 : "") }' | LC_ALL=C sort; }
+while IFS='|' read -r want body; do
+    printf '%b' "$body" > "$out/open_string_lf.c"
+    crlf "$out/open_string_lf.c" "$out/open_string_cr.c"
+    for variant in lf cr; do
+        open_string_rows=$((open_string_rows + 1))
+        unit="$out/open_string_$variant"
+        rm -f "$unit.o" "$unit-clang.o"
+        status=0
+        "$cc" -std=c17 -w -c "$unit.c" -o "$unit.o" > "$unit.txt" 2>&1 || status=$?
+        clang_status=0
+        "$clang" -std=c17 -w -c "$unit.c" -o "$unit-clang.o" 2> /dev/null || clang_status=$?
+        ok=1
+        if [ "$want" = refuse ]; then
+            if [ "$clang_status" -eq 0 ] || [ "$status" -ne 1 ] || [ -e "$unit.o" ] ||
+               ! grep -q "missing terminating '\"' character" "$unit.txt"; then ok=0; fi
+        elif [ "$clang_status" -ne 0 ] || [ "$status" -ne 0 ] ||
+             [ "$(open_string_syms "$unit.o")" != "$(open_string_syms "$unit-clang.o")" ]; then
+            ok=0
+        fi
+        if [ "$ok" -eq 0 ]; then
+            echo "open_string ($variant): want $want, exit $status, clang $clang_status: $body"
+            cat "$unit.txt"
+            open_string_bad=$((open_string_bad + 1))
+        fi
+    done
+done <<'UNITS'
+refuse|const char s[] = "abc;\nint lost = 1;\nconst char t[] = "x";\nint after;\n
+refuse|const char s[] = "abc\ndef";\nint after;\n
+refuse|const char s[] = "a\\";\nconst char t[] = "x";\n
+refuse|const char s[] = "a\\\\\n";\nint after;\n
+refuse|const char s[] = "abc\\\ndef;\nconst char t[] = "x";\n
+refuse|const char s[] = "abc\\ \ndef;\nconst char t[] = "x";\n
+refuse|const int s[] = L"abc;\nconst char t[] = "x";\n
+refuse|const char s[] = u8"abc;\nconst char t[] = "x";\n
+refuse|int a;\nconst char *s = "
+refuse|const char s[] = "abc\\"
+refuse|int f(const char *);\nint g(void) { return f("abc);\n}\nconst char t[] = "x";\n
+refuse|#define Q "abc\nconst char s[] = Q;\nconst char t[] = "x";\n
+refuse|#define Q "abc\\"\nconst char s[] = Q;\nconst char t[] = "x";\n
+refuse|#define Q "\nconst char s[] = Q;\nconst char t[] = "x";\n
+refuse|#define Q "ab\\\nc\nconst char s[] = Q;\nconst char t[] = "x";\n
+refuse|#define Q L"abc\nconst int s[] = Q;\nconst char t[] = "x";\n
+refuse|#define Q(a) a "abc\nconst char s[] = Q("z");\nconst char t[] = "x";\n
+refuse|#define I(x) x\nconst char s[] = I("abc\n);\nconst char t[] = "x";\n
+refuse|#define E(x)\nE("abc);\nconst char t[] = "x";\n
+refuse|#define J(a, b) a##b\nconst char s[] = J("abc\n, x);\nconst char t[] = "x";\n
+refuse|#if "abc\n#endif\nconst char t[] = "x";\n
+refuse|#if 0 && "abc\n#endif\nconst char t[] = "x";\n
+refuse|#if 0\n#elif "abc\n#endif\nconst char t[] = "x";\n
+refuse|#define Q "abc\n#if Q\n#endif\nconst char t[] = "x";\n
+refuse|#if __has_include("abc.h)\n#endif\nconst char t[] = "x";\n
+refuse|#ident "abc\nconst char t[] = "x";\n
+accept|const char s[] = "abc\\\ndef";\nint after;\n
+accept|const char s[] = "abc\\ \t\ndef";\nint after;\n
+accept|#define Q "abc\\ \ndef"\nconst char s[] = Q;\nint after;\n
+accept|const char s[] = "a\tb";\nint after;\n
+accept|#if 0\n"abc\n#endif\nconst char t[] = "x";\nint after;\n
+accept|#if 0\n#error don"t\n#endif\nconst char t[] = "x";\nint after;\n
+accept|#if 1\n#elif "abc\n#endif\nconst char t[] = "x";\nint after;\n
+accept|// "abc\nconst char t[] = "x";\n/* "abc\n*/ int after;\n
+accept|#warning don"t\nconst char t[] = "x";\nint after;\n
+accept|#pragma x "abc\nconst char t[] = "x";\nint after;\n
+accept|#undef X "abc\n#ifdef X "abc\n#else "abc\n#endif "abc\nconst char t[] = "x";\nint after;\n
+accept|#define Q "abc\n#define F(a) a "abc\nconst char t[] = "x";\nint after;\n
+accept|#define E(x)\n#define Q "abc\nE(Q)\nconst char t[] = "x";\nint after;\n
+accept|#define E(x)\nE("abc\n)\nconst char t[] = "x";\nint after;\n
+accept|#define E(x)\nE(L"abc)\n)\nconst char t[] = "x";\nint after;\n
+accept|#define E(x)\n#if 1 E("abc")\nint in;\n#endif\nint after;\n
+UNITS
+# The open quote and its newline on both sides of a 64-byte block edge, plain and with an escape, which take different
+# paths, and the same positions closed or in a discarded argument, which compile.
+open_pad=0
+while [ "$open_pad" -lt 72 ]; do
+    pad=$(printf '%*s' "$open_pad" '')
+    printf '%sconst char s[] = "abcdefgh;\nint lost = 1;\nconst char t[] = "x";\nint after;\n' "$pad" > "$out/open_edge_plain.c"
+    printf '%sconst char s[] = "abc\\tefgh;\nint lost = 1;\nconst char t[] = "x";\nint after;\n' "$pad" > "$out/open_edge_escape.c"
+    printf '#define E(x)\n%sE("abcdefgh)\n) const char s[] = "abcdefgh"\n; const char t[] = "x"\n; int after;\n' "$pad" > "$out/open_edge_accept.c"
+    for unit in plain escape; do
+        open_string_rows=$((open_string_rows + 1))
+        rm -f "$out/open_edge.o"
+        status=0
+        "$cc" -w -c "$out/open_edge_$unit.c" -o "$out/open_edge.o" > "$out/open_edge.txt" 2>&1 || status=$?
+        if [ "$status" -ne 1 ] || [ -e "$out/open_edge.o" ] || ! grep -q "missing terminating '\"' character" "$out/open_edge.txt"; then
+            echo "open_string: a $unit open string behind $open_pad blanks was not refused (exit $status)"
+            open_string_bad=$((open_string_bad + 1))
+        fi
+    done
+    open_string_rows=$((open_string_rows + 1))
+    if ! "$cc" -w -c "$out/open_edge_accept.c" -o "$out/open_edge.o" > "$out/open_edge.txt" 2>&1 ||
+       [ "$(nm --defined-only "$out/open_edge.o" | awk '$NF !~ /^\.L/ { print $NF }' | LC_ALL=C sort | tr '\n' ' ')" != "after s t " ]; then
+        echo "open_string: closed and discarded strings behind $open_pad blanks did not compile"
+        cat "$out/open_edge.txt"
+        open_string_bad=$((open_string_bad + 1))
+    fi
+    open_pad=$((open_pad + 1))
+done
+# The same in an included header, whose text lies above the unit's: an open string and a stray byte keep their message.
+printf '#include "open_string.h"\n' > "$out/open_string_hdr.c"
+for body in '"abc;|missing terminating '"'\"'"' character' "1 @ 2;|stray '@' in program"; do
+    open_string_rows=$((open_string_rows + 1))
+    printf 'const char *s = %s\n' "${body%%|*}" > "$out/open_string.h"
+    status=0
+    "$cc" -w -c "$out/open_string_hdr.c" -o "$out/open_edge.o" > "$out/open_edge.txt" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -qF "${body#*|}" "$out/open_edge.txt"; then
+        echo "open_string: a header was not refused with: ${body#*|} (exit $status)"
+        cat "$out/open_edge.txt"
+        open_string_bad=$((open_string_bad + 1))
+    fi
+done
+if [ "$open_string_bad" -ne 0 ]; then
+    echo "open_string: $open_string_bad of $open_string_rows cases differ"
+    bad=$((bad + 1))
 fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
@@ -2575,52 +2779,56 @@ else
     echo "variadic_long_double: a build or the reference run failed"
     vld_bad=$((vld_bad + 1))
 fi
-# kr_declarator (#5859): the caller and callee sides of calls to old-style definitions, paired as variadic_long_double.
-krd="$out/kr_declarator"
-mkdir -p "$krd"
+# kr_declarator (#5859) and proto_declarator (#5880, #5881): the caller and callee sides of calls to old-style and to
+# prototyped definitions whose parameters have full declarators, paired as variadic_long_double.
 krd_bad=0
 krd_pairs=0
 krd_builds="wf clang-O0 clang-O2"
 if command -v gcc > /dev/null 2>&1; then krd_builds="$krd_builds gcc-O0 gcc-O2"; fi
-krd_ready=1
-"$clang" -std=c17 -w -c "$here/kr_declarator_main.c" -o "$krd/main.o" || krd_ready=0
-for krd_side in callee caller; do
-    for krd_b in $krd_builds; do
-        case "$krd_b" in
-            wf) "$cc" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-            clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-            gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-        esac
+for krd_name in kr_declarator proto_declarator; do
+    krd="$out/$krd_name"
+    mkdir -p "$krd"
+    krd_ready=1
+    "$clang" -std=c17 -w -c "$here/${krd_name}_main.c" -o "$krd/main.o" || krd_ready=0
+    for krd_side in callee caller; do
+        for krd_b in $krd_builds; do
+            case "$krd_b" in
+                wf) "$cc" -std=c17 -c -w "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+                clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+                gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            esac
+        done
     done
+    if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
+        for krd_callee in $krd_builds; do
+            for krd_caller in $krd_builds; do
+                krd_pairs=$((krd_pairs + 1))
+                krd_run="$krd/run-$krd_callee-$krd_caller"
+                if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
+                    echo "$krd_name: callee $krd_callee with caller $krd_caller does not link"
+                    head -5 "$krd_run.log"
+                    krd_bad=$((krd_bad + 1))
+                elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
+                    echo "$krd_name: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                    diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
+                    krd_bad=$((krd_bad + 1))
+                fi
+            done
+        done
+        t=16
+        while [ "$t" -le 80 ]; do
+            for krd_side in callee caller; do
+                "$cc" --tile-target "$t" -std=c17 -c -w "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
+                if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "${krd_name}_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+            done
+            t=$((t + 1))
+        done
+    else
+        echo "$krd_name: a build or the reference run failed"
+        krd_bad=$((krd_bad + 1))
+    fi
 done
-if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
-    for krd_callee in $krd_builds; do
-        for krd_caller in $krd_builds; do
-            krd_pairs=$((krd_pairs + 1))
-            krd_run="$krd/run-$krd_callee-$krd_caller"
-            if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
-                echo "kr_declarator: callee $krd_callee with caller $krd_caller does not link"
-                head -5 "$krd_run.log"
-                krd_bad=$((krd_bad + 1))
-            elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
-                echo "kr_declarator: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
-                diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
-                krd_bad=$((krd_bad + 1))
-            fi
-        done
-    done
-    t=16
-    while [ "$t" -le 80 ]; do
-        for krd_side in callee caller; do
-            "$cc" --tile-target "$t" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
-            if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "kr_declarator_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
-        done
-        t=$((t + 1))
-    done
-else
-    echo "kr_declarator: a build or the reference run failed"
-    krd_bad=$((krd_bad + 1))
-fi
+krd="$out/kr_declarator"
 # Malformed declarations in an old-style definition's list (#5859): clang refuses each, and wavefront must fail with the
 # given diagnostic and leave no object. The same definition with a valid list compiles.
 while IFS='|' read -r krd_decl krd_want; do
@@ -2668,6 +2876,55 @@ while [ "$t" -le 900 ]; do
     if ! cmp -s "$krd/long-t.o" "$krd/long-wf.o"; then echo "kr_declarator: long declaration list: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
     t=$((t + 10))
 done
+# Prototype parameter lists (#5880, #5881). Each definition with a list that can't be read must fail with the given
+# diagnostic and leave no object, as clang refuses it; one with no diagnostic must compile and define f.
+while IFS='|' read -r pd_unit pd_want; do
+    pd_dir="$out/proto_declarator"
+    printf 'typedef int T; typedef int F(int); typedef int A[3];\n%s\n' "$pd_unit" > "$pd_dir/refuse.c"
+    rm -f "$pd_dir/refuse.o"
+    if "$clang" -std=c17 -w -c "$pd_dir/refuse.c" -o "$pd_dir/refuse.o" 2> /dev/null; then pd_clang=ok; else pd_clang=refused; fi
+    rm -f "$pd_dir/refuse.o"
+    pd_status=0
+    "$cc" -std=c17 -w -c "$pd_dir/refuse.c" -o "$pd_dir/refuse.o" > "$pd_dir/refuse.txt" 2>&1 || pd_status=$?
+    if [ -z "$pd_want" ]; then
+        if [ "$pd_clang" != ok ] || [ "$pd_status" -ne 0 ] || ! nm "$pd_dir/refuse.o" 2> /dev/null | grep -q ' T f$'; then
+            echo "proto_declarator: valid control not compiled (clang $pd_clang, wavefront exit $pd_status): $pd_unit"
+            krd_bad=$((krd_bad + 1))
+        fi
+    elif [ "$pd_clang" != refused ] || [ "$pd_status" -eq 0 ] || [ -e "$pd_dir/refuse.o" ] || ! grep -qF "$pd_want" "$pd_dir/refuse.txt"; then
+        echo "proto_declarator: not refused with [$pd_want] (clang $pd_clang, wavefront exit $pd_status): $pd_unit"
+        cat "$pd_dir/refuse.txt"
+        krd_bad=$((krd_bad + 1))
+    fi
+done <<'EOF'
+int f(int (*g)(int), int k) { return g(k); }|
+int f(int g(T), int (k)) { return g(k); }|
+int f(a, b) int a, b; { return a + b; }|
+int f(int (*(*(*g)(int (*)(int (int))))[2])(int), int k) { return (*g(0))[1](k); }|
+int f(int k k2) { return k; }|malformed parameter declaration
+int f(int (*g)(int) k) { return 1; }|malformed parameter declaration
+int f(int k = 3) { return k; }|malformed parameter declaration
+int f(int 3) { return 1; }|malformed parameter declaration
+int f(int k; int j) { return k; }|malformed parameter declaration
+int f(int (g[3])(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int)(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int)[3], int k) { return k; }|malformed parameter declaration
+int f(int (g(int))[3], int k) { return k; }|malformed parameter declaration
+int f(F g[3], int k) { return k; }|malformed parameter declaration
+int f(F g(int), int k) { return k; }|malformed parameter declaration
+int f(A g(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int (*)(int 3)), int k) { return k; }|malformed parameter declaration
+int f(int g[3, int k) { return k; }|array parameter has no closing ']'
+int f(unknown *p, int k) { return k; }|parameter has no known type
+int f(unknown p, int k) { return k; }|parameter has no known type
+int f(int k, unknown) { return k; }|parameter has no known type
+int f(unknown, int k) { return k; }|parameter has no known type
+int f(, int k) { return k; }|parameter has no known type
+int f(int (*g)(unknown *), int k) { return k; }|parameter has no known type
+int f(int k,) { return k; }|parameter list ends in a comma
+int f(int k, ..., int j) { return k; }|'...' does not end
+int f(int k) + { return k; }|expected a function body
+EOF
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -2873,5 +3130,5 @@ if ! "$cc" -w -c "$out/align_edge.c" -o "$out/align_edge-wf.o" 2> "$out/align_ed
     cat "$out/align_edge.txt"
     align_bad=$((align_bad + 1))
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator and proto_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$krd_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

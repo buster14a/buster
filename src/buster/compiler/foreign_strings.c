@@ -42,8 +42,8 @@
 // bounded by the common tail / 64 in ties of at most 32; one push and one pop per distinct content; one head write per
 // member of a class headed by an extension; the interning loop, which was scalar before. The long level's second pass
 // gathers its keys and bitmap words 8 to a zmm, the flags are a bitset compacted 16 entries a step, and the
-// prefilter's bitmaps are popped before the sort reuses their pages. A consumer that refuses every pool asks for whole
-// entries alone (foreign_strings_build_below's `suffixes`), and no block head is computed.
+// prefilter's bitmaps are popped before the sort reuses their pages. A consumer that refuses every pool doesn't build
+// one (foreign_strings_refused).
 //
 // Borrowed inputs remain live through build. The caller owns result arrays and pool in its arena until reset. A
 // failure leaves both the result and arena length unchanged. Offsets and counts are 32-bit, with checked totals;
@@ -55,7 +55,10 @@ typedef enum ForeignStringsError
     FOREIGN_STRINGS_ERROR_INPUT,
     FOREIGN_STRINGS_ERROR_MEMORY,
     FOREIGN_STRINGS_ERROR_CAPACITY,
-    FOREIGN_STRINGS_ERROR_UNSUPPORTED,
+    // The consumer's refusals: the Link stays as it was and can be written unmerged (foreign_strings_refusal).
+    FOREIGN_STRINGS_ERROR_PC_RELATIVE,
+    FOREIGN_STRINGS_ERROR_RELOCATED,
+    FOREIGN_STRINGS_ERROR_EXPRESSION,
 } ForeignStringsError;
 
 typedef struct ForeignStringInput ForeignStringInput;
@@ -1248,10 +1251,7 @@ static ForeignStringsError foreign_strings_intern(const ForeignStringInput* inpu
 
 // The final linker needs the pool only below its original byte count. Finish interning first: alignment can grow
 // the pool and offset overflow is an error even if the linker would discard it. An empty result reports no saving.
-// Without `suffixes` entries share whole entries only (no block heads): the consumer passes false when it refuses
-// every pool (foreign_strings_refused), so that it pays for no head it would discard (#3044).
-static ForeignStringsError foreign_strings_build_below(const ForeignStringInput* inputs, uint32_t input_count, Arena* arena, ForeignStrings* output, uint64_t limit,
-                                                       bool suffixes)
+static ForeignStringsError foreign_strings_build_below(const ForeignStringInput* inputs, uint32_t input_count, Arena* arena, ForeignStrings* output, uint64_t limit)
 {
     ForeignStringsError error = arena == 0 || output == 0 || (input_count != 0 && inputs == 0) ?
                                 FOREIGN_STRINGS_ERROR_INPUT : FOREIGN_STRINGS_ERROR_NONE;
@@ -1296,7 +1296,7 @@ static ForeignStringsError foreign_strings_build_below(const ForeignStringInput*
         foreign_strings_entries(inputs, input_count, &strings, pointers, sections);
         link_hash_names(pointers, strings.lengths, strings.count, hashes);
         const uint64_t heads_mark = scratch.arena->length;
-        error = !suffixes || foreign_strings_block_heads(inputs, &strings, pointers, sections, &blocks) ? FOREIGN_STRINGS_ERROR_NONE : FOREIGN_STRINGS_ERROR_MEMORY;
+        error = foreign_strings_block_heads(inputs, &strings, pointers, sections, &blocks) ? FOREIGN_STRINGS_ERROR_NONE : FOREIGN_STRINGS_ERROR_MEMORY;
         // With no head written, all that the block heads pushed is dead, and the probe table takes its pages, which
         // the process has then already faulted in (docs/foreign-string-merging.md, "What stays scalar", #3044).
         if (error == FOREIGN_STRINGS_ERROR_NONE && blocks.heads == 0)
@@ -1350,7 +1350,7 @@ static ForeignStringsError foreign_strings_build_below(const ForeignStringInput*
 
 static ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count, Arena* arena, ForeignStrings* output)
 {
-    return foreign_strings_build_below(inputs, input_count, arena, output, UINT64_MAX, true);
+    return foreign_strings_build_below(inputs, input_count, arena, output, UINT64_MAX);
 }
 
 static bool foreign_strings_entry(const ForeignStrings* strings, uint32_t input, uint64_t offset, uint32_t* entry)

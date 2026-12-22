@@ -15,7 +15,7 @@
 // unchanged; named absolute addresses and data PC64 expressions must stay within their original string. Absolute
 // section-symbol expressions map their original S+A. All PC32/CALL and section-symbol PC64 references are
 // conservatively unsupported: instruction field-end bias is not retained in Link and can cross a string boundary. The caller may retain
-// the unchanged Link on UNSUPPORTED, rather than guessing that bias from a relocation kind alone.
+// the unchanged Link on a refusal (foreign_strings_refusal), rather than guessing that bias from a relocation kind alone.
 
 static BUSTER_MAYBE_UNUSED ForeignStringsError foreign_strings_apply(Link* link, const ForeignStrings* strings,
                                                                          const uint32_t* atom_inputs, const uint8_t* section_symbols);
@@ -34,6 +34,26 @@ struct ForeignStringsMerge
 static BUSTER_MAYBE_UNUSED ForeignStringsError foreign_strings_merge(ForeignLink* converted, const Foreign* foreign,
                                                                          Arena* arena, ForeignStringsMerge* output);
 
+// Why the consumer left every literal unmerged, for the driver's note (#5845), or null where `error` isn't a refusal:
+// it then is a success or a failure of the link.
+static BUSTER_MAYBE_UNUSED const char* foreign_strings_refusal(ForeignStringsError error)
+{
+    const char* reason = 0;
+    if (error == FOREIGN_STRINGS_ERROR_PC_RELATIVE)
+    {
+        reason = "a PC-relative reference reaches one, as in position-independent code";
+    }
+    else if (error == FOREIGN_STRINGS_ERROR_RELOCATED)
+    {
+        reason = "a section of them has relocations";
+    }
+    else if (error == FOREIGN_STRINGS_ERROR_EXPRESSION)
+    {
+        reason = "a symbol or an address reaches outside its string";
+    }
+    return reason;
+}
+
 static bool foreign_strings_direct(uint8_t kind)
 {
     return kind == BUSTER_LINK_FIXUP_ABS64 || kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S;
@@ -41,9 +61,8 @@ static bool foreign_strings_direct(uint8_t kind)
 
 // Whether foreign_strings_apply refuses every pool of the selected atoms (#3044): a PC32 or CALL fixup targets one,
 // which it refuses whatever the pool's offsets. The fixups' kinds are compared 64 at a time; a hit's target atom is
-// read by two dependent loads, scalar, and the scan stops at the first hit that refuses. With it, clang -O2's
-// build_regression.o, which addresses its literals by PC32, took the merge-strings stage from 138 to 30 microseconds
-// on the 9700X, against main's 27 (docs/foreign-string-merging.md).
+// read by two dependent loads, scalar, and the scan stops at the first hit that refuses. No pool is built then (#5845):
+// building one took all but 1% of a refused pass (docs/foreign-string-merging.md).
 static bool foreign_strings_refused(const Link* link, const uint32_t* atom_inputs)
 {
     const __m512i kinds_mask = _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND);
@@ -95,7 +114,7 @@ static ForeignStringsError foreign_strings_apply(Link* link, const ForeignString
             }
             else if (link->atoms.fixup_count[atom] != 0)
             {
-                error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                error = FOREIGN_STRINGS_ERROR_RELOCATED;
             }
             else
             {
@@ -123,7 +142,7 @@ static ForeignStringsError foreign_strings_apply(Link* link, const ForeignString
             const bool single = valid && size <= (uint64_t)strings->input_offset[entry] + strings->lengths[entry] - value;
             if (!single)
             {
-                error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                error = FOREIGN_STRINGS_ERROR_EXPRESSION;
             }
             else
             {
@@ -142,7 +161,7 @@ static ForeignStringsError foreign_strings_apply(Link* link, const ForeignString
         if (pooled && (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_CALL ||
                        (section && kind == BUSTER_LINK_FIXUP_PC64)))
         {
-            error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+            error = FOREIGN_STRINGS_ERROR_PC_RELATIVE;
         }
         if (pooled && !section && (foreign_strings_direct(kind) || kind == BUSTER_LINK_FIXUP_PC64))
         {
@@ -161,7 +180,7 @@ static ForeignStringsError foreign_strings_apply(Link* link, const ForeignString
             }
             if (!same)
             {
-                error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                error = FOREIGN_STRINGS_ERROR_EXPRESSION;
             }
         }
         changed += section && foreign_strings_direct(kind) ? 1 : 0;
@@ -189,7 +208,7 @@ static ForeignStringsError foreign_strings_apply(Link* link, const ForeignString
             {
                 // A section-relative expression may legally name its endpoint or an address outside its bytes.
                 // There is no pooled entry to translate, so retain the original link through normal fallback.
-                error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                error = FOREIGN_STRINGS_ERROR_EXPRESSION;
             }
             else
             {
@@ -277,7 +296,7 @@ static ForeignStringsError foreign_strings_select(const ForeignLink* converted, 
     return error;
 }
 
-static ForeignStringsError foreign_strings_plan(const ForeignLink* converted, const Foreign* foreign, uint32_t count, bool suffixes, Arena* arena,
+static ForeignStringsError foreign_strings_plan(const ForeignLink* converted, const Foreign* foreign, uint32_t count, Arena* arena,
                                                ForeignStringsMerge* merged)
 {
     const Link* link = &converted->link;
@@ -312,7 +331,7 @@ static ForeignStringsError foreign_strings_plan(const ForeignLink* converted, co
             }
             else if (link->atoms.fixup_count[atom] != 0)
             {
-                error = FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+                error = FOREIGN_STRINGS_ERROR_RELOCATED;
             }
             else
             {
@@ -374,7 +393,7 @@ static ForeignStringsError foreign_strings_plan(const ForeignLink* converted, co
     }
     if (error == FOREIGN_STRINGS_ERROR_NONE)
     {
-        error = foreign_strings_build_below(inputs, count, arena, &merged->strings, merged->input_bytes, suffixes);
+        error = foreign_strings_build_below(inputs, count, arena, &merged->strings, merged->input_bytes);
     }
     scratch_end(scratch);
     return error;
@@ -390,10 +409,9 @@ static ForeignStringsError foreign_strings_merge(ForeignLink* converted, const F
     ForeignStringsError error = foreign_strings_select(converted, foreign, arena, &merged.atom_inputs, &count);
     if (error == FOREIGN_STRINGS_ERROR_NONE && count != 0)
     {
-        // A pool the consumer refuses whatever it holds is built by whole entries alone, the rule before #3044, whose
-        // result (a pool too large to use, or the same refusal) is the same.
-        const bool suffixes = !foreign_strings_refused(&converted->link, merged.atom_inputs);
-        error = foreign_strings_plan(converted, foreign, count, suffixes, arena, &merged);
+        // Before the pool is built: whether it would have saved a byte is then unknown.
+        error = foreign_strings_refused(&converted->link, merged.atom_inputs) ? FOREIGN_STRINGS_ERROR_PC_RELATIVE :
+                                                                                foreign_strings_plan(converted, foreign, count, arena, &merged);
     }
     if (error == FOREIGN_STRINGS_ERROR_NONE && merged.strings.bytes != 0)
     {

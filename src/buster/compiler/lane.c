@@ -2909,9 +2909,10 @@ static uint32_t lane_wait(uint32_t* word, uint32_t value)
                 current = __atomic_load_n(word, __ATOMIC_ACQUIRE);
             }
 #else
-            // A build host without mwaitx (-march=native on a CPU other than AMD's) spins with pause for the same ticks
-            // instead: the same wake-up order, at the cost of a busy core while it waits. The 9700X builds the branch
-            // above.
+            // A build whose target lacks mwaitx spins with pause for the same ticks instead: the same wake-up order, at
+            // the cost of a busy core while it waits. The shipped version is one (#5827): it runs on every CPU with
+            // host_isa.h's features, Intel's too, and the start check doesn't ask for mwaitx. A -march=native build on an
+            // AMD CPU has the branch above.
             _mm_pause();
             current = __atomic_load_n(word, __ATOMIC_ACQUIRE);
 #endif
