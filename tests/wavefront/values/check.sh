@@ -72,6 +72,11 @@
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
 # engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
 # literals' elements, plain and wide, by subscript, dereference and offset (#5860).
+# label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
+# unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
+# past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. The check below
+# requires no relocation for a difference and a batch's objects to be the cold ones, and refuses what clang refuses:
+# elements of one or two bytes, arithmetic on a difference, a widened one and an address in a narrow element.
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -148,6 +153,10 @@
 # Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
 # (#5574), as are near misses of musl's templates (matched whole, with their constraints and operand types);
 # gnu_asm.c checks musl's atomics and the accepted cpuid forms against clang.
+# empty_asm.c checks `asm` statements with an empty template (#5856): a matrix of matching, in-out, memory and input
+# constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
+# one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
+# tile target too. The forms outside it are refused, below.
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -312,6 +321,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 esc_range
 expr_depth
 expr_type
@@ -334,6 +344,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -422,6 +433,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 enum_scope
 enum_type
 expr_depth
@@ -442,6 +454,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -1414,6 +1427,78 @@ if command -v gcc > /dev/null 2>&1; then
         bad=$((bad + 1))
     fi
 fi
+# GNU label differences (#5857), described at the top.
+ldiff="$out/label_diff"
+mkdir -p "$ldiff/cold" "$ldiff/batch"
+printf 'int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const unsigned s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }\n' > "$ldiff/ld_norel.c"
+printf 'int g(int x) { static const void *const t[] = { &&a, &&b }; static const int d = &&b - &&a; goto *t[x]; a: x += d; b: return x; }\n' > "$ldiff/ld_mix.c"
+cp "$here/label_diff.c" "$ldiff/"
+if ! (cd "$ldiff/batch" && "$inl_cc" -c -w ../ld_norel.c ../label_diff.c ../ld_mix.c); then
+    echo "label_diff: the batch compile failed"
+    bad=$((bad + 1))
+fi
+for tu in ld_norel label_diff ld_mix; do
+    if ! (cd "$ldiff/cold" && "$inl_cc" -c -w "../$tu.c") || ! cmp -s "$ldiff/cold/$tu.o" "$ldiff/batch/$tu.o"; then
+        echo "label_diff: $tu.o from a batch differs from its cold compile"
+        bad=$((bad + 1))
+    fi
+done
+if readelf -SW "$ldiff/cold/ld_norel.o" | grep -q '\.rela\.data' ||
+   [ "$(readelf -rW "$ldiff/cold/ld_mix.o" | grep -c R_X86_64_64)" != 2 ]; then
+    echo "label_diff: a label difference has a relocation, or an address lacks one"
+    bad=$((bad + 1))
+fi
+while IFS='|' read -r msg decl; do
+    printf '#define P v = v * 33u + (v >> 7); v ^= v << 5;\n#define P8 P P P P P P P P\n#define P64 P8 P8 P8 P8 P8 P8 P8 P8\n#define P512 P64 P64 P64 P64 P64 P64 P64 P64\nunsigned f(unsigned v) { %s; if (v > 9) goto *(void *)(long)v; a: P8 b: P512 P512 c: return v + sizeof t; }\n' "$decl" > "$ldiff/refuse.c"
+    rm -f "$ldiff/refuse.o"
+    status=0
+    "$cc" -c -w "$ldiff/refuse.c" -o "$ldiff/refuse.o" > "$ldiff/refuse.txt" 2>&1 || status=$?
+    if [ -z "$msg" ]; then
+        if [ "$status" -ne 0 ]; then echo "label_diff: a valid initializer is refused: $decl"; cat "$ldiff/refuse.txt"; bad=$((bad + 1)); fi
+    elif [ "$status" -eq 0 ] || [ -e "$ldiff/refuse.o" ] || ! grep -qF -- "$msg" "$ldiff/refuse.txt"; then
+        echo "label_diff: not refused with \"$msg\" and no object (exit $status): $decl"
+        cat "$ldiff/refuse.txt"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+|static const int t[] = { &&c - &&a, &&a - &&c }
+|static const unsigned t[] = { &&a - &&b, (unsigned long)(&&c - &&a), (int)(unsigned)(&&b - &&c) }
+|static const int t[] = { (&&a + 4) - &&b, +(&&b - &&a) }
+does not fit its initializer element|static const int t[] = { (&&b + 0x7fffffff) - &&a }
+needs a 4- or 8-byte integer element|static const short t[] = { &&b - &&a }
+needs a 4- or 8-byte integer element|static const unsigned short t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const char t[] = { &&a - &&a }
+unsupported cast|static const int t[] = { (short)(&&b - &&a) }
+unsupported cast|static const long t[] = { (long)(int)(&&b - &&a) }
+narrowed difference|static const long t[] = { (int)(&&b - &&a) }
+narrowed difference|static const unsigned long t[] = { (unsigned)(&&a - &&b) }
+unsupported operation|static const int t[] = { &&b - &&a + 1 }
+unsupported operation|static const int t[] = { 1 + (&&b - &&a) }
+unsupported operation|static const int t[] = { &&b - &&a - 1 }
+narrower than a pointer|static const int t[] = { &&a }
+narrower than a pointer|static const int t[] = { (int)&&a }
+narrower than a pointer|static const short t[] = { &&a + 1 }
+unexpected token|static const void *const t[] = { &&a 5 }
+unexpected token|static const int t[] = { &&a - &&b 5 }
+unsupported operation|static const long t[] = { &&a + &&b }
+unsupported operation|static const long t[] = { &&a - &&b - &&c }
+unsupported operation|static const long t[] = { 1 - (&&a - &&b) }
+unsupported operation|static const int t[] = { (&&a - &&b) / 4 }
+unsupported operation|static const int t[] = { (&&a - &&b) * 2 }
+unsupported operation|static const int t[] = { &&a - &&b > 0 }
+unsupported operation|static const int t[] = { (int *)&&a - (int *)&&b }
+it tests a difference|static const int t[] = { (&&a - &&b) ? 1 : 2 }
+needs a 4- or 8-byte integer element|static const _Bool t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const struct { int x : 20; } t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static void *const t[] = { &&a - &&b }
+floating object|static const double t[] = { &&a - &&b }
+use of undeclared label 'nowhere'|static const int t[] = { &&a - &&nowhere }
+UNITS
+printf 'int f(void) { a: return 0; }\nint t[] = { &&a - &&a };\n' > "$ldiff/file.c"
+if "$cc" -c -w "$ldiff/file.c" -o "$ldiff/file.o" > "$ldiff/file.txt" 2>&1 || ! grep -q 'outside of a function body' "$ldiff/file.txt"; then
+    echo "label_diff: a file-scope label address is not refused"
+    bad=$((bad + 1))
+fi
 # There is no complex binary128 type (#5600): a mix of __float128 and a complex operand, in a function's expression
 # or folded in a static initializer (separate paths), a binary128 imaginary constant and _Complex __float128 must fail
 # with a diagnostic and leave no object. Each row is one unit (printf %b, so \n ends a line).
@@ -1491,6 +1576,7 @@ int x = ''';
 int x = 'a;
 int x = 'a\';
 int x = '@@';
+int x = '\\@@@@';
 void f(void) { switch (0) { case L'ab': break; } }
 long x[] = { 1, u'\x12345' };
 #if u'ab'@@#endif
@@ -2011,6 +2097,24 @@ asm_refuse asm_bsf_short 'short f(short x) { short r; __asm__("bsf %1,%0" : "=r"
 asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(1L), "S"(2L), "d"(3L), "r"(x) : "rcx", "r11", "memory"); return r; }' 'syscall'
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
+asm_refuse asm_goto_pause 'void f(void) { __asm__ goto("pause" : : : : done); done:; }' 'pause'
+# An empty template is held to the same rule (#5856): these forms, which clang accepts, used to compile to nothing. gcc
+# refuses some of them or gives another value for the rest.
+asm_empty_refuse() { asm_refuse "asm_empty_$1" "$2" "''"; }
+asm_empty_refuse goto 'int f(int x) { __asm__ goto("" : : : : done); x += 1; done: return x; }'
+asm_empty_refuse float_double 'double f(float x) { double r; __asm__("" : "=x"(r) : "0"(x)); return r; }'
+asm_empty_refuse double_float 'float f(double x) { float r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse long_int128 '__int128 f(long x) { __int128 r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse signed_bit_field 'struct S { int b : 5; }; int f(struct S *s) { int r; __asm__("" : "=r"(r) : "0"(s->b)); return r; }'
+asm_empty_refuse memory_copy 'int f(int x) { int r = 0; __asm__("" : "=m"(r) : "0"(x)); return r; }'
+asm_empty_refuse alternatives 'int f(int x) { int r; __asm__("" : "=r,m"(r) : "0,0"(x)); return r; }'
+asm_empty_refuse mixed_tie 'int f(int x) { int r; __asm__("" : "=r"(r) : "0m"(x)); return r; }'
+asm_empty_refuse reads_register 'int f(void) { int r; __asm__("" : "=a"(r)); return r; }'
+asm_empty_refuse reads_variable 'long f(void) { register long sp __asm__("rsp"); __asm__("" : "=r"(sp)); return sp; }'
+asm_empty_refuse variable_tie 'int f(int x) { register int v __asm__("ebx") = x; int r; __asm__("" : "=r"(r) : "0"(v)); return r; }'
+asm_empty_refuse shared_register 'int f(int x, int y) { __asm__("" : "+a"(x) : "a"(y)); return x; }'
+asm_empty_refuse constraint 'int f(int x) { __asm__("" : : "p"(&x)); return x; }'
+asm_empty_refuse operands 'int f(int x) { __asm__("" : : "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x)); return x; }'
 # Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
 # Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer
 # type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and

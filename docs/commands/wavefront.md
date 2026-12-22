@@ -54,14 +54,16 @@ layouts and placements with clang, and `unwind.c`'s
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([below](#the-encoder-corpus-5525)), `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 8/8 op-families (`i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
+| `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
+| `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
@@ -122,9 +124,7 @@ replays. A conditional header applied or skipped whole is noted too. Each entry 
 holds itself and the entry that included it (`dep_local`, `dep_parent`), so a recording keeps flags relative to its
 own includer (`wf_hdr_rec_rel_sys`) and a replay adds its includer's (#5368); a compositional replay's continuation
 frame names its header in `inc_cont`. With replay on, `-MD` costs 1.12x on Lua's batch and 1.31x on musl's, most of
-musl's in the kernel writing 1,337 depfiles (9700X, #5368). The disk cache (`--hdr-cache`) stays off under `-MD`: its files record
-`dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
-their own. Objects are the same with and without a depfile.
+musl's in the kernel writing 1,337 depfiles (9700X, #5368). Objects are the same with and without a depfile.
 
 ### Batch manifest (#5307)
 
@@ -683,6 +683,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
     folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
     initializer that is one literal alone skips the evaluator.
+  - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
+    initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
+    constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
+    conditionals work around them. A `WfLabelDataFixup` holds the two labels and the element's width, and
+    `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. What a difference may do
+    follows clang: its element has 4 or 8 bytes, a negative one wraps in `unsigned int`, a cast may not widen it or
+    take it below 4 bytes, and arithmetic on it (`+ 1` included), a comparison, a truth test or a floating, `_Bool`,
+    bit-field or pointer element is refused. Two exceptions, where clang stores a wrong value: the offset in
+    `(&&a + 4) - &&b` is kept, and labels cast to pointers to wider types can't be subtracted. A value past a 4-byte
+    element, an address in an element narrower than 8 bytes, a label at file scope and a token left over fail with a
+    diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The
+    table holds 1,024 elements a function and an element past it fails the unit; functions of one tile used to share
+    it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
+    `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
+    static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -923,7 +938,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and unused macro bodies holding them, which compile. An empty constant, `'''` (a quote between quotes), a raw
     newline between quotes, or a constant cut short at a newline or the end fails with a diagnostic in code, macro
     bodies and `#if`, while an unused macro body or skipped group keeps it; the 3-byte path's `wf_char3_mid_lut`
-    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80.
+    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80. A closed
+    constant that clang refuses fails only where it survives macro expansion or stands in a `#if`
+    ([below](#preprocessing-tokens-by-macro-place-5895)).
   - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
     `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
     (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
@@ -1384,13 +1401,14 @@ nothing else of the compiler, which is what the last column shows:
   the decoded object has the stream's instructions and that every branch, call, symbol and jump table entry refers to what the
   stream says.
 
-`wf_opt_corpus_test --compare REF CAND` is the judge. It accepts any encoding of the same instruction (`imm8` for `imm32`,
-`rel8` for `rel32`, `disp8`, a shift by one, a 32-bit move of a constant to a 64-bit register) and padding, and nothing that
-changes a value or a flag: `xor %eax, %eax` is not `mov $0, %eax`, and `xchg %eax, %eax` is not a no-op. References compare by
-where they lead, a function and the ordinal of an instruction in it or a symbol and an offset, whether they are relocated or
-resolved, and count the bytes between a relocated field and the end of its instruction. The other loaded sections compare
-byte for byte, with their relocations and the symbols other objects see; `.eh_frame` is left out. `--self-test` has a pair of
-bodies for each of these rules, and `--decode` says whether the judge can read an object at all, without a reference.
+`wf_opt_corpus_test --compare REF CAND` is the judge. It accepts any encoding of the same instruction (`imm8` for
+`imm32`, `rel8` for `rel32`, `disp8`, a shift by one, a 32-bit move of a constant to a 64-bit register, `xchg`'s
+registers in either order) and padding, and nothing that changes a value or a flag: `xor %eax, %eax` is not `mov $0,
+%eax`, and `xchg %eax, %eax` is not a no-op. References compare by where they lead, a function and the ordinal of an
+instruction in it or a symbol and an offset, whether they are relocated or resolved, and count the bytes between a
+relocated field and the end of its instruction. The other loaded sections compare byte for byte, with their relocations
+and the symbols other objects see; `.eh_frame` is left out. `--self-test` has a pair of bodies for each of these rules,
+and `--decode` says whether the judge can read an object at all, without a reference.
 
 The gates check these properties of whatever the compiler writes that day (`self`: the self-test, part 3 and a replay across
 three raw-relocation drains; `sqlite`, `lua`, `rad`: parts 1 and 2). They pin no hash, since any change of code generation or of
@@ -1410,6 +1428,34 @@ wf_opt_b2_test --dump sqlite3.wfir --verify --dump-enc sqlite3.wfenc
 wf_opt_corpus_test --verify-enc sqlite3.wfenc -o sqlite3-ref.o
 wf_opt_corpus_test --compare sqlite3-ref.o candidate.o
 ```
+
+## Scalar encoder (`wf_opt_enc_test`, #5829)
+
+`src/buster/compiler/c_wavefront_opt_enc.c` turns the optimizing path's machine ops (`WfOptPhysMop`) into x86-64 code:
+64 ops at a time through byte tables, every branch short at first, then the branches that don't reach widened until
+none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the operand rules of every op, the job
+interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
+can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
+without a form) is refused with its index; nothing falls back or is guessed. Nothing calls it yet but its test: the
+expansion of B2's pseudo-ops comes next (#5829).
+
+```sh
+clang -std=c17 -O3 -march=znver5 -fno-stack-protector -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
+    tools/wavefront/wf_opt_enc_test.c -o build/wf_opt_enc_test
+./build/wf_opt_enc_test --self-test
+./build/wf_opt_enc_test --dump sqlite3.wfir --check     # B2's stream for a dump of wf_opt_b1_test --dump-bin
+./build/wf_opt_enc_test --dump sqlite3.wfir --iters 1000
+```
+
+The test prints each op as AT&T assembly from the operand rules, without the encoder's tables, has clang assemble it,
+and has the encoder corpus's judge (`wf_opt_objsem.c`, [above](#the-encoder-corpus-5525)) compare the two objects, so
+they may differ in length. No instruction may be longer than LLVM's, except `xchg` with `rax` and a shift by one, whose
+one-byte-shorter forms the encoder leaves out. `--self-test` covers every op over its operands' edges, chains of branches
+around `rel8`'s limits, the refusals, page ends, and a changed byte the comparison must notice. `--dump` leaves out the
+ops of B2's stream that aren't one instruction and says how many.
+
+On the 9700X the 189,076 encodable ops of `sqlite3.wfir` take 1.62 M `cycles:u` with relaxation, 8.6 an op, warm; #5520's
+budget for the whole stream is 2.80 M.
 
 ## Switch dispatch: jump tables (#5744)
 
@@ -1431,9 +1477,9 @@ which value matched, the table's one `jmp` only which label, and that switch's v
 
 ## Inline assembly templates (#5574)
 
-`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,
-`pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87 `fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/
-`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
+`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (the empty one
+(below), `pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87
+`fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
 assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
 `wf_fail_file_scope_asm_cold`; neither writes an object.
 
@@ -1445,8 +1491,8 @@ says. `syscall` takes at most one `"=a"` output and the inputs `"a"`, `"D"`, `"S
 variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `"+a"`, `"=b"` (or `"=r"` in clang's
 `<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
 input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
-refused. Until this matching, musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was
-compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
+refused, and so are `asm goto` and a statement whose operand lists don't parse. Until this matching, musl's
+`a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
@@ -1455,6 +1501,33 @@ paths (lock, trylock while held, unlock, reacquire) against clang's objects, whi
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
+
+**The empty template** (#5856) has no instruction, so its statement does what its operands ask for
+(`wf_lower_empty_asm_cold`): it evaluates the outputs' objects, then the inputs, each once and in the order written,
+and then stores the tied values, so crossed ties read every input first. A `"+"` operand is tied to itself, a memory
+operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A plain
+variable in a register of its own, or a local that isn't `volatile`, and a constant need no code when they aren't
+tied, so musl's barriers keep their bytes; a file-scope or static variable in a register operand is read, since its
+name doesn't record `volatile` (#5862).
+
+- **Constraints:** `r`, `q`, `Q`, `R`; `a`, `b`, `c`, `d`, `S`, `D`; `x`, `v`; `t`; `m`, `o`; `i`, `n` (inputs);
+  `g`, `X`; any mix of them, `&`, and alternatives (`"+r,m"`) on operands that aren't tied. An input is tied by the
+  output's number or `[name]`, or by naming the same single register (`"=a"(x) : "a"(y)`).
+- **Tied values:** an integer or pointer is truncated or **zero-extended** to its output's width whatever its sign, as
+  gcc and clang do at `-O0` (gcc leaves the upper bits of a narrow *rvalue* unspecified; the engine follows clang). A
+  `_Bool` output takes the low byte. A floating, `__int128`, struct, union or vector value needs an output of its own
+  type (`__int128` also truncates to an integer). A bit-field output keeps its width's low bits.
+- **An output with no tied input** has an unspecified value in C: its object is evaluated and keeps its old value.
+- **Refused:** the forms where gcc and clang differ or one refuses (a floating value tied to another type, a
+  `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
+  another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
+  variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
+  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
+  refused in those forms too.
+
+`tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
+bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
+`gcc -O0`; `check.sh` compares it with clang and checks the refusals.
 
 ## Aggregate zeroing through xmm15, copies through r11 (#5287)
 
@@ -1835,7 +1908,8 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     its `#if` levels restored, and the lexer goes on with the header's text.
   - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
     batches are 3% faster. `--no-hdr-compose` (`buster-wf-cc`) records flat variants as before.
-  - The opt-in `--hdr-cache` keeps flat recordings, since it saves variants to disk.
+  - Variants live in one process. `--hdr-cache`, which saved them to disk for later processes, is gone: it replayed
+    changed headers and was slower on real projects (#5825). #5254 is its replacement.
 - **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
   - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
     the plain batches showing what order dependence the engine has without the pool;
@@ -2047,6 +2121,17 @@ clang's object or stop the compile with a diagnostic naming them:
   writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
   `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
   a negative one fails.
+- **`aligned` on functions** (#5861), on the declaration, the definition or both: each declaration that raises a
+  function's alignment appends its name and value (`wf_note_fn_align_cold`), and the largest one counts, as in gcc and
+  clang. The loops that call `wf_lower_function` test the list's count for each function; for a listed one
+  `wf_place_aligned_fn_cold` flushes what is encoded and pads `.text` with `int3` before the prologue, so labels, the
+  symbol, the `.eh_frame` record and relocations take the aligned place without being moved. `.text`'s `sh_addralign`
+  is the largest alignment of its functions (at least 16), and `__alignof__` of the name gives the recorded value
+  (8 without the attribute, as before). An aligned typedef of a function type aligns what it declares. When the object
+  is written, a listed function whose address does not meet its request fails the unit: a declaration after the
+  definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
+  functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
+  one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
 - **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
@@ -2086,13 +2171,16 @@ clang's object or stop the compile with a diagnostic naming them:
   nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
   (glibc's `__SOCKADDR_ARG` under `_GNU_SOURCE`) stays ignored too, a union of pointers being passed as one pointer
   either way.
-- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
+- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG [BUSTER_LD]]`, run by `wf_gates`' `self` gate:
   `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
   with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
-  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and print clang's
-  values linked with `alias_main.c` from either compiler, and a batch of units with and without the same aliases, pooled
-  and not, gives each unit's own object; 29 refused units fail naming the attribute and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
-  `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
+  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and
+  print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
+  aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
+  function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
+  eight tile targets, and batches whose units ask for different alignments; 32 refused units fail naming the attribute
+  and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
+  and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
@@ -2236,9 +2324,9 @@ conditional it opened (`unterminated conditional directive`). Before, such units
 - **Fixtures**: `tests/wavefront/cond/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
   units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
   and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
-  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also over
-  `--hdr-cache` in two processes, and `#else` after `#else` in a guarded header, also with its guard predefined) must
-  fail under clang and under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
+  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also in a
+  batch, and `#else` after `#else` in a guarded header, also with its guard predefined) must fail under clang and
+  under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
   do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
@@ -2325,6 +2413,37 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Preprocessing tokens by macro place (#5895)
+
+A constant has to be valid only if it survives macro expansion or stands in a `#if` (C17 5.1.1.2 phases 4 and 7).
+Until then it is a spelling, which `#` copies, an unused parameter drops and a skipped group ignores. So **no code
+that runs before expansion may refuse a token for its value**: it keeps the token with its source text, and one place
+after expansion refuses it.
+
+- **Character constants:** `wf_char_const_cold` takes `keep` from every caller that makes a token. It then gives a
+  constant that clang refuses as `BUSTER_WF_CHAR_BAD`, and the token is a `WF_TOK_SPELL` naming its text. The
+  readers of a `WF_TOK_SPELL`'s value (`wf_restore_spelled_ints` before lowering, the `#if` evaluators) reach
+  `wf_pp_spell_lit_value_cold`, which decodes it again without `keep` and fails with clang's reason. A constant cut
+  short by the end of its line still fails at once, since the rest of the line is no token.
+- **Stray bytes** (#5450): always a `WF_TOK_STRAY`, which `wf_reject_stray_tile_cold` refuses after expansion and
+  `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
+  with `C(x)` giving `x`, the call only exists after an expansion.
+- **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
+
+`wf_pptok` checks the rule as a matrix, 100 spellings in 30 places, so that a class of tokens or a kind of place is
+tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
+
+- **Run:** `tests/wavefront/pptok/check.sh BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
+  on four CPUs: 3,000 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+- **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
+  wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
+  way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
+- **Where clang and gcc differ**, `expected.tsv` has both answers (`CLANG || GCC`). Either is right, and a third fails.
+- **To add a spelling or a place**, edit the tables in `wf_pptok.c` and write the answers again with
+  `wf_pptok --refresh clang gcc tests/wavefront/pptok/expected.tsv`. Without that the check fails on the cells that
+  have no answer. When a bug is about one spelling, add the spellings like it, not only the one reported. Leave out
+  units whose behaviour is undefined, such as one that stringizes a lone `\`.
 
 ## C17 diagnostic pairs (#5636)
 
