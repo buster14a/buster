@@ -1628,9 +1628,9 @@ clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall 
 The test prints each op as AT&T assembly from the operand rules, without the encoder's tables, has clang assemble it,
 and has the encoder corpus's judge (`wf_opt_objsem.c`, [above](#the-encoder-corpus-5525)) compare the two objects, so
 they may differ in length. No instruction may be longer than LLVM's, except `xchg` with `rax` and a shift by one, whose
-one-byte-shorter forms the encoder leaves out. `--self-test` covers every op over its operands' edges, chains of branches
-around `rel8`'s limits, the refusals, page ends, and a changed byte the comparison must notice. `--dump` leaves out the
-ops of B2's stream that aren't one instruction and says how many.
+one-byte-shorter forms the encoder leaves out, and a branch that these put out of `rel8`'s reach. `--self-test` covers
+every op over its operands' edges, chains of branches around `rel8`'s limits, the refusals, page ends, and a changed byte
+the comparison must notice. `--dump` leaves out the ops of B2's stream that aren't one instruction and says how many.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.
@@ -1656,6 +1656,10 @@ know. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fP
 function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
 where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
 called is checked at the end.
+
+**B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
+operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
+division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
 
 **K-Emit** (`c_wavefront_opt_emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
 
