@@ -3758,10 +3758,37 @@ struct ForeignLinkBuild
     uint8_t* required;
     ForeignLinkBounds bounds;
     ForeignLinkResult result;
+    // Whether the frames that hold an orphan are pruned; and whether a conversion that doesn't prune them found one,
+    // which stops it (foreign_link_find_orphans).
+    bool prune_orphans;
+    bool found_orphans;
     // When the conversion started, and when each phase ended.
     uint64_t start;
     uint64_t ends[FOREIGN_LINK_PHASES];
 };
+
+// Whether a frame that this conversion took whole holds an orphan, into build->found_orphans. Called when the import of
+// the relocations met an R_X86_64_NONE.
+static bool foreign_link_find_orphans(ForeignLinkBuild* build)
+{
+    const Foreign* foreign = build->foreign;
+    const ForeignLink* output = build->output;
+    for (uint32_t id = 1; !build->prune_orphans && !build->found_orphans && id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &foreign->objects[id];
+        for (uint32_t r = 0; input->library == 0 && !build->found_orphans && r < input->relocation_count; r += 1)
+        {
+            const uint32_t target = input->reloc_targets[r];
+            const AtomId atom = target < input->elf.section_count ? output->objects[id].section_atoms[target] : 0;
+            if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && foreign_link_unwind(output, id, target) == 0)
+            {
+                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
+                build->found_orphans = foreign_unwind_orphans(import_section_bytes(&input->elf, &header));
+            }
+        }
+    }
+    return build->found_orphans;
+}
 
 // The first steps: the libraries, the order, the __start_ and __stop_ plan and the link's tables.
 static void foreign_link_build_start(ForeignLinkBuild* build)
@@ -4359,7 +4386,7 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
     foreign_link_gnu_property_merge(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->arena);
+        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->prune_orphans, build->arena);
     }
     foreign_link_build_required(build);
 }
@@ -5051,8 +5078,10 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
 
 #include <buster/compiler/foreign_link_lanes.c>
 
-static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
-                                                 ForeignLinkOptions options)
+// One conversion. With *orphans it prunes the frames that hold an orphan too; without, it fails and sets *orphans when
+// it finds one, for the caller to convert again.
+static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
+                                                 ForeignLinkOptions options, bool* orphans)
 {
     ForeignLinkBuild build = {
         .output = output,
@@ -5063,6 +5092,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .interpreter = interpreter,
         .defer_undefined = defer_undefined || options.relink,
         .options = options,
+        .prune_orphans = *orphans,
         .start = foreign_now(),
     };
     if (foreign->lanes > 1)
@@ -5095,9 +5125,11 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         SymbolId min_global_special = UINT32_MAX;
         SymbolId max_global_special = 0;
         bool all_checked = false;
+        uint64_t imported_entries = 0;
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            uint64_t exact_entries = foreign_link_bound_relocation_entries(output, foreign, &build.bounds);
+            const uint64_t bound_entries = foreign_link_bound_relocation_entries(output, foreign, &build.bounds);
+            uint64_t exact_entries = bound_entries;
             for (uint32_t id = 1; id < foreign->object_count; id += 1)
             {
                 const ForeignObject* input = &foreign->objects[id];
@@ -5120,6 +5152,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                     }
                 }
             }
+            imported_entries = exact_entries - bound_entries;
             if (exact_entries >= UINT32_MAX)
             {
                 build.result.error = FOREIGN_LINK_ERROR_CAPACITY;
@@ -5177,6 +5210,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         };
         const ImportFixupCheck* active_check = special_bits != 0 ? &check : 0;
         ImportFixupCheck cached_check = check;
+        const FixupId first_fixup = output->link.fixups.count;
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
         {
             if (foreign->objects[id].library == 0)
@@ -5198,6 +5232,10 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 }
                 all_checked = all_checked && obj_checked;
             }
+        }
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->link.fixups.count - first_fixup != imported_entries && foreign_link_find_orphans(&build))
+        {
+            build.result.error = FOREIGN_LINK_ERROR_INPUT;
         }
         // Legacy .ctors/.dtors entries reverse once their fixups exist (#5028).
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
@@ -5348,7 +5386,25 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         output->phase_nanoseconds[phase] = end - previous;
         previous = end;
     }
+    *orphans = build.found_orphans;
     return build.result;
+}
+
+static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
+                                                 ForeignLinkOptions options)
+{
+    const uint64_t saved = arena->length;
+    const uint64_t saved_names = name_arena->length;
+    bool orphans = false;
+    ForeignLinkResult result = foreign_link_build_once(output, foreign, arena, name_arena, kind, interpreter, defer_undefined, options, &orphans);
+    if (orphans)
+    {
+        // Zero again: the conversion's pushes expect what a fresh arena gives.
+        arena_rewind(arena, saved);
+        arena_rewind(name_arena, saved_names);
+        result = foreign_link_build_once(output, foreign, arena, name_arena, kind, interpreter, defer_undefined, options, &orphans);
+    }
+    return result;
 }
 
 // A static executable whose entry is _start.

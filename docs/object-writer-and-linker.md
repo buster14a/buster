@@ -3465,11 +3465,17 @@ initial-address field, as lld and GNU ld do
 this repository joins its parts with `ld.lld -r`.
 
 `foreign_unwind_link.c` applies this only to selected objects with discarded
-COMDAT or excluded sections, and to an `.eh_frame` whose relocations may leave
-an orphan (`foreign_unwind_orphans`, which looks through their types and
-symbols 8 at a time), before canonical names and relocation requirements are
-finished. `buster-ld`'s daemon relinks when the unwind records of such an
-object change, since its output doesn't hold the section's bytes. It remaps retained symbols and their extents. A section symbol at
+COMDAT or excluded sections, before canonical names and relocation requirements
+are finished. An ordinary conversion doesn't look for orphans, since reading
+every `.eh_frame`'s relocations that early took 0.5% of a link of 512 objects.
+When the relocations' import stores fewer fixups than there are relocations,
+some were `R_X86_64_NONE`: only then does `foreign_unwind_orphans` look through
+the frames taken whole, and if one may hold an orphan, the conversion is made
+again with those frames pruned too, so such a link takes it twice.
+`buster-ld`'s daemon relinks when the unwind records of a pruned object change,
+since its output doesn't hold the section's bytes.
+
+The adapter remaps retained symbols and their extents. A section symbol at
 zero names the compact section even if its first original record was dropped.
 References with nonzero addends into a changed unwind fragment are currently
 refused because their address-expression bias is not retained. Local labels
