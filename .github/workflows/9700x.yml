@@ -351,8 +351,10 @@ jobs:
           trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
           # A fixture that hangs fails by name (#5963): it is killed, with what it runs, after fixture_limit seconds or
-          # when the step is suite_limit seconds old, whichever comes first, so that the logs below are printed before
-          # the job's limit of 10 minutes. `nightly`, the longest, took at most 142 s in 44 runs of 22 December 2026.
+          # when the step is suite_limit seconds old, whichever comes first, and one that hasn't started by then fails
+          # without running. That leaves the logs below about 90 s of the job's 10 minutes on a runner whose checkout is
+          # quick; nothing guarantees it on a slower one. `nightly`, the longest, took at most 142 s in 44 runs of
+          # 22 December 2026. tests/ci/glue-deadline.c runs this step's text with short limits.
           fixture_limit=360
           suite_limit=480
 
@@ -380,6 +382,7 @@ jobs:
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
+            'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror tests/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
             'vector-runtime|node tests/ci/vector-runtime.cjs'
           )
 
@@ -397,6 +400,11 @@ jobs:
               : > "$run_dir/$name/github-output"
               : > "$run_dir/$name/github-summary"
               : > "$run_dir/$name/github-path"
+              if [ "$((SECONDS - suite_start))" -ge "$suite_limit" ]; then
+                  printf 'not run: the step was %s s old\n' "$((SECONDS - suite_start))" > "$run_dir/$name.status"
+                  printf '0\n' > "$run_dir/$name.seconds"
+                  continue
+              fi
               (
                   set +e
                   export RUNNER_TEMP="$run_dir/$name/runner"
