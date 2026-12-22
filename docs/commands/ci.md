@@ -813,6 +813,9 @@ never ones that failed, so green keeps meaning the tests passed.
   job and test step keep their names, and `rerun.yml` watches exactly the
   workflows that call `hosted-correctness.yml` and re-runs only failed first
   attempts. A renamed setup step fails it until the list follows.
+  It reads the files as text, so `changes` first parses every YAML file under
+  `.github` with the runner's `yq`: `rerun.yml` didn't parse from 2026-12-19 to
+  12-22, and GitHub ran none of its `workflow_run` triggers (#5962).
   `tests/ci/rerun.c`, in the `CI glue fixtures` job, also runs
   the cases recorded from the API in `tests/ci/rerun/cases.tsv` against their
   reports and Markdown: the 2026-11-11 outage's push and pull request, test,

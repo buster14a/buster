@@ -130,6 +130,14 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Check that every workflow and action file parses
+        # GitHub drops the triggers of a file on main that doesn't parse, and says so only in a failed run without jobs:
+        # rerun.yml re-ran nothing for three days (#5962). The policy checks below read these files as text.
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z '.github/*.yml' '.github/*.yaml' | xargs -0 yq . > /dev/null
+
       - name: Build the selector and check it against this workflow and the sources
         # tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables against the
         # workflow (each output a step reads, each MEASURE name, each gated step changed alone) and the sources (each
