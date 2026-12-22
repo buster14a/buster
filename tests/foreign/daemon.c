@@ -1009,6 +1009,10 @@ struct DaemonTestPair
 // has those of one address in the order of their records.
 #define DAEMON_TEST_TIE(first, second) \
     ".section .text.tie,\"ax\",@progbits\n.subsection 1\n.cfi_startproc\n.fill " second ", 1, 0x90\n.cfi_endproc\n.subsection 0\n.cfi_startproc\n.fill " first ", 1, 0x90\n.cfi_endproc\n"
+// Two constants of 8 bytes, a pointer to a place among them, and a string of 4-byte characters.
+#define DAEMON_TEST_CONSTANTS(first, second, place, letter) \
+    ".section .rodata.cst8,\"aM\",@progbits,8\n.balign 8\n.quad " first ", " second "\n.data\n.balign 8\n.quad .rodata.cst8+" place "\n" \
+    ".section .rodata.str4.4,\"aMS\",@progbits,4\n.balign 4\n.long 'w', '" letter "', 0\n"
 #define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
 
 static const DaemonTestPair daemon_test_pairs[] = {
@@ -1055,7 +1059,15 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "both units' strings to one in pools of two alignments", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "red" } }, { .texts = { "rod", "at" }, .alignment = 8, .picked = 1 } },
       { { .texts = { "rid" } }, { .texts = { "rid", "it" }, .alignment = 8, .picked = 1 } } },
     { "a pointer that the loader relocates", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
+    { "code beside merged constants", "-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .cfa = 32, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } } },
+    { "references to other constants", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "0", "a") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "12", "a") } } },
     // Edits after which a fresh link's pool has other places.
+    { "a constant that no other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("6", "7", "8", "a") } } },
+    { "a letter of 4 bytes", "-pie", DAEMON_TEST_MERGE, 2, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "b") } },
+      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "c") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "d") } } },
     { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
     { "a string to one that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "tea" } }, { .texts = { "ten" } } }, { { .texts = { "ten" } } } },
     { "both units' strings to one", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "red" } }, { .texts = { "rod" } } }, { { .texts = { "rid" } }, { .texts = { "rid" } } } },
@@ -1241,6 +1253,185 @@ static void daemon_test_edits(DaemonTest* test)
     }
 }
 
+// A program of two units that have constants and strings of every kind of pool, some in both, whose edits follow one
+// another, each in another pool.
+#define DAEMON_TEST_POOL_ENTRIES 3
+#define DAEMON_TEST_POOLS (sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0]))
+
+typedef struct DaemonTestPoolKind DaemonTestPoolKind;
+struct DaemonTestPoolKind
+{
+    const char* section;
+    uint32_t size;
+    uint32_t alignment;
+    bool strings;
+};
+
+static const DaemonTestPoolKind daemon_test_pools_kinds[] = {
+    { ".rodata.cst4", 4, 4, false },
+    { ".rodata.cst8", 8, 8, false },
+    { ".rodata.cst16", 16, 16, false },
+    { ".rodata.cst16", 16, 64, false },
+    { ".rodata.str2.2", 2, 2, true },
+    { ".rodata.str4.8", 4, 8, true },
+    { ".rodata.str1.1", 1, 1, true },
+    { ".rodata.str1.16", 1, 16, true },
+};
+
+// One edit: of the unit's entry `entry` of kind `kind` to the bytes of `seed`, of the entry that a pointer of that kind is
+// to, or of a number in its code.
+typedef enum DaemonTestPoolChange
+{
+    DAEMON_TEST_POOL_BYTES,
+    DAEMON_TEST_POOL_POINTER,
+    DAEMON_TEST_POOL_CODE,
+} DaemonTestPoolChange;
+
+typedef struct DaemonTestPoolEdit DaemonTestPoolEdit;
+struct DaemonTestPoolEdit
+{
+    const char* what;
+    uint32_t unit;
+    DaemonTestPoolChange change;
+    uint32_t kind;
+    uint32_t entry;
+    uint32_t value;
+    bool patched;
+};
+
+static const DaemonTestPoolEdit daemon_test_pools_edits[] = {
+    { "a string", 0, DAEMON_TEST_POOL_BYTES, 6, 1, 40, true },
+    { "a constant of 4 bytes", 0, DAEMON_TEST_POOL_BYTES, 0, 1, 41, false },
+    { "an aligned string", 1, DAEMON_TEST_POOL_BYTES, 7, 2, 42, true },
+    { "a constant at 64 bytes", 1, DAEMON_TEST_POOL_BYTES, 3, 0, 43, false },
+    { "a pointer to a constant of 8 bytes", 0, DAEMON_TEST_POOL_POINTER, 1, 2, 0, true },
+    { "a string of 2-byte characters", 0, DAEMON_TEST_POOL_BYTES, 4, 1, 44, false },
+    { "a number in code", 1, DAEMON_TEST_POOL_CODE, 0, 0, 45, true },
+    { "a constant that both units have", 0, DAEMON_TEST_POOL_BYTES, 2, 0, 46, false },
+    { "a pointer to a string of 4-byte characters", 1, DAEMON_TEST_POOL_POINTER, 5, 1, 0, true },
+    { "a constant to one of the other unit's", 1, DAEMON_TEST_POOL_BYTES, 1, 1, 2, false },
+};
+
+typedef struct DaemonTestPoolUnit DaemonTestPoolUnit;
+struct DaemonTestPoolUnit
+{
+    uint32_t seeds[sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0])][DAEMON_TEST_POOL_ENTRIES];
+    uint32_t pointers[sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0])];
+    uint32_t number;
+};
+
+static const char daemon_test_pools_source[] =
+    "#include <stdio.h>\nstruct Row { const unsigned char* have; const unsigned char* wanted; unsigned length; unsigned alignment; };\n"
+    "extern \"C\" { extern const Row a_table[], a_end[], b_table[], b_end[]; int a_number(void); int b_number(void); }\n"
+    "static int wrong(const Row* row, const Row* end)\n{\n    int count = 0;\n    for (; row < end; row += 1)\n    {\n"
+    "        int same = (unsigned long)row->have % row->alignment == 0;\n        for (unsigned i = 0; i < row->length; i += 1) { same = same && row->have[i] == row->wanted[i]; }\n"
+    "        count += !same;\n    }\n    return count;\n}\n"
+    "int main(void)\n{\n    printf(\"%d %d\\n\", a_number(), b_number());\n    return wrong(a_table, a_end) + wrong(b_table, b_end);\n}\n";
+
+// Adds the bytes of `seed` of kind `kind`, a constant or three characters and a zero, to `text` as a directive.
+static size_t daemon_test_pool_entry(char* text, size_t room, uint32_t kind, uint32_t seed)
+{
+    const DaemonTestPoolKind* row = &daemon_test_pools_kinds[kind];
+    const uint32_t length = row->strings ? 4 * row->size : row->size;
+    size_t at = (size_t)snprintf(text, room, ".byte ");
+    for (uint32_t i = 0; i < length && at < room; i += 1)
+    {
+        const uint32_t character = i / row->size;
+        const uint32_t mixed = seed * 37 + i * i * 11 + kind * 3;
+        const uint32_t byte = !row->strings ? mixed & 0xff : character == 3 || i % row->size != 0 ? 0 : 1 + mixed % 255;
+        at += (size_t)snprintf(text + at, room - at, "%s%u", i != 0 ? "," : "", byte);
+    }
+    at += at < room ? (size_t)snprintf(text + at, room - at, "\n") : 0;
+    return at;
+}
+
+// Assembles unit `u` of the program into its object: its entries, a copy of each that nothing merges, and a table of both.
+static bool daemon_test_pool_unit(const DaemonTest* test, uint32_t u, const DaemonTestPoolUnit* unit)
+{
+    static const char* const options[] = { "-c", NULL };
+    static char text[65536];
+    const char name = u == 0 ? 'a' : 'b';
+    size_t at = (size_t)snprintf(text, sizeof(text),
+                                 ".text\n.globl %c_number\n%c_number: mov $%u, %%eax\n ret\n.section .note.GNU-stack,\"\",@progbits\n.data\n.balign 8\n.globl %c_table, %c_end\n"
+                                 "%c_end = .Lend\n%c_table:\n.subsection 1\n.Lend:\n.quad 0\n.subsection 2\n",
+                                 name, name, unit->number, name, name, name, name);
+    for (uint32_t kind = 0; kind < DAEMON_TEST_POOLS && at < sizeof(text); kind += 1)
+    {
+        const DaemonTestPoolKind* row = &daemon_test_pools_kinds[kind];
+        const uint32_t length = row->strings ? 4 * row->size : row->size;
+        for (uint32_t e = 0; e < DAEMON_TEST_POOL_ENTRIES && at < sizeof(text); e += 1)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at, ".section %s,\"%s\",@progbits,%u,unique,%u\n.balign %u\n.Lentry_%u_%u: ", row->section, row->strings ? "aMS" : "aM", row->size,
+                                   kind + 1, row->alignment, kind, e);
+            at += at < sizeof(text) ? daemon_test_pool_entry(text + at, sizeof(text) - at, kind, unit->seeds[kind][e]) : 0;
+            at += at < sizeof(text) ? (size_t)snprintf(text + at, sizeof(text) - at, ".data 2\n.Lcopy_%u_%u: ", kind, e) : 0;
+            at += at < sizeof(text) ? daemon_test_pool_entry(text + at, sizeof(text) - at, kind, unit->seeds[kind][e]) : 0;
+            at += at < sizeof(text) ? (size_t)snprintf(text + at, sizeof(text) - at, ".data 0\n.quad .Lentry_%u_%u, .Lcopy_%u_%u\n.long %u, %u\n", kind, e, kind, e, length, row->alignment) : 0;
+        }
+        at += at < sizeof(text) ? (size_t)snprintf(text + at, sizeof(text) - at, ".data 0\n.quad .Lentry_%u_%u, .Lcopy_%u_%u\n.long %u, %u\n", kind, unit->pointers[kind], kind, unit->pointers[kind],
+                                                   length, row->alignment) :
+                                  0;
+    }
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char source[16];
+    char object[16];
+    snprintf(source, sizeof(source), "pair-%c.s", name);
+    snprintf(object, sizeof(object), "pair-%c.o", name);
+    snprintf(path, sizeof(path), "%s/%s", test->directory, source);
+    return at < sizeof(text) && daemon_test_write(path, text, at) && daemon_test_build(test, source, object, options);
+}
+
+// The edits one after another through the daemon, each output against a fresh link's bytes and run, and last all undone.
+static void daemon_test_pools(DaemonTest* test)
+{
+    static const char* const options[] = { "-O1", "-c", NULL };
+    static const DaemonTestPair pair = { .what = "pools", .kind = "-no-pie", .option = "--merge-strings", .count = 1 };
+    const uint32_t edits = sizeof(daemon_test_pools_edits) / sizeof(daemon_test_pools_edits[0]);
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/pair-main.cc", test->directory);
+    snprintf(output, sizeof(output), "%s/pools", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/pools-fresh", test->directory);
+    DaemonTestPoolUnit units[2] = { { .number = 10 }, { .number = 20 } };
+    for (uint32_t kind = 0; kind < DAEMON_TEST_POOLS; kind += 1)
+    {
+        for (uint32_t e = 0; e < DAEMON_TEST_POOL_ENTRIES; e += 1)
+        {
+            // Each unit's last is the other's first.
+            units[0].seeds[kind][e] = 1 + e;
+            units[1].seeds[kind][e] = DAEMON_TEST_POOL_ENTRIES + 2 - (e + 2) % DAEMON_TEST_POOL_ENTRIES;
+        }
+    }
+    const DaemonTestPoolUnit first[2] = { units[0], units[1] };
+    bool full = false;
+    bool linked = daemon_test_write(path, daemon_test_pools_source, sizeof(daemon_test_pools_source) - 1) && daemon_test_build(test, "pair-main.cc", "pair-main.o", options) &&
+                  daemon_test_pool_unit(test, 0, &units[0]) && daemon_test_pool_unit(test, 1, &units[1]) && daemon_test_pair_link(test, &pair, true, "pools", &full);
+    daemon_test_expect(test, linked && full, "a program of every kind of pool links through the daemon in full", "pools");
+    uint64_t seed_length = 0;
+    char* seed = daemon_test_read(output, &seed_length);
+    for (uint32_t i = 0; linked && i < edits; i += 1)
+    {
+        const DaemonTestPoolEdit* edit = &daemon_test_pools_edits[i];
+        DaemonTestPoolUnit* unit = &units[edit->unit];
+        uint32_t* place = edit->change == DAEMON_TEST_POOL_BYTES ? &unit->seeds[edit->kind][edit->entry] : edit->change == DAEMON_TEST_POOL_POINTER ? &unit->pointers[edit->kind] : &unit->number;
+        *place = edit->change == DAEMON_TEST_POOL_POINTER ? edit->entry : edit->value;
+        linked = daemon_test_pool_unit(test, edit->unit, unit) && daemon_test_pair_link(test, &pair, true, "pools", &full);
+        daemon_test_expect(test, linked && full != edit->patched, edit->patched ? "the daemon patches one of several pools' edits" : "the daemon links one of several pools' edits in full", edit->what);
+        linked = linked && daemon_test_pair_link(test, &pair, false, "pools-fresh", &full);
+        daemon_test_expect(test, linked && daemon_test_same_bytes(output, fresh), "the edited pool's output is the fresh link's bytes", edit->what);
+        DaemonTestRun run = { 0 };
+        daemon_test_resize_run(test, "pools", false, &run);
+        daemon_test_expect(test, run.status == 0, "every entry has its bytes at its alignment", edit->what);
+    }
+    linked = linked && daemon_test_pool_unit(test, 0, &first[0]) && daemon_test_pool_unit(test, 1, &first[1]) && daemon_test_pair_link(test, &pair, true, "pools", &full);
+    uint64_t length = 0;
+    char* bytes = daemon_test_read(output, &length);
+    daemon_test_expect(test, linked && bytes != NULL && seed != NULL && length == seed_length && memcmp(bytes, seed, length) == 0, "the pools' edits undone give the first link's bytes", "pools");
+    free(bytes);
+    free(seed);
+}
+
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
 // twice, as a kept link must not swallow the version line, and without it.
 static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
@@ -1385,6 +1576,7 @@ int main(int argc, char** argv)
         if (resizing)
         {
             daemon_test_edits(&test);
+            daemon_test_pools(&test);
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or

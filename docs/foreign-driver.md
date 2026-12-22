@@ -23,7 +23,7 @@ when the command line names a dynamic linker or a shared library, with neither
 its objects pay for (below), and all optional transformations disabled but the
 debug sections' strings' merge ("Merged debug strings";
 `--no-merge-debug-strings` concatenates them). `--merge-strings` keeps each
-string literal once, in every kind of output
+string literal and mergeable constant once, in every kind of output
 ([foreign string merging](foreign-string-merging.md)). `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as

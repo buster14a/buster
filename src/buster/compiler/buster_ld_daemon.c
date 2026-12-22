@@ -5139,7 +5139,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                     {
                                         const Elf64_Shdr shdr = daemon_plan_new_shdr(plan, place);
                                         int32_t addend = 0;
-                                        valid = foreign_literals_addend(literals, merged - 1, (const uint8_t*)daemon_plan_new_sec_bytes(plan, place, &shdr).pointer, (uint64_t)rel.r_addend, &addend);
+                                        valid = foreign_literals_addend(literals, merged - 1, (const uint8_t*)daemon_plan_new_sec_bytes(plan, place, &shdr).pointer, kind, (uint64_t)rel.r_addend, &addend);
                                         rel.r_addend = addend;
                                     }
                                 }
@@ -6231,7 +6231,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     for (uint32_t i = 0; i < string_count; i += 1)
                     {
                         // The next edit's search for its strings.
-                        memcpy(literals->pools[daemon_literal_pool(literals, strings[i].section)]->merged + strings[i].place, strings[i].bytes, strings[i].length);
+                        memcpy(literals->pools[literals->pool_of[strings[i].section]]->merged + strings[i].place, strings[i].bytes, strings[i].length);
                     }
                     for (uint32_t ai = 0; ai < patch_atom_count; ai += 1)
                     {
