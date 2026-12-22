@@ -17,8 +17,8 @@
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
 #define BUSTER_WF_AI_MAX_DEFS 65535u
 #define BUSTER_WF_AI_MAX_DEPTH 8u
-// A longer body is called: its call is a small part of its time and its copies would be a large part of the text. These
-// two limits keep a program's text within 1% of what it is with calls, and fast ones as fast as with 512 and 1,024.
+// Only a body of one statement and at most this many tokens is expanded, unless there is nothing to call: the compiler
+// lowers it again at each call, and longer ones spend little of their time in the call.
 #define BUSTER_WF_AI_MAX_TOKENS 48u
 // Nested calls multiply: BLAKE3's portable rounds hold 56 copies of one function. One outermost call expands this many
 // body tokens at most, then calls.
@@ -41,7 +41,7 @@ enum WfAlwaysInlineFlags
     WF_AI_REACHES = 0x20u,  // it may reach an object of the caller: a pointer parameter, a global or another call
     WF_AI_TAGS = 0x40u,     // it names a tag
     WF_AI_NEW_TAGS = 0x80u, // it may define one
-    WF_AI_ONE = 0x100u,     // one statement
+    WF_AI_ONE = 0x100u,     // one statement or none
     WF_AI_BUSY = 0x200u,    // it is being read: a function that reaches itself
     WF_AI_BLOCKS = 0x400u,  // a statement expression, which a `return` may leave
 };
@@ -154,7 +154,6 @@ enum WfAlwaysInlineClass
     WF_AIC_LOOP = 0x02u,
     WF_AIC_WRITE = 0x04u,
     WF_AIC_TAG = 0x08u,
-    WF_AIC_NAME = 0x10u,
     WF_AIC_AMP = 0x20u,
     WF_AIC_RETURN = 0x40u,
     WF_AIC_VALUE_END = 0x80u, // a `&` behind it is the binary one
@@ -163,7 +162,7 @@ enum WfAlwaysInlineClass
 // `static` gives each copy an object of its own, `goto` and `asm goto` name the function's labels, and an asm
 // statement's registers are the function's. A `switch` has its own table state.
 static const uint8_t wf_ai_class[128] __attribute__((aligned(64))) = {
-    [WF_TOK_IDENT] = WF_AIC_NAME | WF_AIC_VALUE_END,
+    [WF_TOK_IDENT] = WF_AIC_VALUE_END,
     [WF_TOK_INT] = WF_AIC_VALUE_END,
     [WF_TOK_INT64] = WF_AIC_VALUE_END,
     [WF_TOK_CHAR] = WF_AIC_VALUE_END,
@@ -203,68 +202,74 @@ static const uint8_t wf_ai_class[128] __attribute__((aligned(64))) = {
 
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok);
 
-// What the name at q of a body asks for: the flags it adds. Its caller's names are hidden.
+// What the name at q of a body asks for: the flags it adds. The caller's names are hidden. Spellings are read only where
+// the binding doesn't answer: they are cold memory.
 BUSTER_WF_AI_TEXT
-static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t q)
+static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t q, bool attributes)
 {
     const uint8_t* const kinds = eng->lazy_tile->kind;
     const uint32_t id = eng->lazy_tile->data[q];
-    const uint8_t* const name = wf_ident_ptr(eng, id);
     const uint32_t len = eng->ident_str_len[id];
     const uint8_t before = kinds[q - 1u];
     const uint8_t after = kinds[q + 1u];
     const WfBind b = eng->binds[id];
-    const bool builtin = len > 10u && memcmp(name, "__builtin_", 10u) == 0;
+    bool param = false;
+    for (uint32_t a = 0u; a < f->nparams && !param; a += 16u)
+    {
+        const __m512i ids = _mm512_loadu_si512((const void*)(st->param_ids + f->param_off + a));
+        const uint32_t left = f->nparams - a;
+        const __mmask16 same = _mm512_testn_epi32_mask(_mm512_xor_si512(ids, _mm512_set1_epi32((int)id)),
+                                                       _mm512_set1_epi32((int)BUSTER_WF_PARAM_ID_MASK));
+        param = (same & (left >= 16u ? 0xffffu : (1u << left) - 1u)) != 0u;
+    }
+    const uint8_t* const name = !param || attributes ? wf_ident_ptr(eng, id) : NULL;
     uint32_t result = 0u;
     if ((after == WF_TOK_COLON && (before == WF_TOK_SEMI || before == WF_TOK_LBRACE || before == WF_TOK_RBRACE)) ||
-        wf_func_name_is_ident(eng, id) || (len == 6u && memcmp(name, "alloca", 6u) == 0) ||
-        (len == 7u && memcmp(name, "cleanup", 7u) == 0) || (len == 11u && memcmp(name, "__cleanup__", 11u) == 0) ||
-        (builtin && len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0))
+        (attributes && ((len == 7u && memcmp(name, "cleanup", 7u) == 0) || (len == 11u && memcmp(name, "__cleanup__", 11u) == 0))))
     {
-        // A label, the function's own name, a frame of its own or a scope whose end runs code.
+        // A label, or a scope whose end runs code.
         result = WF_AI_REFUSE;
     }
-    else if (!builtin && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF && !(wf_bind_is_fast(b) && wf_val_is_imm(b)))
+    else if (param || wf_bind_sym_kind(b) == WF_SYM_TYPEDEF || (wf_bind_is_fast(b) && wf_val_is_imm(b)))
     {
-        bool param = false;
-        for (uint32_t a = 0u; a < f->nparams && !param; a += 16u)
+        result = 0u;
+    }
+    else if (b == 0u && len > 10u && memcmp(name, "__builtin_", 10u) == 0)
+    {
+        result = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0 ? WF_AI_REFUSE : 0u;
+    }
+    else if ((b == 0u && wf_func_name_is_ident(eng, id)) || (len == 6u && memcmp(name, "alloca", 6u) == 0))
+    {
+        // The function's own name, or a frame of its own.
+        result = WF_AI_REFUSE;
+    }
+    else
+    {
+        result = WF_AI_REACHES;
+        if (after == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC && (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
         {
-            const __m512i ids = _mm512_loadu_si512((const void*)(st->param_ids + f->param_off + a));
-            const uint32_t left = f->nparams - a;
-            const __mmask16 same = _mm512_testn_epi32_mask(_mm512_xor_si512(ids, _mm512_set1_epi32((int)id)),
-                                                           _mm512_set1_epi32((int)BUSTER_WF_PARAM_ID_MASK));
-            param = (same & (left >= 16u ? 0xffffu : (1u << left) - 1u)) != 0u;
-        }
-        if (!param)
-        {
-            result = WF_AI_REACHES;
-            if (after == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC && (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
-            {
-                bool ok = false;
-                const uint32_t g = wf_ai_fn(eng, st, id, &ok);
-                result = ok ? st->fns[g].flags & (WF_AI_REACHES | WF_AI_BUSY) : (uint32_t)WF_AI_REACHES;
-                result = result != 0u ? WF_AI_REACHES : 0u;
-            }
+            bool ok = false;
+            const uint32_t g = wf_ai_fn(eng, st, id, &ok);
+            result = ok && (st->fns[g].flags & (WF_AI_REFUSE | WF_AI_REACHES | WF_AI_BUSY)) == 0u ? 0u : WF_AI_REACHES;
         }
     }
     return result;
 }
 
-// Reads the body at base once: what it holds and where its last statement returns.
+// What the body at base holds by its tokens' kinds alone, and where its last statement returns.
 BUSTER_WF_AI_TEXT
-static void wf_ai_read_body(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count, uint32_t ret_ty)
+static uint32_t wf_ai_read_kinds(const WfEngine* eng, WfAlwaysInlineFn* f, uint32_t base, uint32_t count, uint32_t ret_ty)
 {
     const WfTile* const lt = eng->lazy_tile;
     const uint8_t* const kinds = lt->kind;
     const __m512i class_lo = _mm512_load_si512((const void*)wf_ai_class);
     const __m512i class_hi = _mm512_load_si512((const void*)(wf_ai_class + 64u));
     const uint32_t end = base + count - 1u;
-    uint32_t flags = f->flags;
+    uint32_t flags = 0u;
     uint32_t returns = 0u;
     uint32_t last_return = 0u;
     uint32_t semis = 0u;
     uint32_t braces = 0u;
-    uint64_t names = 0u;
     uint64_t value_before = 0u;
     for (uint32_t i = base; i < end && (flags & WF_AI_REFUSE) == 0u; i += 64u)
     {
@@ -275,9 +280,6 @@ static void wf_ai_read_body(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn*
         const uint64_t known = live & ~(uint64_t)_mm512_movepi8_mask(k);
         const uint64_t value_end = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8((char)WF_AIC_VALUE_END));
         const uint64_t amp = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_AMP)) & ~((value_end << 1) | value_before);
-        const uint64_t member = ((uint64_t)_mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_DOT)) |
-                                 (uint64_t)_mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_ARROW)))
-                                << 1;
         value_before = value_end >> 63;
         flags |= (high != 0u || _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_REFUSE)) != 0u) ? WF_AI_REFUSE : 0u;
         flags |= _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_LOOP)) != 0u ? WF_AI_LOOP : 0u;
@@ -294,16 +296,9 @@ static void wf_ai_read_body(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn*
         const uint64_t ret = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_RETURN));
         returns += (uint32_t)_mm_popcnt_u64(ret);
         last_return = ret != 0u ? i + 63u - (uint32_t)_lzcnt_u64(ret) : last_return;
-        // A name at a time: what it means is in tables indexed by it.
-        for (uint64_t m = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_NAME)) & ~member; m != 0u; m &= m - 1u)
-        {
-            const uint32_t q = i + (uint32_t)_tzcnt_u64(m);
-            names |= UINT64_C(1) << (lt->data[q] & 63u);
-            flags |= wf_ai_name_flags(eng, st, f, q);
-        }
     }
     flags |= (flags & WF_AI_TAGS) != 0u && braces > 1u ? WF_AI_NEW_TAGS : 0u;
-    flags |= semis == 1u ? WF_AI_ONE : 0u;
+    flags |= semis <= 1u ? WF_AI_ONE : 0u;
     // One `return`, at the block's own level behind a statement's end, whose `;` is the body's last token.
     const bool is_void = (ret_ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
     if (returns != 0u)
@@ -321,12 +316,40 @@ static void wf_ai_read_body(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn*
         f->return_at = last ? last_return - base : 0u;
         flags |= last && !is_void && last_return + 1u == end - 1u ? WF_AI_REFUSE : 0u;
     }
+    return flags;
+}
+
+// What the names of the body at base add to f's flags, and which they are.
+BUSTER_WF_AI_TEXT
+static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count)
+{
+    const WfTile* const lt = eng->lazy_tile;
+    const uint32_t end = base + count - 1u;
+    uint32_t flags = f->flags;
+    uint64_t names = 0u;
+    bool attributes = false;
+    for (uint32_t i = base; i < end && (flags & WF_AI_REFUSE) == 0u; i += 64u)
+    {
+        const uint64_t live = _bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(lt->kind + i));
+        const __m512i before = _mm512_loadu_si512((const void*)(lt->kind + i - 1u));
+        const uint64_t member = (uint64_t)_mm512_cmpeq_epi8_mask(before, _mm512_set1_epi8(WF_TOK_DOT)) |
+                                (uint64_t)_mm512_cmpeq_epi8_mask(before, _mm512_set1_epi8(WF_TOK_ARROW));
+        attributes = attributes || _mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_KW_ATTRIBUTE)) != 0u;
+        // A name at a time: what it means is in tables indexed by it.
+        for (uint64_t m = _mm512_mask_cmpeq_epi8_mask(live & ~member, k, _mm512_set1_epi8(WF_TOK_IDENT)); m != 0u; m &= m - 1u)
+        {
+            const uint32_t q = i + (uint32_t)_tzcnt_u64(m);
+            names |= UINT64_C(1) << (lt->data[q] & 63u);
+            flags |= wf_ai_name_flags(eng, st, f, q, attributes);
+        }
+    }
     f->names = names;
     f->flags = (uint16_t)flags;
 }
 
-// Reads the function of definition def_idx: its parameters, then its body. The names of the function being lowered are
-// hidden meanwhile, as they are for its lazy parameter lists.
+// Reads the function of definition def_idx: what its body holds, and if it may be expanded, its parameters and names. The
+// names of the function being lowered are hidden meanwhile, as they are for its lazy parameter lists.
 BUSTER_WF_AI_TEXT
 static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
 {
@@ -339,12 +362,16 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
     const uint32_t saved_used = eng->lazy_tile_used;
     WfTile* const saved_tile = eng->tile;
     const uint32_t list = (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u ? d->nparams : 0u;
+    const bool needed = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     const bool scalar_or_struct = !wf_ty_is_i128(ret) && !wf_ty_is_ldouble(ret) && !wf_ty_is_float128(ret);
-    if (scalar_or_struct && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_FLOAT)) == 0u && !eng->failed &&
+    uint32_t flags = WF_AI_REFUSE;
+    if (scalar_or_struct && (needed || d->tok_count <= BUSTER_WF_AI_MAX_TOKENS) && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_FLOAT)) == 0u && !eng->failed &&
         wf_ai_room(eng, d->tok_count + list + 128u) && st->param_used + BUSTER_WF_MAX_PARAMS + 16u <= BUSTER_WF_AI_MAX_PARAMS)
     {
-        bool read = true;
-        if ((d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
+        const uint32_t body = wf_ai_place_body(eng, d);
+        flags = wf_ai_read_kinds(eng, f, body, d->tok_count, ret);
+        flags |= needed || (flags & (WF_AI_ONE | WF_AI_EARLY | WF_AI_LOOP)) == WF_AI_ONE ? 0u : WF_AI_REFUSE;
+        if ((flags & WF_AI_REFUSE) == 0u && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
         {
             const WfTyEx saved_ex = eng->last_ty_extra;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
@@ -362,31 +389,29 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
             eng->tile = saved_tile;
             eng->last_ty_extra = saved_ex;
-            eng->lazy_tile_used = saved_used;
             f->nparams = (uint16_t)pr.nparams;
-            read = !pr.is_variadic && !eng->failed;
+            flags |= pr.is_variadic || eng->failed ? WF_AI_REFUSE : 0u;
         }
-        else
+        else if ((flags & WF_AI_REFUSE) == 0u)
         {
             f->nparams = (uint16_t)d->nparams;
             memcpy(st->param_ids + st->param_used, eng->inl_param_ids + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
             memcpy(st->param_types + st->param_used, eng->inl_param_types + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
         }
         st->param_used += f->nparams;
-        if (read)
+        if ((flags & WF_AI_REFUSE) == 0u)
         {
-            uint32_t flags = WF_AI_BUSY;
             for (uint32_t a = 0u; a < f->nparams; a += 1u)
             {
                 flags |= (st->param_types[f->param_off + a] & BUSTER_WF_TY_PTR_MASK) != 0u ? WF_AI_REACHES : 0u;
             }
-            f->flags = (uint16_t)flags;
-            const uint32_t base = wf_ai_place_body(eng, d);
-            wf_ai_read_body(eng, st, f, base, d->tok_count, ret);
-            f->flags &= (uint16_t)~WF_AI_BUSY;
-            eng->lazy_tile_used = saved_used;
+            f->flags = (uint16_t)(flags | WF_AI_BUSY);
+            wf_ai_read_names(eng, st, f, body, d->tok_count);
+            flags = f->flags & ~(uint32_t)WF_AI_BUSY;
         }
+        eng->lazy_tile_used = saved_used;
     }
+    f->flags = (uint16_t)flags;
     return index;
 }
 
@@ -454,7 +479,6 @@ static bool wf_ai_expands(const WfEngine* eng, const WfAlwaysInline* st, uint32_
     bool result = (flags & WF_AI_REFUSE) == 0u && st->depth < BUSTER_WF_AI_MAX_DEPTH && wf_ai_room(eng, d->tok_count) &&
                   (st->depth == 0u || st->call_tokens + d->tok_count <= (must ? BUSTER_WF_AI_MAX_NEEDED_TOKENS : BUSTER_WF_AI_MAX_CALL_TOKENS)) &&
                   (st->fn_name != eng->cur_fn_name_id || st->fn_tokens + d->tok_count <= BUSTER_WF_AI_MAX_FN_TOKENS);
-    result = result && (must || ((flags & (WF_AI_EARLY | WF_AI_LOOP)) == 0u && d->tok_count <= BUSTER_WF_AI_MAX_TOKENS));
     result = result && ((flags & WF_AI_NEW_TAGS) == 0u || st->tag_expansions < BUSTER_WF_AI_MAX_TAG_EXPANSIONS);
     // These functions' frames can't be realigned (#5571), which a local or an addressed parameter may ask for.
     result = result && (must || (!eng->fn_is_variadic && eng->fn_n_stack_params <= 12u) || (flags & (WF_AI_ONE | WF_AI_ADDRESS)) == WF_AI_ONE);
