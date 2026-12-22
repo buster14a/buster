@@ -2299,6 +2299,7 @@ struct WfEngine
     uint8_t fn_n_fp_params;
     uint8_t fn_n_stack_params;
     uint8_t fn_peak_callee;
+    uint16_t fn_nparams; // of cur_param_ids, for the function being lowered
     int32_t fn_va_save_slot;
     int32_t fn_sret_slot;
     uint32_t fn_sret_size;

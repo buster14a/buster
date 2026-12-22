@@ -84,6 +84,11 @@
 # argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
 # float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
 # (#5614); checked at every tile target too.
+# kr_declarator_callee.c and kr_declarator_caller.c are the two sides of calls to old-style definitions whose
+# parameters have full declarators (#5859): pointers to functions (prototyped, unprototyped, variadic) and to arrays,
+# arrays and functions adjusted to pointers, several declarators in one declaration, any declaration order, promoted
+# char, short and float parameters, and more than six integer and eight floating arguments. Every pairing of the two
+# built by wavefront, clang and gcc must print the same, and both are checked at every tile target too.
 # fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
 # declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
 # with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
@@ -141,6 +146,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
+# disturbing the first one's value (#5862).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 # element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 # casts, and the plain and literal siblings after it; checked at every tile target too.
@@ -343,6 +350,7 @@ pragma_op
 pragma_pack_body
 predefines
 prefetch
+builtin_args
 request_align
 return_expressions
 scalar_excess
@@ -2299,6 +2307,99 @@ else
     echo "variadic_long_double: a build or the reference run failed"
     vld_bad=$((vld_bad + 1))
 fi
+# kr_declarator (#5859): the caller and callee sides of calls to old-style definitions, paired as variadic_long_double.
+krd="$out/kr_declarator"
+mkdir -p "$krd"
+krd_bad=0
+krd_pairs=0
+krd_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then krd_builds="$krd_builds gcc-O0 gcc-O2"; fi
+krd_ready=1
+"$clang" -std=c17 -w -c "$here/kr_declarator_main.c" -o "$krd/main.o" || krd_ready=0
+for krd_side in callee caller; do
+    for krd_b in $krd_builds; do
+        case "$krd_b" in
+            wf) "$cc" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+        esac
+    done
+done
+if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
+    for krd_callee in $krd_builds; do
+        for krd_caller in $krd_builds; do
+            krd_pairs=$((krd_pairs + 1))
+            krd_run="$krd/run-$krd_callee-$krd_caller"
+            if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
+                echo "kr_declarator: callee $krd_callee with caller $krd_caller does not link"
+                head -5 "$krd_run.log"
+                krd_bad=$((krd_bad + 1))
+            elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
+                echo "kr_declarator: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
+                krd_bad=$((krd_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for krd_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "kr_declarator_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "kr_declarator: a build or the reference run failed"
+    krd_bad=$((krd_bad + 1))
+fi
+# Malformed declarations in an old-style definition's list (#5859): clang refuses each, and wavefront must fail with the
+# given diagnostic and leave no object. The same definition with a valid list compiles.
+while IFS='|' read -r krd_decl krd_want; do
+    printf 'int f(a, b) %s { return b; }\n' "$krd_decl" > "$krd/refuse.c"
+    rm -f "$krd/refuse.o"
+    if "$clang" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" 2> /dev/null; then krd_clang=ok; else krd_clang=refused; fi
+    rm -f "$krd/refuse.o"
+    krd_status=0
+    "$cc" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" > "$krd/refuse.txt" 2>&1 || krd_status=$?
+    if [ -z "$krd_want" ]; then
+        if [ "$krd_clang" != ok ] || [ "$krd_status" -ne 0 ] || [ ! -e "$krd/refuse.o" ]; then
+            echo "kr_declarator: valid control not compiled (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+            krd_bad=$((krd_bad + 1))
+        fi
+    elif [ "$krd_clang" != refused ] || [ "$krd_status" -eq 0 ] || [ -e "$krd/refuse.o" ] || ! grep -qF "$krd_want" "$krd/refuse.txt"; then
+        echo "kr_declarator: not refused with [$krd_want] (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+        cat "$krd/refuse.txt"
+        krd_bad=$((krd_bad + 1))
+    fi
+done <<'EOF'
+int (*a)(int), b;|
+int a[3]; int b;|
+int a b; int b;|malformed parameter declaration
+int a = 3; int b;|malformed parameter declaration
+int *; int a, b;|malformed parameter declaration
+int a, ; int b;|malformed parameter declaration
+int (*a)[3] b;|malformed parameter declaration
+int a[3; int b;|array parameter has no closing ']'
+EOF
+# A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far
+# end, must not cut it from its body: every object is the default target's (#5859).
+awk 'BEGIN {
+    printf "int before;\nint krd_long("
+    for (i = 0; i < 60; i += 1) printf "%sf%d", i ? ", " : "", i
+    print ")"
+    for (i = 0; i < 60; i += 1) printf "int (*f%d)(int, int*);\n", i
+    print "{ return f59(1, 0) * 10 + (*f0)(2, 0); }"
+}' > "$krd/long.c"
+"$clang" -std=c17 -w -c "$krd/long.c" -o "$krd/long-clang.o" || krd_bad=$((krd_bad + 1))
+"$cc" -std=c17 -w -c "$krd/long.c" -o "$krd/long-wf.o" || krd_bad=$((krd_bad + 1))
+t=100
+while [ "$t" -le 900 ]; do
+    rm -f "$krd/long-t.o"
+    "$cc" --tile-target "$t" -std=c17 -w -c "$krd/long.c" -o "$krd/long-t.o" 2> /dev/null || true
+    if ! cmp -s "$krd/long-t.o" "$krd/long-wf.o"; then echo "kr_declarator: long declaration list: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+    t=$((t + 10))
+done
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -2504,5 +2605,5 @@ if ! "$cc" -w -c "$out/align_edge.c" -o "$out/align_edge-wf.o" 2> "$out/align_ed
     cat "$out/align_edge.txt"
     align_bad=$((align_bad + 1))
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$krd_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

@@ -78,7 +78,24 @@ ok|nested_cast_ok||void *s(void *h, const char *z) { return h ? (void *)z : 0; }
 bad|addr_bitfield|the address of a bit-field cannot be taken|struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }
 bad|incomplete_obj|a variable has an incomplete struct or union type|struct t;\nint main(void) { struct t v; return 0; }
 bad|sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct u;\nint main(void) { return sizeof(struct u); }
-ok|incomplete_ok||struct t;\nstruct t *p;\nstruct t { int a; };\nint f(void) { struct t v = { 1 }; return v.a + (int)sizeof(struct t); }'
+ok|incomplete_ok||struct t;\nstruct t *p;\nstruct t { int a; };\nint f(void) { struct t v = { 1 }; return v.a + (int)sizeof(struct t); }
+bad|nested_fn|function definition is not allowed here|int printf(const char *, ...);\nint main(void) { int k = 4; int add(int i) { return i + k; } printf("%%d\\n", add(3)); return 0; }
+bad|nested_fn_last|function definition is not allowed here|int main(void) { int g(void) { } }
+bad|nested_fn_old|function definition is not allowed here|int main(void) { int g(i) int i; { return i; } return g(1); }
+bad|nested_fn_old_noparm|function definition is not allowed here|int main(void) { int g() { return 1; } return g(); }
+bad|nested_fn_static|function definition is not allowed here|int main(void) { static inline int g(void) { return 1; } return g(); }
+bad|nested_fn_void|function definition is not allowed here|int main(void) { void g(int a) { (void)a; } g(1); return 0; }
+bad|nested_fn_struct|function definition is not allowed here|struct s { int a; };\nint main(void) { struct s g(struct s a) { return a; } return 0; }
+bad|nested_fn_td|function definition is not allowed here|typedef int T;\nint main(void) { T *g(T *a) { return a; } return 0; }
+bad|nested_fn_attr|function definition is not allowed here|int main(void) { int g(void) __attribute__((unused)) __attribute__((noinline)) { return 1; } return 0; }
+bad|nested_fn_paren|function definition is not allowed here|int main(void) { int (g)(int a) { return a; } return g(1); }
+bad|nested_fn_fnptr|function definition is not allowed here|int main(void) { int (*g(int a))(int) { return 0; } return 0; }
+bad|nested_fn_typedef|function definition is not allowed here|int main(void) { typedef int g(int a) { return a; } return 0; }
+bad|nested_fn_old_fnptr|function definition is not allowed here|int main(void) { int (*g(i, j))(int) int i, j; { return 0; } return 0; }
+bad|nested_fn_inner|function definition is not allowed here|int main(void) { for (int i = 0; i < 2; i++) { int g(int a) { return a; } } return 0; }
+bad|nested_fn_stmt_expr|function definition is not allowed here|int main(void) { return ({ int g(int a) { return a; } g(0); }); }
+ok|block_proto_ok||typedef int T;\nint main(void) { int f(int); int g(T), *h(int a, T b), k(); typedef int F(int); extern void m(void) __attribute__((cold)); int (n)(int); int (*fp)(int) = f; { int x = 1; return fp(x) + g(2) + *h(1, 2) + k(1); } }\nint f(int a) { return a; }
+ok|block_brace_ok||struct s { int a; };\nint f(int);\nint main(void) { int x = ({ int f(int); int y = f(1); y; }); struct s v = (struct s){ x }; int *p = (int[]){ 1, 2 }, (*q)[2] = &(int[2]){ 3, 4 }; int a[2] = { 1, 2 }; { int b = 3; x += b; } return v.a + p[1] + (*q)[0] + a[1] + x; }'
 
 write_unit()
 {
