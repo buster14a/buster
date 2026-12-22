@@ -727,7 +727,7 @@ static void run_case(const char* name, int expected)
     char nightly_path[PATH_MAX];
     snprintf(nightly_path, sizeof(nightly_path), "%s/nightly", work);
     int status = run(
-        "PATH='%s/sleeping:%s' FIXTURES='%s' CASE='%s' GITHUB_REPOSITORY=buster14a/buster "
+        "PATH='%s/sleeping:%s' FIXTURES='%s' CASE='%s' GITHUB_REPOSITORY=buster14a/buster GITHUB_RUN_ID= "
         "NIGHTLY_OBSERVE_GH='%s' NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW='%s' "
         "NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL='%s' '%s' '%s' > '%s' 2>&1",
         work, path != NULL ? path : "", fixtures, name, gh_path, snapshot_value, nightly_path, tool_path, output_dir, log_path);
@@ -1575,7 +1575,7 @@ int main(int argc, char** argv)
     snprintf(workflow_log, sizeof(workflow_log), "%s/workflow-paths.log", work);
     const char* environment_path = getenv("PATH");
     int workflow_status = run(
-        "PATH='%s/sleeping:%s' FIXTURES='%s' CASE='complete' GITHUB_REPOSITORY=buster14a/buster "
+        "PATH='%s/sleeping:%s' FIXTURES='%s' CASE='complete' GITHUB_REPOSITORY=buster14a/buster GITHUB_RUN_ID= "
         "NIGHTLY_OBSERVE_GH='%s' NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW='%s' "
         "NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL='%s' '%s' '%s' > '%s' 2>&1",
         work, environment_path != NULL ? environment_path : "", fixtures, gh, snapshot_value, nightly,
