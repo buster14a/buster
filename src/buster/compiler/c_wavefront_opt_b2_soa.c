@@ -2237,7 +2237,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
                 if (kind != 0u)
                 {
                     const bool half = ty == WF_IR_TY_I128;
-                    const uint8_t aw = kind == 3u ? 16u : agg || half ? 8u : wf_b2_type_width(ty);
+                    const uint8_t aw = agg ? wf_ir_abi_part_bytes(cls) : half ? 8u : wf_b2_type_width(ty);
                     const uint32_t how = agg ? BUSTER_WF_B2_ARG_AT : half ? BUSTER_WF_B2_ARG_HALF : 0u;
                     (void)wf_b2_soa_push_m(&regs[nregs + 1u], WF_MOP2_ARG_MOV, aw,
                                            (uint8_t)(reg | (is_signed ? BUSTER_WF_B2_ARG_SIGNED : 0u)),
@@ -2999,7 +2999,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 if (__builtin_expect(ty == WF_IR_TY_AGG && wf_ir_abi_part(cls, 0u) + wf_ir_abi_part(cls, 1u) != 0u, 0))
                                 {
                                     // K-Emit stores its registers to a copy, or finds it on the stack when they were taken.
-                                    const int32_t at = wf_b2_soa_frame_object(&frame_off, 16u);
+                                    const int32_t at = wf_b2_soa_frame_object(&frame_off, wf_ir_abi_copy_bytes(cls));
                                     cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u,
                                                              BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd, ni, ni,
                                                              ni, at, 0u);

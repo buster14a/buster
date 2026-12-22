@@ -3399,7 +3399,8 @@ static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t* size)
                    "the IR's classes are the engine's");
     uint32_t cls = wf_sysv_struct_class(fc->eng, wty);
     *size = wf_type_byte_size(fc->eng, wty);
-    if (cls == WF_SYSV_NONE || cls > WF_SYSV_VEC16)
+    const bool wide = cls == WF_SYSV_WIDE;
+    if (cls == WF_SYSV_NONE || (cls > WF_SYSV_VEC16 && !wide))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
         cls = WF_SYSV_MEMORY;
@@ -3409,10 +3410,17 @@ static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t* size)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 64 bytes");
     }
-    return cls != WF_SYSV_MEMORY || align < 16u ? (uint8_t)cls
+    return wide                                        ? (uint8_t)(*size == 64u ? WF_IR_ABI_VEC64 : WF_IR_ABI_VEC32)
+           : cls != WF_SYSV_MEMORY || align < 16u ? (uint8_t)cls
            : align < 32u                        ? (uint8_t)WF_IR_ABI_MEMORY16
            : align < 64u                        ? (uint8_t)WF_IR_ABI_MEMORY32
                                                 : (uint8_t)WF_IR_ABI_MEMORY64;
+}
+
+// The class CLS of an argument as a variadic function's unnamed one: a ymm or zmm register never has it (#5849).
+static inline uint8_t wf_b1_abi_unnamed(uint8_t cls)
+{
+    return cls == WF_IR_ABI_VEC64 ? (uint8_t)WF_IR_ABI_MEMORY64 : cls == WF_IR_ABI_VEC32 ? (uint8_t)WF_IR_ABI_MEMORY32 : cls;
 }
 
 // Whether a value of type WTY is a char or a short with a sign.
@@ -3422,13 +3430,14 @@ static bool wf_b1_narrow_signed(const WfB1FnCtx* fc, uint32_t wty)
     return wf_ir_type_is_narrow(ty) && !wf_b1_wfty_is_unsigned(wty);
 }
 
-// Appends the descriptor of an aggregate that a call passes or returns. *FIRST is 1 + the first one's index.
+// Appends the descriptor of an aggregate that a call passes, UNNAMED or not, or returns. *FIRST is 1 + the first one's index.
 BUSTER_WF_COLD
-static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t* first)
+static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, bool unnamed, uint32_t* first)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     uint32_t size = 0u;
-    const uint8_t cls = wf_b1_abi_class(fc, wty, &size);
+    const uint8_t whole = wf_b1_abi_class(fc, wty, &size);
+    const uint8_t cls = unnamed ? wf_b1_abi_unnamed(whole) : whole;
     if (ssa->const_pool_count >= ssa->const_pool_cap || ssa->const_pool_count >= (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many aggregate arguments");
@@ -3659,8 +3668,8 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     uint32_t described = 0u;
                     if (ret_irty == WF_IR_TY_AGG)
                     {
-                        wf_b1_abi_describe(fc, ret_wty, &described);
-                        if (wf_type_align(fc->eng, ret_wty) > 16u && !wf_ty_is_vector(fc->eng, ret_wty))
+                        wf_b1_abi_describe(fc, ret_wty, false, &described);
+                        if (wf_type_align(fc->eng, ret_wty) > 16u && !wf_ty_is_vector(fc->eng, ret_wty) && wf_sysv_struct_class(fc->eng, ret_wty) != WF_SYSV_WIDE)
                         {
                             // The room for it has the frame's alignment, which is what a vector's moves need.
                             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate result aligned to more than 16 bytes");
@@ -3670,7 +3679,8 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     {
                         if (wf_opt_ssa_val_ty(fc->ssa, mat_args[i]) == WF_IR_TY_AGG)
                         {
-                            wf_b1_abi_describe(fc, passed[i], &described);
+                            // An old-style function counts as variadic, but has no fixed parameters.
+                            wf_b1_abi_describe(fc, passed[i], is_variadic && fixed_params != 0u && i >= fixed_params, &described);
                         }
                     }
                     const uint32_t call_meta = (described << BUSTER_WF_IR_CALL_ABI_SHIFT) | (is_variadic || !prototyped ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u) |

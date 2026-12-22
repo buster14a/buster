@@ -910,7 +910,9 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
         }
     }
     // Valid functions that a checker once rejected, and vectors (#5994), at each level of the architecture: each function is
-    // optimized and verified, and does what clang's code does.
+    // optimized and verified, and does what clang's code does. A CPU without AVX-512 builds the x86-64-v4 program and doesn't
+    // run it: its 64-byte vectors are in zmm registers between functions (#5849).
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     static const char* const programs[] = { "verified", "vectors", "vectors", "vectors" };
     static char* const arch[] = { "-march=x86-64", "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4" };
     char program[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
@@ -927,7 +929,7 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
         char* ld[] = { obj, "-o", exe[0], NULL };
         ok = (p > 1u || (wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0)) &&
              wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
-             wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1]);
+             ((p == 3u && !v4_runs) || (wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1])));
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: opt_exec/%s.c with --opt-strict --opt-verify %s:\n", programs[p], arch[p]);
@@ -936,8 +938,8 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4), "
-               "which print what clang's code does PASS\n");
+        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4%s), "
+               "which print what clang's code does PASS\n", v4_runs ? "" : ", whose run is SKIPPED: this CPU has no AVX-512");
     }
     return ok;
 }
@@ -984,7 +986,7 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
             snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_abi_%u%s.o", cfg->tmp_dir, c, b ? "b" : "a");
             char* av[] = {
                 (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-w", arch, b ? "-DSIDE=b" : "-DSIDE=a", b ? "-DOTHER=a" : "-DOTHER=b",
-                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], NULL,
+                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL, NULL,
             };
             ok = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
             if (!ok)

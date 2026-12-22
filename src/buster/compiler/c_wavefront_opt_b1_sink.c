@@ -817,7 +817,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
             uint32_t sz = 0u;
             (void)wf_b1_refuse_type(fc, vw);
-            const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(fc, vw, &sz) : 0u;
+            const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_unnamed(wf_b1_abi_class(fc, vw, &sz)) : 0u;
             const uint32_t va = wf_b1_emit_checked(fc, WF_IR_OP_VA_ARG, ir_ty, 0u, ap_ptr,
                                                    BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                    wf_ir_aux_pack(sz, 0u), 0u, cls << BUSTER_WF_IR_ABI_SHIFT);
