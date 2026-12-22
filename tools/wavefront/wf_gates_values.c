@@ -135,6 +135,9 @@ struct WfVlUnit
 // fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 // function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 // function, at every tile target too.
+// fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
+// `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
+// type; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -406,6 +409,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_types", true },
     { "float128", true },
     { "float_init", true },
+    { "fn_declarators", true },
     { "fn_designator", true },
     { "fn_typedef", true },
     { "fnptr_result", true },

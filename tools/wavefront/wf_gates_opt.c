@@ -269,6 +269,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "empty_asm", 5u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
+    { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 2u, "", 0u },
