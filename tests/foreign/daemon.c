@@ -421,6 +421,32 @@ static void daemon_test_version(DaemonTest* test, const char* option, bool input
     }
 }
 
+// A daemon of one entry, full: a version option alone or with an input must not evict its link (#5844). A kept link's
+// repeat leaves its output alone, and a link made again writes it, which its time of change shows; another ordinary
+// link, which does evict it, is the control.
+static void daemon_test_version_keeps(DaemonTest* test, const char* option, const char* input, bool kept)
+{
+    char object[64];
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
+    snprintf(output, sizeof(output), "%s/version-kept", test->directory);
+    char* link[] = { (char*)test->ld, "-e", "main", "-o", "version-kept", object, NULL };
+    char* probe[] = { (char*)test->ld, (char*)option, "-e", "main", "-o", "version-probe", (char*)input, NULL };
+    struct stat before = { 0 };
+    struct stat repeated = { 0 };
+    struct stat after = { 0 };
+    const bool warmed = daemon_test_spawn(test, link, test->client_environment, NULL) == 0 && stat(output, &before) == 0 &&
+                        daemon_test_spawn(test, link, test->client_environment, NULL) == 0 && stat(output, &repeated) == 0;
+    daemon_test_expect(test, warmed && before.st_mtim.tv_sec == repeated.st_mtim.tv_sec && before.st_mtim.tv_nsec == repeated.st_mtim.tv_nsec, "the warmed link is a hit", option);
+    // Past the file system's timestamp granularity, at most a 100 Hz tick.
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    nanosleep(&tick, NULL);
+    daemon_test_expect(test, daemon_test_spawn(test, probe, test->client_environment, NULL) == 0, "the probe succeeds", option);
+    const bool again = daemon_test_spawn(test, link, test->client_environment, NULL) == 0 && stat(output, &after) == 0;
+    const bool same = repeated.st_mtim.tv_sec == after.st_mtim.tv_sec && repeated.st_mtim.tv_nsec == after.st_mtim.tv_nsec;
+    daemon_test_expect(test, again && same == kept, kept ? "the warmed link is still a hit after the probe" : "another link evicts the warmed one", option);
+}
+
 int main(int argc, char** argv)
 {
     int result = 2;
@@ -491,6 +517,21 @@ int main(int argc, char** argv)
             daemon_test_version(&test, version_options[c / 4], (c & 1) != 0, (c & 2) != 0);
         }
         daemon_test_expect(&test, !version_started || daemon_test_stop(&test), "the daemon for the version options stops with status 0", "after its requests");
+        const bool full_started = daemon_test_start(&test, "1");
+        daemon_test_expect(&test, full_started, "the daemon of one entry starts", test.socket);
+        for (uint32_t c = 0; full_started && c < 6; c += 1)
+        {
+            char object[64];
+            snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
+            daemon_test_version_keeps(&test, version_options[c / 2], (c & 1) != 0 ? object : NULL, true);
+        }
+        if (full_started)
+        {
+            char object[64];
+            snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
+            daemon_test_version_keeps(&test, "-static", object, false);
+        }
+        daemon_test_expect(&test, !full_started || daemon_test_stop(&test), "the daemon of one entry stops with status 0", "after its requests");
         printf("buster-ld daemon: %u checks, %u failures\n", test.checks, test.failures);
         if (test.failures == 0)
         {

@@ -6458,7 +6458,8 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // ---------------------------------------------------------------------------------------------------------------------
 
 // `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry, so the client runs the line itself, as it does where no daemon answers (#5844).
+// carry, so the client runs the line itself, as it does where no daemon answers (#5844). The spelling alone decides, so
+// that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
@@ -6555,6 +6556,12 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
     const bool done_fast = hit != 0 && done;
+    // No kept link has such a line, so only a miss looks for one, before it takes a slot.
+    for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
+    {
+        *declined = *declined || linker_options_prints_version(key_argv[i].pointer);
+    }
+    done = done || *declined;
 
     if (!done)
     {
@@ -6634,8 +6641,6 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 .result = 1,
             };
             run.succeeded = foreign_driver_arguments(&run.driver, (int)key_argc, persisted_argv, &run.arena);
-            *declined = run.driver.version || run.driver.linker.print_version;
-            run.succeeded = run.succeeded && !*declined;
             if (!run.succeeded || run.driver.help)
             {
                 foreign_driver_usage();
