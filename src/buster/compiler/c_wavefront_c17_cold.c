@@ -6853,7 +6853,9 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
 
 // floor or ceil of the double whose bits REG holds, in place. roundsd is SSE4.1. Without it a value below 2^52 is
 // truncated through a 64-bit integer, and 1 is taken from it or added where that went the wrong way; its sign is put back
-// last, for -0.0. The others are integers, infinities and NaNs, which no floating instruction here sees: they are x itself.
+// last, for -0.0. The others are integers, infinities and NaNs, which take no part in that: they are x itself. The last
+// multiplication by 1 changes none of these but a signaling NaN, which it makes quiet and raises FE_INVALID for, as
+// roundsd does.
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_floor_ceil_cold(WfEngine* eng, bool is_floor, uint8_t reg)
 {
@@ -6889,13 +6891,17 @@ static void wf_emit_floor_ceil_cold(WfEngine* eng, bool is_floor, uint8_t reg)
             0x66u, 0x0Fu, 0x6Fu, 0xDAu,        // movdqa xmm3, xmm2
             0xF2u, 0x0Fu, 0xC2u, 0xD8u, 0x01u, // cmpltsd xmm3, xmm0: x's truncation < x
         };
-        const uint8_t step[28] = {
+        const uint8_t step[46] = {
             0x66u, 0x0Fu, 0x73u, 0xF3u, 0x36u,          // psllq xmm3, 54
             0x66u, 0x0Fu, 0x73u, 0xD3u, 0x02u,          // psrlq xmm3, 2: 1.0 or 0.0
             0xF2u, 0x0Fu, is_floor ? 0x5Cu : 0x58u, 0xD3u, // subsd or addsd xmm2, xmm3
             0x66u, 0x0Fu, 0x73u, 0xF2u, 0x01u,          // psllq xmm2, 1
             0x66u, 0x0Fu, 0x73u, 0xD2u, 0x01u,          // psrlq xmm2, 1
             0x66u, 0x0Fu, 0xEBu, 0xD1u,                 // por xmm2, xmm1
+            0x66u, 0x0Fu, 0x76u, 0xDBu,                 // pcmpeqd xmm3, xmm3
+            0x66u, 0x0Fu, 0x73u, 0xF3u, 0x36u,          // psllq xmm3, 54
+            0x66u, 0x0Fu, 0x73u, 0xD3u, 0x02u,          // psrlq xmm3, 2: 1.0
+            0xF2u, 0x0Fu, 0x59u, 0xD3u,                 // mulsd xmm2, xmm3
         };
         const uint8_t hi = (uint8_t)(reg >> 3);
         const uint8_t to_int[5] = { 0xF2u, (uint8_t)(0x48u | (hi << 2)), 0x0Fu, 0x2Cu, (uint8_t)(0xC0u | ((reg & 7u) << 3)) }; // cvttsd2si REG, xmm0
@@ -6907,7 +6913,7 @@ static void wf_emit_floor_ceil_cold(WfEngine* eng, bool is_floor, uint8_t reg)
         wf_emit_raw_cold(eng, to_int, 5u);
         wf_emit_raw_cold(eng, to_dbl, 5u);
         wf_emit_raw_cold(eng, is_floor ? down : up, 9u);
-        wf_emit_raw_cold(eng, step, 28u);
+        wf_emit_raw_cold(eng, step, 46u);
         wf_emit_xmm_mov_gp_cold(eng, false, true, 2u, reg);
     }
 }

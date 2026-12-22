@@ -128,13 +128,14 @@ int main(void)
         const U64 beside = count_assign(mixed, low, one, ~mixed >> 9, i, &stored);
         printf(" %llx %llx\n", beside, stored);
     }
-    // Zero, the smallest value, halves, neighbours of 1, of 2^51 to 2^53 and of 2^63, the largest value, infinity and a NaN.
+    // Zero, the smallest value, halves, neighbours of 1, of 2^51 to 2^53 and of 2^63, the largest value, infinity,
+    // a quiet NaN and two signaling ones, which come back quiet and raise FE_INVALID.
     static const U64 edges[] = {
         0x0000000000000000ull, 0x0000000000000001ull, 0x000FFFFFFFFFFFFFull, 0x3FDFFFFFFFFFFFFFull, 0x3FE0000000000000ull,
         0x3FE0000000000001ull, 0x3FEFFFFFFFFFFFFFull, 0x3FF0000000000000ull, 0x3FF0000000000001ull, 0x3FF8000000000000ull,
         0x4004000000000000ull, 0x41DFFFFFFFE00000ull, 0x431FFFFFFFFFFFFFull, 0x4320000000000001ull, 0x432FFFFFFFFFFFFFull,
         0x4330000000000000ull, 0x4330000000000001ull, 0x4340000000000001ull, 0x43DFFFFFFFFFFFFFull, 0x43E0000000000000ull,
-        0x7FEFFFFFFFFFFFFFull, 0x7FF0000000000000ull, 0x7FF8000000000123ull,
+        0x7FEFFFFFFFFFFFFFull, 0x7FF0000000000000ull, 0x7FF8000000000123ull, 0x7FF0000000000001ull, 0x7FF4000000000123ull,
     };
     static const int modes[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
     for (int m = 0; m < 4; m++)
