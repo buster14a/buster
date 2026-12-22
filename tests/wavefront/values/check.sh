@@ -145,6 +145,10 @@
 # Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
 # (#5574), as are near misses of musl's templates (matched whole, with their constraints and operand types);
 # gnu_asm.c checks musl's atomics and the accepted cpuid forms against clang.
+# empty_asm.c checks `asm` statements with an empty template (#5856): a matrix of matching, in-out, memory and input
+# constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
+# one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
+# tile target too. The forms outside it are refused, below.
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -309,6 +313,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 esc_range
 expr_depth
 expr_type
@@ -417,6 +422,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 enum_scope
 enum_type
 expr_depth
@@ -2004,6 +2010,24 @@ asm_refuse asm_bsf_short 'short f(short x) { short r; __asm__("bsf %1,%0" : "=r"
 asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(1L), "S"(2L), "d"(3L), "r"(x) : "rcx", "r11", "memory"); return r; }' 'syscall'
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
+asm_refuse asm_goto_pause 'void f(void) { __asm__ goto("pause" : : : : done); done:; }' 'pause'
+# An empty template is held to the same rule (#5856): these forms, which clang accepts, used to compile to nothing. gcc
+# refuses some of them or gives another value for the rest.
+asm_empty_refuse() { asm_refuse "asm_empty_$1" "$2" "''"; }
+asm_empty_refuse goto 'int f(int x) { __asm__ goto("" : : : : done); x += 1; done: return x; }'
+asm_empty_refuse float_double 'double f(float x) { double r; __asm__("" : "=x"(r) : "0"(x)); return r; }'
+asm_empty_refuse double_float 'float f(double x) { float r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse long_int128 '__int128 f(long x) { __int128 r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse signed_bit_field 'struct S { int b : 5; }; int f(struct S *s) { int r; __asm__("" : "=r"(r) : "0"(s->b)); return r; }'
+asm_empty_refuse memory_copy 'int f(int x) { int r = 0; __asm__("" : "=m"(r) : "0"(x)); return r; }'
+asm_empty_refuse alternatives 'int f(int x) { int r; __asm__("" : "=r,m"(r) : "0,0"(x)); return r; }'
+asm_empty_refuse mixed_tie 'int f(int x) { int r; __asm__("" : "=r"(r) : "0m"(x)); return r; }'
+asm_empty_refuse reads_register 'int f(void) { int r; __asm__("" : "=a"(r)); return r; }'
+asm_empty_refuse reads_variable 'long f(void) { register long sp __asm__("rsp"); __asm__("" : "=r"(sp)); return sp; }'
+asm_empty_refuse variable_tie 'int f(int x) { register int v __asm__("ebx") = x; int r; __asm__("" : "=r"(r) : "0"(v)); return r; }'
+asm_empty_refuse shared_register 'int f(int x, int y) { __asm__("" : "+a"(x) : "a"(y)); return x; }'
+asm_empty_refuse constraint 'int f(int x) { __asm__("" : : "p"(&x)); return x; }'
+asm_empty_refuse operands 'int f(int x) { __asm__("" : : "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x)); return x; }'
 # Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
 # Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer
 # type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
