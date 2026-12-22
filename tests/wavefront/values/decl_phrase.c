@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+// The declarations that wavefront reads by the phrase in front of their name (#5928): types, pointers, qualifiers, tags
+// and attribute lists in every place C and GNU C allow them, and what each says of the name behind it.
+
+#define DP_HIDDEN __attribute__((__visibility__("hidden")))
+#define DP_NOTHROW __attribute__((__nothrow__, __leaf__))
+
+struct dp_pair
+{
+    int a;
+    short b;
+};
+
+typedef unsigned long int dp_size;
+typedef dp_size* dp_size_p;
+typedef const dp_size_p dp_fixed_p;
+typedef signed char dp_schar;
+typedef int long long unsigned dp_wide;
+typedef struct dp_pair dp_pair;
+typedef dp_pair* dp_pair_p;
+__extension__ typedef long long dp_long;
+
+// Names in parentheses, narrow parameters and results, lists behind the parameters.
+extern int (dp_paren)(int a);
+extern int dp_narrow(char c, short s, float f, _Bool b) DP_NOTHROW;
+extern dp_schar dp_low(int a) DP_NOTHROW __attribute__((__const__));
+extern unsigned char(dp_byte)(int) __attribute__((__pure__)) DP_NOTHROW;
+extern double dp_half(int) __attribute__((__warn_unused_result__)), dp_twice(double);
+char const* const* dp_names(void);
+extern struct dp_pair* dp_tagged(int a);
+struct dp_pair dp_by_value(int a, short b);
+extern dp_pair_p dp_same(dp_pair* p) __attribute__((__nonnull__(1)));
+int dp_many(int, int, int, int, int, int, int, int, char, short);
+dp_wide dp_variadic(const char* format, ...) __attribute__((__format__(__printf__, 1, 2)));
+extern int dp_apply(int (*fn)(int), const int x[3], dp_size n);
+
+// Objects: a list behind the name, a tag, qualifiers on both sides of a star, arrays with and without a size.
+extern signed char dp_trailing __attribute__((__unused__));
+extern __attribute__((__visibility__("default"))) struct dp_pair dp_object;
+extern volatile int dp_flag;
+extern const char dp_text[];
+extern int dp_table[4];
+extern const int* const volatile dp_pointer;
+extern dp_size_p dp_counter;
+
+// Qualifiers of the name itself and of what it points to, written out and through typedefs.
+typedef const int dp_const_int;
+typedef int* dp_int_p;
+extern const int dp_q_const;
+extern int* const dp_q_fixed;
+extern const int* dp_q_target;
+extern dp_const_int dp_q_named;
+extern const dp_int_p dp_q_named_fixed;
+extern int const dp_q_row[3];
+extern dp_int_p const* dp_q_twice;
+extern signed char* const dp_q_narrow;
+extern const long long* dp_q_wide;
+const int* dp_q_result(void);
+dp_const_int* dp_q_named_result(void);
+dp_int_p const* dp_q_fixed_result(void);
+const signed char* dp_q_narrow_result(int a);
+
+// An inline attribute on a prototype alone, and a visibility the definition keeps.
+static __attribute__((__always_inline__, __visibility__("hidden"))) int dp_local(int a);
+DP_HIDDEN int dp_hidden(int a);
+extern DP_HIDDEN int dp_hidden_object;
+
+// Lists between a function's type and its name, as the intrinsics' headers have them.
+static __inline__ int __attribute__((__always_inline__, __nodebug__, __target__("sse2"))) dp_inline(int a)
+{
+    return a * 3;
+}
+static __inline__ dp_size __attribute__((__always_inline__, __nodebug__, __target__("sse"))) dp_inline_wide(dp_size a, dp_schar b)
+{
+    return a * 5u + (dp_size)b;
+}
+static __inline__ __attribute__((__unused__)) struct dp_pair* dp_inline_tag(struct dp_pair* p, int n)
+{
+    return p + n;
+}
+static __inline__ __attribute__((__always_inline__)) dp_wide dp_unused(dp_wide never, dp_pair used)
+{
+    return never + (dp_wide)used.a;
+}
+
+#define DP_KIND(x)               \
+    _Generic((x),                \
+        signed char: 1,          \
+        unsigned char: 2,        \
+        char: 3,                 \
+        short: 4,                \
+        int: 5,                  \
+        unsigned: 6,             \
+        long: 7,                 \
+        unsigned long: 8,        \
+        long long: 9,            \
+        unsigned long long: 10,  \
+        double: 11,              \
+        struct dp_pair*: 12,     \
+        const char* const*: 13,  \
+        unsigned long*: 14,      \
+        const int*: 15,          \
+        default: 16)
+
+#define DP_POINTS(x)                    \
+    _Generic((x),                       \
+        int*: 1,                        \
+        const int*: 2,                  \
+        int**: 3,                       \
+        int* const*: 4,                 \
+        signed char**: 5,               \
+        signed char* const*: 6,         \
+        const long long*: 7,            \
+        const long*: 8,                 \
+        const signed char*: 9,          \
+        default: 10)
+
+int dp_hidden_object = 11;
+
+int dp_hidden(int a)
+{
+    return a - 1;
+}
+
+static int dp_local(int a)
+{
+    return a * 7;
+}
+
+int dp_kinds(unsigned char* out)
+{
+    dp_size size = 0;
+    dp_long wide = 0;
+    int n = 0;
+    out[n++] = DP_KIND(dp_low(1));
+    out[n++] = DP_KIND(dp_byte(1));
+    out[n++] = DP_KIND(dp_paren(1));
+    out[n++] = DP_KIND(dp_half(1));
+    out[n++] = DP_KIND(dp_names());
+    out[n++] = DP_KIND(dp_tagged(1));
+    out[n++] = DP_KIND(dp_same(&dp_object));
+    out[n++] = DP_KIND(dp_variadic(""));
+    out[n++] = DP_KIND(size);
+    out[n++] = DP_KIND(wide);
+    out[n++] = DP_KIND(dp_trailing);
+    out[n++] = DP_KIND(dp_pointer);
+    out[n++] = DP_KIND(dp_counter);
+    out[n++] = (unsigned char)sizeof(dp_table);
+    out[n++] = (unsigned char)sizeof(dp_object);
+    out[n++] = (unsigned char)sizeof(dp_fixed_p);
+    return n;
+}
+
+int dp_qualifiers(unsigned char* out)
+{
+    int n = 0;
+    out[n++] = DP_POINTS(&dp_q_const);
+    out[n++] = DP_POINTS(&dp_q_fixed);
+    out[n++] = DP_POINTS(dp_q_target);
+    out[n++] = DP_POINTS(&dp_q_named);
+    out[n++] = DP_POINTS(&dp_q_named_fixed);
+    out[n++] = DP_POINTS(dp_q_row);
+    out[n++] = DP_POINTS(dp_q_twice);
+    out[n++] = DP_POINTS(&dp_q_narrow);
+    out[n++] = DP_POINTS(dp_q_wide);
+    out[n++] = DP_POINTS(dp_q_result());
+    out[n++] = DP_POINTS(dp_q_named_result());
+    out[n++] = DP_POINTS(dp_q_fixed_result());
+    out[n++] = DP_POINTS(dp_q_narrow_result(1));
+    return n;
+}
+
+int dp_calls(long* out)
+{
+    const int three[3] = { 4, 5, 6 };
+    int n = 0;
+    out[n++] = dp_paren(2);
+    out[n++] = dp_narrow(300, 70000, 1, 9);
+    out[n++] = dp_low(200);
+    out[n++] = dp_byte(300);
+    out[n++] = (long)(dp_half(5) * 100.0);
+    out[n++] = (long)dp_twice(3);
+    out[n++] = dp_names()[1][0];
+    out[n++] = dp_tagged(6)->b;
+    out[n++] = dp_by_value(3, 4).a + dp_by_value(3, 4).b;
+    out[n++] = dp_same(&dp_object)->a;
+    out[n++] = dp_many(1, 2, 3, 4, 5, 6, 7, 8, 300, -70000);
+    out[n++] = (long)dp_variadic("%d %f", 3, 1.5f);
+    out[n++] = dp_apply(dp_paren, three, 3);
+    out[n++] = dp_trailing;
+    out[n++] = dp_object.b;
+    out[n++] = dp_flag;
+    out[n++] = dp_text[2];
+    out[n++] = dp_table[3];
+    out[n++] = *dp_pointer;
+    out[n++] = (long)++*dp_counter;
+    out[n++] = dp_local(6);
+    out[n++] = dp_hidden(6) + dp_hidden_object;
+    out[n++] = dp_inline(14);
+    out[n++] = (long)dp_inline_wide(3, -1);
+    out[n++] = dp_inline_tag(&dp_object, 2) - &dp_object;
+    return n;
+}

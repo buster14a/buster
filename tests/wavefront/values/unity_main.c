@@ -14,6 +14,7 @@ long un_check_va(void);
 unsigned un_check_pack(void);
 unsigned un_check_sizeof(void);
 uint64_t un_check_packed_payloads(int x);
+double un_check_kr(float x);
 
 int main(void)
 {
@@ -21,5 +22,6 @@ int main(void)
     printf("%d %d %d %d\n", un_check_table(6, 7), un_check_table(-2, 9), un_check_pick(5), un_check_pick(-11));
     printf("%.6f %.6f %ld %u %u\n", un_check_vec(1.25), un_check_vec(-7.5), un_check_va(), un_check_pack(), un_check_sizeof());
     printf("%llu %llu\n", (unsigned long long)un_check_packed_payloads(5), (unsigned long long)un_check_packed_payloads(-13));
+    printf("%g %g\n", un_check_kr(3.0f), un_check_kr(-1.25f));
     return 0;
 }
