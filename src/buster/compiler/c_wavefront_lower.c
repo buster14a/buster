@@ -10284,7 +10284,7 @@ static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_i
 // Cached SysV reg-call ABI plan helpers (#5486 / M#13).
 // plan_arg[i] layout: [0..3]=kind (1..12 WfSysvAbiClass, 13 GP, 14 f32, 15 f64),
 //                     [4..6]=gp0 (0..5), [7..9]=fp0 (0..7), [10..14]=struct_sz (0..16).
-// ret_plan layout:    [0..3]=ret_cls (0..12), [4..15]=ret_st_sz (0..4095, cached for sret too!).
+// ret_plan layout:    [0..3]=ret_cls (0..14), [4..15]=ret_st_sz (0..4095, cached for sret too!).
 static inline __attribute__((always_inline)) uint16_t wf_sig_plan_pack(uint32_t pk, uint32_t gp0, uint32_t fp0, uint32_t ssz)
 {
     return (uint16_t)((pk & 15u) | ((gp0 & 7u) << 4) | ((fp0 & 7u) << 7) | ((ssz & 31u) << 10));
@@ -29842,6 +29842,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                         }
                         break;
                     case WF_SYSV_SSE:
+                    case WF_SYSV_DOUBLE1:
                         wf_emit_xmm_mem_cold(eng, false, sz > 4u, 0u, sbase, sdisp);
                         break;
                     case WF_SYSV_SSE_SSE:
@@ -30854,7 +30855,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             else
             {
                 const uint32_t qws = (ssz + 7u) >> 3;
-                const uint32_t al = wf_type_align(eng, pty);
+                const uint32_t al = wf_sysv_stack_align(eng, pty, scls);
                 if (al >= 16u)
                 {
                     n_stack = (n_stack + al / 8u - 1u) & ~(al / 8u - 1u);
