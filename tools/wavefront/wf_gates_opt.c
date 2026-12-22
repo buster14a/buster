@@ -585,6 +585,8 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
+        { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
+          "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/opt_refusal.c", cfg->tmp_dir);
@@ -597,10 +599,11 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const bool strict = i % 2u == 0u;
         (void)unlink(obj);
         ok = wf_write_text(src, cases[i / 2u].text);
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-c", src, "-o", obj, NULL };
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", i / 2u == count - 1u ? "-march=x86-64-v3" : "-march=x86-64",
+                       "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
         ok = ok && (rc != 0) == strict && wf_path_exists(obj) != strict && wf_file_has(log, cases[i / 2u].function) &&
-             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'");
+             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'") && !wf_file_has(log, "'kept'");
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 %s must %s %s for %s (rc=%d):\n", strict ? "--opt-strict" : "--opt-report",

@@ -3420,7 +3420,8 @@ static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint
     const bool wide = cls == WF_SYSV_WIDE && (place == WF_B1_ABI_RESULT || align == *size);
     if (cls == WF_SYSV_NONE || (cls > WF_SYSV_VEC16 && !wide))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, cls == WF_SYSV_WIDE ? "a packed aggregate argument that is a vector wider than 16 bytes"
+                                                                            : "an aggregate that System V passes in no way the IR has");
         cls = WF_SYSV_MEMORY;
     }
     if ((cls == WF_SYSV_MEMORY && align > 64u) || (cls == WF_SYSV_X87 && align > 16u))

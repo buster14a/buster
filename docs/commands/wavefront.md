@@ -1859,7 +1859,8 @@ A refused function leaves nothing in the object. Only the last step writes there
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
-16 (vectors are not), inline assembly but for the forms below, atomic updates that need a
+16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
+stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
 builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
 assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector builtins alone
@@ -1998,7 +1999,8 @@ With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte ve
   realigns the frame as an over-aligned local does, with the same two limits.
 - **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
 - **Optimized code** has the value in memory, as every vector but a 16-byte one (#5994), and moves it to and from the register
-  at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`, `wf_ke_ymm_zmm`).
+  at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`, `wf_ke_ymm_zmm`). A packed
+  structure of one as a named argument is the exception: a function that passes or takes it falls back.
 
 `buster-wf-cc` ignores `-march` and has none of this code.
 
