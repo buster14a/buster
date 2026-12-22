@@ -11961,11 +11961,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                         fv = wf_emit_cast_cold(eng, fv, wf_ty_float(true), dst_reg);
                                     }
                                     wf_emit_load_lval(eng, fv, dst_reg);
-                                    wf_emit_xmm_mov_gp_cold(eng, true, true, 0u, dst_reg);
-                                    // SSE4.1 `roundsd xmm0, xmm0, imm8` (1=floor, 2=ceil):
-                                    const uint8_t rnd[6] = { 0x66u, 0x0fu, 0x3au, 0x0bu, 0xc0u, kw == WF_TOK_KW_BUILTIN_FLOOR ? 0x01u : 0x02u };
-                                    wf_emit_raw_cold(eng, rnd, 6u);
-                                    wf_emit_xmm_mov_gp_cold(eng, false, true, 0u, dst_reg);
+                                    wf_emit_floor_ceil_cold(eng, kw == WF_TOK_KW_BUILTIN_FLOOR, dst_reg);
                                     result = wf_val_pack(dst_reg, 0u, wf_ty_float(true), 0);
                                 }
                                 else

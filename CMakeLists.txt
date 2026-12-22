@@ -86,27 +86,33 @@ buster_settings_normalize()
 buster_settings_tools("${CMAKE_C_COMPILER}")
 buster_settings_linker()
 # The start's code order (#1444, cmake/BusterStartOrder.cmake): in a static link, whatever the linker, so that switching
-# it relinks alone, every unit's functions in sections of their own; and with lld, the functions the commands run at
-# their start (cmake/BusterStartOrder.txt) placed together before .text.
+# it relinks alone, every unit's functions in sections of their own; and with lld or buster-ld (#5848), the functions
+# the commands run at their start (cmake/BusterStartOrder.txt) placed together before .text.
 #
 # The executable's pages in huge pages (#2873, docs/commands/build.md): a static link places each segment as far from
 # its bytes in the file as a multiple of 2 MB (-z max-page-size), which is what lets the kernel map a 2 MB range of the
 # file that the page cache holds as one huge page by one fault, where main's text was a page off. The segments' sizes
 # and contents are the same; the addresses between them skip to the next 2 MB.
 set(buster_start_order FALSE)
+set(ld_start_order_options "")
 if(buster_static)
     list(APPEND buster_host_flags -ffunction-sections)
     list(APPEND buster_flags -ffunction-sections)
     list(APPEND buster_linker_flags -Wl,-z,max-page-size=0x200000)
     include(cmake/BusterStartOrder.cmake)
     set(start_order_list "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.txt")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${start_order_list}" "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.cmake")
+    set(ld_start_order_list "${CMAKE_SOURCE_DIR}/cmake/BusterLdStartOrder.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${start_order_list}" "${ld_start_order_list}" "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.cmake")
 endif()
-if(buster_static AND buster_lld)
+if(buster_static AND (buster_lld OR buster_own_linker))
     set(buster_start_order TRUE)
     set(start_order_script "${CMAKE_BINARY_DIR}/start-order.ld")
     set(start_order_symbols "${CMAKE_BINARY_DIR}/start-order.symbols")
     buster_start_order_files("${start_order_list}" "${start_order_script}" "${start_order_symbols}" "${BUSTER_SHIFT_SOURCE}")
+    # buster-ld's, in which a small link's functions are together: 15 fewer page faults, about 2% to 3% of the smallest (#5848).
+    set(ld_start_order_symbols "${CMAKE_BINARY_DIR}/ld-start-order.symbols")
+    buster_start_order_names("${ld_start_order_symbols}" "${ld_start_order_list}" "${start_order_list}")
+    set(ld_start_order_options "-Wl,--symbol-ordering-file=${ld_start_order_symbols}" -Wl,--no-warn-symbol-ordering)
 endif()
 message(STATUS "buster: variant ${buster_variant}, stage 1 linker: ${buster_linker}, static: ${buster_static}, start order: ${buster_start_order}")
 
@@ -415,7 +421,10 @@ set_target_properties(buster-ld PROPERTIES
     LINKER_LANGUAGE C
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
 )
-target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
+target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags} ${ld_start_order_options})
+if(buster_start_order)
+    set_property(TARGET buster-ld APPEND PROPERTY LINK_DEPENDS "${ld_start_order_symbols}")
+endif()
 # The static executable enters at buster_ld_entry before glibc's startup, which can itself need an ISA variant
 # newer than the CPU this check refuses (#5672).
 if(buster_static)
@@ -443,6 +452,35 @@ if(buster_sanitizer_flags)
 else()
     target_compile_options(buster-ldc PRIVATE -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror)
     target_link_options(buster-ldc PRIVATE -nostdlib -static -Wl,--build-id=none)
+endif()
+
+# own-linker: the executable and buster-ld linked again, from the same objects by the lines above, but by the tree's own
+# buster-ld (#5848), into CONFIG/own/compiler and CONFIG/own/buster-ld. The correctness inventory runs their checks
+# (tools/ci/correctness.tests), so that a change of the linker that breaks buster's own link fails on the change. A
+# static build's alone: the sanitizers' dynamic links are the toolchain's lines rather than the build's.
+if(buster_static)
+    # The settings' linker replaced, whose path and level are lld's or another's; what buster-ld needs said besides.
+    function(buster_own_link target)
+        cmake_parse_arguments(PARSE_ARGV 1 own "" "" "OPTIONS;LIBRARIES")
+        list(FILTER own_OPTIONS EXCLUDE REGEX "^(--ld-path=.*|-Wl,-O0)$")
+        set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/own")
+        target_link_options(${target} PRIVATE ${own_OPTIONS} "--ld-path=$<TARGET_FILE:buster-ld>")
+        target_link_libraries(${target} PRIVATE ${own_LIBRARIES})
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:buster-ld>")
+        add_dependencies(${target} buster-ld)
+    endfunction()
+    buster_link_arguments(own_before own_after)
+    add_executable(compiler_own EXCLUDE_FROM_ALL ${objects})
+    set_target_properties(compiler_own PROPERTIES OUTPUT_NAME compiler)
+    buster_own_link(compiler_own OPTIONS ${own_before} LIBRARIES ${own_after})
+    if(buster_start_order)
+        set_property(TARGET compiler_own APPEND PROPERTY LINK_DEPENDS "${start_order_script}" "${start_order_symbols}")
+    endif()
+    add_executable(buster_ld_own EXCLUDE_FROM_ALL $<TARGET_OBJECTS:buster-ld>)
+    set_target_properties(buster_ld_own PROPERTIES OUTPUT_NAME buster-ld)
+    buster_own_link(buster_ld_own OPTIONS ${buster_link_mode} ${buster_linker_flags} ${ld_start_order_options} -Wl,-e,buster_ld_entry -Wl,--startup-applies-irelative
+        LIBRARIES -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
+    add_custom_target(own-linker DEPENDS compiler_own buster_ld_own)
 endif()
 
 # build.sh shifts: the same objects linked again with BUSTER_SHIFTS' bytes of padding in .text before
