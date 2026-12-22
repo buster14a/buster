@@ -1513,6 +1513,25 @@ static inline uint64_t wf_spl_skip(const uint8_t* src, uint64_t p, uint64_t len)
     return p;
 }
 
+// The start of the splices that end at p, after lo: the byte before it is the one phase 2 leaves before p.
+static inline uint64_t wf_spl_skip_back(const uint8_t* src, uint64_t p, uint64_t lo)
+{
+    bool more = p > lo + 2u && src[p - 1u] == '\n';
+    while (more)
+    {
+        uint64_t q = p - 1u;
+        q -= src[q - 1u] == '\r' ? 1u : 0u;
+        while (q > lo + 1u && (src[q - 1u] == ' ' || src[q - 1u] == '\t' || src[q - 1u] == '\v' || src[q - 1u] == '\f'))
+        {
+            q -= 1u;
+        }
+        const bool splice = q > lo + 1u && src[q - 1u] == '\\';
+        p = splice ? q - 1u : p;
+        more = splice && p > lo + 2u && src[p - 1u] == '\n';
+    }
+    return p;
+}
+
 // Whether bytes a and b, with only splices between them, may belong to one token: a word or number going on, a literal
 // prefix before its quote, a name before '(' (a function-like #define), a pp-number's '.', exponent sign or digit after
 // it, a comment opener or a multi-character punctuator. It may say yes for two tokens (`x.y`, `a+1`); the rewrite then
