@@ -536,7 +536,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' eleven gates
+gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' twelve gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -2213,13 +2213,13 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's eleven gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's twelve gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
 items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the eleven gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
+(#5467): `w1` and `w2` (the twelve gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
 with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan`,
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-wf-cc`). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
@@ -2244,7 +2244,7 @@ for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimiz
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`
 gate compares the trace skip census of SQLite, Lua, musl and c-testsuite with the reviewed lists under
-`tests/wavefront/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The RAD Debugger
+`tests/wavefront/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The `objcheck` gate (#5837) runs in `w1`. The RAD Debugger
 compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no frozen
 `headers/`). The `self` gate's `buster-wf --test` is `w1`'s vector kernel evidence ([hosted
 coverage](hosted-coverage.md)). The items install no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): they build

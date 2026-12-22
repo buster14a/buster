@@ -10,10 +10,10 @@
 //     not a no-op, and xor %eax, %eax, which sets the flags, is not mov $0, %eax;
 //   - a constant is its value at the operation's width, and the encodings of one operation read alike: moves of a constant
 //     to a 64-bit register, shifts by one and exchanges of two registers.
-// The jump tables that the -O0 lowerer puts in .text are data, compared by the instructions they name. The other sections
+// The jump tables that both paths put in .text are data, compared by the instructions they name. The other sections
 // are compared byte for byte, their relocations by what they refer to, and so are the symbols that a linker sees.
 // .eh_frame and debug information, which follow from the code, are left out.
-// wf_opt_corpus_test.c and wf_opt_enc_test.c include it.
+// wf_opt_corpus_test.c and wf_opt_enc_test.c include it, and wf_objcheck.c, which uses the decoder alone.
 #pragma once
 
 #include <elf.h>
@@ -61,12 +61,14 @@ struct WfObjRel
     const char* type;
 };
 
-// A jump table in .text: entry K, at START + 4 * K, is its target's distance from its own end.
+// A jump table in .text: entry K, at START + 4 * K, is its target's distance from its own end, or FROM_START from the table's
+// start.
 typedef struct WfObjTable WfObjTable;
 struct WfObjTable
 {
     uint64_t start;
     uint32_t entries;
+    bool from_start;
 };
 
 typedef struct WfObj WfObj;
@@ -124,55 +126,58 @@ static void wf_obj_print(WfObj* o, const char* format, ...)
     }
 }
 
-// What ARGV prints on its standard output, terminated, when it exits with 0. INPUT, if any, is its standard input.
+// What ARGV prints on its standard output, terminated, when it exits with 0. INPUT, if any, is its standard input. The
+// output goes to a file in memory: llvm-objdump writes 4 KB at a time, and 54 MB of it took 3.4 s through a pipe and 0.7 s this way.
 static char* wf_obj_run(char* const argv[], const void* input, uint64_t input_bytes)
 {
-    WfCorpusVec out = { 0 };
-    int fds[2];
+    char* text = NULL;
+    const int out_fd = memfd_create("output", 0u);
     const int in_fd = input != NULL ? memfd_create("input", 0u) : -1;
-    bool ok = input == NULL || (in_fd >= 0 && write(in_fd, input, input_bytes) == (ssize_t)input_bytes && lseek(in_fd, 0, SEEK_SET) == 0);
-    ok = ok && pipe(fds) == 0;
+    bool ok = out_fd >= 0 && (input == NULL || (in_fd >= 0 && write(in_fd, input, input_bytes) == (ssize_t)input_bytes && lseek(in_fd, 0, SEEK_SET) == 0));
     if (ok)
     {
         const pid_t pid = fork();
         if (pid == 0)
         {
-            (void)dup2(fds[1], STDOUT_FILENO);
+            (void)dup2(out_fd, STDOUT_FILENO);
             if (in_fd >= 0)
             {
                 (void)dup2(in_fd, STDIN_FILENO);
             }
-            (void)close(fds[0]);
-            (void)close(fds[1]);
             (void)execvp(argv[0], argv);
             _exit(127);
         }
-        (void)close(fds[1]);
-        ssize_t got = pid > 0 ? 1 : 0;
-        while (got > 0)
-        {
-            const uint32_t used = out.count;
-            void* const room = wf_corpus_vec_add(&out, 1u << 16, 1u);
-            got = room != NULL ? read(fds[0], room, 1u << 16) : 0;
-            out.count = used + (uint32_t)(got > 0 ? got : 0);
-        }
-        (void)close(fds[0]);
         int status = -1;
         while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
         {
         }
-        ok = got == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && wf_corpus_vec_add(&out, 1u, 1u) != NULL;
+        ok = pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    const off_t bytes = ok ? lseek(out_fd, 0, SEEK_END) : -1;
+    text = bytes >= 0 ? (char*)malloc((size_t)bytes + 1u) : NULL;
+    off_t got = 0;
+    for (ssize_t n = 1; text != NULL && got < bytes && n > 0; got += n > 0 ? n : 0)
+    {
+        n = pread(out_fd, text + got, (size_t)(bytes - got), got);
+    }
+    if (text != NULL && got == bytes)
+    {
+        text[bytes] = '\0';
+    }
+    else
+    {
+        free(text);
+        text = NULL;
     }
     if (in_fd >= 0)
     {
         (void)close(in_fd);
     }
-    if (!ok)
+    if (out_fd >= 0)
     {
-        free(out.data);
-        out.data = NULL;
+        (void)close(out_fd);
     }
-    return (char*)out.data;
+    return text;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,29 +315,12 @@ static uint32_t wf_obj_insn_at(const WfObj* o, uint64_t addr)
     return lo;
 }
 
-// Decodes IMAGE, the object with the jump tables found so far replaced by no-ops. A line is "ADDR: BYTES\tMNEMONIC\tOPERANDS".
-static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* image)
+// Reads the instructions from llvm-objdump's output, O->decoded. A line is "ADDR: BYTES\tMNEMONIC\tOPERANDS".
+static void wf_obj_read_listing(WfObj* o)
 {
-    free(o->decoded);
-    o->decoded = NULL;
     o->insns.count = 0u;
-    const int fd = memfd_create("object", 0u);
-    if (fd >= 0 && write(fd, image, o->file_bytes) == (ssize_t)o->file_bytes)
-    {
-        char path[32];
-        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-        char* const argv[] = { (char*)objdump, "-d", "-z", "--section=.text", path, NULL };
-        o->decoded = wf_obj_run(argv, NULL, 0u);
-    }
-    if (fd >= 0)
-    {
-        (void)close(fd);
-    }
-    if (o->decoded == NULL)
-    {
-        wf_obj_fail(o, "'%s' failed", objdump);
-    }
     bool lock = false;
+    uint32_t own_line = 0u; // the lock prefix's byte, from the line before
     for (char* line = o->decoded; line != NULL && *line != '\0' && o->error[0] == '\0';)
     {
         char* const end = strchr(line, '\n');
@@ -359,8 +347,15 @@ static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* ima
             {
                 size += wf_obj_hex_digit(p[0]) < 16u && wf_obj_hex_digit(p[1]) < 16u ? 1u : 0u;
             }
-            char* const mnemonic = tab + 1;
+            char* mnemonic = tab + 1;
             char* operands = strchr(mnemonic, '\t');
+            // After an operand-size prefix, lock and rep are on the instruction's own line.
+            if (operands != NULL && operands[1] == '\t')
+            {
+                lock = strncmp(mnemonic, "lock\t", 5u) == 0;
+                mnemonic = operands + 2;
+                operands = strchr(mnemonic, '\t');
+            }
             if (operands != NULL)
             {
                 *operands = '\0';
@@ -377,20 +372,22 @@ static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* ima
             if (strcmp(mnemonic, "lock") == 0)
             {
                 lock = true;
+                own_line = 1u;
             }
             else
             {
                 WfObjInsn* const in = (WfObjInsn*)wf_corpus_vec_add(&o->insns, 1u, sizeof(*in));
                 if (in != NULL)
                 {
-                    in->addr = addr - (lock ? 1u : 0u);
-                    in->size = size + (lock ? 1u : 0u);
+                    in->addr = addr - own_line;
+                    in->size = size + own_line;
                     in->mnemonic = mnemonic;
                     in->operands = operands != NULL ? operands : "";
                     in->lock = lock;
                     in->padding = !lock && strncmp(mnemonic, "nop", 3u) == 0;
                 }
                 lock = false;
+                own_line = 0u;
             }
         }
         line = end != NULL ? end + 1 : NULL;
@@ -399,6 +396,30 @@ static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* ima
     {
         wf_obj_fail(o, "out of memory");
     }
+}
+
+// Decodes IMAGE, the object with the jump tables found so far replaced by no-ops.
+static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* image)
+{
+    free(o->decoded);
+    o->decoded = NULL;
+    const int fd = memfd_create("object", 0u);
+    if (fd >= 0 && write(fd, image, o->file_bytes) == (ssize_t)o->file_bytes)
+    {
+        char path[32];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+        char* const argv[] = { (char*)objdump, "-d", "-z", "--section=.text", path, NULL };
+        o->decoded = wf_obj_run(argv, NULL, 0u);
+    }
+    if (fd >= 0)
+    {
+        (void)close(fd);
+    }
+    if (o->decoded == NULL)
+    {
+        wf_obj_fail(o, "'%s' failed", objdump);
+    }
+    wf_obj_read_listing(o);
 }
 
 static bool wf_obj_is(const WfObjInsn* in, const char* mnemonic, const char* operands)
@@ -417,9 +438,27 @@ static const WfObjTable* wf_obj_table_at(const WfObj* o, uint64_t start)
     return found;
 }
 
-// The jump tables of wf_emit_switch_table_cold: the index's largest value is compared, then
+// Whether the jump IN goes through K-Emit's table (#5828), of which it then sets START:
+//     cmpl $last, %index; ja default; leaq table(%rip), %t; movslq (%t,%index,4), %index; addq %t, %index; jmpq *%index
+static bool wf_obj_is_emit_table(const WfObjInsn* in, uint64_t* start)
+{
+    const char* const table = strstr(in[-3].operands, "(%rip), ");
+    const char* const index = in->operands + 1;
+    char load[64] = "";
+    char add[64] = "";
+    if (table != NULL && in->operands[0] == '*' && strlen(table) < 16u && strlen(index) < 16u)
+    {
+        snprintf(load, sizeof(load), "(%s,%s,4), %s", table + 8, index, index);
+        snprintf(add, sizeof(add), "%s, %s", table + 8, index);
+        *start = in[-3].addr + in[-3].size + (uint64_t)strtoll(in[-3].operands, NULL, 16);
+    }
+    return load[0] != '\0' && strcmp(in->mnemonic, "jmpq") == 0 && strcmp(in[-3].mnemonic, "leaq") == 0 &&
+           wf_obj_is(in - 2, "movslq", load) && wf_obj_is(in - 1, "addq", add);
+}
+
+// The jump tables: K-Emit's, and those of wf_emit_switch_table_cold, where the index's largest value is compared, then
 //     ja default; leaq table+4(%rip), %r11; leaq (%r11,%rax,4), %r11; movslq -4(%r11), %rax; addq %r11, %rax; jmpq *%rax
-// and the entries follow. Returns how many it had not found before, whose bytes it makes no-ops in IMAGE.
+// The entries follow the jump. Returns how many it had not found before, whose bytes it makes no-ops in IMAGE.
 static uint32_t wf_obj_find_tables(WfObj* o, uint8_t* image)
 {
     const WfObjInsn* const insns = (const WfObjInsn*)o->insns.data;
@@ -428,19 +467,23 @@ static uint32_t wf_obj_find_tables(WfObj* o, uint8_t* image)
     for (uint32_t i = 6u; i < o->insns.count; i += 1u)
     {
         const WfObjInsn* const in = &insns[i];
-        if (wf_obj_is(in, "jmpq", "*%rax") && wf_obj_is(in - 1, "addq", "%r11, %rax") && wf_obj_is(in - 2, "movslq", "-0x4(%r11), %rax") &&
-            wf_obj_is(in - 3, "leaq", "(%r11,%rax,4), %r11") && strcmp(in[-4].mnemonic, "leaq") == 0 && strcmp(in[-6].mnemonic, "cmpl") == 0)
+        const bool lower = wf_obj_is(in, "jmpq", "*%rax") && wf_obj_is(in - 1, "addq", "%r11, %rax") && wf_obj_is(in - 2, "movslq", "-0x4(%r11), %rax") &&
+                           wf_obj_is(in - 3, "leaq", "(%r11,%rax,4), %r11") && strcmp(in[-4].mnemonic, "leaq") == 0;
+        uint64_t named = 0u; // the table's start as the code has it
+        const bool emit = !lower && wf_obj_is_emit_table(in, &named);
+        const WfObjInsn* const compare = lower ? in - 6 : in - 5;
+        if ((lower || emit) && (strcmp(compare->mnemonic, "cmpl") == 0 || strcmp(compare->mnemonic, "cmpq") == 0))
         {
             const uint64_t start = in->addr + in->size;
-            const uint64_t lea = in[-4].addr + in[-4].size + (uint64_t)strtoll(in[-4].operands, NULL, 16);
-            const uint64_t entries = in[-6].operands[0] == '$' ? (uint64_t)strtoll(in[-6].operands + 1, NULL, 16) + 1u : 0u;
-            if (lea == start + 4u && entries != 0u && entries <= (text->sh_size - start) / 4u &&
+            named = lower ? in[-4].addr + in[-4].size + (uint64_t)strtoll(in[-4].operands, NULL, 16) - 4u : named;
+            const uint64_t entries = compare->operands[0] == '$' ? (uint64_t)strtoll(compare->operands + 1, NULL, 16) + 1u : 0u;
+            if (named == start && start <= text->sh_size && entries != 0u && entries <= (text->sh_size - start) / 4u &&
                 wf_obj_table_at(o, start) == NULL)
             {
                 WfObjTable* const t = (WfObjTable*)wf_corpus_vec_add(&o->tables, 1u, sizeof(*t));
                 if (t != NULL)
                 {
-                    *t = (WfObjTable){ .start = start, .entries = (uint32_t)entries };
+                    *t = (WfObjTable){ .start = start, .entries = (uint32_t)entries, .from_start = emit };
                 }
                 memset(image + text->sh_offset + start, 0x90, entries * 4u);
                 added += 1u;
@@ -448,6 +491,15 @@ static uint32_t wf_obj_find_tables(WfObj* o, uint8_t* image)
         }
     }
     return added;
+}
+
+// Where entry E of table T leads.
+static uint64_t wf_obj_table_target(const WfObj* o, const WfObjTable* t, uint32_t e)
+{
+    int32_t distance;
+    const uint64_t at = t->start + (uint64_t)e * 4u;
+    memcpy(&distance, o->file + o->sections[o->text_section].sh_offset + at, 4u);
+    return (t->from_start ? t->start : at + 4u) + (uint64_t)(int64_t)distance;
 }
 
 // ---------------------------------------------------------------------------
@@ -800,14 +852,11 @@ static void wf_obj_print_func(WfObj* o, WfObjFunc* f)
         if (!insns[i].padding)
         {
             wf_obj_print_insn(o, &insns[i]);
-            const WfObjTable* const t = wf_obj_is(&insns[i], "jmpq", "*%rax") ? wf_obj_table_at(o, insns[i].addr + insns[i].size) : NULL;
+            const WfObjTable* const t = strcmp(insns[i].mnemonic, "jmpq") == 0 ? wf_obj_table_at(o, insns[i].addr + insns[i].size) : NULL;
             for (uint32_t e = 0u; t != NULL && e < t->entries && o->error[0] == '\0'; e += 1u)
             {
-                int32_t distance;
                 char target[320];
-                const uint64_t at = t->start + (uint64_t)e * 4u;
-                memcpy(&distance, o->file + o->sections[o->text_section].sh_offset + at, 4u);
-                wf_obj_name_text(o, at + 4u + (uint64_t)(int64_t)distance, true, target, sizeof(target));
+                wf_obj_name_text(o, wf_obj_table_target(o, t, e), true, target, sizeof(target));
                 wf_obj_print(o, " [%s]\n", target);
             }
         }
