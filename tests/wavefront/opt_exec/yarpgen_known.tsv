@@ -9,6 +9,14 @@
 62	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 62	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 62	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+86	O0	refused: type or object size reaches 2^31 bytes	#5311
+86	O1	refused: type or object size reaches 2^31 bytes	#5311
+86	O2	refused: type or object size reaches 2^31 bytes	#5311
+86	O3	refused: type or object size reaches 2^31 bytes	#5311
+108	O0	refused: type or object size reaches 2^31 bytes	#5311
+108	O1	refused: type or object size reaches 2^31 bytes	#5311
+108	O2	refused: type or object size reaches 2^31 bytes	#5311
+108	O3	refused: type or object size reaches 2^31 bytes	#5311
 116	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 116	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 116	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
@@ -29,6 +37,10 @@
 363	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 363	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 363	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+409	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+409	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+409	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+409	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 432	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 432	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 432	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
@@ -61,10 +73,26 @@
 711	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 711	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 711	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+749	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+749	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+749	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+749	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 926	O0	refused: type or object size reaches 2^31 bytes	#5311
 926	O1	refused: type or object size reaches 2^31 bytes	#5311
 926	O2	refused: type or object size reaches 2^31 bytes	#5311
 926	O3	refused: type or object size reaches 2^31 bytes	#5311
+979	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+979	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+979	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+979	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1003	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1003	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1003	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1003	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1023	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1023	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1023	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
+1023	O3	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 1293	O0	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 1293	O1	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607
 1293	O2	refused: function parameter count exceeds BUSTER_WF_MAX_PARAMS	#5607

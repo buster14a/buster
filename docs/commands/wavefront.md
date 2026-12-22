@@ -1972,7 +1972,7 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
 ```
 
 - **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree and come within a second,
-  or the program is left out and counted: about one in seven of Csmith's never ends. A run that compares fewer than half of
+  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds. A run that compares fewer than half of
   its programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
@@ -1996,9 +1996,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   `init.h`, `func.c` and `driver.c`. `case.c` includes `func.c` and then `driver.c`, so a program is one unit, and the search
   for a wrong function covers both files. The self-test runs the mode with a script in the generator's place. No gate runs it.
   Its seeds are also Csmith's, so its known failures have a list of their own, `opt_exec/yarpgen_known.tsv`, for the seeds 1 to 1400.
-  Build it with `cmake -DCMAKE_CXX_COMPILER=g++`: clang 23 has a warning that its `-Werror` stops at. Those seeds took 18 minutes
-  on 4 CPUs and gave 1,101 compared programs, none wrong. Of the rest, 277 have more data than clang links in the small code
-  model and 22 don't end in time ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-yarpgen-6036-2026-12-22)).
+  Build it with `cmake -DCMAKE_CXX_COMPILER=g++`: clang 23 has a warning that its `-Werror` stops at. Those seeds took 14 minutes
+  on 4 CPUs: 1,123 are compared, of which 1,097 are right at every level, 26 are refused as listed and none is wrong. The other
+  277 have more data than clang links in the small code model ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-yarpgen-6036-2026-12-22)).
 - **A generated program is always new.** With `--dir`, a seed's files from an earlier run are removed before it is generated again.
 - **`--dir DIR`** keeps the files of a failed program: the source as `case.c`, each compiler's object, output and messages.
 
