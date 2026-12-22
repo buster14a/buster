@@ -229,6 +229,21 @@ nothing, since the queue tested it before it landed.
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
+## Buster linked by buster (#5848)
+
+The inventory's last heading, "Link the compiler and buster-ld with buster's own
+linker and run their checks", builds the `own-linker` target
+([build](build.md)) and runs every `Test ...` heading of the inventory again on
+the two executables it links, but the resources' program, which tests neither.
+It fails if the start's code order isn't in the link, or if the two `buster-ld`s
+write different bytes. It is an inventory heading rather than a step of the
+build regressions, since `build.yml` runs only where the build's files change
+and a linker change must run it. The plain rows run it; a sanitizer row, whose links
+are dynamic, and the 9700X's prebuilt bundle, which has no objects, report it
+as skipped. It took 53 s on a 4-CPU container, alone on the runner because the
+headings it repeats write the same files. A new `Test ...` heading joins it by
+itself.
+
 ## Clang Static Analyzer
 
 Pull requests and merge-queue candidates each run a separate `Clang Static Analyzer`

@@ -77,3 +77,32 @@ clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-da
 ./build/test-daemon "$ld"
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile
+== Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
+# The build's own-linker target (CMakeLists.txt, #5848) links both again from this build's objects by the build's own
+# lines, with the tree's buster-ld for the linker: -static, --wrap, 2 MB pages, buster_ld_entry, and the start's code order
+# as an INSERT script and a symbol ordering file. Every "Test ..." command above then runs on the results, through their
+# own runner: BUSTER_COMPILER is the executable that buster linked, and the daemon's is the buster-ld beside it. Left out
+# is the one that tests neither, the resources' program. It runs alone, since those commands write the files that the
+# same ones above write. A sanitizer's build links dynamically and has no such target, and the 9700X's prebuilt Zen 5
+# bundle has no objects to link: the hosted rows, whose item 1 has its build's tree, run it.
+if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+    printf 'SKIP: a prebuilt bundle has no objects for own-linker\n'
+    exit 77
+fi
+if [ -n "$(./build.sh print-sanitizer-flags | tr '\0' ' ')" ]; then
+    printf 'SKIP: a sanitizer build has no own-linker target\n'
+    exit 77
+fi
+./build.sh build --config Release --target compiler --target buster-ld --target own-linker
+own="$(dirname -- "$(./build.sh print-output --config Release)")/own"
+# The start's code order was in the lines and placed something: its section begins on 2 MB, after 128 KB of nothing.
+readelf -SW "$own/compiler" | awk '$0 ~ / \.text\.buster_start / { for (i = 1; i <= NF; i++) if ($i == "PROGBITS") { print; placed = $(i + 1) ~ /00000$/ && $(i + 3) > "020000" } } END { exit !placed }'
+# buster-ld linked by either linker writes the same bytes.
+printf 'int puts(const char*);\nint main(void)\n{\n    puts("own");\n    return 0;\n}\n' > build/own-linker.c
+clang -O2 build/own-linker.c --ld-path="$own/buster-ld" -o build/own-linker-own
+clang -O2 build/own-linker.c --ld-path="$own/../buster-ld" -o build/own-linker-tree
+cmp build/own-linker-own build/own-linker-tree
+test "$(build/own-linker-own)" = own
+awk '/^== / { kept = /^== Test / && !/resource failure boundaries/ } kept' tools/ci/correctness.tests > build/own-linker.tests
+test "$(grep -c '^== ' build/own-linker.tests)" -ge 12
+"$own/compiler" parallel --jobs "$(nproc)" --timeout 600 build/own-linker.tests
