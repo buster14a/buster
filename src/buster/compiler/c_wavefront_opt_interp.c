@@ -15,6 +15,7 @@
 // Standalone test/oracle tool: NOT linked into lean static buster-wf-cc or buster-wf-opt.
 #pragma once
 
+#include <immintrin.h>
 #include <math.h>
 #include <stdlib.h>
 #include <buster/compiler/c_wavefront_opt_verify.c>
@@ -2355,6 +2356,169 @@ static uint64_t wf_interp_x86(uint32_t insn, uint32_t bits, uint64_t a, uint64_t
     return r;
 }
 
+// All ones in each lane of LANE bytes of S that has a bit set.
+static __m128i wf_interp_vec_smear(__m128i s, uint32_t lane)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i clear = lane == 1u   ? _mm_cmpeq_epi8(s, zero)
+                          : lane == 2u ? _mm_cmpeq_epi16(s, zero)
+                          : lane == 4u ? _mm_cmpeq_epi32(s, zero)
+                                       : _mm_cmpeq_epi64(s, zero);
+    return _mm_xor_si128(clear, _mm_set1_epi8(-1));
+}
+
+// The result of vec.un or vec.bin with the low aux word WORD, and in *SR its undefined bits, from A and B and theirs. FROM is
+// the size of a scalar operand. A lane is undefined if a bit it is made from is.
+static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b, __m128i sa, __m128i sb, __m128i* sr)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t imm = wf_ir_vec_imm(word);
+    const __m128i ones = _mm_set1_epi8(-1);
+    const __m128i low = from == 4u ? _mm_cvtsi32_si128(-1) : _mm_cvtsi64_si128(-1);
+    const __m128 fa = _mm_castsi128_ps(a);
+    const __m128 fb = _mm_castsi128_ps(b);
+    const __m128d da = _mm_castsi128_pd(a);
+    const __m128d db = _mm_castsi128_pd(b);
+    __m128i r = _mm_setzero_si128();
+    __m128i s = ones;
+    if (what < WF_VEC_COUNT)
+    {
+        const uint32_t lane = wf_ir_vec_lanes[what];
+        switch ((enum WfOptVecShape)wf_ir_vec_shapes[what])
+        {
+            case WF_VEC_SHAPE_FROM:
+                s = _mm_and_si128(sa, low);
+                s = what == WF_VEC_FROM_FP ? _mm_or_si128(s, _mm_andnot_si128(low, ones)) : s;
+                break;
+            case WF_VEC_SHAPE_TO:
+                s = sa;
+                break;
+            case WF_VEC_SHAPE_SHUFFLE:
+            {
+                const __m128i at = _mm_setr_epi32((int)(imm & 3u), (int)((imm >> 2) & 3u), (int)((imm >> 4) & 3u), (int)((imm >> 6) & 3u));
+                r = _mm_castps_si128(_mm_permutevar_ps(fa, at));
+                s = _mm_castps_si128(_mm_permutevar_ps(_mm_castsi128_ps(sa), at));
+                break;
+            }
+            case WF_VEC_SHAPE_BITS:
+                break;
+            case WF_VEC_SHAPE_LANES:
+            {
+                // pmuludq doesn't read the high half of a lane.
+                const __m128i read = what == WF_VEC_PMULUDQ ? _mm_set1_epi64x(UINT32_MAX) : ones;
+                s = wf_interp_vec_smear(_mm_and_si128(_mm_or_si128(sa, sb), read), lane);
+                break;
+            }
+            case WF_VEC_SHAPE_UNPACK:
+                s = lane == 4u ? _mm_unpacklo_epi32(sa, sb) : _mm_unpacklo_epi64(sa, sb);
+                break;
+            case WF_VEC_SHAPE_SHIFT:
+                break;
+        }
+    }
+    const bool counted = _mm_cvtsi128_si64(sb) == 0; // a shift's count is defined
+    switch ((enum WfOptVec)what)
+    {
+        case WF_VEC_FROM_INT:
+        case WF_VEC_FROM_FP: r = _mm_and_si128(a, low); break;
+        case WF_VEC_TO_INT:
+        case WF_VEC_TO_FP: r = a; break;
+        case WF_VEC_PSHUFD: break;
+        case WF_VEC_PAND:
+            r = _mm_and_si128(a, b);
+            s = _mm_or_si128(_mm_and_si128(sa, sb), _mm_or_si128(_mm_and_si128(a, sb), _mm_and_si128(sa, b)));
+            break;
+        case WF_VEC_POR:
+            r = _mm_or_si128(a, b);
+            s = _mm_or_si128(_mm_and_si128(sa, sb), _mm_or_si128(_mm_andnot_si128(a, sb), _mm_andnot_si128(b, sa)));
+            break;
+        case WF_VEC_PXOR:
+            r = _mm_xor_si128(a, b);
+            s = _mm_or_si128(sa, sb);
+            break;
+        case WF_VEC_PADDB: r = _mm_add_epi8(a, b); break;
+        case WF_VEC_PADDW: r = _mm_add_epi16(a, b); break;
+        case WF_VEC_PADDD: r = _mm_add_epi32(a, b); break;
+        case WF_VEC_PADDQ: r = _mm_add_epi64(a, b); break;
+        case WF_VEC_PSUBB: r = _mm_sub_epi8(a, b); break;
+        case WF_VEC_PSUBW: r = _mm_sub_epi16(a, b); break;
+        case WF_VEC_PSUBD: r = _mm_sub_epi32(a, b); break;
+        case WF_VEC_PSUBQ: r = _mm_sub_epi64(a, b); break;
+        case WF_VEC_PMULLW: r = _mm_mullo_epi16(a, b); break;
+        case WF_VEC_PMULUDQ: r = _mm_mul_epu32(a, b); break;
+        case WF_VEC_PCMPEQB: r = _mm_cmpeq_epi8(a, b); break;
+        case WF_VEC_PCMPEQW: r = _mm_cmpeq_epi16(a, b); break;
+        case WF_VEC_PCMPEQD: r = _mm_cmpeq_epi32(a, b); break;
+        case WF_VEC_PCMPGTB: r = _mm_cmpgt_epi8(a, b); break;
+        case WF_VEC_PCMPGTW: r = _mm_cmpgt_epi16(a, b); break;
+        case WF_VEC_PCMPGTD: r = _mm_cmpgt_epi32(a, b); break;
+        case WF_VEC_ADDPS: r = _mm_castps_si128(_mm_add_ps(fa, fb)); break;
+        case WF_VEC_ADDPD: r = _mm_castpd_si128(_mm_add_pd(da, db)); break;
+        case WF_VEC_SUBPS: r = _mm_castps_si128(_mm_sub_ps(fa, fb)); break;
+        case WF_VEC_SUBPD: r = _mm_castpd_si128(_mm_sub_pd(da, db)); break;
+        case WF_VEC_MULPS: r = _mm_castps_si128(_mm_mul_ps(fa, fb)); break;
+        case WF_VEC_MULPD: r = _mm_castpd_si128(_mm_mul_pd(da, db)); break;
+        case WF_VEC_DIVPS: r = _mm_castps_si128(_mm_div_ps(fa, fb)); break;
+        case WF_VEC_DIVPD: r = _mm_castpd_si128(_mm_div_pd(da, db)); break;
+        case WF_VEC_CMPPS:
+        {
+            const __m128 c = (imm & 3u) == 0u   ? _mm_cmpeq_ps(fa, fb)
+                             : (imm & 3u) == 1u ? _mm_cmplt_ps(fa, fb)
+                             : (imm & 3u) == 2u ? _mm_cmple_ps(fa, fb)
+                                                : _mm_cmpunord_ps(fa, fb);
+            r = _mm_xor_si128(_mm_castps_si128(c), (imm & 4u) != 0u ? ones : _mm_setzero_si128());
+            break;
+        }
+        case WF_VEC_CMPPD:
+        {
+            const __m128d c = (imm & 3u) == 0u   ? _mm_cmpeq_pd(da, db)
+                              : (imm & 3u) == 1u ? _mm_cmplt_pd(da, db)
+                              : (imm & 3u) == 2u ? _mm_cmple_pd(da, db)
+                                                 : _mm_cmpunord_pd(da, db);
+            r = _mm_xor_si128(_mm_castpd_si128(c), (imm & 4u) != 0u ? ones : _mm_setzero_si128());
+            break;
+        }
+        case WF_VEC_PUNPCKLDQ: r = _mm_unpacklo_epi32(a, b); break;
+        case WF_VEC_PUNPCKLQDQ: r = _mm_unpacklo_epi64(a, b); break;
+        // An undefined bit moves with its lane's others.
+        case WF_VEC_PSLLW:
+            r = _mm_sll_epi16(a, b);
+            s = counted ? _mm_sll_epi16(sa, b) : ones;
+            break;
+        case WF_VEC_PSLLD:
+            r = _mm_sll_epi32(a, b);
+            s = counted ? _mm_sll_epi32(sa, b) : ones;
+            break;
+        case WF_VEC_PSLLQ:
+            r = _mm_sll_epi64(a, b);
+            s = counted ? _mm_sll_epi64(sa, b) : ones;
+            break;
+        case WF_VEC_PSRLW:
+            r = _mm_srl_epi16(a, b);
+            s = counted ? _mm_srl_epi16(sa, b) : ones;
+            break;
+        case WF_VEC_PSRLD:
+            r = _mm_srl_epi32(a, b);
+            s = counted ? _mm_srl_epi32(sa, b) : ones;
+            break;
+        case WF_VEC_PSRLQ:
+            r = _mm_srl_epi64(a, b);
+            s = counted ? _mm_srl_epi64(sa, b) : ones;
+            break;
+        case WF_VEC_PSRAW:
+            r = _mm_sra_epi16(a, b);
+            s = counted ? _mm_sra_epi16(sa, b) : ones;
+            break;
+        case WF_VEC_PSRAD:
+            r = _mm_sra_epi32(a, b);
+            s = counted ? _mm_sra_epi32(sa, b) : ones;
+            break;
+        case WF_VEC_COUNT: break;
+    }
+    *sr = s;
+    return r;
+}
+
 // Shadow of a pure instruction's result DST from its operands' (#5568), once the value is computed. Instructions
 // that move bytes (loads, stores, copies, lanes, bitcasts, phis, calls) carry their shadow where they run.
 static void wf_interp_shadow_result(WfInterpState* st, const WfOptInst* inst, const WfInterpVal* vals, WfInterpVal* dst)
@@ -2696,11 +2860,11 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 {
                     memcpy(&dst->v.f64, &aux->imm_u64, 8u);
                 }
-                else if (ty == WF_IR_TY_F80)
+                else
                 {
                     const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
                     uint64_t words[2] = { fn->const_pool[cidx].lo, fn->const_pool[cidx].hi };
-                    memcpy(&dst->v.f80, words, 16u);
+                    memcpy(dst->v.bytes, words, 16u);
                 }
                 break;
             case WF_IR_OP_SYMADDR:
@@ -3117,6 +3281,34 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 {
                     wf_interp_set_sh_all(&st, dst);
                 }
+                break;
+            }
+            case WF_IR_OP_VEC_UN:
+            case WF_IR_OP_VEC_BIN:
+            {
+                const bool two = op == WF_IR_OP_VEC_BIN;
+                const WfInterpVal* const x = &vals[inst->op0];
+                const WfInterpVal* const y = &vals[inst->op1];
+                uint8_t in[4][16] = { 0 };
+                uint8_t out[2][16];
+                uint32_t n = 0u;
+                bool ok = wf_interp_val_to_bytes(&st, x, in[0], in[1], &n);
+                const uint32_t from = n;
+                ok = ok && (!two || wf_interp_val_to_bytes(&st, y, in[2], in[3], &n));
+                __m128i undef = _mm_setzero_si128();
+                const __m128i r = wf_interp_vec(wf_ir_aux_lo(aux->imm_u64), from, _mm_loadu_si128((const __m128i*)in[0]),
+                                                _mm_loadu_si128((const __m128i*)in[2]), _mm_loadu_si128((const __m128i*)in[1]),
+                                                _mm_loadu_si128((const __m128i*)in[3]), &undef);
+                _mm_storeu_si128((__m128i*)out[0], r);
+                _mm_storeu_si128((__m128i*)out[1], undef);
+                WfInterpVal made;
+                memset(&made, 0, sizeof(made));
+                made.ty = ty;
+                if (!ok || !wf_interp_bytes_to_val(&st, ty, out[0], out[1], wf_ir_type_bytes(ty), &made))
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "a vector operation on other types");
+                }
+                *dst = made;
                 break;
             }
             case WF_IR_OP_X86_SYS:

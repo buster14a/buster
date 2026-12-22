@@ -35,11 +35,32 @@ struct Memory72 { char a[72]; };
 struct X87 { long double a; };
 struct Memory32 { long double a; int b; }; // aligned to 16
 
+// GNU C's vectors: up to 4 bytes as an integer, 8 in half a vector register and 16 in a whole one, as is a structure of one.
+typedef signed char Char1x1 __attribute__((vector_size(1)));
+typedef signed char Char1x2 __attribute__((vector_size(2)));
+typedef short Short2x2 __attribute__((vector_size(4)));
+typedef signed char Char1x8 __attribute__((vector_size(8)));
+typedef short Short2x4 __attribute__((vector_size(8)));
+typedef float Real4x2 __attribute__((vector_size(8)));
+typedef signed char Char1x16 __attribute__((vector_size(16)));
+typedef int Int4x4 __attribute__((vector_size(16)));
+typedef double Real8x2 __attribute__((vector_size(16)));
+#define EACH_VECTOR(X)                                                                                                       \
+    X(Char1x1, 1) X(Char1x2, 2) X(Short2x2, 4) X(Char1x8, 8) X(Short2x4, 8) X(Real4x2, 8) X(Char1x16, 16) X(Int4x4, 16) X(Real8x2, 16)
+struct Vector16 { Int4x4 a; };
+// Wider ones are arguments in memory, at a multiple of their own size, as is a structure that asks for that. Compilers differ
+// about where they are returned.
+typedef int Int4x8 __attribute__((vector_size(32)));
+typedef int Int4x16 __attribute__((vector_size(64)));
+typedef int Loose4x8 __attribute__((vector_size(32), aligned(4)));
+struct Aligned32 { int a; __attribute__((aligned(32))) int b; };
+struct Vector8Int { Real4x2 a; int b; };
+
 // The type, and how many of its bytes are its value and not padding.
 #define EACH_TYPE(X)                                                                                                         \
     X(Int1, 1) X(Int3, 3) X(Int4, 4) X(Int7, 7) X(Int8, 8) X(IntInt12, 12) X(IntInt16, 16) X(Sse4, 4) X(Sse8, 8)              \
     X(SseSse12, 12) X(SseSse16, 16) X(IntSse, 16) X(SseInt, 16) X(Mixed, 8) X(Int128, 16) X(Memory24, 24) X(Memory72, 72)     \
-    X(X87, 10) X(Memory32, 10)
+    X(X87, 10) X(Memory32, 10) X(Vector16, 16) X(Vector8Int, 12)
 
 static int wrong;
 #define CHECK(condition)                                                                                                     \
@@ -52,29 +73,89 @@ static int wrong;
         }                                                                                                                    \
     } while (0)
 
-// One of two aggregates, by the arguments around them.
-#define DECLARE_PICK(T, bytes) struct T THEIRS(pick##T)(int x, struct T v, double d, struct T w);
-EACH_TYPE(DECLARE_PICK)
-
-#define DEFINE_PICK(T, bytes)                                                                                                \
-    struct T MINE(pick##T)(int x, struct T v, double d, struct T w)                                                          \
+// One of two values, by the arguments around them.
+#define DECLARE_PICK_OF(T, Type) Type THEIRS(pick##T)(int x, Type v, double d, Type w);
+#define DEFINE_PICK_OF(T, Type, bytes)                                                                                       \
+    Type MINE(pick##T)(int x, Type v, double d, Type w)                                                                      \
     {                                                                                                                        \
         return x + d > 0 ? v : w;                                                                                            \
     }                                                                                                                        \
     static void check##T(void)                                                                                               \
     {                                                                                                                        \
-        struct T v, w;                                                                                                       \
+        Type v, w;                                                                                                           \
         for (unsigned i = 0; i < sizeof(v); i++)                                                                             \
         {                                                                                                                    \
             ((unsigned char*)&v)[i] = (unsigned char)(i * 7 + 1);                                                            \
             ((unsigned char*)&w)[i] = (unsigned char)(i * 5 + 3);                                                            \
         }                                                                                                                    \
-        struct T got = THEIRS(pick##T)(1, v, 2.0, w);                                                                        \
+        Type got = THEIRS(pick##T)(1, v, 2.0, w);                                                                            \
         CHECK(memcmp(&got, &v, bytes) == 0);                                                                                 \
         got = THEIRS(pick##T)(-5, v, 2.0, w);                                                                                \
         CHECK(memcmp(&got, &w, bytes) == 0);                                                                                 \
     }
+#define DECLARE_PICK(T, bytes) DECLARE_PICK_OF(T, struct T)
+#define DEFINE_PICK(T, bytes) DEFINE_PICK_OF(T, struct T, bytes)
+#define DECLARE_VECTOR_PICK(T, bytes) DECLARE_PICK_OF(T, T)
+#define DEFINE_VECTOR_PICK(T, bytes) DEFINE_PICK_OF(T, T, bytes)
+EACH_TYPE(DECLARE_PICK)
 EACH_TYPE(DEFINE_PICK)
+EACH_VECTOR(DECLARE_VECTOR_PICK)
+EACH_VECTOR(DEFINE_VECTOR_PICK)
+
+// More vectors than the eight that go in registers, beside a double that takes one of those and an integer that goes to the stack
+// before them; and as variable arguments, past the registers too.
+Int4x4 THEIRS(vectors)(Int4x4 a, Real8x2 b, double c, Char1x8 d, Int4x4 e, Real4x2 f, Int4x4 g, Char1x16 h, int i, int j, int k, int l, int m, int n, int o,
+                       Int4x4 p, Short2x4 q, Int4x4 r);
+Int4x4 MINE(vectors)(Int4x4 a, Real8x2 b, double c, Char1x8 d, Int4x4 e, Real4x2 f, Int4x4 g, Char1x16 h, int i, int j, int k, int l, int m, int n, int o,
+                     Int4x4 p, Short2x4 q, Int4x4 r)
+{
+    return a + e * 2 + g * 3 + p * 5 + r * 7 + (int)b[1] + (int)c + d[7] + (int)f[1] + h[15] + i + j + k + l + m + n + o * 11 + q[3];
+}
+int THEIRS(aligned)(Int4x8 a, Int4x16 b, long c, Int4x8 d, struct Aligned32 e, int f, int g, int h, int i, int j, int k, long l, Int4x16 m, long n, Int4x8 p, struct Aligned32 o);
+int MINE(aligned)(Int4x8 a, Int4x16 b, long c, Int4x8 d, struct Aligned32 e, int f, int g, int h, int i, int j, int k, long l, Int4x16 m, long n, Int4x8 p, struct Aligned32 o)
+{
+    const Int4x8 sum = a + d * 3 + p * 2;
+    const Int4x16 more = b * 5 + m * 7;
+    int r = (int)(c * 2 + l * 11 + n * 13) + e.a + e.b * 17 + o.a * 19 + o.b * 23 + f - g + h - i + j - k;
+    for (int x = 0; x < 8; x++)
+    {
+        r = r * 3 + sum[x] + more[x] - more[x + 8];
+    }
+    return r;
+}
+int THEIRS(variable_wide)(long n, ...);
+int MINE(variable_wide)(long n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    int r = 0;
+    for (int i = 0; i < n; i++)
+    {
+        r = r * 3 + va_arg(ap, int);
+        r = r * 3 + va_arg(ap, Int4x8)[7];
+        r = r * 3 + va_arg(ap, Int4x16)[15];
+        r = r * 3 + va_arg(ap, struct Aligned32).b;
+    }
+    va_end(ap);
+    return r;
+}
+int THEIRS(variable_vectors)(int n, ...);
+int MINE(variable_vectors)(int n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    int sum = 0;
+    for (int i = 0; i < n; i++)
+    {
+        sum = sum * 3 + va_arg(ap, Int4x4)[3];
+        sum = sum * 3 + va_arg(ap, Short2x4)[3];
+        sum = sum * 3 + va_arg(ap, int);
+        sum = sum * 3 + va_arg(ap, struct Vector16).a[1];
+        sum = sum * 3 + (int)va_arg(ap, Real4x2)[1];
+    }
+    va_end(ap);
+    return sum;
+}
 
 // Narrow arguments and results: clang reads 32 bits of each.
 signed char THEIRS(narrow)(signed char a, unsigned char b, short c, unsigned short d, _Bool e);
@@ -174,6 +255,41 @@ int MINE(run)(void)
 {
 #define CALL_CHECK(T, bytes) check##T();
     EACH_TYPE(CALL_CHECK)
+    EACH_VECTOR(CALL_CHECK)
+    const Int4x4 v = { 1, 20, 300, 4000 };
+    const Short2x4 h = { 1, 2, 3, 4 };
+    const struct Vector16 in = { v };
+    const Int4x4 sum = THEIRS(vectors)(v, (Real8x2){ 1, 2 }, 3.5, (Char1x8){ 0, 0, 0, 0, 0, 0, 0, 4 }, v + 1, (Real4x2){ 1, 5 }, v - 1, (Char1x16){ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6 }, 7, 8, 9, 10, 11, 12, 13,
+                                       v * 2, h, (Int4x4){ 9, 8, 7, 6 });
+    for (int i = 0; i < 4; i++)
+    {
+        CHECK(sum[i] == v[i] * 16 - 1 + (9 - i) * 7 + 2 + 3 + 4 + 5 + 6 + 57 + 143 + 4);
+    }
+    const Int4x8 wide = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    const Int4x16 wider = { 9, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12, 13, 14, 15, 16 };
+    const struct Aligned32 far = { 5, 6 };
+    struct { char c; Loose4x8 v; } loose = { 1, { 1, 2, 3, 4, 5, 6, 7, 8 } }; // at an odd multiple of 4, for a parameter that has another
+    CHECK(THEIRS(aligned)(wide, wider, 3, wide * 2, far, 1, 2, 3, 4, 5, 6, 7, wider + 1, 8, wide, far) ==
+          THEIRS(aligned)(loose.v, wider, 3, loose.v * 2, far, 1, 2, 3, 4, 5, 6, 7, wider + 1, 8, loose.v, far));
+    int expected = (3 * 2 + 7 * 11 + 8 * 13) + 5 + 6 * 17 + 5 * 19 + 6 * 23 - 3;
+    for (int x = 0; x < 8; x++)
+    {
+        expected = expected * 3 + wide[x] * 9 + wider[x] * 12 - wider[x + 8] * 12;
+    }
+    CHECK(THEIRS(aligned)(wide, wider, 3, wide * 2, far, 1, 2, 3, 4, 5, 6, 7, wider + 1, 8, wide, far) == expected);
+    expected = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        expected = (((expected * 3 + i) * 3 + 8) * 3 + 16) * 3 + 6;
+    }
+    CHECK(THEIRS(variable_wide)(4, 0, wide, wider, far, 1, wide, wider, far, 2, wide, wider, far, 3, wide, wider, far) == expected);
+    expected = 0;
+    for (int i = 0; i < 5; i++)
+    {
+        expected = ((((expected * 3 + 4000) * 3 + 4) * 3 + i) * 3 + 20) * 3 + 8;
+    }
+    CHECK(THEIRS(variable_vectors)(5, v, h, 0, in, (Real4x2){ 7, 8 }, v, h, 1, in, (Real4x2){ 7, 8 }, v, h, 2, in, (Real4x2){ 7, 8 }, v, h, 3, in, (Real4x2){ 7, 8 }, v, h, 4, in,
+                                   (Real4x2){ 7, 8 }) == expected);
     CHECK(THEIRS(narrow)(-3, 200, -300, 60000, 1) == (signed char)(-3 + 200 - 300 + 60000 + 1));
     CHECK(THEIRS(to_uchar)(0x1ff) == 255);
     CHECK(THEIRS(to_short)(0x18000) == -32768);
