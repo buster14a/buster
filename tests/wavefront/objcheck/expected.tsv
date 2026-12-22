@@ -6,3 +6,4 @@ O2	musl/__unmapself.o	fallback	__unmapself	the same function, which takes -O0's 
 O2	values/call_abi.o	callee-saved	wf_make_bfpack5	#6006: a packed bit-field store goes 1 byte over the saved rbp
 O2	values/lazy_member.o	callee-saved	lm_check_packed	#6006: the same
 O0	values/stmt_expr_live.o	stack-join	sl_try_twice	#6051: a return from under pushed registers; the epilogue reads only rbp
+O0	values/always_inline_c99.o	stack-join	c9_blocks	#6051: the same return in an expanded body (#5830), whose end loads rsp back
