@@ -221,9 +221,9 @@ __asm__(
 #define BUSTER_WF_MOP_MID_FLUSH_AT (BUSTER_WF_MOP_RING_CAP - 256u)
 #define BUSTER_WF_PROLOG_TRIM_MAX_MOPS (BUSTER_WF_MOP_MID_FLUSH_AT - BUSTER_WF_MOP_FLUSH_AT)
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
-// The longest frame realignment stub wf_realign_frame_cold writes: 40 bytes and 14 per copied stack argument qword, up
+// The longest frame realignment stub wf_realign_frame_cold writes: 44 bytes and 14 per copied stack argument qword, up
 // to 12.
-#define BUSTER_WF_REALIGN_BYTES_MAX 208u
+#define BUSTER_WF_REALIGN_BYTES_MAX 212u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
 #define BUSTER_WF_MAX_MACROS 32768u
@@ -2437,7 +2437,6 @@ struct WfEngine
     bool fn_is_main;
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
-    uint8_t fn_n_stack_params;
     uint8_t fn_peak_callee;
     uint16_t fn_nparams; // of cur_param_ids, for the function being lowered
     int32_t fn_va_save_slot;
@@ -3008,6 +3007,10 @@ struct WfEngine
     uint32_t decl_req_align;
     uint32_t spec_td_align;
     uint32_t fn_local_align;
+    // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
+    // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
+    uint32_t fn_n_stack_params;
+    uint32_t fn_param_align;
     uint32_t rodata_align;
     uint32_t data_align;
     uint32_t bss_align;
