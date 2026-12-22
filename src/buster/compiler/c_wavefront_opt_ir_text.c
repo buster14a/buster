@@ -722,6 +722,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
         {
             wf_ir_out_cstr(&ob, "extern global ");
             wf_ir_out_sym(&ob, mod, si);
+            wf_ir_out_cstr(&ob, (s->flags & BUSTER_WF_IR_SYM_TLS) != 0u ? " tls" : "");
             wf_ir_out_str(&ob, "\n", 1u);
         }
         else if (s->kind == WF_IR_SYM_GLOBAL_DATA || s->kind == WF_IR_SYM_GLOBAL_RODATA || s->kind == WF_IR_SYM_GLOBAL_BSS)
@@ -752,6 +753,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
             {
                 wf_ir_out_cstr(&ob, " static");
             }
+            wf_ir_out_cstr(&ob, (s->flags & BUSTER_WF_IR_SYM_TLS) != 0u ? " tls" : "");
             if (s->data_off != UINT32_MAX && s->data_size != 0u && s->data_off + s->data_size <= mod->data_used)
             {
                 wf_ir_out_cstr(&ob, " = hex \"");
@@ -2480,6 +2482,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                     }
                     mod->syms[sid].kind = WF_IR_SYM_GLOBAL_EXTERN;
                     mod->syms[sid].ret_ty = WF_IR_TY_PTR;
+                    mod->syms[sid].flags |= wf_ir_consume_kw(&lx, "tls") ? BUSTER_WF_IR_SYM_TLS : 0u;
                 }
                 else
                 {
@@ -2523,6 +2526,10 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                 if (wf_ir_consume_kw(&lx, "static"))
                 {
                     gflags |= BUSTER_WF_IR_SYM_STATIC;
+                }
+                if (wf_ir_consume_kw(&lx, "tls"))
+                {
+                    gflags |= BUSTER_WF_IR_SYM_TLS;
                 }
                 WfOptSymbol* const s = &mod->syms[sid];
                 s->kind = gkind;

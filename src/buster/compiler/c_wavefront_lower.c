@@ -32288,7 +32288,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
                                            (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                            NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                           true, false, 0u, 0u, c99_only, 0u))
+                                           true, false, 0u, 0u, c99_only, false, 0u))
                 {
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
@@ -32324,7 +32324,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
                     if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
                                                NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                               true, true, off, plen, c99_only, 0u))
+                                               true, true, off, plen, c99_only, false, 0u))
                     {
                         if (!already_final)
                         {
@@ -35694,7 +35694,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                          defer_inline ? (fn_flags | (c99_inline_only_decl ? 0u : 1u)) : fn_flags,
                                                          dst_pids, dst_ptys, nparams, is_variadic, eng->decl_is_weak,
                                                          decl_flags, eng->decl_keep_fn, body_start, body_end,
-                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl, kr_float_mask);
+                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl, kr_definition, kr_float_mask);
                             if (defer_inline && BUSTER_UNLIKELY(eng->decl_keep_fn))
                             {
                                 wf_keep_fn_note(eng, name_id);
