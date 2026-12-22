@@ -237,8 +237,8 @@ including documentation-only changes. The job uses the pinned CI Clang and
 the ordinary vector Release build's translation units and flags from
 `build.sh print-sources` and `build.sh print-compile-flags`, plus `buster-ld`'s
 unit (`src/buster/compiler/buster_ld.c`, the same flags) and the wavefront
-engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the
-[wavefront guide](wavefront.md)'s flags, #5465). It uses one
+engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the compile flags
+of `tools/wavefront/drivers.flags`, #5465, #5964). It uses one
 analyzer process per available CPU. Static analysis does not execute the
 compiler or need an AVX-512 runner.
 
@@ -249,8 +249,8 @@ build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
 
 The same job then compiles and links the wavefront drivers (`buster-wf`,
-`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
-[the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
+`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and `tools/wavefront/drivers.flags`
+([the wavefront guide](wavefront.md#build-commands-zen-5--benchpress)), even when
 the analysis failed. They are no `build.sh` units. It builds them with the
 Zen 5 version's flags and does not run them; the `wavefront` job runs them, built with
 the same flags, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).

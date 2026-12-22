@@ -3128,6 +3128,21 @@ static void prepare_campaign(const char* output, const char* base)
             die("base source changed while it was built");
         }
     }
+    char* head_driver_flags_args[] = { build_tool, "driver-flags", source_root, NULL };
+    int driver_flags_status = 1;
+    char* head_driver_flags = run_value(&driver_flags_status, head_driver_flags_args, NULL, NULL, NULL);
+    char* base_driver_flags = NULL;
+    if (driver_flags_status == 0 && strcmp(base, "none") != 0)
+    {
+        char base_tree_path[4096];
+        format_text(base_tree_path, sizeof(base_tree_path), "%s/base", build_directory);
+        char* base_driver_flags_args[] = { build_tool, "driver-flags", base_tree_path, NULL };
+        base_driver_flags = run_value(&driver_flags_status, base_driver_flags_args, NULL, NULL, NULL);
+    }
+    if (driver_flags_status != 0)
+    {
+        die("cannot tell which flags the wavefront drivers were built with");
+    }
     snapshot_revision(source_root, "head", bundle);
     if (strcmp(base, "none") != 0)
     {
@@ -3228,12 +3243,20 @@ static void prepare_campaign(const char* output, const char* base)
         fprintf(file, "producer_image\t%s %s\n", env_or_empty("ImageOS")[0] != 0 ? env_or_empty("ImageOS") : "unknown",
             env_or_empty("ImageVersion")[0] != 0 ? env_or_empty("ImageVersion") : "unknown");
         fprintf(file, "target_binaries\tnever executed on producer\n");
+        // Whether each side's wavefront drivers have its own flags or build-benchmarks' fixed copy (#5964).
+        fprintf(file, "head_wavefront_flags\t%s\n", head_driver_flags);
+        if (base_driver_flags != NULL)
+        {
+            fprintf(file, "base_wavefront_flags\t%s\n", base_driver_flags);
+        }
         if (fclose(file) != 0)
         {
             fail_status(1);
         }
     }
     pack_bundle(bundle, identity_path, output);
+    free(head_driver_flags);
+    free(base_driver_flags);
     free(build_tools);
     free(version);
     free(toolchain_digest);
