@@ -586,6 +586,16 @@ const char** tq_functions(const char** out)
         volatile int*** (*)(void): "volatile int*** (void)", \
         int*** (*)(void): "int*** (void)", \
         volatile int**** (*)(void): "volatile int**** (void)", \
+        void (*)(int****): "void (int****)", \
+        void (*)(const int****): "void (const int****)", \
+        void (*)(volatile int****): "void (volatile int****)", \
+        void (*)(int* restrict***): "void (int* restrict***)", \
+        void (*)(int* const* const* const*): "void (int* const* const* const*)", \
+        void (*)(char**** (*)(void)): "void (char**** (*)(void))", \
+        void (*)(const char**** (*)(void)): "void (const char**** (*)(void))", \
+        void (*)(signed char**** (*)(void)): "void (signed char**** (*)(void))", \
+        void (*)(int*** (*)[3], long long****): "void (int*** (*)[3], long long****)", \
+        void (*)(volatile int*** (*)[3], long long****): "void (volatile int*** (*)[3], long long****)", \
         default: "other")
 #define TD(e) *out++ = TD_NAME(e)
 
@@ -611,6 +621,20 @@ static struct
 static volatile int td_w;
 static volatile int* td_x = &td_w;
 static volatile int** td_y = &td_x;
+
+typedef void td_function(const int****);
+void td_k(int****);
+void td_l(const int****);
+void td_m(td_four x);
+void td_n(int* restrict*** const);
+void td_o(int* const* const* const x[2]);
+void td_p(char**** (*)(void));
+void td_q(const char**** x(void));
+void td_r(signed char**** (*const)(void));
+void td_s(int***[2][3], long long****);
+void td_t(volatile int***[2][3], long long****);
+extern td_function td_u;
+static td_function* td_v;
 
 static const char** td_params(const char** out, volatile int*** a, const int*** const b[2], int* restrict*** c, td_four d, volatile int*** e(void))
 {
@@ -678,6 +702,18 @@ const char** tq_deep_levels(const char** out)
     __typeof__(b)* f = 0;
     TD(e);
     TD(f);
+    TD(td_k);
+    TD(td_l);
+    TD(td_m);
+    TD(td_n);
+    TD(td_o);
+    TD(td_p);
+    TD(td_q);
+    TD(td_r);
+    TD(td_s);
+    TD(td_t);
+    TD(td_u);
+    TD(td_v);
     *out++ = ***b == 0 && ****e == 0 ? "reads" : "wrong";
     return out;
 }

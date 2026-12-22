@@ -34064,7 +34064,7 @@ static uint32_t wf_parse_fnptr_type_cold(
                 ok = false;
                 break;
             }
-            words[nparams++] = wf_param_word_ex(pty, pex);
+            words[nparams++] = wf_param_word(eng, pty, pex);
             p = end + 1u;
             if (sep == WF_TOK_COMMA)
             {
@@ -34214,7 +34214,7 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
 // the names in its list again in another scope. idents gets the parameters' identifier words, without names. Returns
 // false when fn_ty carries no function descriptor.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys, uint32_t* idents,
+static bool wf_fn_typedef_sig_cold(WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys, uint32_t* idents,
                                    uint32_t* out_n, bool* out_var)
 {
     const uint32_t desc = (fn_ty & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -34234,7 +34234,7 @@ static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t
             {
                 const uint32_t word = wf_fn_sig_param_word(eng, sig, i);
                 ptys[i] = wf_param_word_type(word);
-                idents[i] = wf_param_word_ident(word);
+                idents[i] = wf_param_pack(eng, 0u, wf_param_word_ex(eng, word));
             }
             var = wf_fn_sig_is_variadic(sig);
         }

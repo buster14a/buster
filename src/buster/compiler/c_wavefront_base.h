@@ -757,38 +757,24 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
 
 // A signature's word for a parameter: its type word with its extras from level 1 on, since a parameter's own qualifiers
 // aren't part of the function's type (C17 6.7.6.3p15). They take the eight bits above a type word and its array bit, which
-// no parameter's type has once it is adjusted: `const` and `volatile` three levels down, `restrict` two, and the base bit.
-// Two parameters have one type when their words are equal (#6008), but for qualifiers deeper than that, which are left out.
+// no parameter's type has once it is adjusted. That is a bit for each qualifier of a type of up to three pointers. A type
+// with more of them, or with some that its word doesn't count, behind an array or a function (BUSTER_WF_PARAM_WORD_FAR), has
+// the number of its extras in tyex_far there instead, 0 for none. So two parameters have one type when their words are
+// equal (#6008).
 #define BUSTER_WF_PARAM_WORD_TY_MASK (BUSTER_WF_TY_MASK & ~BUSTER_WF_TY_ARRAY)
 #define BUSTER_WF_PARAM_WORD_KEPT 0xe7400000u  // `volatile` level 3, `const` 1 to 3, `restrict` 1 and 2, base: as in the identifier word
 #define BUSTER_WF_PARAM_WORD_MOVED 0x18000000u // `volatile` levels 1 and 2, from seven bits below
 #define BUSTER_WF_PARAM_WORD_SHIFT 7u
+#define BUSTER_WF_PARAM_WORD_FAR (BUSTER_WF_TY_VOID | 0x40u) // a pointer to an array or a function, or four or more pointers
+#define BUSTER_WF_TYEX_FAR_CAP 512u // numbers of nine bits
 _Static_assert((BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED) == ~BUSTER_WF_PARAM_WORD_TY_MASK &&
                    (uint32_t)(BUSTER_WF_TYEX_BASE | (BUSTER_WF_TYEX_NEXT & BUSTER_WF_IDENT_TY_MASK)) << BUSTER_WF_PARAM_EX_SHIFT ==
                        (BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED >> BUSTER_WF_PARAM_WORD_SHIFT),
                "a parameter's word has the extras a code has below level 0");
 
-// The word of a parameter of type ty whose identifier word (wf_param_pack) is ident, without BUSTER_WF_TYEX_CODE_DEEP.
-static inline __attribute__((always_inline)) uint32_t wf_param_word(uint32_t ty, uint32_t ident)
-{
-    return (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
-           ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_param_word_ex(uint32_t ty, WfTyEx ex)
-{
-    return wf_param_word(ty, ex << BUSTER_WF_PARAM_EX_SHIFT);
-}
-
 static inline __attribute__((always_inline)) uint32_t wf_param_word_type(uint32_t word)
 {
     return word & BUSTER_WF_PARAM_WORD_TY_MASK;
-}
-
-// The identifier word, with no identifier, of the parameter that word stands for.
-static inline uint32_t wf_param_word_ident(uint32_t word)
-{
-    return (word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT);
 }
 
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
@@ -3101,6 +3087,9 @@ struct WfEngine
     // `const` and `volatile`. Codes outlive a unit (in preambles and phrases), so its entries stay.
     uint32_t tyex_deep_count;
     WfTyEx tyex_deep[BUSTER_WF_TYEX_DEEP_CAP];
+    // The extras from level 1 on of the parameters whose words have a number (BUSTER_WF_PARAM_WORD_FAR), from number 1 on.
+    uint32_t tyex_far_count;
+    WfTyEx tyex_far[BUSTER_WF_TYEX_FAR_CAP];
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
@@ -3656,31 +3645,41 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
 
 BUSTER_WF_PRESERVE_COLD static void wf_fail_cold(WfEngine* eng, const char* reason);
 
-// The code of extras with a deep level: its number in tyex_deep, where it is added if it is new.
+// The number of ex among the *count extras in table, where it is added if it is new. With cap of them there already, the
+// compile fails for reason.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_tyex_number_cold(WfEngine* eng, WfTyEx* table, uint32_t* count, uint32_t cap, WfTyEx ex, const char* reason)
+{
+    const uint32_t n = *count;
+    const __m512i want = _mm512_set1_epi32((int)ex);
+    uint32_t at = n;
+    for (uint32_t i = 0u; i < n && at == n; i += 16u)
+    {
+        const uint32_t same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u), want,
+                                                           _mm512_loadu_si512((const void*)(table + i)));
+        at = same != 0u ? i + _tzcnt_u32(same) : at;
+    }
+    if (at == cap)
+    {
+        wf_fail_cold(eng, reason);
+        at = 0u;
+    }
+    else if (at == n)
+    {
+        table[n] = ex;
+        *count = n + 1u;
+    }
+    return at;
+}
+
+// The code of extras with a deep level: its number in tyex_deep.
 BUSTER_WF_PRESERVE_COLD
 static WfTyExCode wf_tyex_code_deep_cold(WfEngine* eng, WfTyEx ex)
 {
     const WfTyEx own = ex & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE);
     const WfTyEx kept = ex & (BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_TOP_RESTRICT | BUSTER_WF_TYEX_NEXT | BUSTER_WF_TYEX_CARRY);
-    const uint32_t count = eng->tyex_deep_count;
-    const __m512i want = _mm512_set1_epi32((int)kept);
-    uint32_t at = count;
-    for (uint32_t i = 0u; i < count && at == count; i += 16u)
-    {
-        const uint32_t same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffffu, count - i < 16u ? count - i : 16u), want,
-                                                           _mm512_loadu_si512((const void*)(eng->tyex_deep + i)));
-        at = same != 0u ? i + _tzcnt_u32(same) : at;
-    }
-    if (at == BUSTER_WF_TYEX_DEEP_CAP)
-    {
-        wf_fail_cold(eng, "more than 1024 ways to qualify the types behind more than three pointers");
-        at = 0u;
-    }
-    else if (at == count)
-    {
-        eng->tyex_deep[count] = kept;
-        eng->tyex_deep_count = count + 1u;
-    }
+    const uint32_t at = wf_tyex_number_cold(eng, eng->tyex_deep, &eng->tyex_deep_count, BUSTER_WF_TYEX_DEEP_CAP, kept,
+                                            "more than 1024 ways to qualify the types behind more than three pointers");
     return (WfTyExCode)(own | BUSTER_WF_TYEX_CODE_DEEP | _pdep_u32(at, BUSTER_WF_TYEX_CODE_NUMBER));
 }
 
@@ -3713,13 +3712,45 @@ static inline __attribute__((always_inline)) uint32_t wf_param_pack(WfEngine* en
     return id | ((uint32_t)wf_tyex_code(eng, ex) << BUSTER_WF_PARAM_EX_SHIFT);
 }
 
-// Writes the words of the n parameters with types tys and identifier words idents.
-static inline void wf_param_words(const WfEngine* eng, uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
+// The word of a parameter whose type ty has BUSTER_WF_PARAM_WORD_FAR's bits and extras ex.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_param_word_far_cold(WfEngine* eng, uint32_t ty, WfTyEx ex)
+{
+    const WfTyEx below = ex & (BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_NEXT | BUSTER_WF_TYEX_CARRY);
+    // Number 0 is no extras.
+    const uint32_t number = below == 0u ? 0u
+                                        : 1u + wf_tyex_number_cold(eng, eng->tyex_far + 1u, &eng->tyex_far_count, BUSTER_WF_TYEX_FAR_CAP - 1u, below,
+                                                                   "more than 511 ways to qualify what function parameters point to through arrays, "
+                                                                   "functions or more than three pointers");
+    return (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | _pdep_u32(number, ~BUSTER_WF_PARAM_WORD_TY_MASK);
+}
+
+// The word of a parameter of type ty with extras ex.
+static inline uint32_t wf_param_word(WfEngine* eng, uint32_t ty, WfTyEx ex)
+{
+    const uint32_t ident = ex << BUSTER_WF_PARAM_EX_SHIFT;
+    return BUSTER_UNLIKELY((ty & BUSTER_WF_PARAM_WORD_FAR) != 0u)
+               ? wf_param_word_far_cold(eng, ty, ex)
+               : (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
+                     ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+}
+
+// The extras of the parameter that word stands for, without its own qualifiers.
+static inline WfTyEx wf_param_word_ex(const WfEngine* eng, uint32_t word)
+{
+    return (word & BUSTER_WF_PARAM_WORD_FAR) != 0u
+               ? eng->tyex_far[_pext_u32(word, ~BUSTER_WF_PARAM_WORD_TY_MASK)]
+               : ((word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT)) >> BUSTER_WF_PARAM_EX_SHIFT;
+}
+
+// Writes the words of the n parameters with types tys and identifier words idents (wf_param_pack).
+static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
 {
     const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
     const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
     const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
-    const __m512i is_deep = _mm512_set1_epi32((int)(BUSTER_WF_TYEX_CODE_DEEP << BUSTER_WF_PARAM_EX_SHIFT));
+    const __m512i is_far = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_FAR);
+    const __m512i has_ex = _mm512_set1_epi32((int)~BUSTER_WF_PARAM_ID_MASK);
     for (uint32_t i = 0u; i < n; i += 16u)
     {
         const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
@@ -3728,10 +3759,11 @@ static inline void wf_param_words(const WfEngine* eng, uint32_t* words, const ui
         const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
         const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
         _mm512_mask_storeu_epi32(words + i, in, word);
-        for (uint32_t deep = _mm512_test_epi32_mask(ident, is_deep); BUSTER_UNLIKELY(deep != 0u); deep &= deep - 1u)
+        // Few parameters have such a type, and fewer with extras: one at a time.
+        for (uint32_t left = _mm512_mask_test_epi32_mask(_mm512_test_epi32_mask(ty, is_far), ident, has_ex); BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
         {
-            const uint32_t at = i + _tzcnt_u32(deep);
-            words[at] = wf_param_word_ex(tys[at], wf_tyex_of(eng, idents[at] >> BUSTER_WF_PARAM_EX_SHIFT) & BUSTER_WF_IDENT_TY_MASK);
+            const uint32_t at = i + _tzcnt_u32(left);
+            words[at] = wf_param_word_far_cold(eng, tys[at], wf_tyex_of(eng, idents[at] >> BUSTER_WF_PARAM_EX_SHIFT));
         }
     }
 }
@@ -5725,11 +5757,11 @@ struct WfRecSym
     uint32_t aux; // sym_idx or struct_id or fn_sig_idx
     int64_t val;  // enum value or const_val
     uint8_t kind; // WfBindKind
-    uint8_t pad;
-    uint16_t extras; // BUSTER_WF_TYEX_*'s low 13 bits
+    uint8_t pad[3];
+    uint32_t extras; // WfTyEx, whole: a code's number means nothing outside the engine
 };
 
-_Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, extras) == 26u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
+_Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, extras) == 28u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
 
 typedef struct WfRecStruct WfRecStruct;
 struct WfRecStruct

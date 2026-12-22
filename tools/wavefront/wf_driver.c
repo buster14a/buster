@@ -618,10 +618,17 @@ static bool wf_test_medium_compact_growth(void)
 }
 
 // #6008: compiles count objects whose types differ in qualifiers alone, and one more of the first one's type before the
-// last: pointers with a qualifier behind more than three pointers, or to functions with two three-pointer parameters. The
-// unit has to compile and leave count entries in the types' table, or, with a reason, to fail for it.
-static bool wf_test_qualified_types(bool functions, uint32_t count, const char* reason)
+// last. The unit has to compile and leave count entries in the table that kind of type has, or, with a reason, to fail for it.
+typedef enum
 {
+    WF_TEST_DEEP_TYPES,     // six pointers with a qualifier behind more than three
+    WF_TEST_DEEP_PARAMS,    // pointers to functions with a six-pointer parameter
+    WF_TEST_FUNCTION_TYPES, // pointers to functions with two three-pointer parameters
+} WfTestTypes;
+
+static bool wf_test_qualified_types(WfTestTypes kind, uint32_t count, const char* reason)
+{
+    static const char* const names[3] = { "deep types", "deep parameters", "function types" };
     static const char* const quals[4] = { "", "const ", "volatile ", "const volatile " };
     bool ok = false;
     if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
@@ -632,15 +639,19 @@ static bool wf_test_qualified_types(bool functions, uint32_t count, const char* 
         bool fits = true;
         for (uint32_t i = 0u; fits && i <= count; i += 1u)
         {
-            // Two bits a level, from the outermost one on. A pointer's fourth to sixth are not all 0.
+            // Two bits a level, from the first one behind the type on, not all 0 from the fourth on for a deep type.
             const uint32_t type = i + 1u == count ? 0u : (i == count ? count - 1u : i);
-            const uint32_t n = type + (functions ? 0u : 64u);
+            const uint32_t n = type + (kind == WF_TEST_DEEP_TYPES ? 64u : (kind == WF_TEST_DEEP_PARAMS ? 1u : 0u));
             const char* q[6];
             for (uint32_t l = 0u; l < 6u; l += 1u)
             {
                 q[l] = quals[(n >> (2u * l)) & 3u];
             }
-            if (functions)
+            if (kind == WF_TEST_DEEP_PARAMS)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "extern void (*t%u)(%sint* %s* %s* %s* %s* %s*);\n", i, q[5], q[4], q[3], q[2], q[1], q[0]);
+            }
+            else if (kind == WF_TEST_FUNCTION_TYPES)
             {
                 fits = wf_test_medium_emit(dst, cap, &pos, "extern void (*t%u)(%sint* %s* %s*, %sint* %s* %s*);\n", i, q[2], q[1], q[0],
                                            q[5], q[4], q[3]);
@@ -657,18 +668,18 @@ static bool wf_test_qualified_types(bool functions, uint32_t count, const char* 
         eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
         wf_init_src_frame_0(&eng, "<qualified_types>", pos);
         const bool compiled = wf_compile_memory(&eng, false);
-        // The type table starts with va_list's.
-        const uint32_t entries = functions ? eng.arr_count - 1u : eng.tyex_deep_count;
+        // The function types' table starts with va_list's.
+        const uint32_t entries = kind == WF_TEST_DEEP_TYPES ? eng.tyex_deep_count : (kind == WF_TEST_DEEP_PARAMS ? eng.tyex_far_count : eng.arr_count - 1u);
         const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
         ok = fits && (reason == NULL ? compiled && entries == count : !compiled && strstr(why, reason) != NULL);
         if (ok)
         {
-            printf("wf_test_qualified_types: %u %s, %s\n", count, functions ? "function types" : "deep types", compiled ? "compiled" : why);
+            printf("wf_test_qualified_types: %u %s, %s\n", count, names[kind], compiled ? "compiled" : why);
         }
         else
         {
             fprintf(stderr, "FAIL: wf_test_qualified_types: %u %s: fits=%d compiled=%d entries=%u reason=%s\n", count,
-                    functions ? "function types" : "deep types", (int)fits, (int)compiled, entries, why);
+                    names[kind], (int)fits, (int)compiled, entries, why);
         }
         wf_engine_destroy(&eng);
     }
@@ -678,10 +689,12 @@ static bool wf_test_qualified_types(bool functions, uint32_t count, const char* 
 // Each table takes its last entry, and one more fails the compile instead of giving a type another one's.
 static bool wf_test_qualified_type_tables(void)
 {
-    return wf_test_qualified_types(false, BUSTER_WF_TYEX_DEEP_CAP, NULL) &&
-           wf_test_qualified_types(false, BUSTER_WF_TYEX_DEEP_CAP + 1u, "more than 1024 ways to qualify") &&
-           wf_test_qualified_types(true, 2045u, NULL) &&
-           wf_test_qualified_types(true, 2046u, "function type table capacity exceeded");
+    return wf_test_qualified_types(WF_TEST_DEEP_TYPES, BUSTER_WF_TYEX_DEEP_CAP, NULL) &&
+           wf_test_qualified_types(WF_TEST_DEEP_TYPES, BUSTER_WF_TYEX_DEEP_CAP + 1u, "more than 1024 ways to qualify") &&
+           wf_test_qualified_types(WF_TEST_DEEP_PARAMS, BUSTER_WF_TYEX_FAR_CAP - 1u, NULL) &&
+           wf_test_qualified_types(WF_TEST_DEEP_PARAMS, BUSTER_WF_TYEX_FAR_CAP, "more than 511 ways to qualify") &&
+           wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2045u, NULL) &&
+           wf_test_qualified_types(WF_TEST_FUNCTION_TYPES, 2046u, "function type table capacity exceeded");
 }
 
 #if BUSTER_WF_ENABLE_TRACE
@@ -918,9 +931,9 @@ static bool wf_test_attr_memo_renumbered(void)
 // at their byte offset, as numbers, so that neither a structure nor a bit's meaning moves without this test.
 static bool wf_test_record_format(void)
 {
-    static const char unit[] = "extern volatile int* a; const char* const* const b = 0; signed char c; long long* d; int e; int* restrict f;\n";
+    static const char unit[] = "extern volatile int* a; const char* const* const b = 0; signed char c; long long* d; int e; int* restrict f; const volatile int* restrict***** g;\n";
     // One name a letter, in the order above.
-    static const uint16_t expected[6] = { 0x0002u, 0x0070u, 0x1000u, 0x1000u, 0x0000u, 0x0200u };
+    static const uint32_t expected[7] = { 0x0002u, 0x0070u, 0x1000u, 0x1000u, 0x0000u, 0x0200u, 0x04440000u };
     static WfRecorder rec;
     char path[] = "/tmp/wf-record-XXXXXX";
     bool ok = false;
@@ -951,20 +964,20 @@ static bool wf_test_record_format(void)
         {
             const uint8_t* const sym = file + sizeof(head) + (size_t)i * 32u;
             uint32_t id = 0u;
-            uint16_t extras = 0u;
+            uint32_t extras = 0u;
             memcpy(&id, sym + 4u, sizeof(id));
-            memcpy(&extras, sym + 26u, sizeof(extras));
-            const uint32_t letter = id <= eng.ident_count && eng.ident_str_len[id] == 1u ? (uint32_t)wf_ident_ptr(&eng, id)[0] - 'a' : 6u;
-            if (letter < 6u)
+            memcpy(&extras, sym + 28u, sizeof(extras));
+            const uint32_t letter = id <= eng.ident_count && eng.ident_str_len[id] == 1u ? (uint32_t)wf_ident_ptr(&eng, id)[0] - 'a' : 7u;
+            if (letter < 7u)
             {
                 seen |= 1u << letter;
                 ok = extras == expected[letter];
             }
         }
-        ok = ok && seen == 0x3fu;
+        ok = ok && seen == 0x7fu;
         if (ok)
         {
-            printf("wf_test_record_format: version 3, %u symbols, six names' type extras as numbers\n", head[4]);
+            printf("wf_test_record_format: version 3, %u symbols, seven names' type extras as numbers\n", head[4]);
         }
         else
         {

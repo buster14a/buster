@@ -571,15 +571,18 @@ that ask whether an object is `const` or `volatile`.
   extras. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the outer
   name's code back.
 - **Functions** ([#6008](https://github.com/buster14a/buster/issues/6008)): a signature keeps a word for each parameter
-  (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), the type word with the extras from level 1 on in
-  its array bit, which no adjusted parameter's type has, and the eight bits above it. A parameter's own qualifiers are
-  left out, as they aren't part of the function's type (C17 6.7.6.3p15). So are those behind a parameter's third pointer,
-  which has no bits left: two functions that differ in one alone match. Read a parameter's type with
-  `wf_fn_sig_param_type` or `wf_param_word_type`, and compare two parameters by their words. The result's qualifiers are
-  in the extras of the function's name or pointer, without its own (C17 6.7.6.3p5: `const int f(void)` returns `int`;
-  gcc agrees, clang keeps the `const`).
+  (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its type word with the extras from level 1 on in the
+  type word's array bit, which no adjusted parameter's type has, and the eight bits above it. Those nine bits hold the
+  qualifiers of up to three pointers. For a type with more, or one that points to an array or a function
+  (`BUSTER_WF_PARAM_WORD_FAR`), they are a number in the engine's `tyex_far`, whose 511 entries stay as `tyex_deep`'s do. A
+  parameter's own qualifiers are left out, as they aren't part of the function's type (C17 6.7.6.3p15). Read a
+  parameter's type with `wf_fn_sig_param_type` or `wf_param_word_type`, and compare two parameters by their words. The
+  result's qualifiers are in the extras of the function's name or pointer, without its own (C17 6.7.6.3p5: `const int
+  f(void)` returns `int`; gcc agrees, clang keeps the `const`).
+- **Full tables:** `wf_test_qualified_type_tables` (`buster-wf --test`) fills `tyex_deep`, `tyex_far` and the function types'
+  table, and goes one past each, which has to fail the compile.
 - **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **Fixture:** `tests/wavefront/values/type_quals.c` names 268 types from every kind of declaration, call and
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 280 types from every kind of declaration, call and
   expression, functions included, against clang, at every tile target.
 
 ## M0 instrumentation and verification commands
@@ -1478,7 +1481,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 3 since #6008, which gave the bits of a symbol's type extras another order. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 3 since #6008, which made a symbol's type extras 32 bits, every pointer level's. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
 - **Optimizing-path M0 runtime/legality suite (`wf_opt_bench`, `tests/wavefront/opt_bench/`):**
   ```sh
   clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_bench.c -o build/wf_opt_bench -lm

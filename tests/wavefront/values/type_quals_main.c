@@ -65,7 +65,7 @@ int main(void)
                                                              tq_restricts, tq_functions, tq_deep_levels };
     for (unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g += 1)
     {
-        const char* names[64];
+        const char* names[96];
         const char** const end = groups[g](names);
         for (const char** n = names; n < end; n += 1)
         {
