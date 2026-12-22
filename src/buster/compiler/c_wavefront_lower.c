@@ -8380,6 +8380,35 @@ static uint32_t wf_stmt_end_cold(const uint8_t* kinds, uint32_t p, uint32_t end)
     return q;
 }
 
+// What the statement at p, past its labels, is to a statement expression that ends in it at the `;` end: a declaration, an
+// expression with a value, or neither. `__extension__` may stand before either, any number of times.
+typedef enum
+{
+    WF_STMT_NO_VALUE,
+    WF_STMT_DECLARATION,
+    WF_STMT_EXPRESSION,
+} WfStmtKind;
+
+static WfStmtKind wf_stmt_kind_cold(const WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < end && kinds[p] == WF_TOK_KW_EXTENSION)
+    {
+        p += 1u;
+    }
+    const uint8_t k = p < end ? kinds[p] : WF_TOK_SEMI;
+    const bool other = k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE ||
+                       k == WF_TOK_KW_FOR || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE ||
+                       k == WF_TOK_KW_DEFAULT || k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK ||
+                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT;
+    WfStmtKind result = other ? WF_STMT_NO_VALUE : WF_STMT_EXPRESSION;
+    if (!other && wf_can_start_type(eng, k, eng->tile->data[p]))
+    {
+        result = WF_STMT_DECLARATION;
+    }
+    return result;
+}
+
 // The end of the postfix operators at token q, which follow a primary expression.
 static uint32_t wf_postfix_end(const uint8_t* kinds, uint32_t q, uint32_t end)
 {
@@ -12346,7 +12375,6 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
     const uint8_t* const pdepths = tile->paren_depth;
-    const uint32_t* const datas = tile->data;
 
     // p points to `(`, p + 1 points to `{`
     const uint32_t lbrace = p + 1u;
@@ -12404,25 +12432,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         {
             last_s += 2u;
         }
-        // `__extension__` starts a declaration or an expression.
-        uint32_t first = last_s;
-        while (first < last_semi && kinds[first] == WF_TOK_KW_EXTENSION)
-        {
-            first += 1u;
-        }
-        if (first < last_semi)
-        {
-            const uint8_t lk = kinds[first];
-            const bool is_ctrl = (lk == WF_TOK_KW_IF || lk == WF_TOK_KW_ELSE || lk == WF_TOK_KW_WHILE ||
-                                  lk == WF_TOK_KW_FOR || lk == WF_TOK_KW_DO || lk == WF_TOK_KW_SWITCH ||
-                                  lk == WF_TOK_KW_CASE || lk == WF_TOK_KW_DEFAULT || lk == WF_TOK_KW_GOTO ||
-                                  lk == WF_TOK_KW_RETURN || lk == WF_TOK_KW_BREAK || lk == WF_TOK_KW_CONTINUE ||
-                                  lk == WF_TOK_LBRACE);
-            if (!is_ctrl && !wf_can_start_type(eng, lk, datas[first]))
-            {
-                has_val_expr = true;
-            }
-        }
+        has_val_expr = wf_stmt_kind_cold(eng, last_s, last_semi) == WF_STMT_EXPRESSION;
     }
 
     WfVal res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
@@ -16706,7 +16716,6 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_end)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
     uint32_t last_s = end;
     uint32_t last_e = end;
     while (p < end)
@@ -16716,17 +16725,12 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
             p += 2u;
         }
         const uint32_t next = wf_stmt_end_cold(kinds, p, end);
-        const uint8_t k = p < end ? kinds[p] : WF_TOK_SEMI;
-        const bool declares = p < end && (k == WF_TOK_KW_EXTENSION ? wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]) : wf_can_start_type(eng, k, datas[p]));
-        const bool control = k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_FOR ||
-                             k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT ||
-                             k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK || k == WF_TOK_KW_CONTINUE ||
-                             k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT;
-        if (declares && next < end)
+        const WfStmtKind kind = wf_stmt_kind_cold(eng, p, next);
+        if (kind == WF_STMT_DECLARATION && next < end)
         {
             wf_stmt_expr_declare_cold(eng, p, next - 1u);
         }
-        if (next >= end && !declares && !control && kinds[end - 1u] == WF_TOK_SEMI)
+        if (kind == WF_STMT_EXPRESSION && next >= end && kinds[end - 1u] == WF_TOK_SEMI)
         {
             last_s = p;
             last_e = end - 1u;

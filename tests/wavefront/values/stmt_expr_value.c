@@ -139,6 +139,67 @@ void sv_places(int n)
     sv_report("places", p.a * 100 + p.b, s.d, a[0] * 10 + a[1] + st.d);
 }
 
+// The types of such expressions when they are not evaluated: the typer walks the same statements. The size, the alignment
+// and the _Generic association are the expression's, and the size again through __typeof__.
+#define KIND(...) \
+    _Generic((__VA_ARGS__), char: 1, short: 2, int: 3, long: 4, unsigned long: 5, float: 6, double: 7, S: 8, short*: 9, double*: 10, default: 0)
+#define T(...) \
+    sv_report("type " #__VA_ARGS__, sizeof(__VA_ARGS__) * 100 + _Alignof(__VA_ARGS__), KIND(__VA_ARGS__), \
+              sizeof(__typeof__(__VA_ARGS__)))
+
+void sv_types(int i, char c)
+{
+    S lst = {{1, 2}};
+    S* lsp = &lst;
+    double da[4] = {1, 2, 3, 4};
+    double* lp = da;
+    T(({ typedef short T; (T){7}; })); T(({ typedef short T; (T){7}; }) + 1); T(({ typedef double T; (T){7}; }));
+    T(({ typedef S T; (T){{1}, 2}; })); T(({ typedef S T; (T){{1}, 2}; }).h); T(({ typedef S T; (T){{1}, 2}.d; }));
+    T(({ typedef short T; T x = (T){7}; x; })); T(({ typedef short T; (T[]){7, 8, 9}; }));
+    T(({ typedef short T[3]; (T){7, 8, 9}; })); T(({ typedef struct { char a; long b; } T; (T){1, 2}.b; }));
+    T(({ typedef struct { char a; long b; } T; T x; x = (T){1, 2}; x.a; })); T(({ typedef short c; (c){7}; }));
+    T(({ typedef double lp; { typedef short lp; (void)(lp){1}; } (lp){7}; }));
+    T(({ short k = 0; if (c) { k = 1; } (short){k}; }));
+    T(({ short k = 0; if (c) { if (i) { k = 1; } else { k = 2; } } else { k = 3; } k; }));
+    T(({ short k = 0; if (c) { if (i) { k = 1; } else { k = 2; } } else { k = 3; } (S){{k}, 1}; }).h);
+    T(({ short k = 0; for (int q = 0; q < 2; q++) { while (k < q) { k++; } } k; }));
+    T(({ short k = 0; for (int q = 0; q < 2; q++) { while (k < q) { k++; } } (double){k}; }));
+    T(({ short k = 0; do { switch (i) { case 1: k = 2; break; default: { k = 3; } } } while (0); k; }));
+    T(({ short k = 0; do { switch (i) { case 1: k = 2; break; default: { k = 3; } } } while (0); (float){k}; }));
+    T(({ short k = 0; { { { k = 1; } } } k; })); T(({ short k = 0; if (c) k = 1; else { k = 2; } (short){k}; }));
+    T(({ short k = 0; if (c) { k = 1; } else k = 2; k; })); T(({ __extension__ c; }));
+    T(({ __extension__ __extension__ c; })); T(({ __extension__ __extension__ __extension__ (short){7}; }));
+    T(({ __extension__ __extension__ (S){{1}, 2}; }).h);
+    T(({ __extension__ __extension__ ({ __extension__ (short){7}; }); }));
+    T(({ __extension__ __extension__ short k = 1; __extension__ k; }));
+    T(({ __extension__ typedef short T; __extension__ __extension__ (T){7}; }));
+    T(__extension__ __extension__ ({ (short){7}; })); T(__extension__ __extension__ (short){7});
+    T(sizeof ({ typedef short T; (T){7}; })); T(sizeof({ __extension__ __extension__ (S){{1}, 2}; }) + 1);
+    T(_Generic(({ typedef short T; (T){7}; }), short: 1.0, default: 1));
+    T(_Generic(({ if (c) { i = 1; } __extension__ __extension__ (double){1}; }), double: (short)1, default: 1L));
+    T((__typeof__(({ typedef short T; (T){7}; })))1);
+    T((__typeof__(({ __extension__ __extension__ (double){7}; })))1); T((__typeof__(({ if (c) { i = 1; } da; })))0);
+    T(({ __typeof__(({ typedef short T; (T){7}; })) x = 1; x; })); T(({ sizeof (S){{1}, 2}; }));
+    T(({ (char)(short){7}; })); T(({ -(short){7}; })); T(({ (short){7}, (char){1}; }));
+    T(({ c ? (short){7} : (char){1}; })); T(({ (S){{1}, 2}; }).h[1] + ({ (char){1}; }));
+    T(({ __extension__ __extension__ __extension__ st; }).d); T(({ ; ; (short){7}; }));
+    sv_report("not evaluated", i, lp[0] + lsp->h[1], c);
+}
+
+// `__extension__` any number of times, and statements without a value at the end.
+void sv_extension(int i)
+{
+    R(({ __extension__ __extension__ __extension__ (int){7}; }));
+    R(({ __extension__ __extension__ (S){{1}, 2.5}; }).d);
+    R(({ i = 4; __extension__ __extension__ i; }));
+    R(({ __extension__ typedef int N; __extension__ __extension__ (N){7}; }));
+    ({ i += 1; __asm__(""); });
+    ({ i += 1; _Static_assert(1, "no value"); });
+    ({ __extension__ __extension__ int k = i; });
+    ({ i += 1; if (i) { i += 1; } });
+    sv_report("no value", i, sizeof(({ if (i) { i = 9; } })), i);
+}
+
 void sv_run(void)
 {
     sv_first();
@@ -146,4 +207,6 @@ void sv_run(void)
     sv_other_types();
     sv_addresses();
     sv_places(3);
+    sv_types(1, 2);
+    sv_extension(1);
 }

@@ -1019,6 +1019,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
     the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
     `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
+    `wf_stmt_kind_cold` then says, for both, whether the last statement has a value. The fixture asks for the types of
+    such expressions as well as their values.
   - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
     `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
     lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a
