@@ -71,7 +71,7 @@ multiple too, so that the copied arguments keep their alignment.
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
-| `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
+| `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([below](#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
@@ -1963,6 +1963,8 @@ clang's, and names the function that a wrong one is wrong in.
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_diff.c -o build/wf_opt_diff
 # Csmith's programs for the seeds 1 to 1000 (Ubuntu: apt install csmith libcsmith-dev)
 build/wf_opt_diff csmith --seeds 1..1000 --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
+# YARPGen's, with the generator at the revision below
+build/wf_opt_diff yarpgen --seeds 1..1000 --yarpgen BIN --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
 build/wf_opt_diff units --wf-opt build/buster-wf-opt a.c b.c    # given programs
 # A unit of a larger program: COMMAND ends with 0 when the program with the object $OBJECT is right
 build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJECT"' -- -O2 -c unit.c
@@ -1988,6 +1990,11 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   run. A fix removes its lines.
 - **Csmith's options** go by the seed (`diff_csmith_sets`), so that a range of seeds covers floats, deep expressions, many
   inline functions, builtins and programs without volatile objects.
+- **YARPGen** (#6036) is pinned at `1adb290f453505838f3aa33dc571f292b0c1810f` of `intel/yarpgen`, the revision of the
+  [earlier campaigns](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/typed-interpreter-176-2026-11-05),
+  and gets `--std=c --out-dir=. --check-algo=hash --seed=N`. Ubuntu has no package of it, so `--yarpgen` names a build. It writes
+  `init.h`, `func.c` and `driver.c`. `case.c` includes `func.c` and then `driver.c`, so a program is one unit, and the search
+  for a wrong function covers both files. The self-test runs the mode with a script in the generator's place. No gate runs it.
 - **`--dir DIR`** keeps the files of a failed program: the source as `case.c`, each compiler's object, output and messages.
 
 `self-test`, in `wf_gates`' `self` gate, plants faults: a wrapper damages one function's code in the object, only if
