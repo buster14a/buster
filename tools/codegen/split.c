@@ -11,7 +11,7 @@
 // generator's measured costs) as cheap as the alignment rule below allows; part PARTS holds every global variable
 // definition and no function. The code generator emits a module's functions in order, each with its constant pools and
 // jump tables, and its global variables after them, so the parts' sections, concatenated in index order by
-// BusterCodegenMerge.cmake's relocatable link, hold the single module's code and data in the single module's order.
+// build_step.c's relocatable link, hold the single module's code and data in the single module's order.
 //
 // What each part's code generation sees is what the single module's saw:
 // - a function another part refers to stays local where it is defined, so that the assembler resolves, and relaxes,

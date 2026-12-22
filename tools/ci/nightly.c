@@ -1616,7 +1616,7 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "selector", NIGHTLY_KIND_SHA, NULL },
     { "inventory", NIGHTLY_KIND_SHA, NULL },
     { "toolchain", NIGHTLY_KIND_SHA, NULL },
-    // The frozen corpus's fetcher (fetch-corpus.sh), `-` since #5156 deleted the corpus with the C path.
+    // The frozen corpus's fetcher (fetch-corpus.sh, now fetch-pinned.c's), `-` since #5156 deleted the corpus with the C path.
     { "corpus", NIGHTLY_KIND_SHA_OR_DASH, NULL },
     { "mode", NIGHTLY_KIND_ENUM, "on off" },
     { "code", NIGHTLY_KIND_ENUM, "true false -" },
@@ -6977,7 +6977,7 @@ static void nightly_test_unreadable_records(NightlyTest* test)
 
 static void nightly_test_metadata(NightlyTest* test, const char* root)
 {
-    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterPostLink.cmake", "cmake/BusterPrint.cmake", "cmake/BusterCallGraph.cmake", "cmake/BusterCompileCommands.cmake", "cmake/BusterShiftPadding.cmake", "tools/ci/correctness.tests" };
+    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterCodegen.cmake", "cmake/BusterPrint.cmake", "tools/codegen/build_step.c", "tools/ci/correctness.tests" };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(files); i += 1)
     {
         char path[4096];

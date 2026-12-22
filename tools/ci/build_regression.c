@@ -1799,19 +1799,19 @@ static void check_configurations(void)
     if (run("/dev/null", 0, bfd) == 0)
     {
         // The parts' joins keep the merge flags for a link that merges constants itself, every linker but lld at -O0
-        // (BusterCodegenMerge.cmake's MERGES, #2639): they run again where the switch changes that, and only there.
+        // (build_step merge's MERGES, #2639): they run again where the switch changes that, and only there.
         char graph[PATH_MAX];
         snprintf(graph, sizeof(graph), "%s/CMakeFiles/impl-Release.ninja", tree);
         Text graph_before = read_file(graph);
-        const bool merged_before = strstr(graph_before.data, "-DMERGES=1") != 0;
-        const bool joined = strstr(graph_before.data, "-DMERGES=") != 0;
+        const bool merged_before = strstr(graph_before.data, " MERGES=1") != 0;
+        const bool joined = strstr(graph_before.data, " MERGES=") != 0;
         free(graph_before.data);
         const char* const linker[] = { "BUSTER_LINKER=bfd", 0 };
         snapshot(&before);
         BUSTER_BUILD_ENV(linker, "build", "--config", "Release");
         ran_since(&before, names, sizeof(names));
         Text graph_after = read_file(graph);
-        const bool rejoined = joined && merged_before != (strstr(graph_after.data, "-DMERGES=1") != 0);
+        const bool rejoined = joined && merged_before != (strstr(graph_after.data, " MERGES=1") != 0);
         free(graph_after.data);
         if (strcmp(compiler_outputs(without_linker(names)), rejoined ? "compiler compiler.link native.o " : "compiler compiler.link ") != 0 ||
             strstr(names, "buster-ld ") == 0)
@@ -2821,14 +2821,19 @@ static void check_compile_commands(void)
 {
     char directory[PATH_MAX];
     snprintf(directory, sizeof(directory), "%s/compile-commands", work);
-    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0 || mkdir("cmake", 0755) != 0)
+    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0 || mkdir("cmake", 0755) != 0 || mkdir("tools", 0755) != 0 ||
+        mkdir("tools/codegen", 0755) != 0)
     {
         fail("can't make the compile commands fixture");
     }
     char filter_path[PATH_MAX];
-    snprintf(filter_path, sizeof(filter_path), "%s/cmake/BusterCompileCommands.cmake", root);
+    snprintf(filter_path, sizeof(filter_path), "%s/tools/codegen/build_step.c", root);
     Text filter = read_file(filter_path);
-    write_file("cmake/BusterCompileCommands.cmake", filter.data, 0644);
+    write_file("tools/codegen/build_step.c", filter.data, 0644);
+    snprintf(filter_path, sizeof(filter_path), "%s/cmake/BusterCodegen.cmake", root);
+    Text module = read_file(filter_path);
+    write_file("cmake/BusterCodegen.cmake", module.data, 0644);
+    free(module.data);
     free(filter.data);
     write_file("main.c", "int main(void) { return 0; }\n", 0644);
     // The fixture evaluates the repository's buster_compile_commands, its text from a line that starts with its
@@ -2849,6 +2854,8 @@ static void check_compile_commands(void)
         "math(EXPR length \"${end} + ${marker_length}\")\n"
         "string(SUBSTRING \"${tail}\" 0 ${length} function_text)\n"
         "cmake_language(EVAL CODE \"${function_text}\")\n"
+        "include(cmake/BusterCodegen.cmake)\n"
+        "buster_build_step()\n"
         "add_executable(compiler main.c)\n"
         "target_compile_definitions(compiler PRIVATE FIXTURE_VALUE=${FIXTURE_VALUE})\n"
         "add_executable(linker EXCLUDE_FROM_ALL main.c)\n"
@@ -2917,7 +2924,7 @@ static void check_compile_commands(void)
     // The fixture is small enough for the output and the touch to share a filesystem timestamp tick.
     const struct timespec tick = { 0, 20000000 };
     nanosleep(&tick, 0);
-    if (utimensat(AT_FDCWD, "cmake/BusterCompileCommands.cmake", 0, 0) != 0)
+    if (utimensat(AT_FDCWD, "tools/codegen/build_step.c", 0, 0) != 0)
     {
         fail("can't update the fixture filter");
     }

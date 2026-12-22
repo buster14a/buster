@@ -67,7 +67,7 @@
 // the whole module's argument promotion rewrites, in the module before the split (presplit_promote_arguments); and a
 // part that reads a constant table reads the constants it names (presplit_readable_readers).
 //
-// BusterCodegenMerge.cmake joins the parts' objects and restores local binding (locals.txt). The module is parsed
+// build_step.c joins the parts' objects and restores local binding (locals.txt). The module is parsed
 // once and the plan made on it; each part is then a clone of its own definitions (split_bitcode.cpp's
 // split_clone_part), written by a child process, as many at once as the CPUs and the memory allow. It is build tooling
 // outside the compiler's compile path, using LLVM's C API (and split_bitcode.cpp's C++ calls), with no vector path.
@@ -2127,7 +2127,7 @@ static uint32_t presplit_constant_arguments(LLVMModuleRef module, LLVMTargetMach
 // file, not in the module's order, so such a function keeps its part and takes a section of its own,
 // SECTION.buster_first.N, N its line in LIST; part 0's other functions of SECTION, which follow the module's assembly
 // that starts SECTION on a page, take SECTION.buster_rest (presplit_part); and the join's relocatable link
-// (BusterCodegenMerge.cmake) puts part 0's SECTION, then those named by N, part 0's rest and the other parts' SECTION,
+// (build_step.c) puts part 0's SECTION, then those named by N, part 0's rest and the other parts' SECTION,
 // in that order, into one SECTION, for each section DIRECTORY/sections.txt lists (presplit_locals). A unit whose listed
 // functions are all in .text, which the final link's script orders, moves none. Returns the functions it moved, or
 // UINT32_MAX when it can't read LIST.
