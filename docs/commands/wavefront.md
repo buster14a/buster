@@ -110,7 +110,7 @@ The preamble pool captures and restores `dep_extra` with the rest of the unit's 
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
-for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
+for byte (`wf_gates --fixture driver` compares). The rule goes to a temporary file renamed over the depfile;
 a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
 refused with more than one input.
 
@@ -193,9 +193,10 @@ the failed unit's object and depfile are removed (including stale files from an 
 exits nonzero. A missing depfile is never treated as success. Callers that do not use a manifest keep the existing
 single, multi-input and option behaviour unchanged.
 
-**Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
-rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
-`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, depfile file sets against clang's
+**Tests:** `wf_gates --fixture options BUSTER_WF_CC CLANG BUSTER_WF` and `--fixture driver`, with the same arguments, run by
+`wf_gates`' `self` gate ([suites](#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
+`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt` and `--host-tier`. `driver` checks
+depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
 installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
@@ -616,8 +617,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
-  an unpadded buffer). The `self` gate runs `--test` and its fixture scripts at once, `values/check.sh` its units and
-  tile targets in a stripe per CPU and `driver/check.sh` its sections 1 to 3 beside 4 to 8; the `rad` gate runs the
+  an unpadded buffer). The `self` gate runs `--test`, its fixture suites and `values/check.sh` at once, the script its units and
+  tile targets in a stripe per CPU; the `rad` gate runs the
   five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
@@ -2501,11 +2502,11 @@ clang's object or stop the compile with a diagnostic naming them:
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required` (EXTRA: the driver's level), `pptok` or `preamble` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`
-([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
+`required` (EXTRA: the driver's level), `pptok`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
+`wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
-`values` and `driver` are still `check.sh` scripts.
+`values` is still a `check.sh` script.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
