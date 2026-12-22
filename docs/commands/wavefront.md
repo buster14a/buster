@@ -489,6 +489,47 @@ compiled them all.
   base's, and the same binary without the scan read the same.
 - **Fixture:** `tests/wavefront/values/unity.c` (below).
 
+## Header declarations are read by the phrase in front of their name (#5928)
+
+Headers mix keyword and named types, pointers, attributes and parentheses in no order a branch predictor knows, and
+most of what they declare is never used. But they spell few phrases: musl's 1,336 units have some 400 of them.
+`c_wavefront_decl_phrase.c` remembers what a phrase says, and binds a declaration without a branch on its spelling.
+
+- **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
+  pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
+  kept back. `wf_lower_tile` reads everything else, from the declaration's first token: definitions, struct bodies, a
+  second declaration of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
+  and for the optimizing path, which note each declaration there.
+- **The phrase** (`WfPhraseMemo`, `wf_fs_phrase`) is the kinds of the up to eight tokens to the first `(` or the `;`,
+  `extern const char * f (`, and what is bound to the first name from there on. That is the type's name, or behind
+  keywords the declared name itself, which is then new. The memo's result depends on nothing else, so it holds in
+  every unit. A phrase this file does not read is remembered as refused. The table is direct-mapped with 256 entries:
+  with 128, musl's units learned the same phrases 6,000 times over.
+- **Attribute lists** (`WfAttrMemo`) are known by their tokens' kinds and values. One that does nothing here, or only
+  gives a visibility or makes a function inline, is remembered; a list with any other attribute `wf_attr_kind` knows is
+  refused, so a new attribute needs no change here. A list with a string holds for its unit, since a string's value is
+  a place in the unit's text. Any other holds until a reset gives identifiers new numbers (`attr_memo_gen`).
+- **The loop** (`wf_fs_phrase_run`) takes a declaration's end from `top_end_mask`, not from reading it, so the core
+  starts the next declaration while it still reads this one. A plain prototype or typedef is 172 instructions, 219 with
+  a list behind it, where `wf_lower_tile` takes 340 to 1,720. `wf_fs_listed_decl` gathers the tokens around attribute
+  lists into the same phrase: the intrinsics' functions, objects, and results of type `struct tag *`.
+- **Measured** on the 9700X against `e54ca6b4`, cold `buster-wf-cc`, `wf_bench --pair --copies 4` at the eight standard
+  placements, head over main ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5928-header-phrases-2026-12-22)):
+
+  | | `sqlite3.c` | `shell.c` | `radbin` | `lnk` | Lua, 33 units | musl, 1,336 units | `raddbg` | mean |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | mean of placements | 0.9993 | 0.9983 | 0.9901 | 0.9935 | 0.9658 | 0.9647 | 0.9981 | 0.9871 |
+  | slowest placement | 1.0012 | 1.0016 | 0.9923 | 0.9975 | 0.9733 | 0.9699 | 1.0004 | 0.9894 |
+
+  Objects are byte-identical. Branch-free reading without the memo took 432 instructions a declaration and was 0.4%
+  slower than main: only one declaration then fits the core's window. The same memo for definitions' parameters
+  removed their mispredictions from the reader and none from the compile, and was not kept.
+- **Fixtures:** `tests/wavefront/values/decl_phrase.c` compares types, qualifiers and calls with clang, at every tile
+  target. `buster-wf --test` has two: `wf_test_decl_phrase_parity` compiles seven texts at four tile targets both ways,
+  since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type extras,
+  symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
+  identifiers to other names. A new form of declaration belongs in the first one's text.
+
 ## M0 instrumentation and verification commands
 
 The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
