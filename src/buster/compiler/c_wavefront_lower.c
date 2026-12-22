@@ -8490,6 +8490,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 q += 1u;
             }
             const uint32_t rp = q - 1u;
+            wf_expect(eng, rp > p + 1u, rp);
             uint32_t ty = 0u;
             uint32_t cn = 0u;
             // An aligned typedef's own alignment answers `_Alignof` (#5571). A declaration's consumer has read the
@@ -17462,8 +17463,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 }
             }
             // The operand is read to its end, but for a variable length array's type (#5560) and a statement expression's
-            // block, whose types this does not infer.
-            wf_expect(eng, q >= pe || kinds[q - 1u] == WF_TOK_LBRACE || wf_can_start_type(eng, kinds[q - 1u], datas[q - 1u]) ||
+            // block, whose types this does not infer. An `i[p]` goes on from its `]`.
+            wf_expect(eng, index_first || q >= pe || kinds[q - 1u] == WF_TOK_LBRACE || wf_can_start_type(eng, kinds[q - 1u], datas[q - 1u]) ||
                                wf_can_start_type(eng, kinds[q], datas[q]), q);
 
             if (index_first)

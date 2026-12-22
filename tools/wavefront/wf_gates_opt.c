@@ -270,7 +270,6 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 2u, "" },
     { "label_diff", 11u, "" },
     { "packed_bitfield", 1u, "" },
-    { "paren_declarators", 1u, "" },
     { "paren_str", 2u, "" },
     { "pointee_addr", 1u, "" },
     { "prefetch", 7u, "" },

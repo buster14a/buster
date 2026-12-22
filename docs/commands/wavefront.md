@@ -11,7 +11,8 @@ evaluation and lowering, and proves which three dependences stay ordered. It is 
 
 [A correctness architecture](../correctness-architecture.md) classifies every transformation of the compiler and the
 linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
-and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
+and metamorphic tests, self-hosting), with the price of each inline check. It is a design; its refusal of skipped tokens
+is built ([below](#tokens-that-no-reader-consumes-5836)).
 
 [A data-parallel preprocessor](../preprocessor-digest-spine.md) splits directive processing into file digests with no
 order and one ordered step per directive event, with the exact rules for macro semantics, locations and diagnostics
@@ -2830,6 +2831,44 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Tokens that no reader consumes (#5836)
+
+The lowerer has many readers, and one that met a token it did not expect used to step over it: `return 0 1;`,
+`int a[2] = { 1 2 };`, `int float x;` and `if (a;)` compiled, and so did valid code that a reader could not read, with a
+part missing. Counting the arms that step (the C3 census) can't finish, because each new reader can add one. Three checks
+hold whichever reader it is. Each fails the compile with a message such as `line 3: unexpected '1' after '0'`: the line
+is the unit's own, and is left out where the token comes from a header or a macro's body.
+
+- **Pairs** (`c_wavefront_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before any
+  reader does. There it refuses two neighbours that no C program holds, by 24 rules of the form "no token of this set just
+  after one of that set" (a constant after a constant, a `;` after a `*`, `float` after `int`), and `name name` after a
+  token that starts no declaration (`int a b`). So the body of a function that is never emitted is held to them too. The
+  rules must accept every valid program, GNU extensions included. A pair that is valid anywhere is in no rule, except in
+  an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
+- **Ends.** Each reader's end is checked by the one that called it: an expression slice is read to its end, an operand
+  exists, a statement ends at its `;`, an item of a declarator, member or enumerator list starts after a `,`
+  (`wf_expect_item`), an initializer's element after a `,`, a `{` or its designator (`wf_expect_init_item`), and a
+  file-scope declaration after the last one's `;` or `}`. C3's 16 `refuse` arms now fail.
+- **Bodies.** A function's body is read to its `}`, every block closes at its own `}` (`wf_expect_block_end`), and after
+  the readers outside the body's loop the next statement must be able to start (`wf_stmt_can_start`). The trace build asks
+  that before every statement. `buster-wf --test` plants a silent `p += 1` there, before each statement and `}` of a unit
+  in turn, and each of the 45 compiles must fail (`wf_test_seed_skip`).
+
+Refusing what a reader could not read showed valid programs that had been compiled wrongly. They now compile:
+parenthesized declarators of members, locals and typedefs ([#5835](https://github.com/buster14a/buster/issues/5835):
+musl's `typedef ssize_t (cookie_read_function_t)(void *, char *, size_t);` made `size_t` signed), a typedef of an array of
+function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vectors clang's `<emmintrin.h>` names, are
+bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported.
+
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
+`static inline` function that nothing calls. Items past the end of a braced initializer are stepped over, as clang
+discards them, and an attribute's own arguments are read only for the attributes that change the object.
+
+- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 249 invalid one-line units, each refused by clang and gcc, and
+  `tokens-ok.txt` 93 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
+  values with clang's.
+- **Cost:** COSTTEXT
 
 ## Where a `#` starts a directive (#5912)
 
