@@ -33,7 +33,7 @@ always check existing `buster-performance` records and single-stage ceilings
 before filing issues or spending 9700X lock time. Challenge pass boundaries
 with falsifiable `0C` censuses rather than treating them as fixed, while
 distinguishing true overhead from sequential L1/L2 vectorization buffers
-(`WfTile`, `T1S` SoA, `WfMop` + 16-wide `wf_encode_flush`, branchless `PP`
+(`WfTile`, `T1S` SoA, `mops[]` + 16-wide `wf_encode_flush`, branchless `PP`
 literal copy) that beat scalar pass deletion on Zen 5. Put multicore scaling
 and relaxed-constraint wins strictly second, and claim a single-core ceiling
 only when derived from explicit bottom-up `(insns/tok, bmiss/tok)` arithmetic.
@@ -256,10 +256,8 @@ A part that stays scalar says why with measurements on the 9700X, as "SIMD: what
 pays" in `docs/object-writer-and-linker.md` does. The owner set this rule
 against [#15](https://github.com/buster14a/buster/issues/15)'s
 premise that the parser and type checker are inherently sequential.
-[#115](https://github.com/buster14a/buster/issues/115) lists the issues that
-apply it under "Data-parallel first". "SIMD and Zen 5" in
-[the C coding style](docs/coding-style.md) has the Zen 5 costs that shape these
-designs and the compilers already built this way.
+"SIMD and Zen 5" in [the C coding style](docs/coding-style.md) has the Zen 5
+costs that shape these designs and the compilers already built this way.
 
 ## Reading and maintaining this guide
 
@@ -272,6 +270,21 @@ benchmark recipes in the owning guide, not in this file. A new command adds or
 updates its guide and one compact index line here. CI limits this file to
 **30,000 bytes** and `CLAUDE.md`, which imports only it, to 1,024; do not raise
 the limits to accommodate module detail.
+
+## How much to check
+
+- Run the tests for what you changed, once. Before pushing, run the area's full
+  gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
+  commands for the linker. Don't re-run a check that passed on the same code.
+- Benchmark a change to a default path, a throughput claim, or what another
+  rule here asks to be measured: one paired main-vs-head comparison on the
+  9700X, with its numbers in the PR. Repeat it only if noise hides the answer.
+- Check as much as you need to for wrong code, a failure that is hard to
+  reproduce, and the sanitizer runs a change needs before it is queued.
+- Do what was asked. File other work you notice as an issue and leave it alone.
+- Judge other agents' reviews and warnings yourself: fix what you confirm and
+  answer the rest with the reason. Issue claims, the 9700X's lock and the
+  `cores` queue still bind.
 
 ## Sharing the 9700X
 
@@ -348,7 +361,10 @@ changing translation units, flags or code-placement experiments.
 
 ## Current repository and exact smoke commands
 
-From the repository root, on the approved Linux Ryzen 7 9700X host:
+From the repository root, on the approved Linux Ryzen 7 9700X host. This is a
+list to pick from, not a checklist: build, then run the commands of the module
+you changed, and its benchmark only where "How much to check" asks for one. The
+wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
 
 ```sh
 ./build.sh --config Release
