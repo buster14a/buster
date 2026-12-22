@@ -174,7 +174,7 @@ static bool foreign_driver_dedup_same_cie(const ForeignDriverDedupFrames* a, uin
 
 // The frames of a pooled output against those of the same link's without pooling: each FDE is the same function's, in
 // the same order, with the same range, LSDA and instructions and a CIE alike; what the section lost is CIEs; and
-// .eh_frame_hdr has each FDE once, by its function's address. `kept`, the CIEs it must have, or UINT64_MAX for one of
+// .eh_frame_hdr has each FDE once, by its function's address, unless the unpooled output has none either. `kept`, the CIEs it must have, or UINT64_MAX for one of
 // each kind that the unpooled output has.
 static void foreign_driver_dedup_compare(ForeignTestTally* tally, String8 plain_file, String8 pooled_file, uint16_t type, uint64_t kept, const char* name, Arena* arena)
 {
@@ -226,7 +226,8 @@ static void foreign_driver_dedup_compare(ForeignTestTally* tally, String8 plain_
         indexed = entry[0] > last && fde < pooled.fde_count && pooled.fdes[fde].initial == (int64_t)header->sh_addr + entry[0];
         last = entry[0];
     }
-    foreign_test_expect(tally, indexed, "the header has each pooled FDE by its function's address", name);
+    const bool headerless = walked && header == 0 && executable_test_section(&plain.image, ".eh_frame_hdr") == 0;
+    foreign_test_expect(tally, indexed || headerless, "the header has each pooled FDE by its function's address", name);
     const Elf64_Shdr* plain_note = executable_test_section(&plain.image, ".note.gnu.property");
     const Elf64_Shdr* pooled_note = executable_test_section(&pooled.image, ".note.gnu.property");
     foreign_test_expect(tally, (plain_note == 0) == (pooled_note == 0) && (plain_note == 0 || (plain_note->sh_size == pooled_note->sh_size &&
@@ -411,6 +412,29 @@ static const ForeignDriverDedupCase foreign_driver_dedup_cases[] = {
         },
         .kept = 2,
         .cut = true,
+    },
+    {
+        // After literal pooling, whose link the writer then has: the program asks for one literal at one address.
+        .name = "literals",
+        .sources = {
+            "caught literals_a, 1, keeper\nfunction literals_b, 2\n.section .rodata.str1.1,\"aMS\",@progbits,1\n.globl literal_a\nliteral_a:\n.asciz \"the same\"\n",
+            "function literals_c, 3\ncaught literals_d, 4, keeper\n.section .rodata.str1.1,\"aMS\",@progbits,1\n.globl literal_b\nliteral_b:\n.asciz \"the same\"\n",
+            ".data\nliterals:\n.quad literal_a,literal_b\n.text\n.globl _start\n_start:\nexpect literals_a, 1\nexpect literals_b, 2\nexpect literals_c, 3\nexpect literals_d, 4\n"
+            "mov literals(%rip),%rax\ncmp literals+8(%rip),%rax\njne failed\nfinish\n",
+        },
+        .options = { "--merge-strings" },
+        .kept = 2,
+    },
+    {
+        // Without .eh_frame_hdr, whose lanes' shares are the same.
+        .name = "headerless",
+        .sources = {
+            "function headerless_a, 1\ncaught headerless_b, 2, keeper\n",
+            "caught headerless_c, 3, keeper\nfunction headerless_d, 4\n",
+            ".text\n.globl _start\n_start:\nexpect headerless_a, 1\nexpect headerless_b, 2\nexpect headerless_c, 3\nexpect headerless_d, 4\nfinish\n",
+        },
+        .options = { "--no-eh-frame-hdr" },
+        .kept = 2,
     },
     {
         // A personality's absolute address, which the loader relocates in its CIE.
@@ -686,6 +710,12 @@ static void foreign_driver_dedup_test_exceptions(ForeignTestTally* tally, const 
         snprintf(name, sizeof(name), "dedup_cpp_%s_lanes8", names[kind]);
         const String8 eight = foreign_driver_test_invoke(tally, directory, name, "-o", line->ours, line->our_count, true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_same(one, eight), "every lane count pools the same C++ bytes", name);
+        if (kind == 1)
+        {
+            // Without a header the unwinder walks the .eh_frame that crtbeginT.o registers, CIE pointers and all.
+            foreign_test_add(line, (char*)"--no-eh-frame-hdr", true, false);
+            foreign_driver_test_invoke(tally, directory, "dedup_cpp_static_headerless", "-o", line->ours, line->our_count, true, 42, arena);
+        }
         if (!shared)
         {
             foreign_driver_dedup_compare(tally, plain, one, kind == 1 ? ET_EXEC : ET_DYN, UINT64_MAX, names[kind], arena);

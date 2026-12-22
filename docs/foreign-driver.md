@@ -85,7 +85,9 @@ start), the interpreter's discovery, the first inputs' opening, with their
 objects' bytes when they chose the lanes, the resolution with each of its phases on the
 slowest lane, the conversion, the optional passes, the write with each of the
 writer's phases on lane 0, and the release), as wild's `--time` and mold's
-`--perf` report theirs. `--startup-applies-irelative` says that a static link's own startup
+`--perf` report theirs. `--dedup-unwind` has no stage of its own since #5897:
+its cost is in the write's `count`, `layout` and `chunks`, and is the
+difference to the same link without the option. `--startup-applies-irelative` says that a static link's own startup
 applies its `IRELATIVE` relocations (below, "What a static executable and a
 static PIE hold"). `--help` describes the supported
 command forms. The entry is a forced undefined reference during resolution,
@@ -374,8 +376,11 @@ command. Literal pooling does not authorize replay of original relocations or
 unwind offsets. No such pass runs after it. The final writer uses the selected
 lane count, and with `--dedup-unwind` pools the CIEs as it lays `.eh_frame`
 out ("Pooling CIEs" in `docs/object-writer-and-linker.md`): in executables and
-shared libraries, but not with a linker script, in a 32-bit output or with
-`--emit-relocs`, which keep every CIE.
+shared libraries, after literal pooling and with or without `.eh_frame_hdr`,
+but not with a linker script, in a 32-bit output or with `--emit-relocs`, which
+keep every CIE. (`--emit-relocs` has a fault of its own, pooling or not: on more
+than one lane its relocations' addresses are wrong,
+[#5932](https://github.com/buster14a/buster/issues/5932).)
 
 The original `Foreign`, its input mappings, the names arena, every compact
 link and the CIE history remain alive through writing. A caller that goes on
