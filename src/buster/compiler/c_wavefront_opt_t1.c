@@ -864,7 +864,7 @@ static bool wf_t1_count_uses(WfT1Ctx* cx, uint32_t loop, bool* out_dirty, uint32
                     known = false;
                 }
                 if (in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_CALL_HELPER ||
-                    in->op == WF_IR_OP_INLINE_ASM || (in->op >= WF_IR_OP_ATOMIC_LOAD && in->op <= WF_IR_OP_FENCE) ||
+                    in->op == WF_IR_OP_INLINE_ASM || in->op == WF_IR_OP_X86_SYS || (in->op >= WF_IR_OP_ATOMIC_LOAD && in->op <= WF_IR_OP_FENCE) ||
                     (in->op >= WF_IR_OP_MEMCPY && in->op <= WF_IR_OP_AGG_STORE) ||
                     (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
                 {

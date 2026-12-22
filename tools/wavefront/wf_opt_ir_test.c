@@ -598,7 +598,7 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         else
         {
             const WfOptVerifyResult vr = wf_opt_verify_module(&vs, &lm);
-            const bool expect_leaf[6] = { true, false, false, false, false, false };
+            const bool expect_leaf[6] = { true, false, false, false, true, false }; // an asm statement calls nothing
             if (!vr.ok || lm.func_count != 6u)
             {
                 fprintf(stderr, "FAIL [leaf_check]: verify failed: %s\n", vr.msg);
@@ -755,10 +755,16 @@ static bool test_verifier_negative_suite(void)
         "extern fn @__divti3(i64) -> i64\n"
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:i64 = param 0\n  %1:i64 = call.helper @__divti3(%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
-    // 6. Fake leaf with inline_asm
-    ok = wf_test_expect_verify_err("fake_leaf_asm",
-        "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
-        "bb0:\n  inline_asm\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    // 6. x86-64 instructions on a type or in an operation that hasn't them
+    ok = wf_test_expect_verify_err("x86_narrow",
+        "fn @f(i16) -> i16 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i16 = param 0\n  %1:i16 = x86.un bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_operands",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un bzhi %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_memory",
+        "fn @f(ptr) -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:ptr = param 0\n  x86.sys popcnt %0\n  ret\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     // 7. Fake leaf with i128 sdiv (implicit runtime helper)
     ok = wf_test_expect_verify_err("fake_leaf_i128div",
         "fn @f(i128, i128) -> i128 [acyclic, leaf, loop_count=0] {\n"

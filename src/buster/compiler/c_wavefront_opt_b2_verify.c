@@ -96,7 +96,7 @@ static bool wf_b2v_is_barrier(const WfOptInst* ins)
     const uint8_t op = ins->op;
     return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
-           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || wf_b2v_is_volatile_load(ins);
+           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || wf_b2v_is_volatile_load(ins);
 }
 
 // A row that runs whether or not its value is used.
@@ -510,6 +510,9 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_VA_COPY] = { WF_MOP2_VA_COPY, 2u, 0u, 0u },
     [WF_IR_OP_VA_END] = { WF_MOP2_VA_END, 1u, 0u, 0u },
     [WF_IR_OP_UNREACHABLE] = { WF_MOP2_UD2, 0u, 0u, 0u },
+    [WF_IR_OP_X86_UN] = { WF_MOP2_X86, 1u, 1u, 0u },
+    [WF_IR_OP_X86_BIN] = { WF_MOP2_X86, 2u, 1u, 0u },
+    [WF_IR_OP_X86_SYS] = { WF_MOP2_X86_SYS, 1u, 1u, 0u },
 };
 
 // A two-operand arithmetic row's forms: both operands in registers, the second an immediate, one of them a folded load,
@@ -1379,6 +1382,7 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(c->fn->insts[ins->op1].ty) : want.width; // it has no result
     want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(c->fn->insts[ins->op0].ty) : 0u;
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
+    want.op = ins->op == WF_IR_OP_X86_SYS && want.aux > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
 }
 
@@ -1722,7 +1726,7 @@ static bool wf_b2v_clobbers(uint8_t op)
 {
     return op == WF_MOP2_CALL_REL || op == WF_MOP2_CALL_IND || op == WF_MOP2_MEMCPY || op == WF_MOP2_MEMMOVE ||
            op == WF_MOP2_MEMSET || op == WF_MOP2_ATOMIC_RMW || op == WF_MOP2_VA_START || op == WF_MOP2_VA_ARG ||
-           op == WF_MOP2_VA_COPY || op == WF_MOP2_WIDE;
+           op == WF_MOP2_VA_COPY || op == WF_MOP2_WIDE || op == WF_MOP2_X86_SYS;
 }
 
 static bool wf_b2v_mop_commutes(uint8_t op)

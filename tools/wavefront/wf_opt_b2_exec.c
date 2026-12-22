@@ -880,7 +880,7 @@ static bool b2x_covers(const WfB2iShapes* ran, const WfOptModule* mod)
             shapes += n != 0u ? 1u : 0u;
             if (n != 0u && ran->cond[op][cc] == 0u)
             {
-                fprintf(stderr, "[exec] FAIL: no generated function runs %s with condition %u, which the module has %llu times\n", wf_b2i_op_name((uint8_t)op), cc, (unsigned long long)n);
+                fprintf(stderr, "[exec] FAIL: no generated function runs %s with condition or instruction %u, which the module has %llu times\n", wf_b2i_op_name((uint8_t)op), cc, (unsigned long long)n);
                 missing += 1u;
             }
         }

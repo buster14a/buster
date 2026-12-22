@@ -284,6 +284,40 @@ static void b2x_gen_arith(B2xGen* g)
             BUSTER_B2X_WIDE("4", "0", "1") "  %5:i64 = i128.lo %4\n  %6:i64 = i128.hi %4\n  %7:i64 = sub %5, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
 }
 
+// The instructions that C has no operator for. A zero has no index of its first or last bit, so those two take none.
+static void b2x_gen_x86(B2xGen* g)
+{
+    static const char* const types[2] = { "i32", "i64" };
+    static const char* const one[4] = { "tzcnt", "lzcnt", "popcnt", "bswap" };
+    static const char* const some[2] = { "bsf", "bsr" };
+    static const char* const set[2] = { "0x8000000", "1" };
+    static const char* const lines[4] = { "prefetchnta", "prefetcht2", "prefetcht1", "prefetcht0" };
+    for (uint32_t t = 0u; t < 2u; t += 1u)
+    {
+        const char* const ty = types[t];
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            b2x_def(g, B2X_ANY, "$a_$b", "$b", "$b", "  %1:$b = x86.un $a %0\n  ret %1\n", BUSTER_B2X_ARGS(one[i], ty));
+            b2x_def(g, B2X_ANY, "$a_$b_live", "$b, $b", "$b", "  %2:$b = x86.un $a %0\n  %3:$b = sub %2, %0\n  %4:$b = x86.un $a %1\n  %5:$b = xor %3, %4\n  ret %5\n",
+                    BUSTER_B2X_ARGS(one[i], ty));
+        }
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            b2x_def(g, B2X_ANY, "$a_$b", "$b", "$b", "  %1:$b = iconst $c\n  %2:$b = or %0, %1\n  %3:$b = x86.un $a %2\n  %4:$b = sub %3, %0\n  ret %4\n",
+                    BUSTER_B2X_ARGS(some[i], ty, set[i]));
+        }
+        b2x_def(g, B2X_ANY, "bzhi_$a", "$a, $a", "$a", "  %2:$a = x86.bin bzhi %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(ty));
+        b2x_def(g, B2X_ANY, "bzhi_$a_live", "$a, $a", "$a", "  %2:$a = x86.bin bzhi %1, %0\n  %3:$a = sub %2, %0\n  %4:$a = xor %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(ty));
+    }
+    // These leave memory alone, and what is loaded after them is what was there.
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        b2x_def(g, B2X_MEMORY, "$a_load", "ptr, i64", "i64", "  x86.sys $a %0\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = xor %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(lines[i]));
+    }
+    b2x_def(g, B2X_MEMORY, "keep_store", "ptr, i64", "i64", "  store %0, %1 align 1 alias 0\n  x86.sys keep %0\n  inline_asm\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = add %2, %1\n  ret %3\n",
+            BUSTER_B2X_ARGS(""));
+}
+
 static void b2x_gen_compare(B2xGen* g)
 {
     static const char* const consts[] = { "0", "1", "0xffffffffffffffff", "0x64", "0x12345678" };
@@ -1126,6 +1160,7 @@ static void b2x_generate(B2xGen* g)
     }
     b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n");
     b2x_gen_arith(g);
+    b2x_gen_x86(g);
     b2x_gen_compare(g);
     b2x_gen_convert(g);
     b2x_gen_float(g);

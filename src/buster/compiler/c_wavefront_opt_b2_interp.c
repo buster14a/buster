@@ -222,7 +222,8 @@ static const char* const wf_b2i_op_names[WF_MOP2_OP_COUNT] = {
     BUSTER_WF_B2I_NAME(JMP),          BUSTER_WF_B2I_NAME(JCC),          BUSTER_WF_B2I_NAME(JMP_TABLE),
     BUSTER_WF_B2I_NAME(JMP_IND),      BUSTER_WF_B2I_NAME(RET),          BUSTER_WF_B2I_NAME(UD2),
     BUSTER_WF_B2I_NAME(LEA_BLOCK),    BUSTER_WF_B2I_NAME(COPY),         BUSTER_WF_B2I_NAME(FILL),
-    BUSTER_WF_B2I_NAME(WIDE),         BUSTER_WF_B2I_NAME(RESULT),
+    BUSTER_WF_B2I_NAME(WIDE),         BUSTER_WF_B2I_NAME(RESULT),       BUSTER_WF_B2I_NAME(X86),
+    BUSTER_WF_B2I_NAME(X86_SYS),
 };
 
 static const char* wf_b2i_op_name(uint8_t op)
@@ -270,9 +271,11 @@ static uint32_t wf_b2i_form(const WfOptPhysMop* pm)
 static void wf_b2i_count(WfB2iShapes* s, const WfOptPhysMop* pm)
 {
     s->ran[pm->op][wf_b2i_form(pm)][wf_b2i_width_index(pm->width)] += 1u;
-    if (wf_b2i_is_cond(pm->op))
+    if (wf_b2i_is_cond(pm->op) || pm->op == WF_MOP2_X86)
     {
-        s->cond[pm->op][wf_b2_unpack_cc(pm->cc_scale)] += 1u;
+        // Each of X86's instructions is an operation of its own.
+        _Static_assert(WF_X86_COUNT <= 16, "one count for each");
+        s->cond[pm->op][pm->op == WF_MOP2_X86 ? (uint32_t)pm->imm32 : wf_b2_unpack_cc(pm->cc_scale)] += 1u;
     }
 }
 
@@ -2513,6 +2516,18 @@ static void wf_b2i_move_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     }
 }
 
+static void wf_b2i_x86_op(WfB2iMachine* m, const WfOptPhysMop* pm)
+{
+    const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, pm->dst_reg == BUSTER_WF_B2_REG_NONE ? 8u : pm->width);
+    const WfB2iVal b = pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src1_reg, pm->width) : wf_b2i_const(0u);
+    if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+    {
+        bool defined = false;
+        const uint64_t r = wf_interp_x86((uint32_t)pm->imm32, 8u * pm->width, (uint64_t)a.v, (uint64_t)b.v, &defined);
+        wf_b2i_set(m, pm->dst_reg, defined && a.undef == 0u && b.undef == 0u ? wf_b2i_const(r) : wf_b2i_undef());
+    }
+}
+
 static void wf_b2i_alloca_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 {
     const WfB2iVal size = wf_b2i_reg(m, pm->src0_reg, 8u);
@@ -2634,6 +2649,12 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_UITOFP: wf_b2i_int_to_float_op(m, pm, row); break;
         case WF_MOP2_FPTOSI:
         case WF_MOP2_FPTOUI: wf_b2i_float_to_int_op(m, pm, row); break;
+        case WF_MOP2_X86:
+            wf_b2i_x86_op(m, pm);
+            break;
+        case WF_MOP2_X86_SYS:
+            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "an instruction with fixed registers");
+            break;
         case WF_MOP2_I128_MAKE:
         {
             const WfB2iVal lo = wf_b2i_reg(m, pm->src0_reg, 8u);
@@ -2686,14 +2707,15 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_JMP_IND: wf_b2i_computed_goto_op(m, pm); break;
         case WF_MOP2_RET: wf_b2i_ret_op(m, pm); break;
         case WF_MOP2_UD2: wf_b2i_fail(m, WF_INTERP_ERR_UNREACHABLE, "undefined instruction"); break;
-        // No B1 unit makes a vector or a mask, the IR keeps no text for inline asm, and an aggregate is moved by copies.
+        case WF_MOP2_INLINE_ASM:
+            break; // the empty template
+        // No B1 unit makes a vector or a mask, and an aggregate is moved by copies.
         case WF_MOP2_AGG_LOAD:
         case WF_MOP2_AGG_STORE:
         case WF_MOP2_VLOAD_PAGE:
         case WF_MOP2_VBROADCAST:
         case WF_MOP2_VEXTRACT:
         case WF_MOP2_VINSERT:
-        case WF_MOP2_INLINE_ASM:
         case WF_MOP2_OP_COUNT: wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "operation without a meaning here"); break;
     }
 }
