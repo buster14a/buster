@@ -924,7 +924,9 @@ static uint64_t foreign_debug_string_estimate_capacity(const ForeignDebugStringP
     return pool->first_capacity == 0 && every < first ? every : first;
 }
 
-static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
+// The merge on the calling thread alone. `align_mask` is the pool's, a constant 0 for a debug section's strings: their
+// copy of this function does nothing for the alignment of literals.
+BUSTER_INLINE void foreign_debug_strings_merge_1t_aligned(ForeignDebugStringPool* pool, const uint64_t align_mask)
 {
     for (uint32_t s = 0; s < pool->count; s += 1)
     {
@@ -1141,7 +1143,7 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
                                 }
                                 if (out_offset == UINT64_MAX)
                                 {
-                                    const uint64_t gap = (0 - merged_bytes) & pool->align_mask;
+                                    const uint64_t gap = (0 - merged_bytes) & align_mask;
                                     if (gap + len + 1 > pool->limit - merged_bytes || merged_bytes + gap + len + 1 >= UINT32_MAX)
                                     {
                                         foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_CAPACITY, 0);
@@ -1257,6 +1259,52 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
     }
 }
 
+static __attribute__((noinline)) void foreign_debug_strings_merge_1t_literals(ForeignDebugStringPool* pool)
+{
+    foreign_debug_strings_merge_1t_aligned(pool, pool->align_mask);
+}
+
+static __attribute__((noinline)) void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
+{
+    if (pool->align_mask == 0)
+    {
+        foreign_debug_strings_merge_1t_aligned(pool, 0);
+    }
+    else
+    {
+        foreign_debug_strings_merge_1t_literals(pool);
+    }
+}
+
+// The lane's strings that kept their slots into the block, each with its place at its slot. `align_mask` as above.
+BUSTER_INLINE void foreign_debug_strings_copy(ForeignDebugStringPool* pool, const ForeignDebugStringCandidate* candidates, uint64_t count, const uint64_t align_mask)
+{
+    uint32_t current = UINT32_MAX;
+    uint64_t at = 0;
+    uint64_t end = 0;
+    for (uint64_t c = 0; c < count; c += 1)
+    {
+        const ForeignDebugStringCandidate candidate = candidates[c];
+        const ForeignDebugStringSection* section = &pool->sections[candidate.section];
+        at = candidate.section != current ? section->kept_base : at;
+        current = candidate.section;
+        memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
+        pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
+        at += (uint64_t)candidate.length + 1;
+        if (align_mask != 0)
+        {
+            const uint64_t gap = (0 - at) & align_mask;
+            end = at > end ? at : end;
+            memset(pool->merged + at, 0, gap);
+            at += gap;
+        }
+    }
+    if (align_mask != 0)
+    {
+        __atomic_fetch_max(&pool->end, end, __ATOMIC_RELAXED);
+    }
+}
+
 // A pool's strings merged (see the file's comment), by every lane of the calling thread's group: the sections' maps,
 // and the block (pool->merged, pool->merged_bytes) from the pool's arena. Lane 0 reads pool->result after it.
 static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
@@ -1343,6 +1391,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         const bool inserted = foreign_debug_string_proceed(pool);
         if (inserted)
         {
+            const uint64_t align_mask = pool->align_mask;
             uint64_t kept = 0;
             for (uint64_t c = 0; c < mine.candidate_count; c += 1)
             {
@@ -1353,7 +1402,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
                 {
                     mine.candidates[kept] = candidate;
                     kept += 1;
-                    section->kept_bytes += ((uint64_t)candidate.length + 1 + pool->align_mask) & ~pool->align_mask;
+                    section->kept_bytes += ((uint64_t)candidate.length + 1 + align_mask) & ~align_mask;
                 }
             }
             mine.candidate_count = kept;
@@ -1406,29 +1455,16 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         }
         if (foreign_debug_string_proceed(pool) && inserted)
         {
-            uint32_t current = UINT32_MAX;
-            uint64_t at = 0;
-            uint64_t end = 0;
-            for (uint64_t c = 0; c < mine.candidate_count; c += 1)
+            if (pool->align_mask == 0)
             {
-                const ForeignDebugStringCandidate candidate = mine.candidates[c];
-                const ForeignDebugStringSection* section = &pool->sections[candidate.section];
-                at = candidate.section != current ? section->kept_base : at;
-                current = candidate.section;
-                memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
-                pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
-                at += (uint64_t)candidate.length + 1;
-                end = at > end ? at : end;
-                const uint64_t gap = (0 - at) & pool->align_mask;
-                if (gap != 0)
-                {
-                    memset(pool->merged + at, 0, gap);
-                }
-                at += gap;
+                foreign_debug_strings_copy(pool, mine.candidates, mine.candidate_count, 0);
             }
-            __atomic_fetch_max(&pool->end, end, __ATOMIC_RELAXED);
+            else
+            {
+                foreign_debug_strings_copy(pool, mine.candidates, mine.candidate_count, pool->align_mask);
+            }
             lane_sync();
-            if (lane == 0)
+            if (lane == 0 && pool->align_mask != 0)
             {
                 // Without the last string's own padding.
                 pool->merged_bytes = pool->end;
