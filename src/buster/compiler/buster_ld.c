@@ -59,6 +59,7 @@
 #include <buster/compiler/foreign_relink.c>
 #include <buster/compiler/foreign_driver.c>
 #include <buster/compiler/main_response.c>
+#include <buster/compiler/buster_ld_merged.c>
 #include <buster/compiler/buster_ld_daemon.c>
 
 #if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC

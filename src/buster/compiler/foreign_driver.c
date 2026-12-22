@@ -2909,6 +2909,8 @@ struct ForeignDriverRun
     uint64_t* out_slot_sizes;
     uint32_t out_slot_count;
     SymbolId out_entry_symbol;
+    // --merge-strings' merge, whose arrays are the link's arena's: without it, all zero.
+    ForeignLiterals out_literals;
 };
 
 // The link, on lane 0 of its session, whose other lanes serve the stages' lane_run regions.
@@ -3637,9 +3639,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     // A script's layout merges the literals itself, with the option or without (executable_script_dedup_strings).
+    ForeignLiterals literals = { 0 };
     if (succeeded && !driver.help && driver.merge_strings && driver.script == NULL)
     {
-        ForeignLiterals literals;
         if (foreign_literals_begin(&literals, &converted, &foreign, lanes, &arena))
         {
             lane_flow_round_begin(active_flow, FOREIGN_FLOW_LITERALS, &literals, lanes);
@@ -3797,6 +3799,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         if (succeeded && atom_places != 0)
         {
             foreign_driver_follow_places(&foreign, &converted, atom_places);
+            foreign_literals_follow(&literals, atom_places);
         }
         if (succeeded && capture != 0 && capture->captured && (driver.map_path != 0 || driver.print_map))
         {
@@ -3861,6 +3864,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         run->out_slot_sizes = slot_sizes;
         run->out_slot_count = slot_sizes != 0 ? converted.link.atoms.count : 0;
         run->out_entry_symbol = entry_symbol;
+        run->out_literals = literals;
         run->out_captured = true;
     }
     else if (!run->terminal || BUSTER_SANITIZER_RESOURCES)
