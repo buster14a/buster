@@ -408,8 +408,8 @@ static const char* const diff_csmith_sets[][6] = {
     { "--no-volatiles", "--no-volatile-pointers", NULL },
 };
 
-// Writes the program for SEED to PATH.
-static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, const char* log)
+// Writes the program for SEED to PATH, in DIR: Csmith leaves a file platform.info in the directory where it runs.
+static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, const char* dir, const char* log)
 {
     char* argv[16];
     char number[16];
@@ -426,7 +426,7 @@ static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, con
     argv[n++] = "-o";
     argv[n++] = (char*)path;
     argv[n] = NULL;
-    return diff_exec(argv, NULL, log, NULL, 10u) == 0;
+    return diff_exec(argv, dir, log, NULL, 10u) == 0;
 }
 
 // The last line of LOG that says something, for a report.
@@ -647,7 +647,7 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
     else
     {
         snprintf(unit, sizeof(unit), "%s/case.c", dir);
-        ok = ok && diff_csmith(cfg, cfg->seed_first + i, unit, log);
+        ok = ok && diff_csmith(cfg, cfg->seed_first + i, unit, dir, log);
     }
     if (ok)
     {

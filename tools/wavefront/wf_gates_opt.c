@@ -13,30 +13,32 @@
 // x86-64 (SSE2 and x87 included), and an instruction that isn't here fails the gate until someone has checked that and
 // added it.
 static const char* const wf_opt_baseline[] = {
-    "adc",       "add",       "addl",      "addpd",     "addps",     "addsd",     "addss",     "and",       "andl",
-    "andps",     "btc",       "bts",       "call",      "cltd",      "cmova",     "cmovae",    "cmovb",     "cmovbe",
-    "cmove",     "cmovg",     "cmovge",    "cmovl",     "cmovle",    "cmovne",    "cmovns",    "cmovs",     "cmp",
-    "cmpb",      "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",
-    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2ss",
-    "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvttsd2si", "cvttss2si",
-    "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
-    "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",      "fldz",
-    "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",      "fstpl",
-    "fstps",     "fstpt",     "fsubrp",    "fucomip",   "idiv",      "imul",      "incl",      "int3",      "ja",
-    "jae",       "jb",        "jbe",       "je",        "jg",        "jge",       "jl",        "jle",       "jmp",
-    "jne",       "jnp",       "jns",       "jp",        "js",        "lea",       "leave",     "mfence",    "mov",
-    "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",    "movl",      "movq",      "movsb",
-    "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",     "movswl",    "movswq",    "movupd",
-    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",     "mulps",     "mulsd",     "mulss",
-    "neg",       "nop",       "not",       "or",        "orl",       "orps",      "paddb",     "paddd",     "paddq",
+    "adc",       "add",       "addl",      "addpd",     "addps",     "addq",      "addsd",     "addss",     "addw",
+    "and",       "andb",      "andl",      "andps",     "andq",      "andw",      "btc",       "bts",       "call",
+    "cltd",      "cmova",     "cmovae",    "cmovb",     "cmovbe",    "cmove",     "cmovg",     "cmovge",    "cmovl",
+    "cmovle",    "cmovne",    "cmovns",    "cmovs",     "cmp",       "cmpb",      "cmpeqpd",   "cmpeqps",   "cmpeqsd",
+    "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpq",
+    "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2ss",  "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",
+    "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvttsd2si", "cvttss2si", "decq",      "div",       "divpd",     "divps",
+    "divsd",     "divss",     "fabs",      "faddp",     "fchs",      "fdivrp",    "fildl",     "fildll",    "fistpll",
+    "fldcw",     "fldl",      "flds",      "fldt",      "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",
+    "fprem1",    "frndint",   "fsqrt",     "fstp",      "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomip",
+    "idiv",      "imul",      "incl",      "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",
+    "je",        "jg",        "jge",       "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",
+    "jp",        "js",        "lea",       "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",
+    "movd",      "movdqa",    "movdqu",    "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",
+    "movsd",     "movslq",    "movss",     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",
+    "movzwl",    "mul",       "mulpd",     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",
+    "or",        "orb",       "orl",       "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",
     "paddw",     "pand",      "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmullw",
     "pop",       "por",       "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",
     "psrlq",     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
     "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
-    "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "sub",       "subl",
-    "subpd",     "subps",     "subsd",     "subss",     "test",      "testb",     "testl",     "ucomisd",   "ucomiss",
-    "ud2",       "unpcklpd",  "xadd",      "xchg",      "xor",       "xorb",      "xorl",      "xorpd",     "xorps",
+    "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "sub",       "subb",
+    "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "test",      "testb",
+    "testl",     "testq",     "testw",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",      "xchg",
+    "xor",       "xorb",      "xorl",      "xorpd",     "xorps",     "xorq",      "xorw",
 };
 
 static int wf_opt_cmp_mnemonic(const void* key, const void* entry)
@@ -263,6 +265,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "float128", 63u, "" },
     { "fn_typedef_decl", 4u, "" },
     { "gnu_asm", 21u, "" },
+    { "index_first", 2u, "" },
     { "label_diff", 11u, "" },
     { "paren_str", 2u, "" },
     { "pointee_addr", 1u, "" },
@@ -591,18 +594,16 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
 // The required diagnostics (#5564) from the optimizing driver: -O0's lowering, which has the checks, sees every body first.
 static bool wf_opt_diagnostics(const WfGateCfg* cfg)
 {
-    char script[PATH_MAX], log[PATH_MAX];
-    snprintf(script, sizeof(script), "%s/tests/wavefront/diag/required.sh", cfg->repo);
+    char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/opt_required.log", cfg->tmp_dir);
-    char* av[] = { "/bin/sh", script, (char*)cfg->wf_opt_cc_bin, (char*)cfg->clang_bin, "-O2", NULL };
-    const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "required", cfg->wf_opt_cc_bin, "-O2", log, 120u)) == 0;
     if (ok)
     {
         printf("  [self] required diagnostics (#5564) from buster-wf-opt -O2, as from buster-wf-cc PASS\n");
     }
     else
     {
-        fprintf(stderr, "[self] FAIL: tests/wavefront/diag/required.sh with buster-wf-opt -O2:\n");
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture required with buster-wf-opt -O2:\n");
         wf_print_file_tail(log, 4096u);
     }
     return ok;
