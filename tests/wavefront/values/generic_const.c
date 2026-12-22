@@ -95,6 +95,14 @@ int* gc_ptr[] = {
     &_Generic(gc_x, int: gc_arr, default: 0)[_Generic(gc_x, int: 3, default: 0)],
     &_Generic(gc_x, int: gc_o, default: gc_o).b[1],
 };
+// Sixteen selections in each other's result expressions, the evaluators' limit; the values suite refuses seventeen.
+#define GC_IN(x) _Generic(gc_x, int: x, default: 0)
+#define GC_IN4(x) GC_IN(GC_IN(GC_IN(GC_IN(x))))
+#define GC_IN16(x) GC_IN4(GC_IN4(GC_IN4(GC_IN4(x))))
+_Static_assert(GC_IN16(7) == 7, "sixteen deep");
+enum { GC_DEEP = GC_IN16(GC_A) + 1 };
+int gc_deep_size[GC_IN16(3)] = { GC_DEEP, sizeof(int[GC_IN16(5)]), GC_IN16(6) };
+int* gc_deep_ptr = GC_IN16(&gc_arr[3]) + 1;
 int (*gc_call)(int) = _Generic(gc_y, long: gc_fn, default: 0);
 const char* gc_str = _Generic(gc_x, int: "int", default: "other");
 

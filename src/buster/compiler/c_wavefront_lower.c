@@ -3059,7 +3059,11 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 uint32_t pick_s = 0u;
                 uint32_t pick_e = 0u;
                 uint32_t next = p;
-                if (gsp == BUSTER_WF_GENERIC_FRAMES || !wf_generic_const_pick_cold(eng, p, limit, &pick_s, &pick_e, &next))
+                if (gsp == BUSTER_WF_GENERIC_FRAMES)
+                {
+                    wf_fail_cold(eng, "generic selections in a constant expression nested too deeply");
+                }
+                if (eng->failed || !wf_generic_const_pick_cold(eng, p, limit, &pick_s, &pick_e, &next))
                 {
                     break;
                 }
@@ -22556,7 +22560,11 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
                 uint32_t pick_s = 0u;
                 uint32_t pick_e = 0u;
                 uint32_t next = c->p;
-                if (gsp < BUSTER_WF_GENERIC_FRAMES && wf_generic_const_pick_cold(eng, c->p, c->limit, &pick_s, &pick_e, &next))
+                if (gsp == BUSTER_WF_GENERIC_FRAMES)
+                {
+                    wf_fail_cold(eng, "generic selections in a constant expression nested too deeply");
+                }
+                if (!eng->failed && wf_generic_const_pick_cold(eng, c->p, c->limit, &pick_s, &pick_e, &next))
                 {
                     wf_ac_push_op_cold(c, &s, WF_AC_OP_GROUP, 0u, 0u, false);
                     s.generics[gsp++] = (WfGenericFrame){

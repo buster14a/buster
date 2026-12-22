@@ -1009,6 +1009,14 @@ static const WfVlRow wf_vl_generic_const[] = {
     { "int f(int v) { switch (v) { case _Generic(x, int: y, default: 1): return 1; } return 0; }", NULL, false },
 };
 
+static const WfVlRow wf_vl_generic_deep[] = {
+    { "_Static_assert(G17(1), \"m\");", NULL, false },
+    { "enum { A = G17(1) };", NULL, false },
+    { "int a[G17(1)];", NULL, false },
+    { "int* r = G17(&x);", NULL, false },
+    { "int r = G17(1);", NULL, false },
+};
+
 static const WfVlRow wf_vl_string[] = {
     { "int x = \"abc\"[4];", NULL, false },
     { "int x = \"abc\"[-1];", NULL, false },
@@ -1486,6 +1494,9 @@ static const WfVlGroup wf_vl_groups[] = {
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
     // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
     { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
+    // Seventeen selections in each other, one more than generic_const.c's, which clang takes.
+    { "generic_const, too deep", BUSTER_WF_VL_ROWS(wf_vl_generic_deep), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "generic selections in a constant expression nested too deeply",
+      .prefix = "int x;\n#define G(v) _Generic(x, int: v, default: 0)\n#define G4(v) G(G(G(G(v))))\n#define G17(v) G(G4(G4(G4(G4(v)))))\n" },
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },

@@ -9,6 +9,8 @@ extern long gc_long;
 extern double gc_double[5];
 extern float gc_float;
 extern int* gc_ptr[4];
+extern int gc_deep_size[3];
+extern int* gc_deep_ptr;
 extern int (*gc_call)(int);
 extern const char* gc_str;
 int gc_case(int v, long w);
@@ -41,6 +43,8 @@ int main(void)
     {
         printf("pointer %d: %d\n", i, *gc_ptr[i]);
     }
+    print_ints("deep", gc_deep_size, 3);
+    printf("deep pointer: %d\n", *gc_deep_ptr);
     printf("call: %d, string: %s\n", gc_call(9), gc_str);
     printf("case: %d %d %d %d\n", gc_case(3, 0), gc_case(4, 0), gc_case(21, 0), gc_case(1, 0));
     print_ints("local", out, gc_local(1, out));
