@@ -5,7 +5,7 @@
 // A splice may also stand between an escape's digits.
 // Strings, prefixed strings, character constants, macro bodies and arguments, #if, #line and skipped groups; the lane
 // tables pad 0 to 70 bytes before the splice, so that it falls on both sides of a 64-byte block edge of the literal's
-// scan, of the lexer's blocks and, at some target, of a tile. check.sh also builds a CRLF copy and compares both with
+// scan, of the lexer's blocks and, at some target, of a tile. The values suite also builds a CRLF copy and compares both with
 // clang at every tile target from 16 to 80. splice_escape_main.c prints every object's bytes.
 
 #include "splice_escape.h"

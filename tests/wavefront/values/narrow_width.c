@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Access widths of char and short call arguments read from volatile and _Atomic objects (#5747): the caller reads the
-// whole object, then converts the value, so no access is narrowed. check.sh disassembles wavefront's object and
+// whole object, then converts the value, so no access is narrowed. The values suite disassembles wavefront's object and
 // rejects a byte or word load from memory in any nw_ function: one call through each path of the direct call (a leaf,
 // the single computed argument, its p->field form, a multi-argument call) and the full path.
 

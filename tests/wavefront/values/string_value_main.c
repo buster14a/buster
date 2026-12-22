@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints the size and bytes of every object of string_value.c; check.sh builds this with clang.
+// Prints the size and bytes of every object of string_value.c; the values suite builds this with clang.
 #include <stddef.h>
 #include <stdio.h>
 

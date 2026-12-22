@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every function of wide.c; check.sh builds this with clang. Addresses are formed from a base that is never
+// Prints every function of wide.c; the values suite builds this with clang. Addresses are formed from a base that is never
 // dereferenced. The loads and the store use one mapped page each, placed where the wide displacement lands.
 #define _GNU_SOURCE
 #include <stdint.h>

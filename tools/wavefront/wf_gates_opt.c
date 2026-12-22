@@ -413,7 +413,7 @@ static bool wf_opt_values(const WfGateCfg* cfg)
         const size_t n = strlen(de->d_name);
         char unit[PATH_MAX + 256];
         snprintf(unit, sizeof(unit), "%s/%.*s.c", values, (int)(n > 7u ? n - 7u : 0u), de->d_name);
-        // A harness of several units has no unit of its own name: wf_gate_self_opt_values and check.sh have those.
+        // A harness of several units has no unit of its own name: wf_gate_self_opt_values and the values suite have those.
         if (n > 7u && n < sizeof(found[0]) && strcmp(de->d_name + n - 7u, "_main.c") == 0 && wf_path_exists(unit))
         {
             snprintf(found[pool.count], sizeof(found[0]), "%.*s", (int)(n - 7u), de->d_name);

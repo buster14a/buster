@@ -4,7 +4,8 @@
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
 // SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required (EXTRA: the driver's
-// level, -O2), pptok, or preamble, options or driver (EXTRA: a buster-wf). The self gate starts each as a process of its own, so that they run at once and keep their logs.
+// level, -O2), pptok, or preamble, options or driver (EXTRA: a buster-wf),
+// or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
 #include <ftw.h>
@@ -178,6 +179,9 @@ enum WfFxView
     WF_FX_SECTIONS,   // sections.c's own: name, type, flags
     WF_FX_TEXT_ALIGN, // .text's alignment
     WF_FX_FUNCTIONS,  // fn_align.c's functions in an executable: start and end address
+    WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
+    WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
+    WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -257,7 +261,39 @@ static bool wf_fx_own_section(const char* name)
            strncmp(name, ".bss.as_", 8u) == 0 || strncmp(name, ".rodata.as_", 11u) == 0;
 }
 
-static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* sym, const char* name)
+// nm's letter for a symbol: U, or T, B, D or R (W and V where weak), in lower case where it is local.
+static char wf_fx_kind(const Elf64_Sym* sym, const Elf64_Shdr* sections, uint32_t section_count)
+{
+    char kind = 'A';
+    const uint32_t bind = ELF64_ST_BIND(sym->st_info);
+    if (sym->st_shndx == SHN_UNDEF)
+    {
+        kind = 'U';
+    }
+    else if (bind == STB_WEAK)
+    {
+        kind = ELF64_ST_TYPE(sym->st_info) == STT_OBJECT ? 'V' : 'W';
+    }
+    else if (sym->st_shndx < section_count)
+    {
+        const Elf64_Shdr* const section = &sections[sym->st_shndx];
+        if ((section->sh_flags & SHF_EXECINSTR) != 0u)
+        {
+            kind = 'T';
+        }
+        else if (section->sh_type == SHT_NOBITS)
+        {
+            kind = 'B';
+        }
+        else
+        {
+            kind = (section->sh_flags & SHF_WRITE) != 0u ? 'D' : 'R';
+        }
+    }
+    return bind == STB_LOCAL && kind != 'U' ? (char)(kind - 'A' + 'a') : kind;
+}
+
+static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* sym, const char* name, const Elf64_Shdr* sections, uint32_t section_count)
 {
     const uint32_t bind = ELF64_ST_BIND(sym->st_info);
     const uint32_t type = ELF64_ST_TYPE(sym->st_info);
@@ -270,6 +306,14 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     {
         wf_fx_add(lines, "%s %s", where, name);
     }
+    else if (view == WF_FX_KINDS && type != STT_SECTION && type != STT_FILE)
+    {
+        wf_fx_add(lines, "%s %c", name, wf_fx_kind(sym, sections, section_count));
+    }
+    else if (view == WF_FX_SIZES && type != STT_SECTION && type != STT_FILE && sym->st_shndx != SHN_UNDEF && strncmp(name, ".L", 2u) != 0)
+    {
+        wf_fx_add(lines, "%s %" PRIu64, name, (uint64_t)sym->st_size);
+    }
     else if (view == WF_FX_SYMBOLS && bind != STB_LOCAL)
     {
         wf_fx_add(lines, "%s %s %s %s %s", type == STT_GNU_IFUNC ? "IFUNC" : "-", bind_name, visibilities[visibility], where, name);
@@ -281,6 +325,41 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && strncmp(name, "fa_", 3u) == 0)
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
+    }
+}
+
+static void wf_fx_view_relocations(WfFxLines* lines, const uint8_t* file, size_t size, const Elf64_Ehdr* header, const Elf64_Shdr* sections, const Elf64_Shdr* section)
+{
+    const Elf64_Shdr* const names = &sections[header->e_shstrndx];
+    const char* const name = wf_fx_string(file, size, names, section->sh_name);
+    const Elf64_Shdr* const symbols = section->sh_link < header->e_shnum ? &sections[section->sh_link] : NULL;
+    lines->ok = name != NULL && symbols != NULL && symbols->sh_link < header->e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset && symbols->sh_offset <= size &&
+                symbols->sh_size <= size - symbols->sh_offset;
+    if (lines->ok)
+    {
+        wf_fx_add(lines, "%s", name);
+    }
+    for (uint64_t i = 0u; lines->ok && i < section->sh_size / sizeof(Elf64_Rela); i += 1u)
+    {
+        Elf64_Rela rela;
+        Elf64_Sym sym;
+        memcpy(&rela, file + section->sh_offset + i * sizeof(rela), sizeof(rela));
+        const uint64_t index = ELF64_R_SYM(rela.r_info);
+        lines->ok = index < symbols->sh_size / sizeof(sym);
+        if (lines->ok)
+        {
+            memcpy(&sym, file + symbols->sh_offset + index * sizeof(sym), sizeof(sym));
+            const char* symbol = wf_fx_string(file, size, &sections[symbols->sh_link], sym.st_name);
+            if (ELF64_ST_TYPE(sym.st_info) == STT_SECTION && sym.st_shndx < header->e_shnum)
+            {
+                symbol = wf_fx_string(file, size, names, sections[sym.st_shndx].sh_name);
+            }
+            lines->ok = symbol != NULL;
+            if (lines->ok)
+            {
+                wf_fx_add(lines, "%s %u %s", name, (uint32_t)ELF64_R_TYPE(rela.r_info), symbol);
+            }
+        }
     }
 }
 
@@ -315,6 +394,13 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
             }
         }
+        else if (view == WF_FX_RELOCATIONS)
+        {
+            if (section->sh_type == SHT_RELA)
+            {
+                wf_fx_view_relocations(lines, file, size, &header, sections, section);
+            }
+        }
         else if (section->sh_type == SHT_SYMTAB)
         {
             lines->ok = section->sh_link < header.e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset;
@@ -329,7 +415,7 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 }
                 else if (name[0] != '\0')
                 {
-                    wf_fx_view_symbol(lines, view, &sym, name);
+                    wf_fx_view_symbol(lines, view, &sym, name, sections, header.e_shnum);
                 }
             }
         }
@@ -1844,8 +1930,9 @@ static void wf_fx_preamble(WfFx* fx)
     printf("preamble fixtures: %u failures\n", fx->bad);
 }
 
-// The drivers' command line: options and driver.
+// The drivers' command line, options and driver; and values.
 #include "wf_gates_driver.c"
+#include "wf_gates_values.c"
 
 // ---------------------------------------------------------------------------
 // 10. The command
@@ -1855,19 +1942,19 @@ static void wf_fx_preamble(WfFx* fx)
 // command line.
 static int wf_fx_main(int argc, char** argv)
 {
-    static const char* const names[9] = { "pragma", "cond", "attributes", "diag", "required", "pptok", "preamble", "options", "driver" };
+    static const char* const names[10] = { "pragma", "cond", "attributes", "diag", "required", "pptok", "preamble", "options", "driver", "values" };
     int result = 2;
     uint32_t suite = 0u;
     WfFx fx = { 0 };
     const char* const suite_name = argc >= 4 ? argv[2] : "";
-    while (suite < 9u && strcmp(names[suite], suite_name) != 0)
+    while (suite < 10u && strcmp(names[suite], suite_name) != 0)
     {
         suite += 1u;
     }
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
-    if (suite == 9u || argc > 6)
+    if (suite == 10u || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|preamble|options|driver BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|preamble|options|driver|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -1891,7 +1978,8 @@ static int wf_fx_main(int argc, char** argv)
             case 5u: wf_fx_pptok(&fx); break;
             case 6u: wf_fx_preamble(&fx); break;
             case 7u: wf_dr_options(&fx); break;
-            default: wf_dr_driver(&fx); break;
+            case 8u: wf_dr_driver(&fx); break;
+            default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
         result = fx.bad == 0u ? 0 : 1;

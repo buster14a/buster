@@ -3,7 +3,7 @@
 // Loop body block scope (#5596): a declaration in the body of a `for` or `while` statement with the loop variable's
 // name is a distinct object. The loop variable still drives the condition and step, and is visible again after the
 // body block ends; nested blocks and empty or non-braced bodies keep their own scope.
-// for_scope_main.c prints every result; check.sh compares it with clang.
+// for_scope_main.c prints every result; the values suite compares it with clang.
 
 long fs_for_body_shadow(void)
 {

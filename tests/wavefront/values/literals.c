@@ -4,7 +4,7 @@
 // a '.' lexes as `1e` `-` `3f`, and intern parses those pieces in length buckets (1, 2, 3, 4+ characters), so the
 // exponent's digits may be parsed before or after the head; a fraction lexes as `1` `.` `5e` `-` `3f`. Each literal
 // is used plainly, in either arm of a conditional, through a macro and twice in arithmetic. literals_main.c prints
-// every function's value; check.sh compares the wavefront build's output with clang's.
+// every function's value; the values suite compares the wavefront build's output with clang's.
 
 #define M0 1e-3f
 #define M1 1e+3f

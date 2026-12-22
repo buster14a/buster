@@ -3,7 +3,7 @@
 // Scoped struct, union and enum tags (#5597): a tag definition in an inner block or function declares a new type that
 // hides an outer tag until the scope ends. Earlier pointers keep the type they were declared with, later functions see
 // the file-scope type unchanged, and lazy file-scope layouts wait until first use rather than being replaced in place.
-// tag_scope_main.c prints every result; check.sh compares it with clang.
+// tag_scope_main.c prints every result; the values suite compares it with clang.
 
 struct tag
 {

@@ -3,7 +3,7 @@
 // Unity packed deferred-store buffer-growth fixture (#5487):
 // Includes three `.c` files so wf_unit_is_unity enables BUSTER_WF_INL_DATA_PACKED, then defines 300 deferred
 // static functions (~16,000 tokens, >7,000 packed dwords). When compiled in a batch (as in wf_gates san/msan
-// and check.sh's batch test), eng->inl_tok_cap starts at 4,096 dwords and eng->inl_def_cap at 256, forcing
+// and the values suite's batch test), eng->inl_tok_cap starts at 4,096 dwords and eng->inl_def_cap at 256, forcing
 // wf_grow_inl_cold across packed bodies and expanding functions before, across, and at the very end of the
 // grown buffer under ASan+UBSan+LSan and MSan (origins).
 

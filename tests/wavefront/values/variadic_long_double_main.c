@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Clang-compiled harness for the variadic long-double argument conversion fixture (#5575). The input values
-// live here so every caller build loads them at run time; check.sh links this harness with every pairing of
+// live here so every caller build loads them at run time; the values suite links this harness with every pairing of
 // variadic_long_double_callee.c and variadic_long_double_caller.c built by wavefront, clang and gcc.
 
 #include <float.h>

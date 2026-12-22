@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every function of array_param.c for three seeds (#5531); check.sh builds this with clang.
+// Prints every function of array_param.c for three seeds (#5531); the values suite builds this with clang.
 
 #include <stddef.h>
 #include <stdint.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints the sizes, _Generic tags and values of auto_type.c (#5576); check.sh builds this with clang.
+// Prints the sizes, _Generic tags and values of auto_type.c (#5576); the values suite builds this with clang.
 #include <stdio.h>
 
 int at_sizes(long* out);

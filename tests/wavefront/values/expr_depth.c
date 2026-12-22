@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Expressions as deep as the expression evaluator's stacks hold (#5437): 63 conditional operator terms,
 // GNU ?: terms, nested && and || operands, assignment targets and unary operators, and 15 nested casts. The
-// conditional, GNU ?: and assignment chains past 32 terms used to compile to the wrong registers; check.sh's
+// conditional, GNU ?: and assignment chains past 32 terms used to compile to the wrong registers; the values suite's
 // refusal cases cover one more of each.
 // Every result must match clang's.
 int ed_g[63];

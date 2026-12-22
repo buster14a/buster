@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every object's bytes and every function's value of esc_range.c; check.sh builds this with clang.
+// Prints every object's bytes and every function's value of esc_range.c; the values suite builds this with clang.
 #include <stdio.h>
 
 extern char esc_hex[2], esc_oct[2], esc_pair[3], esc_u8[4], esc_zeros[3], esc_octs[7], esc_mix[8];

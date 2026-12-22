@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary arithmetic in floating static initializers (#5585): precedence, left associativity, parentheses, unary
 // signs, casts and integer subexpressions at file scope and in static locals. float_init_main.c prints every value;
-// check.sh compares them bit for bit with clang -ffp-contract=off.
+// The values suite compares them bit for bit with clang -ffp-contract=off.
 
 #define FI_D_COUNT 33
 #define FI_F_COUNT 18

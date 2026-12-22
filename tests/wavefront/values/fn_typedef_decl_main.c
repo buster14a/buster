@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Defines the external functions fn_typedef_decl.c declares through function typedefs and prints its values;
-// check.sh builds this with clang.
+// The values suite builds this with clang.
 #include <stdarg.h>
 #include <stdio.h>
 

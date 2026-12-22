@@ -7,7 +7,7 @@
 // assignment), automatic bit-field initialization, integer constant expressions whose casts convert floating
 // constants (enums, array bounds, case labels and _Static_assert), argument, return and conditional conversions,
 // bit-fields, and long double truth in casts, !, &&, ||, ?: and statements.
-// long_double_conv_main.c prints every function's value; check.sh compares it with clang -O0.
+// long_double_conv_main.c prints every function's value; the values suite compares it with clang -O0.
 
 typedef __int128 LdcS128;
 typedef unsigned __int128 LdcU128;

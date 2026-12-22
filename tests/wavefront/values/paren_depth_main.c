@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Harness for paren_depth.c (#5373): prints every result so check.sh compares wavefront against clang.
+// Harness for paren_depth.c (#5373): prints every result so the values suite compares wavefront against clang.
 #include <stdio.h>
 
 extern int pd_global;
