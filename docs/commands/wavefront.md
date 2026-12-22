@@ -918,7 +918,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
     6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
     `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
-    the token it was given, so `("ab")[1]` stays an expression. A member takes a literal whole only if its elements
+    the token it was given, so `("ab")[1]` stays an expression. The literal must fit the element type
+    (`wf_init_str_fits_cold`): outside braces another type is refused, and in braces the literal is left to the
+    element, whose own rules apply. A bare literal's element type is not checked yet. A member takes a literal whole only if its elements
     are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace elision. `check.sh`
     also requires the same object with and without the parentheses at file scope. Function bodies may differ in frame
     size alone, which follows the body's token count.

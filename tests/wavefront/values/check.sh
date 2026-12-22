@@ -582,6 +582,49 @@ if ! "$cc" -c -w '-DP(s)=(s)' "$out/paren_str_same.c" -o "$out/paren_str_same_pa
     echo "paren_str: parentheses around a string literal initializer change the object"
     bad=$((bad + 1))
 fi
+# A literal in parentheses that doesn't fit the array's element type is refused, as clang refuses it: outside braces, and
+# in braces where its address doesn't fit the element (#5892).
+while IFS= read -r body; do
+    printf '%s\n' "$body" > "$out/paren_str_bad.c"
+    rm -f "$out/paren_str_bad.o"
+    if "$clang" -w -c "$out/paren_str_bad.c" -o "$out/paren_str_bad_clang.o" 2> /dev/null; then
+        echo "paren_str: clang compiles $body"
+        bad=$((bad + 1))
+    fi
+    if "$cc" -c -w "$out/paren_str_bad.c" -o "$out/paren_str_bad.o" > "$out/paren_str_bad.txt" 2>&1 ||
+       [ -e "$out/paren_str_bad.o" ] || ! grep -q "wavefront compile failed" "$out/paren_str_bad.txt"; then
+        echo "paren_str: not refused with a diagnostic and no object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+float a[] = ("ab");
+float a[3] = ("ab");
+_Bool a[3] = ("ab");
+long a[] = ("ab");
+char a[] = (L"ab");
+int a[] = ("ab");
+int a[4] = (("a" "b"));
+short a[] = (L"ab");
+int a[] = (u"ab");
+char a[2][4] = ("ab");
+char a[][4] = ("ab");
+char* a[2] = ("ab");
+struct { int s[4]; } a = {("ab")};
+int a[2][4] = {("ab")};
+struct { char s[4]; } a = {(L"ab")};
+char a[2][4] = {(L"ab")};
+struct { unsigned s[4]; } a = {(L"ab")};
+struct { int s[4]; } a = {(U"ab")};
+struct { short s[4]; } a = {(u"ab")};
+void f(void) { float a[] = ("ab"); }
+void f(void) { float a[3] = {("ab")}; }
+void f(void) { struct { float f[3]; } a = {("ab")}; }
+void f(void) { char a[] = (L"ab"); }
+void f(void) { int a[4] = ("ab"); }
+void f(void) { static float a[3] = ("ab"); }
+void f(void) { static _Thread_local char a[3] = (L"ab"); }
+void f(void) { (void)(float[]){("ab")}; }
+UNITS
 # Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
 # instead of compiling to an undefined call. Supported builtins stay accepted (builtins.c, prefetch.c), and an unused
 # macro body, skipped group, stringized name or explicitly declared user function named __builtin_* still compiles.
