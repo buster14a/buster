@@ -73,10 +73,9 @@
 # literals' elements, plain and wide, by subscript, dereference and offset (#5860).
 # label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
 # unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
-# past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. label_diff_gnu.c,
-# compiled by wavefront and by gcc, checks what clang refuses: one- and two-byte elements and `+ n` or `- n`. The check
-# below requires no relocation for a difference, a batch's objects to be the cold ones, and refuses a value that does
-# not fit its element, an address in a narrow one and every other expression over labels.
+# past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. The check below
+# requires no relocation for a difference and a batch's objects to be the cold ones, and refuses what clang refuses:
+# elements of one or two bytes, arithmetic on a difference, a widened one and an address in a narrow element.
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -1399,32 +1398,16 @@ if command -v gcc > /dev/null 2>&1; then
     fi
 fi
 # GNU label differences (#5857), described at the top.
-if command -v gcc > /dev/null 2>&1; then
-    if ! gcc -w "$here/label_diff_gnu.c" -o "$out/label_diff_gnu-gcc" ||
-        ! "$out/label_diff_gnu-gcc" > "$out/label_diff_gnu-gcc.txt"; then
-        echo "label_diff_gnu: the gcc build or run failed"
-        bad=$((bad + 1))
-    elif ! "$cc" -c -w "$here/label_diff_gnu.c" -o "$out/label_diff_gnu-wf.o" ||
-        ! gcc "$out/label_diff_gnu-wf.o" -o "$out/label_diff_gnu-wf" ||
-        ! "$out/label_diff_gnu-wf" > "$out/label_diff_gnu-wf.txt"; then
-        echo "label_diff_gnu: the wavefront build or run failed"
-        bad=$((bad + 1))
-    elif ! cmp -s "$out/label_diff_gnu-gcc.txt" "$out/label_diff_gnu-wf.txt"; then
-        echo "label_diff_gnu: values differ from gcc's (gcc <, wavefront >):"
-        diff "$out/label_diff_gnu-gcc.txt" "$out/label_diff_gnu-wf.txt" | head -20 || true
-        bad=$((bad + 1))
-    fi
-fi
 ldiff="$out/label_diff"
 mkdir -p "$ldiff/cold" "$ldiff/batch"
-printf 'int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const short s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }\n' > "$ldiff/ld_norel.c"
-printf 'int g(int x) { static const void *const t[] = { &&a, &&b }; static const char d = &&b - &&a; goto *t[x]; a: x += d; b: return x; }\n' > "$ldiff/ld_mix.c"
-cp "$here/label_diff.c" "$here/label_diff_gnu.c" "$ldiff/"
-if ! (cd "$ldiff/batch" && "$inl_cc" -c -w ../ld_norel.c ../label_diff.c ../ld_mix.c ../label_diff_gnu.c); then
+printf 'int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const unsigned s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }\n' > "$ldiff/ld_norel.c"
+printf 'int g(int x) { static const void *const t[] = { &&a, &&b }; static const int d = &&b - &&a; goto *t[x]; a: x += d; b: return x; }\n' > "$ldiff/ld_mix.c"
+cp "$here/label_diff.c" "$ldiff/"
+if ! (cd "$ldiff/batch" && "$inl_cc" -c -w ../ld_norel.c ../label_diff.c ../ld_mix.c); then
     echo "label_diff: the batch compile failed"
     bad=$((bad + 1))
 fi
-for tu in ld_norel label_diff ld_mix label_diff_gnu; do
+for tu in ld_norel label_diff ld_mix; do
     if ! (cd "$ldiff/cold" && "$inl_cc" -c -w "../$tu.c") || ! cmp -s "$ldiff/cold/$tu.o" "$ldiff/batch/$tu.o"; then
         echo "label_diff: $tu.o from a batch differs from its cold compile"
         bad=$((bad + 1))
@@ -1449,23 +1432,19 @@ while IFS='|' read -r msg decl; do
     fi
 done <<'UNITS'
 |static const int t[] = { &&c - &&a, &&a - &&c }
-|static const short t[] = { &&b - &&a, &&a - &&b }
-does not fit its initializer element|static const short t[] = { &&c - &&a }
-does not fit its initializer element|static const short t[] = { &&a - &&c }
-does not fit its initializer element|static const unsigned short t[] = { &&a - &&b }
-does not fit its initializer element|static const unsigned char t[] = { &&a - &&b }
-does not fit its initializer element|static const unsigned t[] = { &&b - &&a + 0xffffffffL }
-does not fit its initializer element|static const long t[] = { (unsigned)(&&a - &&b) }
-does not fit its initializer element|static const long t[] = { (unsigned)(&&b - &&a) - 100000 }
-does not fit its initializer element|static const unsigned long t[] = { (unsigned)(&&a - &&b) + 1L }
-|static const long t[] = { (unsigned)(&&b - &&a) + 1L }
-|static const unsigned t[] = { &&a - &&b, (unsigned)(&&a - &&b) + 1 }
-does not fit its initializer element|static const signed char t[] = { &&b - &&a }
-does not fit its initializer element|static const char t[] = { 0, &&a - &&a + 128 }
-does not fit its initializer element|static const long t[] = { (short)(&&c - &&a) }
-does not fit its initializer element|static const int t[] = { &&b - &&a + 0x7fffffff }
-does not fit its initializer element|static const long t[] = { &&b - &&a + 0x7fffffffffffffff }
-|static const signed char t[] = { &&b - &&b + 127, &&b - &&b - 128 }
+|static const unsigned t[] = { &&a - &&b, (unsigned long)(&&c - &&a), (int)(unsigned)(&&b - &&c) }
+|static const int t[] = { (&&a + 4) - &&b, +(&&b - &&a) }
+does not fit its initializer element|static const int t[] = { (&&b + 0x7fffffff) - &&a }
+needs a 4- or 8-byte integer element|static const short t[] = { &&b - &&a }
+needs a 4- or 8-byte integer element|static const unsigned short t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const char t[] = { &&a - &&a }
+unsupported cast|static const int t[] = { (short)(&&b - &&a) }
+unsupported cast|static const long t[] = { (long)(int)(&&b - &&a) }
+narrowed difference|static const long t[] = { (int)(&&b - &&a) }
+narrowed difference|static const unsigned long t[] = { (unsigned)(&&a - &&b) }
+unsupported operation|static const int t[] = { &&b - &&a + 1 }
+unsupported operation|static const int t[] = { 1 + (&&b - &&a) }
+unsupported operation|static const int t[] = { &&b - &&a - 1 }
 narrower than a pointer|static const int t[] = { &&a }
 narrower than a pointer|static const int t[] = { (int)&&a }
 narrower than a pointer|static const short t[] = { &&a + 1 }
@@ -1479,9 +1458,9 @@ unsupported operation|static const int t[] = { (&&a - &&b) * 2 }
 unsupported operation|static const int t[] = { &&a - &&b > 0 }
 unsupported operation|static const int t[] = { (int *)&&a - (int *)&&b }
 it tests a difference|static const int t[] = { (&&a - &&b) ? 1 : 2 }
-needs an integer element|static const _Bool t[] = { &&a - &&b }
-needs an integer element|static const struct { int x : 20; } t[] = { &&a - &&b }
-needs an integer element|static void *const t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const _Bool t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const struct { int x : 20; } t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static void *const t[] = { &&a - &&b }
 floating object|static const double t[] = { &&a - &&b }
 use of undeclared label 'nowhere'|static const int t[] = { &&a - &&nowhere }
 UNITS

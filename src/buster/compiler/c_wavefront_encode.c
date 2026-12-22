@@ -1371,10 +1371,9 @@ static void wf_label_data_resolve_cold(WfEngine* eng)
         const int64_t a = (int64_t)labels[lf.label_a];
         if (lf.data_reloc_idx == UINT32_MAX)
         {
-            const int64_t diff = a - (int64_t)labels[lf.label_b];
-            if (diff >= (int64_t)lf.min && diff <= (int64_t)lf.max)
+            const int64_t v = (int64_t)((uint64_t)(a - (int64_t)labels[lf.label_b]) + (uint64_t)lf.add);
+            if (lf.width == 8u || (v >= INT32_MIN && v <= (lf.is_unsigned ? (int64_t)UINT32_MAX : INT32_MAX)))
             {
-                const uint64_t v = (uint64_t)diff + (uint64_t)lf.add;
                 memcpy((lf.is_tls ? eng->tdata : eng->data_sec) + lf.data_off, &v, lf.width);
             }
             else

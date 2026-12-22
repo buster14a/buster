@@ -1898,14 +1898,13 @@ struct WfLabelDataFixup
     int64_t add;
     uint32_t data_off;
     uint32_t data_reloc_idx; // the relocation of an address, or UINT32_MAX for a difference
-    int32_t min;             // the differences `&&a - &&b` for which the element and every cast keep the value
-    int32_t max;
     uint16_t label_a;
     uint16_t label_b;
-    uint8_t width; // the element's bytes: 1, 2, 4 or 8
-    bool is_tls;   // data_off is in .tdata
+    uint8_t width;    // the element's bytes: 4 or 8
+    bool is_unsigned; // a negative difference wraps
+    bool is_tls;      // data_off is in .tdata
 };
-_Static_assert(sizeof(WfLabelDataFixup) == 32u, "WfLabelDataFixup must be 32 bytes");
+_Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;

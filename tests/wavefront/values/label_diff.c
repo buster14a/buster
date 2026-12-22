@@ -113,7 +113,7 @@ l2:
 // Negative differences in unsigned int elements wrap as any conversion to unsigned int does.
 int ld_unsigned(int x, int *wrapped)
 {
-    static const unsigned u[] = { &&l1 - &&l3, (unsigned)(&&l2 - &&l3), &&l3 - &&l3 };
+    static const unsigned u[] = { &&l1 - &&l3, (unsigned)(&&l2 - &&l3), +(&&l3 - &&l3) };
     static const int i[] = { &&l1 - &&l3, (int)(unsigned)(&&l2 - &&l3) };
     int c = 0;
     *wrapped = (u[0] > 0x80000000u) + 2 * (u[1] > u[0]) + 4 * (u[0] == (unsigned)i[0]) + 8 * (u[1] == (unsigned)i[1]) + 16 * (i[1] < 0);

@@ -683,23 +683,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
     folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
     initializer that is one literal alone skips the evaluator.
-  - `label_diff.c` and `label_diff_gnu.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label
-    addresses in static initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too;
-    `&&a - &&b` is a constant of the element's width (1, 2, 4 or 8 bytes) with no relocation. Both go through
-    `wf_eval_global_addr_cold`, so parentheses, casts and constant conditionals work around them. A
-    `WfLabelDataFixup` holds the two labels, the added constant and the range of differences that the element and
-    every cast can hold, and `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. A
-    value outside the range fails the unit (`does not fit its initializer element`), including a negative one in
-    `unsigned char` or `unsigned short`. A negative one wraps in `unsigned int`, as in clang and gcc, and
-    `unsigned long` keeps its bits; a cast to `unsigned int` that wrapped can't widen to 8 bytes. An address in an
-    element narrower than 8 bytes, a label at file scope, a token left over and any other operation on a label or a
-    difference (`/`, `*`, a comparison, a truth test, a floating, `_Bool`, bit-field or pointer element) fail with a
+  - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
+    initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
+    constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
+    conditionals work around them. A `WfLabelDataFixup` holds the two labels and the element's width, and
+    `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. What a difference may do
+    follows clang: its element has 4 or 8 bytes, a negative one wraps in `unsigned int`, a cast may not widen it or
+    take it below 4 bytes, and arithmetic on it (`+ 1` included), a comparison, a truth test or a floating, `_Bool`,
+    bit-field or pointer element is refused. Two exceptions, where clang stores a wrong value: the offset in
+    `(&&a + 4) - &&b` is kept, and labels cast to pointers to wider types can't be subtracted. A value past a 4-byte
+    element, an address in an element narrower than 8 bytes, a label at file scope and a token left over fail with a
     diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The
     table holds 1,024 elements a function and an element past it fails the unit; functions of one tile used to share
-    it, so 20 functions with 100 labels each failed. `label_diff.c` is compared with clang, also at every tile
-    target; `label_diff_gnu.c` holds what clang refuses (one- and two-byte elements, `+ n`) and is compared with
-    gcc's build. `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1
-    refuses a static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
+    it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
+    `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
+    static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
