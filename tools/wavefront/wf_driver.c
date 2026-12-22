@@ -627,7 +627,7 @@ struct WfTestNames
     WfBind binds[BUSTER_WF_TEST_NAMES];
     uint64_t waiting[BUSTER_WF_TEST_NAMES]; // the parameters and the return type a prototype keeps, or 0
     uint32_t syms[BUSTER_WF_TEST_NAMES];
-    uint8_t extras[BUSTER_WF_TEST_NAMES];
+    uint16_t extras[BUSTER_WF_TEST_NAMES];
     uint32_t count;
     uint32_t inline_defs;
     uint32_t structs;
@@ -706,6 +706,8 @@ static bool wf_test_decl_phrase_parity(void)
         "extern __attribute__((visibility(\"hidden\"))) const int* q1; extern int q2 __attribute__((unused)); extern int q3, *q4;\n"
         "__attribute__((visibility(\"protected\"))) extern volatile int q5; extern __attribute__((aligned(16))) int q6;\n"
         "extern struct s* q7; extern const struct s* const q8; extern struct later* q9;\n"
+        "extern int* restrict s1; extern const int* restrict const volatile s2; extern int* const restrict* restrict* s3[2];\n"
+        "extern const char* restrict* s4; int* restrict* s5(char* restrict); typedef int* restrict s6; extern s6* s7;\n"
         "ta* f1(ta* a, tb* b); extern const ta* f2(const char*, int) __attribute__((nothrow)) __attribute__((nonnull(1)));\n"
         "const int* const f3(void); extern unsigned char(f4)(int); volatile int* f5(void); struct s* f6(struct s*);\n"
         "__attribute__((visibility(\"hidden\"))) int f7(int (*)(int), int[3]); extern int f8(int) __asm__(\"other\");\n"
@@ -849,9 +851,9 @@ static bool wf_test_attr_memo_renumbered(void)
 // at their byte offset, as numbers, so that neither a structure nor a bit's meaning moves without this test.
 static bool wf_test_record_format(void)
 {
-    static const char unit[] = "extern volatile int* a; const char* const* const b = 0; signed char c; long long* d; int e;\n";
+    static const char unit[] = "extern volatile int* a; const char* const* const b = 0; signed char c; long long* d; int e; int* restrict f;\n";
     // One name a letter, in the order above.
-    static const uint16_t expected[5] = { 0x0200u, 0x001cu, 0x0001u, 0x0002u, 0x0000u };
+    static const uint16_t expected[6] = { 0x0002u, 0x0070u, 0x1000u, 0x1000u, 0x0000u, 0x0200u };
     static WfRecorder rec;
     char path[] = "/tmp/wf-record-XXXXXX";
     bool ok = false;
@@ -876,7 +878,7 @@ static bool wf_test_record_format(void)
         const uint64_t size = sizeof(head) + (uint64_t)head[3] * sizeof(WfRecFunc) + (uint64_t)head[4] * 32u + (uint64_t)head[5] * sizeof(WfRecStruct) +
                               (uint64_t)head[6] * sizeof(WfRecField) + (uint64_t)head[7] * 8u + (uint64_t)head[8] * 16u + (uint64_t)head[9] * 8u +
                               (uint64_t)head[10] * 8u;
-        ok = got > 0 && head[0] == UINT32_C(0x31524657) && head[1] == 2u && head[2] == 1u && head[3] == 0u && (uint64_t)got == size;
+        ok = got > 0 && head[0] == UINT32_C(0x31524657) && head[1] == 3u && head[2] == 1u && head[3] == 0u && (uint64_t)got == size;
         uint32_t seen = 0u;
         for (uint32_t i = 0u; ok && i < head[4]; i += 1u)
         {
@@ -885,17 +887,17 @@ static bool wf_test_record_format(void)
             uint16_t extras = 0u;
             memcpy(&id, sym + 4u, sizeof(id));
             memcpy(&extras, sym + 26u, sizeof(extras));
-            const uint32_t letter = id <= eng.ident_count && eng.ident_str_len[id] == 1u ? (uint32_t)wf_ident_ptr(&eng, id)[0] - 'a' : 5u;
-            if (letter < 5u)
+            const uint32_t letter = id <= eng.ident_count && eng.ident_str_len[id] == 1u ? (uint32_t)wf_ident_ptr(&eng, id)[0] - 'a' : 6u;
+            if (letter < 6u)
             {
                 seen |= 1u << letter;
                 ok = extras == expected[letter];
             }
         }
-        ok = ok && seen == 0x1fu;
+        ok = ok && seen == 0x3fu;
         if (ok)
         {
-            printf("wf_test_record_format: version 2, %u symbols, five names' type extras as numbers\n", head[4]);
+            printf("wf_test_record_format: version 3, %u symbols, six names' type extras as numbers\n", head[4]);
         }
         else
         {
