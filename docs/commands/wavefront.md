@@ -1680,11 +1680,13 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
-  - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
-    (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
-    `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
-    `wf_encode_flush` each have pairwise distinct `addr & 0xfff` across the binaries (#5237).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (9 cases).
+  - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
+    (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
+    `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
+    `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
+    binaries. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -1778,21 +1780,31 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
     link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
     non-page-aligned warm sections.
 
+  The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
+  positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
+  sections and the ordinary `.text` move together. With `head` a tree at the change and `base` one at its merge base:
+
   ```sh
-  for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
-    clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
+  pads="0 528 1056 1584 2112 2640 3168 3696"
+  for arm in base head; do
+    for n in $pads; do
+      clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/tools/wavefront/wf_cc.c -o build/$arm-p$n.o
+      clang -DWF_PAD_BYTES=$n -c $arm/tools/wavefront/wf_pad.c -o build/$arm-pad$n.o
+      clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n
+    done
   done
-  build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
+  build/wf_bench --check-placements $(printf 'build/base-cc-p%s ' $pads) ::: $(printf 'build/head-cc-p%s ' $pads)
   ```
 
-  Always keep `0` (the shipping layout, where the page-aligned hot section heads start at page
-  offset 0 and subsequent functions sit at their normal intra-page offsets) in the sweep, include
-  non-64-byte offsets (such as `16`, `32`, `48` and `1040`), and run `wf_bench --check-placements`
-  before timing so any `addr & 0xfff` collision fails the run. Report per-offset ratios rather than
-  a single mean and require the sign to hold at every offset; a difference smaller than an arm's
-  own placement spread (up to 2% on `sqlite3.c`) is decided on `--perf-stages` cycles and
-  instructions, with an untouched stage as the control.
+  A sweep that sets `BUSTER_WF_HOT_PAD_BYTES` alone, as this guide's did before #5942, now fails the check with
+  collisions for `wf_handle_directive` and `wf_warp_inactive_if`: only `wf_pad.o` moves those. Link it at the same pad.
+
+  Run the check before timing. A collision means two pads are one placement. A mismatch means the change moved that
+  function, so at that pad head and base also differ in layout: the ratio there can't be read as the code's alone, and
+  only the ratios over the whole sweep say anything. `wf_bench --pair` takes 8 arms, so time one pad an invocation (base
+  and head, with `--copies`). Pad `0` is the shipping layout. Report the ratio at each pad rather than a single mean,
+  and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
+  `--perf-stages` cycles and instructions, with an untouched stage as the control.
 
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
