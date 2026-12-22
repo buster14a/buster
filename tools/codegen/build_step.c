@@ -1060,54 +1060,71 @@ static void step_shift_padding(void)
     fprintf(stderr, "build.sh shifts: %s's code %s bytes later (its .text is aligned to %lu)\n", source, shift, alignment);
 }
 
-// The end of the JSON string that starts at `at`: past its closing quote, or the text's end.
-static const char* json_string_end(const char* at)
+// A compile database is an array of flat objects whose members' values are strings. Each of these reads one part of it at
+// `at` and gives the text after it, or null where that part isn't there whole.
+static const char* json_space(const char* at)
 {
-    const char* end = at + 1;
-    while (*end != 0 && *end != '"')
+    return at + strspn(at, " \t\r\n");
+}
+
+static const char* json_character(const char* at, char character)
+{
+    const char* begin = json_space(at);
+    return *begin == character ? begin + 1 : 0;
+}
+
+// A string's value without its quotes and as it is escaped, [value, value + length).
+static const char* json_string(const char* at, const char** value, size_t* length)
+{
+    const char* begin = json_character(at, '"');
+    const char* end = begin;
+    while (end != 0 && *end != 0 && *end != '"')
     {
         end += end[0] == '\\' && end[1] != 0 ? 2 : 1;
     }
-    return *end != 0 ? end + 1 : end;
+    const bool whole = end != 0 && *end == '"';
+    *value = whole ? begin : "";
+    *length = whole ? (size_t)(end - begin) : 0;
+    return whole ? end + 1 : 0;
 }
 
-// The string value, without its quotes and as it is escaped, of the member `name` of the flat object [begin, end), or
-// null. The object is a compile database's entry, whose members' values are strings.
-static char* json_member(const char* begin, const char* end, const char* name)
+// An entry, with its `output` and `command` members' values, null where it lacks them.
+static const char* json_entry(const char* at, char** output, char** command)
 {
-    char* value = 0;
-    const char* key = 0;
-    size_t key_length = 0;
-    for (const char* at = begin; value == 0 && at < end; )
+    const char* next = json_character(at, '{');
+    bool more = next != 0;
+    *output = 0;
+    *command = 0;
+    while (more)
     {
-        if (*at == '"')
+        const char* name = 0;
+        const char* value = 0;
+        size_t name_length = 0;
+        size_t value_length = 0;
+        next = json_string(next, &name, &name_length);
+        next = next != 0 ? json_character(next, ':') : 0;
+        next = next != 0 ? json_string(next, &value, &value_length) : 0;
+        if (next != 0 && name_length == 6 && memcmp(name, "output", 6) == 0)
         {
-            const char* next = json_string_end(at);
-            const char* after = next + strspn(next, " \t\r\n");
-            if (*after == ':')
-            {
-                key = at + 1;
-                key_length = (size_t)(next - at) - 2;
-            }
-            else if (key != 0 && key_length == strlen(name) && strncmp(key, name, key_length) == 0)
-            {
-                value = step_format("%.*s", (int)(next - at - 2), at + 1);
-            }
-            at = next;
+            *output = step_format("%.*s", (int)value_length, value);
         }
-        else
+        else if (next != 0 && name_length == 7 && memcmp(name, "command", 7) == 0)
         {
-            at += 1;
+            *command = step_format("%.*s", (int)value_length, value);
         }
+        const char* comma = next != 0 ? json_character(next, ',') : 0;
+        more = comma != 0;
+        next = more ? comma : next != 0 ? json_character(next, '}') : 0;
     }
-    return value;
+    return next;
 }
 
 // compile-commands INPUT=TREE/compile_commands.json OUTPUT=FILE CONFIG=Debug|Release|Develop
 //
 // One configuration's compile commands. Ninja Multi-Config's compile_commands.json has every unit once per
 // configuration, which leaves an editor or a static analyzer to pick one of each by chance; build.sh publishes the
-// configuration it built, as build/compile_commands.json. Each entry is copied as CMake wrote it.
+// configuration it built, as build/compile_commands.json. Each entry is copied as CMake wrote it. An input that isn't a
+// whole database is refused, and the output stays as it was.
 static void step_compile_commands(void)
 {
     const char* input = required("INPUT");
@@ -1115,38 +1132,36 @@ static void step_compile_commands(void)
     char* directory = step_format(".dir/%s/", required("CONFIG"));
     const StepText commands = read_file(input);
     StepText selected = { 0 };
-    const char* begin = 0;
-    for (const char* at = commands.data; *at != 0; )
+    const char* next = json_character(commands.data, '[');
+    const char* end = next != 0 ? json_character(next, ']') : 0;
+    bool more = next != 0 && end == 0;
+    while (more)
     {
-        if (*at == '"')
+        const char* begin = json_space(next);
+        char* object = 0;
+        char* command = 0;
+        next = json_entry(begin, &object, &command);
+        if (next != 0 && object == 0)
         {
-            at = json_string_end(at);
+            // CMake 3.25's entries have no output member; the object is the command's -o argument.
+            const char* argument = command != 0 ? strstr(command, " -o ") : 0;
+            const char* path = argument != 0 ? argument + strlen(" -o ") : "";
+            object = step_format("%.*s", (int)strcspn(path, " "), path);
         }
-        else
+        if (next != 0 && strstr(object, directory) != 0)
         {
-            if (*at == '{')
-            {
-                begin = at;
-            }
-            else if (*at == '}' && begin != 0)
-            {
-                char* object = json_member(begin, at, "output");
-                if (object == 0)
-                {
-                    // CMake 3.25's entries have no output member; the object is the command's -o argument.
-                    char* line = json_member(begin, at, "command");
-                    char* argument = line != 0 ? strstr(line, " -o ") : 0;
-                    object = argument != 0 ? argument + strlen(" -o ") : "";
-                    object = step_format("%.*s", (int)strcspn(object, " "), object);
-                }
-                if (strstr(object, directory) != 0)
-                {
-                    text_add(&selected, "%s%.*s", selected.length == 0 ? "[\n" : ",\n", (int)(at + 1 - begin), begin);
-                }
-                begin = 0;
-            }
-            at += 1;
+            text_add(&selected, "%s%.*s", selected.length == 0 ? "[\n" : ",\n", (int)(next - begin), begin);
         }
+        const char* comma = next != 0 ? json_character(next, ',') : 0;
+        more = comma != 0;
+        end = more || next == 0 ? 0 : json_character(next, ']');
+        next = comma;
+        free(object);
+        free(command);
+    }
+    if (end == 0 || (size_t)(json_space(end) - commands.data) != commands.length)
+    {
+        step_fail("%s isn't a whole compile database", input);
     }
     if (selected.length == 0)
     {

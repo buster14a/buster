@@ -426,6 +426,7 @@ int main(void)
             "grep -qxF '      - name: Reject every unexpected sanitizer diagnostic of the wavefront gates' .github/workflows/drawn.yml") == 0,
           "drawn workflow holds the wavefront sanitizer steps");
     check(sh("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o '%s'", worker_tool) == 0, "compile timings-worker");
+    check(sh("'%s' --self-test", worker_tool) == 0, "timings-worker --self-test");
     check(write_api(api), "generate API fixture");
     check(sh("mkdir -p '%s'", bin) == 0, "create bin directory");
     check(write_text(gh_path, fake_gh), "write fake gh");

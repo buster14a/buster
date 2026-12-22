@@ -2006,6 +2006,26 @@ int main(void)
     {
         fail("a consumer downloaded a corpus");
     }
+    // The 9700X's staging (9700x.yml): its corpus is linked rather than extracted, the rest comes from the same pins, and
+    // a source that isn't a directory fails. No corpus archive is read: the consumer's copy is away meanwhile.
+    if (run("mv '%s/consumer/ci/downloads/%s' '%s/corpus-archive'", work, corpus_digest, work) != 0 ||
+        run("BUSTER_WAVEFRONT_CORPUS_SOURCE='%s/corpus' BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s/staged' > /dev/null",
+            read_dir, work, work, work) != 0 ||
+        run("test \"$(readlink '%s/staged/corpus')\" = '%s/corpus' && test -f '%s/staged/corpus/headers/usr/include/a.h' && test -f '%s/staged/lua/src/lua.c' && "
+            "test -f '%s/staged/raddebugger/src/linker/lnk.c' && test -f '%s/staged/c-testsuite/tests/single-exec/00220.c'",
+            work, read_dir, work, work, work, work) != 0)
+    {
+        fail("the 9700X's staging did not link its corpus");
+    }
+    if (run("BUSTER_WAVEFRONT_CORPUS_SOURCE='%s/corpus-archive' BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s/staged-file' 2> /dev/null",
+            work, work, work, work) == 0)
+    {
+        fail("a corpus source that is no directory was staged");
+    }
+    if (run("mv '%s/corpus-archive' '%s/consumer/ci/downloads/%s'", work, work, corpus_digest) != 0)
+    {
+        fail("cannot restore the corpus archive");
+    }
     // The extracted corpus is checked file by file: an intact one passes, and a changed, an added and a linked file fail.
     static const char* const corpus_changes[] = {
         "echo \"int z;\" > \"$1/libc/src/with a space.c\"",

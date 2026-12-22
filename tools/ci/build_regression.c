@@ -2946,6 +2946,39 @@ static void check_compile_commands(void)
     {
         fail("changed compile arguments weren't refreshed in the cached database");
     }
+    // An input that isn't a whole database is refused, even after an entry it could select, and leaves the output alone.
+    static const char entry[] = "{\"directory\": \"/d\", \"command\": \"cc -o a.dir/Debug/a.o\", \"file\": \"a.c\", \"output\": \"a.dir/Debug/a.o\"}";
+    static const struct
+    {
+        const char* before;
+        const char* after;
+        bool whole;
+    } databases[] = {
+        { "[\n", "\n]\n", true },
+        { "[", ", {\"command\": \"cc -o b.o\"}]", true },
+        { "[\n", ",\n{\"directory\": \"/d\", \"comm", false },
+        { "[\n", ",\n{\"directory\": \"/d\"\n]\n", false },
+        { "[\n", "\n", false },
+        { "[\n", ",\n]\n", false },
+        { "[\n", "\n]\ntrailing", false },
+        { "", "", false },
+    };
+    for (uint32_t i = 0; i < sizeof(databases) / sizeof(databases[0]); i += 1)
+    {
+        char database[1024];
+        snprintf(database, sizeof(database), "%s%s%s", databases[i].before, entry, databases[i].after);
+        write_file("database.json", database, 0644);
+        write_file("selected.json", "kept\n", 0644);
+        char* select[] = { "out/codegen-tools/build_step", "compile-commands", "INPUT=database.json", "OUTPUT=selected.json", "CONFIG=Debug", 0 };
+        const int refused = run("select.log", 0, select);
+        Text chosen = read_file("selected.json");
+        const bool right = databases[i].whole ? refused == 0 && strstr(chosen.data, entry) != 0 : refused != 0 && strcmp(chosen.data, "kept\n") == 0;
+        if (!right)
+        {
+            fail("the compile database filter %s \"%s\" and left \"%s\"", refused == 0 ? "took" : "refused", database, chosen.data);
+        }
+        free(chosen.data);
+    }
     const struct stat changed_compiler = status_of("out/Debug/compiler");
     log = capture(configure);
     free(log.data);

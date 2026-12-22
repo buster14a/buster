@@ -421,8 +421,8 @@ static void facts_job(FILE* file, const PerfJson* jobs, uint32_t job, PerfBytes 
 }
 
 // Appends the attempt's facts to worker.facts: its run, then each job with its steps and the hardware lock it held.
-// `split` is the time that parts the cohorts, or 0.
-static void worker_facts(const char* run_path, const char* jobs_path, long attempt, const char* workflow, long split, const char* fate, int complete)
+// `split` is the time that parts the cohorts, or 0. False, with nothing appended, where the attempt can't be normalized.
+static bool worker_facts(const char* run_path, const char* jobs_path, long attempt, const char* workflow, long split, const char* fate, int complete)
 {
     PerfBuffer run_text = { 0 };
     PerfBuffer jobs_text = { 0 };
@@ -432,7 +432,9 @@ static void worker_facts(const char* run_path, const char* jobs_path, long attem
     const bool read = perf_read_file(run_path, &run_text) && perf_json_parse(&run, perf_buffer_bytes(&run_text)) &&
                       perf_read_file(jobs_path, &jobs_text) && perf_json_parse(&jobs, perf_buffer_bytes(&jobs_text)) && facts_array(&jobs, 0) &&
                       perf_read_file(worker.evidence, &evidence_text);
-    FILE* file = read ? fopen(worker.facts, "ab") : NULL;
+    char* text = NULL;
+    size_t size = 0;
+    FILE* file = read ? open_memstream(&text, &size) : NULL;
     if (file != NULL)
     {
         long created = 0;
@@ -462,7 +464,13 @@ static void worker_facts(const char* run_path, const char* jobs_path, long attem
             job = jobs.nodes[job].next;
         }
     }
-    if (file == NULL || fclose(file) != 0)
+    bool written = file != NULL && fclose(file) == 0;
+    // The attempt's rows in one write, after all of them are made.
+    FILE* facts = written ? fopen(worker.facts, "ab") : NULL;
+    written = facts != NULL && fwrite(text, 1, size, facts) == size;
+    written = facts != NULL && fclose(facts) == 0 && written;
+    free(text);
+    if (!written)
     {
         fprintf(stderr, "timings-worker: can't normalize %s and %s\n", run_path, jobs_path);
     }
@@ -471,6 +479,33 @@ static void worker_facts(const char* run_path, const char* jobs_path, long attem
     free(run_text.data);
     free(jobs_text.data);
     free(evidence_text.data);
+    return written;
+}
+
+// Records one attempt of `unique` jobs: its facts, then its count and its link. One that can't be normalized gets a note
+// that it is incomplete instead, and is neither counted nor linked.
+static bool worker_record(const char* run_path, const char* jobs_path, const char* run, long attempt, const char* workflow, long split,
+                          const char* fate, int complete, long unique)
+{
+    const bool recorded = worker_facts(run_path, jobs_path, attempt, workflow, split, fate, complete);
+    FILE* links = recorded ? fopen(worker.links, "ab") : NULL;
+    if (links != NULL)
+    {
+        fprintf(links, "%s\t%ld\t%s\thttps://github.com/buster14a/buster/actions/runs/%s/attempts/%ld\n", run, attempt, workflow, run, attempt);
+        fclose(links);
+    }
+    if (recorded)
+    {
+        worker.normalized_runs += 1;
+        worker.normalized_jobs += unique;
+    }
+    else
+    {
+        char key[128];
+        snprintf(key, sizeof(key), "%s/%ld", run, attempt);
+        worker_note(key, "Attempt facts could not be normalized; attempt incomplete.");
+    }
+    return recorded;
 }
 
 static bool worker_digits(const char* text)
@@ -1108,10 +1143,7 @@ static void worker_collect(const char* split_at, const char* since, const char* 
                         {
                             fclose(log_file);
                         }
-                        worker_facts(attempt_path, jobs_file_path, attempt, workflow, split, fate, complete);
-                        worker.normalized_runs += 1;
-                        worker.normalized_jobs += unique;
-                        worker_system("printf '%%s\\t%%s\\t%%s\\t%%s\\n' '%s' '%ld' '%s' 'https://github.com/buster14a/buster/actions/runs/%s/attempts/%ld' >> '%s'", run, attempt, workflow, run, attempt, worker.links);
+                        worker_record(attempt_path, jobs_file_path, run, attempt, workflow, split, fate, complete, unique);
                         attempt += 1;
                     }
                     free(event);
@@ -1388,16 +1420,100 @@ static bool worker_main(const char* output)
     return result;
 }
 
+static bool self_test_write(const char* path, const char* text)
+{
+    FILE* file = fopen(path, "wb");
+    const bool written = file != NULL && fputs(text, file) >= 0;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+static bool self_test_file(const char* path, const char* expected)
+{
+    PerfBuffer text = { 0 };
+    const bool read = perf_read_file(path, &text);
+    const bool same = read && perf_bytes_equal(perf_buffer_bytes(&text), perf_literal(expected));
+    free(text.data);
+    return same;
+}
+
+// An attempt's record: one that normalizes, and those that can't, which must claim nothing but a note.
+static int worker_self_test(void)
+{
+    static const char run_text[] = "{\"id\":7,\"event\":\"push\",\"head_branch\":\"main\"}";
+    static const char jobs_text[] = "[{\"id\":8,\"name\":\"a\\tb\",\"runner_id\":3,\"labels\":[\"x\"],\"steps\":[]}]";
+    static const char facts[] = "run\t7\t2\tw.yml\tmain\tall\t-\tmain\t-\t-\t-\t-\t-\tlive\t1\njob\t8\ta b\thosted\tx\t-\t-\t-\t-\t-\t-\t1\n";
+    static const char link[] = "7\t2\tw.yml\thttps://github.com/buster14a/buster/actions/runs/7/attempts/2\n";
+    static const char note[] = "note\t7/2\tAttempt facts could not be normalized; attempt incomplete.\n";
+    static const struct
+    {
+        const char* what;
+        const char* run;
+        const char* jobs;
+        // The facts can't be written: their path is a directory.
+        bool unwritable;
+        bool recorded;
+    } cases[] = {
+        { "a whole attempt", run_text, jobs_text, false, true },
+        { "a cut run", "{\"id\":7,", jobs_text, false, false },
+        { "cut jobs after a whole one", run_text, "[{\"id\":8,\"steps\":[]},{\"id\":", false, false },
+        { "jobs that are no array", run_text, "{\"message\":\"Bad Gateway\"}", false, false },
+        { "no jobs file", run_text, NULL, false, false },
+        { "facts that can't be written", run_text, jobs_text, true, false },
+    };
+    char work[] = "/tmp/timings-worker.XXXXXX";
+    unsigned failures = mkdtemp(work) == NULL;
+    char run_path[128];
+    char jobs_path[128];
+    snprintf(run_path, sizeof(run_path), "%s/run", work);
+    snprintf(jobs_path, sizeof(jobs_path), "%s/jobs", work);
+    snprintf(worker.links, sizeof(worker.links), "%s/links", work);
+    snprintf(worker.notes, sizeof(worker.notes), "%s/notes", work);
+    snprintf(worker.evidence, sizeof(worker.evidence), "%s/evidence", work);
+    for (size_t i = 0; failures == 0 && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        snprintf(worker.facts, sizeof(worker.facts), "%s%s", work, cases[i].unwritable ? "" : "/facts");
+        worker.normalized_runs = 0;
+        worker.normalized_jobs = 0;
+        unlink(jobs_path);
+        const bool ready = self_test_write(run_path, cases[i].run) && (cases[i].jobs == NULL || self_test_write(jobs_path, cases[i].jobs)) &&
+                           self_test_write(worker.evidence, "") && self_test_write(worker.links, "") && self_test_write(worker.notes, "") &&
+                           (cases[i].unwritable || self_test_write(worker.facts, ""));
+        const bool recorded = worker_record(run_path, jobs_path, "7", 2, "w.yml", 0, "live", 1, 1);
+        const long counted = cases[i].recorded ? 1 : 0;
+        const bool right = ready && recorded == cases[i].recorded && worker.normalized_runs == counted && worker.normalized_jobs == counted &&
+                           self_test_file(worker.links, recorded ? link : "") && self_test_file(worker.notes, recorded ? "" : note) &&
+                           (cases[i].unwritable || self_test_file(worker.facts, recorded ? facts : ""));
+        if (!right)
+        {
+            fprintf(stderr, "timings-worker --self-test: FAIL: %s\n", cases[i].what);
+            failures += 1;
+        }
+    }
+    snprintf(worker.facts, sizeof(worker.facts), "%s/facts", work);
+    const char* const files[] = { run_path, jobs_path, worker.facts, worker.links, worker.notes, worker.evidence };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        unlink(files[i]);
+    }
+    rmdir(work);
+    printf("timings-worker --self-test: %zu cases, %u failures\n", sizeof(cases) / sizeof(cases[0]), failures);
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     int result = 2;
-    if (argc == 2)
+    if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
+    {
+        result = worker_self_test();
+    }
+    else if (argc == 2)
     {
         result = worker_main(argv[1]) ? 0 : 1;
     }
     else
     {
-        fputs("usage: timings-worker OUTPUT_DIRECTORY\n", stderr);
+        fputs("usage: timings-worker OUTPUT_DIRECTORY | --self-test\n", stderr);
     }
     return result;
 }
