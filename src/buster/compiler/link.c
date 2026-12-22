@@ -599,7 +599,8 @@ struct LinkFixups
     uint8_t* kind;
     // The ELF relocation type this fixup was imported from (import.c), or 0 for a synthesized one: --emit-relocs
     // writes this type back, which the kind alone cannot recover (the GOTPCRELX family's prefixes). Cleared by
-    // link_add_fixup, so a reused slot never inherits a rolled-back fixup's type.
+    // link_add_fixup, so a reused slot never inherits a rolled-back fixup's type. Null where no output has them
+    // (link_reserve_fixups' elf_types): four of a fixup's 17 bytes, which only those outputs read.
     uint32_t* elf_type;
     uint32_t count;
     uint32_t capacity;
@@ -721,7 +722,7 @@ static BUSTER_MAYBE_UNUSED uint64_t link_capacity_bytes(LinkCapacity capacity);
 // UINT32_MAX (ids are 32-bit); the arena is then as it was.
 static BUSTER_MAYBE_UNUSED bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity);
 static BUSTER_MAYBE_UNUSED bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups);
-static BUSTER_MAYBE_UNUSED bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends);
+static BUSTER_MAYBE_UNUSED bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends, bool elf_types);
 // Room for `extra` more atoms, the columns copied to longer ones from `arena` where there is less: false without memory.
 static BUSTER_MAYBE_UNUSED bool link_reserve_atoms(Link* link, Arena* arena, uint32_t extra);
 // A copy of the name, with its hash: its id, or 0 if the table or the name arena is full or the name is empty.
@@ -1253,7 +1254,7 @@ static void* link_push_column(Arena* arena, uint32_t records, uint64_t element_b
     return result;
 }
 
-static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends)
+static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends, bool elf_types)
 {
     const uint64_t saved = arena != 0 ? arena->length : 0;
     bool fits = arena != 0 && fixups < UINT32_MAX && wide_addends < UINT32_MAX;
@@ -1265,7 +1266,7 @@ static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint3
         link->fixups.target = link_push_column(arena, fixup_slots, sizeof(*link->fixups.target), &fits);
         link->fixups.addend = link_push_column(arena, fixup_slots, sizeof(*link->fixups.addend), &fits);
         link->fixups.kind = link_push_column(arena, fixup_slots, sizeof(*link->fixups.kind), &fits);
-        link->fixups.elf_type = link_push_column(arena, fixup_slots, sizeof(*link->fixups.elf_type), &fits);
+        link->fixups.elf_type = elf_types ? link_push_column(arena, fixup_slots, sizeof(*link->fixups.elf_type), &fits) : 0;
         link->fixups.wide_addends = link_push_column(arena, wide_slots, sizeof(*link->fixups.wide_addends), &fits);
         if (fits)
         {

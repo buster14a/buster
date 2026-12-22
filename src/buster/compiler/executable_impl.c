@@ -3980,6 +3980,12 @@ struct ExecutableShared
     // relocation each, where a TLSGD pair takes its DTPMOD64 (and TPOFF64 for an import).
     uint64_t* tlsdesc_marks;
     uint32_t* tlsgd_slots;
+    // Each atom's new id, by its old one, where executable_bound_sections reordered the atoms, or null.
+    const AtomId* moved_atoms;
+    // The linker's _GLOBAL_OFFSET_TABLE_, or 0, which the lane whose symbols have it sets before the count.
+    SymbolId got_base;
+    // Whether a fixup is a TLSDESC access's, which the lanes look for before the count, and set atomically.
+    bool tlsdesc;
     // A position-dependent dynamic executable's: each lane's bitset of the weak references to nothing (dynamic symbols
     // that aren't imports) that a fixup reaches other than through the GOT, by a call or by an ABS64 (words_per_lane
     // words each, reduced into row 0 as the GOT's are), which such a fixup takes at address 0, as GNU ld and lld
@@ -4718,6 +4724,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         // atoms by more than their names has to visit every atom too: a placement's sections hold its scripts' gaps and
         // labels, which have no name (#5848).
         const bool every_atom = link_order || placement != 0;
+        // The group of each class's unnamed atoms, once one has asked for it: they are most of a link's.
+        uint32_t class_group[BUSTER_LINK_CLASS_COUNT] = { 0 };
         memset(group_of, 0, (uint64_t)atoms->count * sizeof(*group_of));
         for (AtomId atom = every_atom ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = every_atom ? atom + 1 : executable_next_named(atoms, atom + 1))
         {
@@ -4730,7 +4738,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             // section's atoms are unnamed (only kept names are set), so they group under their class's canonical
             // name instead (#5049's .data end-label case).
             const uint8_t atom_class = atoms->class[atom];
-            if (name.length == 0 && link_order && !note)
+            const bool unnamed = name.length == 0 && link_order && !note;
+            if (unnamed)
             {
                 name = executable_class_section_name(atom_class);
             }
@@ -4745,11 +4754,18 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                                 atom_class != BUSTER_LINK_CLASS_INIT_ARRAY && atom_class != BUSTER_LINK_CLASS_FINI_ARRAY &&
                                 atom_class != BUSTER_LINK_CLASS_STRINGS &&
                                 !(atom_class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
-            const uint32_t id = inserted_count != 0 && placement->section_of[atom] != 0 ? placement->section_of[atom] :
+            const bool placed = inserted_count != 0 && placement->section_of[atom] != 0;
+            const bool of_class = unnamed && forced && !placed;
+            const uint32_t id = placed ? placement->section_of[atom] :
+                                of_class && class_group[atom_class] != 0 ? class_group[atom_class] :
                                 note ? executable_section_group(sections, name, 0) :
                                 identifier || forced ? executable_section_group(sections, name, 0) :
                                 bounds != 0 && name.length != 0 && name.pointer[0] != '.' ? *link_section_slot(&sections->index, name) : 0;
             group_of[atom] = id;
+            if (of_class)
+            {
+                class_group[atom_class] = id;
+            }
             if (name.length >= 3 && memcmp(name.pointer, "fb_", 3) == 0)
             {
             }
@@ -5020,11 +5036,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     sections->groups[group_of[order[p]] - 1].last = p;
                 }
             }
-            for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
-            {
-                const AtomId old = link->symbols.atom[symbol];
-                link->symbols.atom[symbol] = old != 0 ? by_group[old] : 0;
-            }
+            // The lanes give the symbols their atoms' new ids (executable_move_symbols).
+            shared->moved_atoms = by_group;
             if (shared->atom_places != 0)
             {
                 memcpy(shared->atom_places, by_group, (uint64_t)atoms->count * sizeof(*by_group));
@@ -5051,6 +5064,20 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         }
     }
     return fits;
+}
+
+// Gives this lane's share of the symbols the ids that executable_bound_sections gave their atoms, 16 symbols at a time.
+// Atom 0, no atom, is its own place.
+static void executable_move_symbols(Link* link, const AtomId* places)
+{
+    const Range64 range = lane_range(link->symbols.count);
+    for (uint64_t first = range.begin; first < range.end; first += 16)
+    {
+        const uint64_t left = range.end - first;
+        const __mmask16 loaded = (__mmask16)_bzhi_u32(0xffff, left < 16 ? (uint32_t)left : 16);
+        const __m512i old = _mm512_maskz_loadu_epi32(loaded, link->symbols.atom + first);
+        _mm512_mask_storeu_epi32(link->symbols.atom + first, loaded, _mm512_i32gather_epi32(old, (const void*)places, sizeof(*places)));
+    }
 }
 
 // Whether a symbol is the gnu2 TLS module base the linker defines at the start of the TLS segment (#5579). Its
@@ -5397,6 +5424,15 @@ static void executable_mark_all(Link* link, ExecutableShared* shared, uint32_t l
         const uint64_t nowhere = _mm512_mask_cmpeq_epi8_mask(valid, source, v_none);
         const uint64_t absolute = _mm512_mask_cmpeq_epi8_mask(valid, source, v_abs);
         const uint64_t tls = _mm512_cmpeq_epi8_mask(types, v_tls);
+        // The GOT base's symbol, which the count's marks for its fixups are taken from again (executable_reduce_got).
+        for (uint64_t linker = _mm512_mask_cmpeq_epi8_mask(valid, source, v_linker); linker != 0; linker &= linker - 1)
+        {
+            const SymbolId symbol = (SymbolId)(first + (uint64_t)__builtin_ctzll(linker));
+            if (executable_is_got_base(link, symbol))
+            {
+                __atomic_store_n(&shared->got_base, symbol, __ATOMIC_RELAXED);
+            }
+        }
         uint64_t ifuncs = 0;
         if (shared->ifuncs)
         {
@@ -6376,11 +6412,9 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             const uint64_t bit = (uint64_t)__builtin_ctzll(got);
             const SymbolId target = fixups->target[group + (FixupId)bit];
             uint64_t* row = (relaxing >> bit & 1) != 0 ? candidates : marks;
-            // _GLOBAL_OFFSET_TABLE_ names the GOT's base itself (slot offset 0): no slot to mark (#4948).
-            if (!executable_is_got_base(link, target))
-            {
-                row[target / 64] |= 1ull << (target % 64);
-            }
+            // _GLOBAL_OFFSET_TABLE_ names the GOT's base itself (slot offset 0), which has no slot (#4948): the
+            // reduction clears its bit, rather than each fixup reading its target's source here.
+            row[target / 64] |= 1ull << (target % 64);
         }
         // A PIE's ABS64, ABS32 and ABS32S fixups counted, and its direct ones (neither through the GOT nor ABS64) to
         // be tested against the filter of the symbols outside the image; the static runtime's TLS accesses counted by a
@@ -6650,6 +6684,9 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             tlsdesc |= shared->tlsdesc_marks != 0 ? shared->tlsdesc_marks[other * shared->words_per_lane + word] : 0;
             zero |= shared->zero_marks != 0 ? shared->zero_marks[other * shared->words_per_lane + word] : 0;
         }
+        const uint64_t got_base = shared->got_base != 0 && shared->got_base / 64 == word ? 1ull << (shared->got_base % 64) : 0;
+        marks &= ~got_base;
+        candidates &= ~got_base;
         // A weak reference to nothing that a position-dependent executable's field takes at address 0 has no stub (nor its
         // slot, but for a GOT kind's): its calls reach address 0 too, as GNU ld resolves them, so that it has one address
         // however it is taken. A dynamic symbol's stub that stays reads its slot.
@@ -9217,6 +9254,33 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
     return result;
 }
 
+// The first fixup from `fixup` to `end` of kind `kind`, or `end`, 64 kinds at a time.
+static FixupId executable_next_of_kind(const LinkFixups* fixups, uint8_t kind, FixupId fixup, FixupId end)
+{
+    uint64_t hits = 0;
+    FixupId first = fixup;
+    while (hits == 0 && first < end)
+    {
+        const uint32_t left = end - first;
+        const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, left < 64 ? left : 64), fixups->kind + first);
+        hits = _mm512_cmpeq_epi8_mask(_mm512_and_si512(bytes, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND)), _mm512_set1_epi8((char)kind));
+        first += hits != 0 ? (uint32_t)__builtin_ctzll(hits) : 64;
+    }
+    return first < end ? first : end;
+}
+
+// Descriptor pairs' marks and slots: a shared library's TLSGD machinery, and a dynamic executable's for TLSDESC accesses
+// that don't relax (#4944, #5579), once its lanes have found one (ExecutableShared.tlsdesc). A static image has no loader
+// to fill them: its own TLS symbols' TLSDESC accesses relax to local-exec, and any other is refused in executable_count
+// and the layout phase (#5579).
+static bool executable_allocate_pairs(Arena* arena, const Link* link, ExecutableShared* shared, uint32_t lanes)
+{
+    shared->tlsgd_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
+    shared->tlsdesc_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
+    shared->tlsgd_slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count);
+    return shared->tlsgd_marks != 0 && shared->tlsdesc_marks != 0 && shared->tlsgd_slots != 0;
+}
+
 // Allocates what the lanes share, from lane 0's scratch arena: 0 if it doesn't fit.
 static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uint32_t lanes, const ExecutableOptions* options)
 {
@@ -9353,24 +9417,9 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->zero_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         fits = shared->zero_marks != 0;
     }
-    // Descriptor pairs are a shared library's TLSGD machinery, and a dynamic executable's TLSDESC accesses that
-    // don't relax (#4944, #5579): allocated when either wants them.
-    bool tlsdesc = false;
-    // A static image has no loader to fill descriptor pairs: its own TLS symbols' TLSDESC accesses relax to
-    // local-exec, and any other is refused in executable_count and the layout phase (#5579).
-    if (dynamic != 0 && shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED && dynamic->interpreter.length != 0)
+    if (fits && shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED)
     {
-        for (FixupId f = 1; !tlsdesc && f < link->fixups.count; f += 1)
-        {
-            tlsdesc = (link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC;
-        }
-    }
-    if (fits && (shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED || tlsdesc))
-    {
-        shared->tlsgd_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
-        shared->tlsdesc_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
-        shared->tlsgd_slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count);
-        fits = shared->tlsgd_marks != 0 && shared->tlsdesc_marks != 0 && shared->tlsgd_slots != 0;
+        fits = executable_allocate_pairs(arena, link, shared, lanes);
     }
     if (fits && shared->ifuncs)
     {
@@ -9821,11 +9870,15 @@ static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared*
     const uint64_t parts = BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
     shared->got = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, 8 * (layout->got_slots + 1));
     const uint32_t symbols = link->symbols.count;
-    for (SymbolId symbol = 1; symbol < symbols && !shared->far_absolutes; symbol += 1)
+    // 64 symbols' sources at a time: few links have an absolute symbol.
+    for (SymbolId first = 0; first < symbols && !shared->far_absolutes; first += 64)
     {
-        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        const uint32_t left = symbols - first;
+        const __m512i sources = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, left < 64 ? left : 64), link->symbols.source + first);
+        uint64_t absolute = _mm512_cmpeq_epi8_mask(sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_ABSOLUTE));
+        for (; absolute != 0 && !shared->far_absolutes; absolute &= absolute - 1)
         {
-            const int64_t relative = (int64_t)(link->symbols.value[symbol] - layout->base);
+            const int64_t relative = (int64_t)(link->symbols.value[first + (SymbolId)__builtin_ctzll(absolute)] - layout->base);
             shared->far_absolutes = relative < INT32_MIN || relative > INT32_MAX;
         }
     }
@@ -12083,6 +12136,11 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     ExecutableShared* shared = (ExecutableShared*)lane_broadcast((uint64_t)allocated, 0);
     bool ok = shared != 0;
+    if (ok && shared->moved_atoms != 0)
+    {
+        executable_move_symbols(link, shared->moved_atoms);
+        lane_sync();
+    }
 
     // The IFUNCs first (an executable that takes them), then a PIE's symbols, then the relaxable ones (the RELATIVE ones
     // but the IFUNCs): the bitsets and the filters that the count's tests and the reduction read. Then count the atoms and
@@ -12096,6 +12154,12 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (ok)
     {
         executable_mark_all(link, shared, lane, dynamic);
+        const Range64 part = lane_range(link->fixups.count - 1);
+        const FixupId part_end = (FixupId)part.end + 1;
+        if (executable_next_of_kind(&link->fixups, BUSTER_LINK_FIXUP_GOTPC32_TLSDESC, (FixupId)part.begin + 1, part_end) < part_end)
+        {
+            __atomic_store_n(&shared->tlsdesc, true, __ATOMIC_RELAXED);
+        }
     }
     if (ok && dynamic)
     {
@@ -12104,6 +12168,15 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (dynamic || runtime)
     {
         lane_sync();
+    }
+    if (ok && dynamic && shared->tlsdesc && shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED && dynamic_options->interpreter.length != 0)
+    {
+        if (lane == 0 && !executable_allocate_pairs(scratch.arena, link, shared, lanes))
+        {
+            executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+        lane_sync();
+        ok = !executable_any_failed(shared, EXECUTABLE_PHASE_COUNT, lanes);
     }
     // Whether it defines an IFUNC, which its fixups' targets are then tested for.
     uint64_t ifunc_count = 0;
@@ -12190,14 +12263,14 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         // output behind.
         executable_check_relocations(link, shared, lanes, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
     }
-    if (ok && lane == 0 && shared->tlsgd_slots == 0)
+    if (ok && lane == 0 && shared->tlsgd_slots == 0 && shared->tlsdesc)
     {
         // A plain static link has no descriptor pairs (#4944): its own TLS symbols' descriptor accesses relax to
         // local-exec, and any other is refused here, before the output is opened, naming the first one's fixup.
-        for (FixupId f = 1; f < link->fixups.count; f += 1)
+        for (FixupId f = executable_next_of_kind(&link->fixups, BUSTER_LINK_FIXUP_GOTPC32_TLSDESC, 1, link->fixups.count); f < link->fixups.count;
+             f = executable_next_of_kind(&link->fixups, BUSTER_LINK_FIXUP_GOTPC32_TLSDESC, f + 1, link->fixups.count))
         {
-            if ((link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC &&
-                !executable_tlsdesc_relaxes(link, shared, link->fixups.target[f]))
+            if (!executable_tlsdesc_relaxes(link, shared, link->fixups.target[f]))
             {
                 executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_RELOCATION,
                                             EXECUTABLE_CAUSE_RELOCATION_DYNAMIC, 0, 0, 0, link->fixups.target[f], f);

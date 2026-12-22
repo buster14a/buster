@@ -747,6 +747,8 @@ struct ForeignNames
 // The name's only strong definitions are versioned .symver aliases (#5554): its canonical base symbol is not
 // exported; the aliases are.
 #define BUSTER_FOREIGN_NAME_VERSIONED_ONLY 0x20
+// A regular object refers to the name with a type other than STT_TLS (foreign_link_tls_referrer finds which).
+#define BUSTER_FOREIGN_NAME_PLAIN_REFERENCED 0x40
 
 // A round: its objects (ids from first_object to end_object), its global symbols (global ids from first_symbol) and
 // groups, each in columns of the round's own, pushed once their counts are known, so that the link touches no more
@@ -5499,7 +5501,8 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
         flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
         // The mark is a reference's type; a definition taken as a reference (discarded or excluded) has its own read.
         const bool referenced = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == (uint32_t)class;
-        flags |= (referenced ? marked : ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS) ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : 0;
+        const bool tls_reference = referenced ? marked : ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS;
+        flags |= (uint8_t)(tls_reference ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : regular ? BUSTER_FOREIGN_NAME_PLAIN_REFERENCED : 0);
         winner->common_and_flags |= flags;
     }
 }
