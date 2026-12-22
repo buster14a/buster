@@ -1974,7 +1974,35 @@ timestamp; a failed or cancelled coordinator can still retain useful evidence.
 Collection has a 2,000-request and 720-second budget, with bounded input sizes
 and pagination. Partial listings, exhausted limits, unreadable jobs or
 artifacts, and stale sources are unavailable evidence, never empty successful
-observations. The report exposes its expected date range, collection time and
+observations.
+
+Collection runs newest first: each UTC day's dispatch listing, then that day's
+snapshot runs, with a share of the budget kept for the closing listing. History
+that outgrows the budget therefore loses its oldest cycles, not its newest
+([#6095](https://github.com/buster14a/buster/issues/6095)). Each failure is a
+**gap** with the cycles it can hide: a run's failure hides its own cycle; an
+unread or malformed day hides every cycle through the next date, the latest one
+a run created that day can belong to; a ledger or closing-listing failure hides
+all of them. Cycles outside every gap keep their verdicts. The report opens
+with the latest closed cycle's verdict, what collection spent and each gap, and
+the job's annotation names that verdict. Any gap or incomplete cycle still
+fails the observation: exit 2 for unavailable evidence, else 1.
+
+Settled runs are not read again. An observation seals each run whose every
+attempt and record it read without a gap, and the workflow retains them as
+`nightly-evidence-RUN-ATTEMPT`. A later one takes the newest such artifact of a
+scheduled or dispatched observer run on `main`, and reuses a run only when the
+current listing still shows the same attempt, target, times and result, and
+the run was last updated over 24 hours ago; a rerun or any other change reads it
+from the API again. The newest cycle is thus always read afresh. The report
+marks reused attempts as historical evidence with their collection time and
+observer. The measured commit's worker declaration is never sealed: each
+observation derives it from the source. Evidence sealed by a different
+`nightly-observe.c`, or a cut or malformed file, is not used, and a run whose
+sealed rows are damaged or lack an attempt's facts or record is dropped, which costs only
+repeated reads: after such a change, one or two observations rebuild it.
+
+The report exposes its expected date range, collection time and
 source limitations so that its own stale output cannot be mistaken for a
 current pass. Multiple schedules permit later observation of a missed run;
 they do not guarantee delivery of GitHub schedules. If no fresh observer
@@ -1985,7 +2013,8 @@ The workflow retains the report and its collected inputs for **90 days**.
 These are replay inputs and observation receipts, not another nightly ledger.
 Keep raw evidence needed longer in `buster-performance` before artifacts
 expire. Once required evidence expires, an old date remains unavailable
-unless retained inputs can substantiate it; the fixed start date does not
+unless retained inputs can substantiate it (sealed evidence does, while a
+later observer keeps retaining it); the fixed start date does not
 move to erase that gap. Replaying inputs uses their recorded observation
 epoch and answers what was known then, not whether those inputs are fresh
 today. See [the commands and deterministic

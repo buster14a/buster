@@ -935,8 +935,15 @@ the repository and Actions artifacts, using a new output directory for each
 capture:
 
 ```sh
-GITHUB_REPOSITORY=buster14a/buster bash tools/ci/nightly-observe.c build/nightly-observation
+mkdir -p build
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-observe.c -o build/nightly-observe
+GITHUB_REPOSITORY=buster14a/buster build/nightly-observe build/nightly-observation
 ```
+
+It reads newest cycles first and reuses the settled runs that the last observer
+on `main` sealed, so a bounded budget reaches the latest cycle before history;
+the report opens with that cycle's verdict and lists each collection failure
+with the cycles it affects.
 
 To replay retained inputs without a network call, build the same C tool and
 pass the observation's recorded epoch. This example uses 12:00 UTC on
@@ -968,7 +975,8 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-
 
 Fixtures cover whole-date loss, early failure, interruption, late records,
 substitution, later targeted success, reruns, source failures and both Madrid
-DST transitions. Passing them verifies implementation; production completion
+DST transitions, and a 46-cycle history with an exhausted budget, sealed
+evidence, reruns, changed listings and lost records. Passing them verifies implementation; production completion
 and report delivery must be observed separately.
 
 ## Queue and execution timing
