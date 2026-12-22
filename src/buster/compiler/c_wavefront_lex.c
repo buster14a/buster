@@ -1422,8 +1422,7 @@ BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 // A splice inside a string literal stays, since the literal's readers skip a backslash-newline, unless it cuts an escape
 // (`"a\\` LF `b"` is `"a\b"`, #5775): a reader that pairs raw bytes takes `\\` for an escaped backslash.
 // wf_consume_special_rare has a literal with a newline in it checked and rewritten (wf_lex_string_line_cold);
-// wf_warp_directive_line, at a newline behind an escaped backslash, and the include-guard scan read it again through
-// its splices (wf_spl_literal).
+// wf_warp_directive_line, at a newline, and the include-guard scan read it again through its splices (wf_spl_literal).
 
 #define BUSTER_WF_SPL_WORD 1u
 #define BUSTER_WF_SPL_DIGIT 2u
@@ -2003,8 +2002,8 @@ static uint64_t wf_skip_dir_line_end_fast(const uint8_t* src, uint64_t p, uint64
 }
 
 // Moves every splice in [ps, pe) to the range's end, or to its front when `front`, keeping the other bytes in order;
-// blanks inside a splice go before the moved splices. Returns whether there was one. The first move of a rewrite makes a read-only mapped source writable (MAP_PRIVATE:
-// the page is copied).
+// blanks inside a splice go before the moved splices. Returns whether there was one. The first move of a rewrite makes
+// a read-only mapped source writable (MAP_PRIVATE: the page is copied).
 static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, bool* io_writable)
 {
     uint8_t* const src = eng->src;
