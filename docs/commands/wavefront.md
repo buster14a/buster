@@ -941,6 +941,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
     Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
     sets (#5308).
+  - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
+    backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
+    bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
+    that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
+    from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
+    and the strings that must be refused (`"p\\⏎\"q"`).
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -1834,11 +1840,11 @@ test whether it joins the bytes around it (`wf_splice_joins`):
   `wf_splice_line_cold` finds the line's splices 64 bytes at a time;
 - the flat `#if` evaluator (`wf_if_skip_cmt_cold` refuses a joining splice, and `wf_pp_eval_if_cold` already reads
   the line with its splices removed);
-- a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`).
+- a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`);
+- a string literal with a newline in it (`wf_splice_string_cold`, #5775; below).
 
-Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) and `wf_warp_directive_line` are
-unchanged. On the 9700X `sqlite3.c` (581 splices, none joining) and the gated corpora compile to the same bytes,
-and LEX reads the same cycles as on `main`
+Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) is unchanged. On the 9700X `sqlite3.c`
+(581 splices, none joining) and the gated corpora compile to the same bytes, and LEX reads the same cycles as on `main`
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5312-splice-token-2026-12-17)).
 
 A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite_cold`, scalar): each splice inside
@@ -1847,6 +1853,17 @@ a token moves to that token's end, and one between a directive's `#` and the end
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
 source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
 that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+
+A splice inside a string literal stays where it is, since the literal's readers skip a backslash-newline, unless it
+stands inside an escape: `"a\\⏎b"` is `"a\b"`, and `"\1\⏎1"` is `"\11"` (#5775). Every later stage reads the literal's
+text from the source and pairs raw backslashes, so the lexer has such a literal rewritten before it emits the token: all
+its splices move past its closing quote. `wf_scan_string_src` reports a newline before the closing quote,
+`wf_spl_literal` reads that literal through its splices and says whether one cuts an escape, and only then does
+`wf_splice_rewrite_cold` run. If the escaped character was a quote (`"p\\⏎\"q"`), the line's last quote opens a string
+that never closes, and the rewrite fails with `missing terminating '"' character`. A directive's line isn't rewritten
+for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
+where a string stops at a newline behind an escaped backslash, it reads the string again with `wf_spl_literal`. The
+include-guard scan (`wf_pp_detect_guard_cold`) does the same.
 
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
 tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
