@@ -100,6 +100,10 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
     FOREIGN_DRIVER_TEST_ABI_TAG,
     FOREIGN_DRIVER_TEST_NOTEPKG,
+    FOREIGN_DRIVER_TEST_NOTES_START,
+    FOREIGN_DRIVER_TEST_NOTES_WORDS,
+    FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
+    FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
     FOREIGN_DRIVER_TEST_EMPTY_ORPHAN,
     FOREIGN_DRIVER_TEST_SCRIPT_UNWIND,
     FOREIGN_DRIVER_TEST_FIXTURES,
@@ -475,6 +479,36 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     [FOREIGN_DRIVER_TEST_NOTEPKG] = {
         .name = "fdriver_notepkg",
         .text = ".section .note.package,\"a\",@note\n.p2align 3\n.ascii \"pkg1234\\0\"\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A program with notes (#5848), by the sections beside .note.package's one note of 4-byte alignment: none, one of 4, one
+    // of 8, and one of 8 before a .note.package of 8 with a property note.
+    [FOREIGN_DRIVER_TEST_NOTES_START] = {
+        .name = "fdriver_notes_start",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.package,\"a\",@note\n.p2align 2\n.long 4\n.long 4\n.long 1\n.asciz \"GNU\"\n.long 7\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_NOTES_WORDS] = {
+        .name = "fdriver_notes_words",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.package,\"a\",@note\n.p2align 2\n.long 4\n.long 4\n.long 1\n.asciz \"GNU\"\n.long 7\n"
+                ".section .note.words,\"a\",@note\n.p2align 2\n.long 4\n.long 4\n.long 1\n.asciz \"GNU\"\n.long 7\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_NOTES_ALIGNED] = {
+        .name = "fdriver_notes_aligned",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.package,\"a\",@note\n.p2align 2\n.long 4\n.long 4\n.long 1\n.asciz \"GNU\"\n.long 7\n"
+                ".section .note.aligned,\"a\",@note\n.p2align 3\n.long 4\n.long 8\n.long 1\n.asciz \"GNU\"\n.long 7\n.long 7\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_NOTES_PROPERTY] = {
+        .name = "fdriver_notes_property",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.package,\"a\",@note\n.p2align 3\n.long 4\n.long 8\n.long 1\n.asciz \"GNU\"\n.long 7\n.long 7\n"
+                ".section .note.aligned,\"a\",@note\n.p2align 3\n.long 4\n.long 8\n.long 1\n.asciz \"GNU\"\n.long 7\n.long 7\n"
+                ".section .note.gnu.property,\"a\",@note\n.p2align 3\n.long 4\n.long 16\n.long 5\n.asciz \"GNU\"\n.long 0xc0000002\n.long 4\n.long 3\n.long 0\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A global in an empty orphan section (#5198), as crtbegin's __TMC_END__ in .tm_clone_table: a script that
@@ -3585,8 +3619,6 @@ static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descr
     return result;
 }
 
-// -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
-// PF_X under execstack (last of the two counts), and links NX under noexecstack, overriding the request.
 // Whether the symbol table of the ELF file `bytes` defines `name`.
 static bool foreign_driver_test_defines(String8 bytes, const char* name)
 {
@@ -3615,6 +3647,216 @@ static uint32_t foreign_driver_test_segments(String8 bytes, uint32_t type)
     return count;
 }
 
+// Writes to `text` what the ELF file `bytes` says of its notes: its loaded note sections as name@alignment:size, then
+// after a bar its PT_NOTEs as the sections in each joined by +, @alignment and =how many notes a walk by that alignment
+// reads, "broken" for one that doesn't end at the segment's end.
+static void foreign_driver_test_describe_notes(String8 bytes, char* text, uint64_t capacity)
+{
+    const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    uint64_t used = 0;
+    text[0] = 0;
+    for (uint32_t i = 1; image.valid && i < image.header->e_shnum; i += 1)
+    {
+        const Elf64_Shdr* section = &image.section_headers[i];
+        if (section->sh_type == SHT_NOTE && (section->sh_flags & SHF_ALLOC) != 0 && used < capacity)
+        {
+            used += (uint64_t)snprintf(text + used, capacity - used, "%s@%llu:%llu ", image.names + section->sh_name, (unsigned long long)section->sh_addralign,
+                                       (unsigned long long)section->sh_size);
+        }
+    }
+    used += used < capacity ? (uint64_t)snprintf(text + used, capacity - used, "|") : 0;
+    for (uint32_t p = 0; image.valid && p < image.header->e_phnum; p += 1)
+    {
+        const Elf64_Phdr* segment = &image.program_headers[p];
+        if (segment->p_type == PT_NOTE)
+        {
+            const char* separator = " ";
+            for (uint32_t i = 1; i < image.header->e_shnum && used < capacity; i += 1)
+            {
+                const Elf64_Shdr* section = &image.section_headers[i];
+                if (section->sh_type == SHT_NOTE && section->sh_offset >= segment->p_offset && section->sh_offset + section->sh_size <= segment->p_offset + segment->p_filesz)
+                {
+                    used += (uint64_t)snprintf(text + used, capacity - used, "%s%s", separator, image.names + section->sh_name);
+                    separator = "+";
+                }
+            }
+            const uint64_t alignment = segment->p_align > 4 ? segment->p_align : 4;
+            uint32_t notes = 0;
+            uint64_t at = 0;
+            bool whole = segment->p_offset <= bytes.length && segment->p_filesz <= bytes.length - segment->p_offset;
+            while (whole && at < segment->p_filesz)
+            {
+                Elf64_Nhdr note;
+                whole = segment->p_filesz - at >= sizeof(note) + 4;
+                if (whole)
+                {
+                    memcpy(&note, bytes.pointer + segment->p_offset + at, sizeof(note));
+                    whole = note.n_namesz == 4 && memcmp(bytes.pointer + segment->p_offset + at + sizeof(note), "GNU", 4) == 0;
+                    at = executable_align(at + sizeof(note) + 4, alignment) + note.n_descsz;
+                    whole = whole && at <= segment->p_filesz;
+                    at = executable_align(at, alignment);
+                    notes += 1;
+                }
+            }
+            used += used < capacity ? (uint64_t)snprintf(text + used, capacity - used, whole ? "@%llu=%u" : "@%llu=broken", (unsigned long long)segment->p_align, notes) : 0;
+        }
+    }
+}
+
+// The notes of a link without a build ID and with one, of the default layout and of -dT's inserted section (#5033,
+// #5848): each has a PT_NOTE that a reader can walk, and there are as many program headers as there is room for. The
+// expected text was read beside GNU ld 2.42's and lld 23's outputs of the same lines: the notes, and a PT_NOTE per run of
+// one alignment, are theirs. The order is the writer's, as each linker has its own, and so are the default layout's
+// one section for the notes of one alignment and the property note's PT_NOTE of its own.
+static void foreign_driver_test_notes(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char script[] = "SECTIONS { .note.package : { *(.note.package) } } INSERT AFTER .note.gnu.build-id;\n";
+    static const struct
+    {
+        const char* build_id;
+        bool inserted;
+        ForeignDriverTestFixture fixture;
+        uint32_t program_headers;
+        const char* notes;
+    } cases[] = {
+        {
+            "--build-id=none",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_START,
+            5,
+            ".note.package@4:20 | .note.package@4=1",
+        },
+        {
+            "--build-id=sha1",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_START,
+            5,
+            ".note.gnu.build-id@4:36 .note.package@4:20 | .note.gnu.build-id+.note.package@4=2",
+        },
+        {
+            "--build-id=none",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_START,
+            5,
+            ".note.package@4:20 | .note.package@4=1",
+        },
+        {
+            "--build-id=sha1",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_START,
+            5,
+            ".note.gnu.build-id@4:36 .note.package@4:20 | .note.gnu.build-id+.note.package@4=2",
+        },
+        {
+            "--build-id=none",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_WORDS,
+            5,
+            ".note.package@4:40 | .note.package@4=2",
+        },
+        {
+            "--build-id=sha1",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_WORDS,
+            5,
+            ".note.gnu.build-id@4:36 .note.package@4:40 | .note.gnu.build-id+.note.package@4=3",
+        },
+        {
+            "--build-id=none",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_WORDS,
+            5,
+            ".note.package@4:20 .note.words@4:20 | .note.package+.note.words@4=2",
+        },
+        {
+            "--build-id=sha1",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_WORDS,
+            5,
+            ".note.gnu.build-id@4:36 .note.package@4:20 .note.words@4:20 | .note.gnu.build-id+.note.package+.note.words@4=3",
+        },
+        {
+            "--build-id=none",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
+            6,
+            ".note.aligned@8:24 .note.package@4:20 | .note.aligned@8=1 .note.package@4=1",
+        },
+        {
+            "--build-id=sha1",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
+            7,
+            ".note.gnu.build-id@4:36 .note.aligned@8:24 .note.package@4:20 | .note.gnu.build-id@4=1 .note.aligned@8=1 .note.package@4=1",
+        },
+        {
+            "--build-id=none",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
+            6,
+            ".note.package@4:20 .note.aligned@8:24 | .note.package@4=1 .note.aligned@8=1",
+        },
+        {
+            "--build-id=sha1",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
+            6,
+            ".note.gnu.build-id@4:36 .note.package@4:20 .note.aligned@8:24 | .note.gnu.build-id+.note.package@4=2 .note.aligned@8=1",
+        },
+        {
+            "--build-id=none",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
+            7,
+            ".note.gnu.property@8:32 .note.package@8:48 | .note.gnu.property@8=1 .note.package@8=2",
+        },
+        {
+            "--build-id=sha1",
+            false,
+            FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
+            8,
+            ".note.gnu.build-id@4:36 .note.gnu.property@8:32 .note.package@8:48 | .note.gnu.build-id@4=1 .note.gnu.property@8=1 .note.package@8=2",
+        },
+        {
+            "--build-id=none",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
+            8,
+            ".note.package@8:24 .note.gnu.property@8:32 .note.aligned@8:24 | .note.package@8=1 .note.gnu.property@8=1 .note.aligned@8=1",
+        },
+        {
+            "--build-id=sha1",
+            true,
+            FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
+            9,
+            ".note.gnu.build-id@4:36 .note.package@8:24 .note.gnu.property@8:32 .note.aligned@8:24 | .note.gnu.build-id@4=1 .note.package@8=1 .note.gnu.property@8=1 .note.aligned@8=1",
+        },
+    };
+    ForeignTestPath path;
+    snprintf(path, sizeof(path), "%s/fdriver_notes.ld", directory);
+    foreign_test_expect(tally, foreign_test_write(path, script, sizeof(script) - 1), "write the notes' script", 0);
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
+    {
+        char* arguments[] = {
+            (char*)"-static",
+            (char*)cases[i].build_id,
+            files->objects[cases[i].fixture],
+            (char*)"-dT",
+            path,
+        };
+        const uint32_t count = cases[i].inserted ? BUSTER_ARRAY_LENGTH(arguments) : BUSTER_ARRAY_LENGTH(arguments) - 2;
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "notes", "-o", arguments, count, true, 42, arena);
+        const ExecutableTestImage image = executable_test_image_of(linked, ET_EXEC);
+        char notes[1024];
+        foreign_driver_test_describe_notes(linked, notes, sizeof(notes));
+        foreign_test_expect(tally, strcmp(notes, cases[i].notes) == 0, "the note sections and PT_NOTEs are the expected ones", notes);
+        foreign_test_expect(tally, image.valid && image.header->e_phnum == cases[i].program_headers && foreign_driver_test_segments(linked, PT_NULL) == 0,
+                            "every program header there is room for is written", notes);
+    }
+}
+
+// -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
+// PF_X under execstack (last of the two counts), and links NX under noexecstack, overriding the request.
 static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     {
@@ -8740,6 +8982,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_abi_tag(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
+        foreign_driver_test_notes(&tally, directory, &files, arena);
         foreign_driver_test_regressions(&tally, directory, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
         if (cross_check)
