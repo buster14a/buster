@@ -43,8 +43,9 @@ may run on: lanes past those share CPUs, and each of their syncs waits for a
 lane the scheduler has set aside. `--threads N` is lld's: at most N of the lanes
 the link would take without either (#5848). Without `--lanes`, a link runs on the lanes its
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
-its objects and of the archives under `--whole-archive`
-(`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
+its objects, a compressed section counted at its decompressed size
+(`foreign_object_weight`, #5847), and of the archives under `--whole-archive`
+as stored (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
 scaling](linker-scaling.md)'s "Complete foreign links") and one per core of
@@ -985,3 +986,41 @@ every input. The report retains all placement comparisons and phase costs.
 Its preserved executable matches every PR-head compiler source except the
 later benchmark-row change; the final four benchmark rows are separately
 qualified by [the successful PR-head hardware job](https://github.com/buster14a/buster/actions/runs/40577932661/job/122449332690).
+
+### Compressed inputs
+
+A `-gz` object is smaller in the file and more work: its streams are read,
+decompressed and written, so the sum above counts each `SHF_COMPRESSED`
+section at its `ch_size` (`foreign_object_weight`, #5847), which lane 0 reads
+from the opened objects' section headers. It does so only where their stored
+bytes don't already pay for the most lanes, so that a larger link reads none
+there. A header may say
+anything there: a section adds at most 4 GB, DWARF32's reach, a stream outside
+the file nothing, and the sum chooses the lanes and nothing else. Archives
+under `--whole-archive` and ELF32 objects count as stored.
+
+On the 9700X, SQLite's shell and `sqlite3.c` (`-O2 -g`) and buster's 10 Release
+objects, their debug sections compressed by `llvm-objcopy`, on
+main's `c03ccb09`: process wall ms, medians of 600 and 360 links, every lane
+count in turn in a new order each round, the fastest in bold:
+
+| Input | Stored | Decompressed | 2 | 3 | 4 | 5 | 6 | 7 | 8 | Default before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite, zlib | 4.9 MB | 6.9 MB | 4.060 | 3.242 | 2.929 | 2.882 | **2.686** | 2.728 | 2.746 | 2 lanes | 3 lanes |
+| SQLite, zstd | 5.0 MB | 6.9 MB | 7.037 | 5.276 | 4.816 | 4.791 | **4.577** | 4.626 | 4.651 | 2 lanes | 3 lanes |
+| buster, zlib | 15.8 MB | 22.3 MB | 14.183 | 11.256 | 9.860 | 8.963 | 7.545 | 7.347 | **7.319** | 6 lanes | 8 lanes |
+| buster, zstd | 15.9 MB | 22.3 MB | 22.526 | 16.997 | 14.160 | 12.408 | 10.526 | **10.447** | 10.489 | 6 lanes | 8 lanes |
+
+A stream decodes on one lane, so the longest bounds what lanes give:
+`.debug_loclists` of `sqlite3.o` takes 0.76 ms with zlib and 2.54 ms with zstd
+(its `.debug_info` 2.83 ms), and of buster's `native.o` 1.46 and 4.92 ms.
+SQLite's links are still fastest on 6 lanes: a decompressed byte is more work
+than a stored one, which this sum doesn't count.
+
+On its default lanes against main's, SQLite's link takes 21.6% less with zlib
+and 26.3% less with zstd, and buster's 3.1% and 0.6%. Links without compressed
+sections stay within the gate: over hello, SQLite's, buster's and two C++ links
+the highest 95% upper bound is +0.44%. Reading the headers of every opened
+object took 32 µs of lane 0's opening on a C++ link of 12,000 sections and 29 MB,
+which is why a link whose stored bytes pay for 8 lanes skips it ([the
+record](https://github.com/buster14a/buster-performance/tree/489097b9c436131d2fed9db96b4cab7d7590a893/docs/measurements/lanes-compressed-5847-2026-12-22)).

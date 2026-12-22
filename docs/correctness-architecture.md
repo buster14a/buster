@@ -312,7 +312,7 @@ itself; the C17 text does. `-O0` against the optimizing path qualifies the middl
 | Initializers | Brace elision, designators, anonymous members, string forms, address constants, to a bounded depth | The symbol's bytes and relocations in clang's and gcc's objects; no execution | Static initializer |
 | Layout | Records with packing, alignment, bit-fields crossing units | Sizes and offsets printed at run time (`_Static_assert` proves nothing until #5564) | Wrong value |
 | Declarations | Storage class × `inline` × tentative × declarator lists | `readelf -s` against clang's object | Names |
-| Lexical | Literals, escapes, splices, tile-boundary placements | clang's tokens and values | Lexing |
+| Lexical | Literals, escapes, splices, tile-boundary placements | clang's tokens and values (spellings by macro place exist: `wf_pptok`, #5895) | Lexing |
 | Limits | Each registry row at bound − 1, bound, bound + 1 | Correct output or the diagnostic | Limit |
 | Invalid | One violation per C17 constraint, with a valid control | clang and gcc reject, Buster must | Silent accept |
 | Csmith, YARPGen | Whole programs; loops | clang, gcc, the interpreter | Code generation, loops |

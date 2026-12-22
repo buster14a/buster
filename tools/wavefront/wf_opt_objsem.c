@@ -9,11 +9,11 @@
 //   - padding is gone, so that ordinals do not move with it, and nothing else that has an effect is: xchg %eax, %eax is
 //     not a no-op, and xor %eax, %eax, which sets the flags, is not mov $0, %eax;
 //   - a constant is its value at the operation's width, and the encodings of one operation read alike: moves of a constant
-//     to a 64-bit register, and shifts by one.
+//     to a 64-bit register, shifts by one and exchanges of two registers.
 // The jump tables that the -O0 lowerer puts in .text are data, compared by the instructions they name. The other sections
 // are compared byte for byte, their relocations by what they refer to, and so are the symbols that a linker sees.
 // .eh_frame and debug information, which follow from the code, are left out.
-// wf_opt_corpus_test.c includes it.
+// wf_opt_corpus_test.c and wf_opt_enc_test.c include it.
 #pragma once
 
 #include <elf.h>
@@ -648,7 +648,14 @@ static void wf_obj_print_insn(WfObj* o, const WfObjInsn* in)
     char constant[32] = "";
     char wide[8];
     char ref[352] = "";
-    if (ops[0] == '$')
+    // xchg's two registers are interchangeable, and its short form with %rax names %rax last.
+    const char* const second = strncmp(mnemonic, "xchg", 4u) == 0 && strchr(ops, '(') == NULL ? strstr(ops, ", ") : NULL;
+    if (second != NULL && strcmp(ops, second + 2) > 0)
+    {
+        snprintf(ref, sizeof(ref), "%s, %.*s", second + 2, (int)(second - ops), ops);
+        ops = ref;
+    }
+    else if (ops[0] == '$')
     {
         char* rest = NULL;
         uint64_t value = ops[1] == '-' ? 0u - strtoull(ops + 2, &rest, 16) : strtoull(ops + 1, &rest, 16);
