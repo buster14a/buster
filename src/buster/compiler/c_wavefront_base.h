@@ -3152,10 +3152,7 @@ static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfB
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
-static inline bool wf_opt_avx_target(const WfEngine* eng);
-BUSTER_WF_COLD static void wf_opt_wide_call_cold(WfEngine* eng, uint32_t fn_id, WfBind fn_bind, uint32_t ty);
-BUSTER_WF_COLD static void wf_opt_wide_va_arg_cold(WfEngine* eng, uint32_t ty);
-BUSTER_WF_COLD static void wf_opt_wide_definition_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_type, uint32_t nparams, bool is_static);
+BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
 static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);

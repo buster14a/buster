@@ -1895,8 +1895,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
-- `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
-  against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
+- `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
+  gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
+- `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -1935,24 +1936,38 @@ ones it has (`c_wavefront_c17_cold.c`):
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 
-With AVX the x86-64 psABI passes and returns a 32-byte vector in `ymm` registers, with AVX-512 a 64-byte one in `zmm`, and so
-too most structs and unions that hold just one. `--wf-opt` turns `-march` into `__AVX2__` and `__AVX512F__`, but its functions
-pass all of these in memory. Clang's and gcc's code also expects such memory to have the vector's own alignment, and the
-lowering gives it 16 bytes ([#6029](https://github.com/buster14a/buster/issues/6029)). So with an AVX `-march` or `-mavx`,
-at every level, a type that is or holds a vector wider than 16 bytes is refused by name where it could cross to another
-object by value:
+With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
+64-byte one in a `zmm`, as the x86-64 psABI says, and so too a struct or union whose value is one such vector
+(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `c_wavefront_opt.c`):
 
-- the definition of a function with external linkage, `weak` and `hidden` ones too, and a global alias of a static function;
-- a call of a function that the unit doesn't define with internal linkage, an unnamed or unprototyped argument included;
-- a call through a pointer, also when it is spelled `(f)(x)` or `(*f)(x)`;
-- `va_arg`;
-- a static function whose address is taken, since other code may call it.
+- **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
+  at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
+  pointer, a bit-field or a second element that reaches further puts it in memory. An empty member or an array of no elements
+  counts for nothing. A vector of `__int128` is in memory.
+- **Arguments:** the first eight, together with the other floating-point ones. What is left over goes in memory at the type's
+  alignment. A variadic function's unnamed argument is always in memory, and so `va_arg` reads it from there. A function
+  without a prototype gets its arguments in registers.
+- **A parameter's address:** a parameter that came in a register gets a slot at a multiple of 16, and one at its type's
+  alignment if the function takes its address, by `&` or as an array member's value (`wf_align_wide_params_cold`). That
+  realigns the frame as an over-aligned local does, with the same two limits.
+- **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
+- **Optimized code** has no register for these values yet. A function that passes, takes or returns one takes `-O0`'s code.
 
-A call that stays in the unit keeps both sides on one convention and compiles: `<immintrin.h>`'s functions are static inline.
-So does passing a pointer to such a type. Without AVX nothing is refused, and 8- and 16-byte vectors follow the psABI on every
-target. `buster-wf-cc` ignores `-march` and has none of this code. `wf_opt_check_wide_functions_cold` (`c_wavefront_opt.c`)
-decides linkage and address-taking from the finished unit's symbols and relocations. `wf_opt_test`'s `wide_vector_abi` cases
-cover each refusal and each accepted form, on four targets and at two levels, and `opt_exec/wide_local.c` runs what is accepted.
+`buster-wf-cc` ignores `-march` and has none of this code.
+
+clang 23 and gcc 13 disagree with each other in five places. Wavefront does what the psABI says, so a call between its code
+and the other compiler's fails there, as one between clang's and gcc's does:
+
+| What | psABI and wavefront | Differs |
+| --- | --- | --- |
+| a union of a vector and an array of over 16 bytes (`int[8]`) | memory | clang: a register |
+| a struct of a vector and an empty member or an array of no elements | a register | clang: memory |
+| a variadic function's named vector | a register | clang: memory |
+| a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
+| a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
+
+`opt_exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-wf-opt`'s paths, and what the first
+three rows name between gcc and `buster-wf-opt` alone.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 
