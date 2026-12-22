@@ -2494,7 +2494,8 @@ static void wf_vl_long_double_header(WfFx* fx)
 // The caller and callee sides of calls, NAME_callee.c and NAME_caller.c. Each side is built by wavefront, clang at -O0 and -O2 and,
 // where installed, gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with
 // clang -O0 prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
-// default is C23, where () declares no parameters).
+// default is C23, where () declares no parameters). -march=x86-64 is wavefront's target: Ubuntu 26.04's amd64v3 gcc has AVX2 by
+// default and passes a 32-byte vector in a register.
 static void wf_vl_pairs(WfFx* fx, const char* name)
 {
     static const char* const sides[2] = { "callee", "caller" };
@@ -2511,7 +2512,7 @@ static void wf_vl_pairs(WfFx* fx, const char* name)
     {
         const char* const build = builds[b / 2u];
         const char* const program = b / 2u == 1u ? fx->cc : b / 2u >= 3u ? "gcc" : fx->clang;
-        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s -c '%s_%s.c' -o %s-%s.o", b / 2u == 1u ? "" : strchr(build, '-'), where, sides[b % 2u], sides[b % 2u], build) && ok;
+        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s -c '%s_%s.c' -o %s-%s.o", b / 2u == 1u ? "" : wf_vl_path("-march=x86-64 %s", strchr(build, '-')), where, sides[b % 2u], sides[b % 2u], build) && ok;
     }
     for (uint32_t p = 0u; p < count * count && ok; p += 1u)
     {

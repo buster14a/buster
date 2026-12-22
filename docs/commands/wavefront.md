@@ -730,7 +730,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
     area, with calls among the arguments, and in callees whose own locals need more, less or as much. Every callee prints
     its parameters' misalignment. `aligned_args_main.c` calls at eight stack depths 16 bytes apart. The fixture is paired,
-    checked at every tile target and compiled in `san` as `variadic_long_double`'s is. No call is in a function with a
+    checked at every tile target and compiled in `san` as `variadic_long_double`'s is. Every pairing names
+    `-march=x86-64`: a gcc whose default target has AVX passes the vector in a register. No call is in a function with a
     variable length array: clang `-O0` itself doesn't align the area there, though gcc does.
   - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
     soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
