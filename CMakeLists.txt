@@ -86,8 +86,8 @@ buster_settings_normalize()
 buster_settings_tools("${CMAKE_C_COMPILER}")
 buster_settings_linker()
 # The start's code order (#1444, cmake/BusterStartOrder.cmake): in a static link, whatever the linker, so that switching
-# it relinks alone, every unit's functions in sections of their own; and with lld, the functions the commands run at
-# their start (cmake/BusterStartOrder.txt) placed together before .text.
+# it relinks alone, every unit's functions in sections of their own; and with lld or buster-ld (#5848), the functions
+# the commands run at their start (cmake/BusterStartOrder.txt) placed together before .text.
 #
 # The executable's pages in huge pages (#2873, docs/commands/build.md): a static link places each segment as far from
 # its bytes in the file as a multiple of 2 MB (-z max-page-size), which is what lets the kernel map a 2 MB range of the
@@ -102,7 +102,7 @@ if(buster_static)
     set(start_order_list "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.txt")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${start_order_list}" "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.cmake")
 endif()
-if(buster_static AND buster_lld)
+if(buster_static AND (buster_lld OR buster_own_linker))
     set(buster_start_order TRUE)
     set(start_order_script "${CMAKE_BINARY_DIR}/start-order.ld")
     set(start_order_symbols "${CMAKE_BINARY_DIR}/start-order.symbols")

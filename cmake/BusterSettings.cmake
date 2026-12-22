@@ -592,7 +592,7 @@ function(buster_settings_linker)
         list(APPEND flags -Wl,-O0)
     endif()
     set(buster_linker_flags ${flags} PARENT_SCOPE)
-    # Whether the linker is lld, which the start's code order needs (cmake/BusterStartOrder.cmake).
+    # Whether the linker is lld, which the start's code order needs, or buster's own below (cmake/BusterStartOrder.cmake).
     set(buster_lld ${lld} PARENT_SCOPE)
     # Whether the linker is buster's own (buster-ld), which needs its word that buster_ld_entry reaches glibc's startup
     # (CMakeLists.txt, #5848).

@@ -1215,7 +1215,7 @@ build's parallel split, put the list's functions of that section first in it.
   A shifted link's post-link step checks that `main_unit_link`, an entry in
   `.text`, moved by the shift's multiple of 64, give or take whole pages (the start's padding
   can push the page-aligned checker's sections by one).
-- **Where:** a static link by lld (`start order: TRUE` in the configure
+- **Where:** a static link by lld or by `buster-ld` (#5848; `start order: TRUE` in the configure
   step's status line). Every static build compiles with
   `-ffunction-sections`, and its split units' parts take the list, whatever
   its linker, so that switching `BUSTER_LINKER` relinks alone; a static link

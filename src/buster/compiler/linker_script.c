@@ -6,7 +6,7 @@
 // types; the parser only reads the file's bytes (borrowed slices into the caller's arena copy) and allocates the
 // tree in that arena. Grammar, over GNU ld's: OUTPUT_FORMAT/OUTPUT_ARCH (the one emulation this compiler writes),
 // ENTRY, PHDRS, and SECTIONS of assignments, ASSERTs and section commands (address, (TYPE), AT, leading ALIGN,
-// contents, :phdr tags, = fill), whose contents are assignments, input descriptions `*(patterns)` with optional
+// contents, :phdr tags, = fill), whose contents are assignments, input descriptions `FILE(patterns)` with optional
 // KEEP and per-pattern SORT/SORT_BY_NAME/SORT_BY_ALIGNMENT, BYTE/SHORT/LONG/QUAD, FILL, ASSERT and CONSTRUCTORS.
 // Expressions: numbers (0x, K/M/G suffixes), symbols, '.', unary - ~ ! +, binary arithmetic/bitwise/comparison/
 // logical operators at GNU ld's precedences, the ternary operator, and the calls ABSOLUTE, ADDR, SIZEOF,
@@ -66,6 +66,9 @@ struct LinkerScriptContent
     uint32_t pattern_count;
     uint32_t pattern_capacity;
     bool keep;
+    // An input description's file pattern (#5848), or empty for `*`, every file: INSERT scripts' alone, which the
+    // scripted layout refuses (linker_script_names_files).
+    String8 file;
 };
 
 #define BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN 1
@@ -1073,8 +1076,11 @@ static bool linker_script_parse_content(LinkerScriptParser* parser, LinkerScript
     const uint32_t token = linker_script_peek(&parser->lexer);
     if (token == '*')
     {
-        (void)linker_script_take(&parser->lexer);
+        // The whole file pattern, which goes on past the '*' in */main.o(...).
+        linker_script_unread(&parser->lexer);
+        const String8 file = linker_script_raw_name(&parser->lexer, "(){};");
         content.kind = BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
+        content.file = file.length == 1 ? (String8){ 0 } : file;
         result = linker_script_expect(parser, '(') && linker_script_parse_patterns(parser, &content);
     }
     else if (token == BUSTER_LINKER_SCRIPT_TOKEN_IDENT)
@@ -1657,6 +1663,24 @@ static BUSTER_MAYBE_UNUSED LinkerScript* linker_script_parse(String8 content, Ar
 
 static bool linker_script_glob(String8 pattern, String8 text);
 
+// Whether an input description in `script` names files other than `*`'s.
+static BUSTER_MAYBE_UNUSED bool linker_script_names_files(const LinkerScript* script)
+{
+    bool result = false;
+    for (uint32_t i = 0; !result && i < script->item_count; i += 1)
+    {
+        for (uint32_t s = 0; !result && s < script->items[i].stmt_count; s += 1)
+        {
+            const LinkerScriptSection* section = &script->items[i].stmts[s].section;
+            for (uint32_t c = 0; !result && script->items[i].stmts[s].kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && c < section->content_count; c += 1)
+            {
+                result = section->contents[c].file.length != 0;
+            }
+        }
+    }
+    return result;
+}
+
 // Whether any input description pattern in `script` matches the section `name` (a /DISCARD/'s included).
 static BUSTER_MAYBE_UNUSED bool linker_script_matches_name(const LinkerScript* script, String8 name)
 {
@@ -1826,5 +1850,88 @@ static BUSTER_MAYBE_UNUSED bool linker_script_glob(String8 pattern, String8 text
         p += 1;
     }
     result = !mismatched && p >= pattern.length;
+    return result;
+}
+
+// A binary operator on two values: false for a division by zero.
+static BUSTER_MAYBE_UNUSED bool linker_script_apply(uint32_t op, uint64_t left, uint64_t right, uint64_t* out)
+{
+    bool result = true;
+    *out = 0;
+    if (op == '+')
+    {
+        *out = left + right;
+    }
+    else if (op == '-')
+    {
+        *out = left - right;
+    }
+    else if (op == '*')
+    {
+        *out = left * right;
+    }
+    else if (op == '/' || op == '%')
+    {
+        if (right == 0)
+        {
+            result = false;
+        }
+        else
+        {
+            *out = op == '/' ? left / right : left % right;
+        }
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHL)
+    {
+        *out = right >= 64 ? 0 : left << right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHR)
+    {
+        *out = right >= 64 ? 0 : left >> right;
+    }
+    else if (op == '&')
+    {
+        *out = left & right;
+    }
+    else if (op == '|')
+    {
+        *out = left | right;
+    }
+    else if (op == '^')
+    {
+        *out = left ^ right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ)
+    {
+        *out = left == right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_NE)
+    {
+        *out = left != right;
+    }
+    else if (op == '<')
+    {
+        *out = left < right;
+    }
+    else if (op == '>')
+    {
+        *out = left > right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LE)
+    {
+        *out = left <= right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_GE)
+    {
+        *out = left >= right;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND)
+    {
+        *out = left != 0 && right != 0;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
+    {
+        *out = left != 0 || right != 0;
+    }
     return result;
 }

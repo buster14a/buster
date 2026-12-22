@@ -18,7 +18,7 @@
 #
 #   buster_start_order_files(LIST SCRIPT SYMBOLS SHIFT_SOURCE)
 #
-# writes SCRIPT, a linker script for lld that places each `UNIT NAME` line's function by its unit's object and its
+# writes SCRIPT, a linker script for lld and buster-ld that places each `UNIT NAME` line's function by its unit's object and its
 # section, which every unit compiled with -ffunction-sections has (.text.NAME, or .text.unlikely.NAME for a cold one,
 # .text.hot.NAME for a hot one): one unit's copy of a static helper moves, the other units' copies don't, as a symbol
 # ordering file, which names symbols, would move all of them. The object is the unit's own (*/UNIT.c.o) or its parallel

@@ -4592,6 +4592,10 @@ static ForeignLinkResult foreign_link_defsyms(ForeignLink* output, const Foreign
             {
                 refusal = "it is defined by itself";
             }
+            else if (numeric && output->defsyms[at].label)
+            {
+                refusal = "a linker script's INSERT defines it, once the output is laid out";
+            }
             else if (numeric || (kind == BUSTER_LINK_SOURCE_ABSOLUTE && atom == 0))
             {
                 symbols->value[symbol] = value;
