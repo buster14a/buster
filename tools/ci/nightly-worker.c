@@ -985,8 +985,8 @@ static bool fetch_record(const char* run, const char* attempt, const char* desti
             }
             else
             {
-                (void)extract_member_limit(zip_path, "record.tsv", destination, 65536);
-                result = true;
+                // A published record that can't be read stays there, empty: the harvest tells it from none (#5838).
+                result = extract_member_limit(zip_path, "record.tsv", destination, 65536) || write_data(destination, "", 0, false);
             }
         }
     }
@@ -1976,7 +1976,7 @@ static bool copy_limited(const char* source, const char* destination, size_t lim
 
 static void load_ledger(const char* ledger_path)
 {
-    write_text(ledger_path, "# buster-nightly-ledger 2\n", false);
+    write_text(ledger_path, "# buster-nightly-ledger 3\n", false);
     char previous[PATH_MAX];
     char zip_path[PATH_MAX];
     format_text(previous, sizeof(previous), "%s/ledger.previous", work_directory);

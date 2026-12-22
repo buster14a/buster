@@ -42,7 +42,8 @@ requirements. [Command index](README.md).
   relocations into `DT_RELR` with its `GLIBC_ABI_DT_RELR` version need where a needed library
   defines it, whose `-Bsymbolic-functions`/`-Bsymbolic-non-weak-functions`/`-Bsymbolic` protect a
   shared library's own definitions so its references bind locally (`-Bsymbolic` also setting
-  `DF_SYMBOLIC`), and whose `-v`/`-V`/`--version` print the version line and exit (#5033),
+  `DF_SYMBOLIC`), whose `--version` prints the version line and exits (#5033), and whose `-v` and `-V`
+  (which also lists the emulations) print it and link, or exit 0 without an input (#5844),
   whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
   `-z stack-size=N` sets `PT_GNU_STACK`'s memory size, `-z separate-code` (the
   fixed layout) and `-z noseparate-code` (compact segment file offsets,
