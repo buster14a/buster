@@ -3106,8 +3106,9 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
 // lone NUL, one whose strings are all another's. Expected: each distinct string where its first occurrence, by section
 // and offset, puts it after the distinct strings before it, and each place of each section mapped to its string's place
 // plus its distance from the string's start, the section's end its last string's (executable_debug_string_place). The same block and maps must come out on
-// 1, 2, 3 and 8 lanes, from a table sized by the sections' bytes and from one of 64 slots at first, which larger ones
-// replace as the lanes fill it, each moving the slots it has recorded. A section that doesn't end with a NUL is
+// 1, 2, 3 and 8 lanes, from a table sized by the sections' bytes, from one sized by the strings' count and from one of 64
+// slots at first, which larger ones replace as the lanes fill it, each moving the slots it has recorded. And again with
+// each string at a multiple of 16 after zeros, as literals (foreign_literals.c) may be, the last one unpadded. A section that doesn't end with a NUL is
 // refused, naming it, and so is a block past its limit. Then 80,000 strings that differ, twice.
 typedef struct ForeignDebugTestMerge ForeignDebugTestMerge;
 struct ForeignDebugTestMerge
@@ -3140,60 +3141,27 @@ static uint32_t foreign_debug_test_string(uint64_t choice, uint8_t* out)
     return length;
 }
 
-static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
+// Where the merged blocks start in their output section: at every alignment that they are merged at.
+#define BUSTER_FOREIGN_DEBUG_TEST_BASE 0x1230
+
+// The rule and the merge at one alignment of the strings (see the test's comment). `strings_most` bounds their count.
+static void foreign_debug_test_merge_aligned(ForeignTestTally* tally, Arena* arena, ForeignDebugStringSection* sections, uint64_t* costs, uint32_t section_count, uint64_t strings_most, uint32_t alignment)
 {
-    const uint64_t mark = arena->length;
-    enum
-    {
-        section_count = 23,
-        string_room = 4096,
-    };
-    static ForeignDebugStringSection sections[section_count];
-    static uint64_t costs[section_count];
-    // The sections' bytes: each a run of generated strings, the sections' sizes and contents from a counter.
-    uint64_t state = 0x9e3779b97f4a7c15ull;
-    uint64_t total_strings = 0;
-    bool held = true;
-    for (uint32_t s = 0; held && s < section_count; s += 1)
-    {
-        const uint32_t wanted = s == 5 ? 1 : s == 9 ? 0 : 3 + (uint32_t)(state >> 40) % 700;
-        uint8_t* bytes = arena_push(arena, (uint64_t)wanted * 301 + 128, 64);
-        held = bytes != 0;
-        uint64_t size = 0;
-        for (uint32_t i = 0; held && i < wanted; i += 1)
-        {
-            state = state * 6364136223846793005ull + 1442695040888963407ull;
-            // Section 11's strings are section 2's, and section 5 is a lone NUL.
-            const uint64_t choice = s == 5 ? 0 : s == 11 ? (uint64_t)i * 3 : state >> 33;
-            size += foreign_debug_test_string(choice, bytes + size);
-            bytes[size] = 0;
-            size += 1;
-        }
-        if (s == 9)
-        {
-            // A lone NUL after an empty string's: two empty strings.
-            bytes[0] = 0;
-            bytes[1] = 0;
-            size = 2;
-        }
-        // Some sections end on a multiple of 64 bytes: more NULs, each an empty string.
-        while (held && s % 4 == 1 && size % 64 != 0)
-        {
-            bytes[size] = 0;
-            size += 1;
-        }
-        sections[s] = (ForeignDebugStringSection){ .object = s + 1, .section = 7, .bytes = bytes, .size = size };
-        sections[s].index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1);
-        held = held && sections[s].index != 0;
-        costs[s] = (s != 0 ? costs[s - 1] : 0) + size;
-    }
-    foreign_test_expect(tally, held, "room for the merge's sections", 0);
     // The rule, one string at a time: the distinct strings so far, searched by their bytes.
-    const uint64_t base = 0x1230;
-    uint8_t* expected = held ? arena_push(arena, costs[section_count - 1], 1) : 0;
+    const uint64_t base = BUSTER_FOREIGN_DEBUG_TEST_BASE;
+    const uint64_t align_mask = alignment - 1;
+    const uint64_t expected_room = costs[section_count - 1] + strings_most * align_mask;
+    uint8_t* expected = arena_push(arena, expected_room, 1);
     uint64_t expected_bytes = 0;
-    uint32_t* expected_places = held ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, costs[section_count - 1]) : 0;
-    held = held && expected != 0 && expected_places != 0;
+    uint64_t total_strings = 0;
+    uint32_t* expected_places = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, costs[section_count - 1]);
+    const bool held = expected != 0 && expected_places != 0;
+    foreign_test_expect(tally, held, "room for the merge's expected block", 0);
+    if (held)
+    {
+        // The bytes between strings.
+        memset(expected, 0, expected_room);
+    }
     for (uint32_t s = 0; held && s < section_count; s += 1)
     {
         const ForeignDebugStringSection* section = &sections[s];
@@ -3202,15 +3170,15 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
         {
             const uint64_t length = strlen((const char*)section->bytes + start);
             uint64_t found = UINT64_MAX;
-            for (uint64_t at = 0; found == UINT64_MAX && at < expected_bytes; at += strlen((const char*)expected + at) + 1)
+            for (uint64_t at = 0; found == UINT64_MAX && at < expected_bytes; at = (at + strlen((const char*)expected + at) + 1 + align_mask) & ~align_mask)
             {
                 found = strcmp((const char*)expected + at, (const char*)section->bytes + start) == 0 ? at : UINT64_MAX;
             }
             if (found == UINT64_MAX)
             {
-                found = expected_bytes;
-                memcpy(expected + expected_bytes, section->bytes + start, length + 1);
-                expected_bytes += length + 1;
+                found = (expected_bytes + align_mask) & ~align_mask;
+                memcpy(expected + found, section->bytes + start, length + 1);
+                expected_bytes = found + length + 1;
             }
             for (uint64_t k = 0; k <= length; k += 1)
             {
@@ -3223,7 +3191,7 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
     static const uint32_t lane_counts[] = { 1, 2, 3, 8 };
     for (uint32_t l = 0; held && l < BUSTER_ARRAY_LENGTH(lane_counts); l += 1)
     {
-        for (uint32_t small = 0; small < 2; small += 1)
+        for (uint32_t table = 0; table < 3; table += 1)
         {
             const uint64_t before = arena->length;
             for (uint32_t s = 0; s < section_count; s += 1)
@@ -3241,12 +3209,15 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
                 .base = base,
                 .limit = UINT32_MAX,
                 .arena = arena,
-                .first_capacity = small != 0 ? 64 : 0,
+                .first_capacity = table == 1 ? 64 : 0,
+                .align_mask = align_mask,
+                .strings = table == 2 ? total_strings : 0,
             };
             ForeignDebugTestMerge merge = { .pool = &pool };
             const bool ran = lane_run(lane_counts[l], foreign_debug_test_merge_lane, &merge, 0);
+            static const char* const tables[] = { "a table by the sections' bytes", "a table of 64 slots at first", "a table by the strings' count" };
             char detail[96];
-            snprintf(detail, sizeof(detail), "%u lanes, %s", lane_counts[l], small != 0 ? "a table of 64 slots at first" : "a table by the sections' bytes");
+            snprintf(detail, sizeof(detail), "%u lanes, alignment %u, %s", lane_counts[l], alignment, tables[table]);
             const bool merged = ran && pool.result.error == FOREIGN_LINK_ERROR_NONE && pool.merged_bytes == expected_bytes && pool.merged != 0 &&
                                 memcmp(pool.merged, expected, expected_bytes) == 0;
             foreign_test_expect(tally, merged, "the merged strings are the distinct ones, each where its first occurrence puts it", detail);
@@ -3285,7 +3256,15 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
             sections[s].kept_base = 0;
             sections[s].kept_bytes = 0;
         }
-        ForeignDebugStringPool pool = { .sections = sections, .count = section_count, .costs = costs, .base = base, .limit = refusal == 0 ? UINT32_MAX : expected_bytes - 1, .arena = arena };
+        ForeignDebugStringPool pool = {
+            .sections = sections,
+            .count = section_count,
+            .costs = costs,
+            .base = base,
+            .limit = refusal == 0 ? UINT32_MAX : expected_bytes - 1,
+            .arena = arena,
+            .align_mask = align_mask,
+        };
         uint8_t* last = (uint8_t*)(uintptr_t)(sections[13].bytes + sections[13].size - 1);
         *last = refusal == 0 ? 'x' : 0;
         ForeignDebugTestMerge merge = { .pool = &pool };
@@ -3295,6 +3274,63 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
                                                     pool.result.error == FOREIGN_LINK_ERROR_CAPACITY);
         foreign_test_expect(tally, refused, refusal == 0 ? "a section of strings that doesn't end with a NUL is refused, naming it" : "merged strings past their limit are refused", 0);
         arena_pop_to(arena, before);
+    }
+    printf("  merged strings, alignment %u: %llu strings of %u sections, %llu bytes of %llu kept\n", alignment, (unsigned long long)total_strings, section_count, (unsigned long long)expected_bytes,
+           (unsigned long long)costs[section_count - 1]);
+}
+
+static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    enum
+    {
+        section_count = 23,
+        string_room = 4096,
+    };
+    static ForeignDebugStringSection sections[section_count];
+    static uint64_t costs[section_count];
+    // The sections' bytes: each a run of generated strings, the sections' sizes and contents from a counter.
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    // At most 702 strings and 63 NULs in a section.
+    const uint64_t strings_most = section_count * 1024;
+    bool held = true;
+    for (uint32_t s = 0; held && s < section_count; s += 1)
+    {
+        const uint32_t wanted = s == 5 ? 1 : s == 9 ? 0 : 3 + (uint32_t)(state >> 40) % 700;
+        uint8_t* bytes = arena_push(arena, (uint64_t)wanted * 301 + 128, 64);
+        held = bytes != 0;
+        uint64_t size = 0;
+        for (uint32_t i = 0; held && i < wanted; i += 1)
+        {
+            state = state * 6364136223846793005ull + 1442695040888963407ull;
+            // Section 11's strings are section 2's, and section 5 is a lone NUL.
+            const uint64_t choice = s == 5 ? 0 : s == 11 ? (uint64_t)i * 3 : state >> 33;
+            size += foreign_debug_test_string(choice, bytes + size);
+            bytes[size] = 0;
+            size += 1;
+        }
+        if (s == 9)
+        {
+            // A lone NUL after an empty string's: two empty strings.
+            bytes[0] = 0;
+            bytes[1] = 0;
+            size = 2;
+        }
+        // Some sections end on a multiple of 64 bytes: more NULs, each an empty string.
+        while (held && s % 4 == 1 && size % 64 != 0)
+        {
+            bytes[size] = 0;
+            size += 1;
+        }
+        sections[s] = (ForeignDebugStringSection){ .object = s + 1, .section = 7, .bytes = bytes, .size = size };
+        sections[s].index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1);
+        held = held && sections[s].index != 0;
+        costs[s] = (s != 0 ? costs[s - 1] : 0) + size;
+    }
+    foreign_test_expect(tally, held, "room for the merge's sections", 0);
+    for (uint32_t alignment = 1; held && alignment <= 16; alignment *= 16)
+    {
+        foreign_debug_test_merge_aligned(tally, arena, sections, costs, section_count, strings_most, alignment);
     }
     // Many strings that differ: four sections of 20,000 each, none twice, half of them alike for their first 70 bytes,
     // and the four again. Enough of them meet another's slot with its hash's tag that only their bytes, all of them,
@@ -3331,7 +3367,7 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
     }
     if (many_held)
     {
-        ForeignDebugStringPool pool = { .sections = many, .count = many_sections, .costs = many_costs, .base = base, .limit = UINT32_MAX, .arena = arena };
+        ForeignDebugStringPool pool = { .sections = many, .count = many_sections, .costs = many_costs, .base = BUSTER_FOREIGN_DEBUG_TEST_BASE, .limit = UINT32_MAX, .arena = arena };
         ForeignDebugTestMerge merge = { .pool = &pool };
         const bool ran = lane_run(3, foreign_debug_test_merge_lane, &merge, 0);
         bool apart = ran && pool.result.error == FOREIGN_LINK_ERROR_NONE && pool.merged_bytes == many_size && pool.merged != 0 && memcmp(pool.merged, many_bytes, many_size) == 0;
@@ -3343,8 +3379,6 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
         foreign_test_expect(tally, apart, "strings that differ, however alike, are each kept, and each again has its first's place", "80,000 strings twice");
     }
     foreign_test_expect(tally, !held || many_held, "room for the merge's many strings", 0);
-    printf("  merged strings: %llu strings of %u sections, %llu bytes of %llu kept\n", (unsigned long long)total_strings, (uint32_t)section_count, (unsigned long long)expected_bytes,
-           (unsigned long long)costs[section_count - 1]);
     arena_pop_to(arena, mark);
 }
 
