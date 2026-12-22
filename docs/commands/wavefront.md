@@ -1412,7 +1412,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     may be taken for what `b2x_known` says of it.
   - **Refused programs** (`b1_b2_refusals`): `00204.c` passes `long double`, and two op-families pass `__int128`, which
     B2 does not pass as the ABI does (#5829). Two op-families name a thread-local object, whose address B2 makes as if it
-    were an ordinary one (#5829), and one converts a `short` to floating point (#5947). The other 19 of the 24 op-families
+    were an ordinary one (#5829), and one converts a `short` to floating point (#5947). The other 21 of the 26 op-families
     match. With `00144.c`, which the IR interpreter stops, so do 218 of c-testsuite's 220.
   - `wf_gates` runs all of these; its `sqlite` gate has the `--dump` form, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
