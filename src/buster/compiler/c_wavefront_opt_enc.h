@@ -12,15 +12,17 @@
 //
 // Operands of an op (the ones B2 already writes):
 //   - Register form:    dst_reg, src0_reg, src1_reg. A two-address op has dst_reg == src0_reg.
-//   - Memory operand (HAS_MEM, and LEA_SIB): [base + index * scale + disp], [rbp + disp] with MEM_FRAME or
-//     [rip + sym + disp] with MEM_RIP, sym in imm32. The base and index are
+//   - Memory operand (HAS_MEM, and LEA_SIB): [base + index * scale + disp], [rbp + disp] with MEM_FRAME,
+//     [rip + sym + disp] with MEM_RIP, sym in imm32, or, with both (F_MEM_TPOFF, which B2 never writes),
+//     [base + index * scale + sym@tpoff + disp], where base and index may each be missing. That is an offset from the
+//     thread pointer; a RAW op with the byte 64 before the op (%fs) adds the pointer. The base and index are
 //       src0_reg and src1_reg of LOAD, STORE, STORE_MI, LEA_*, RMW_*, ZEXT_RM, SEXT_RM, FPEXT_RM, SITOFP_RM,
 //         CMP_RI, TEST_RI, CALL_IND and JMP_IND;
 //       src1_reg and idx_reg of every op whose other operand is a register (ADD_RM, CMP_RM, FADD_RM, an ADD_RR
 //         with a folded spill, ...).
 //   - STORE and RMW_* read their value from idx_reg.
 //   - Immediate: in disp for a register form, in imm32 beside a memory operand; MOV_RI64 and RAW use both (low half
-//     in disp). An immediate beside a MEM_RIP operand has no room for the symbol and is refused.
+//     in disp). An immediate beside a symbol has no room for it and is refused.
 //   - MOV_RI32 of width 8 sign-extends, in 7 bytes. A 64-bit constant of 0..INT32_MAX is 2 bytes shorter as width 4,
 //     which zero-extends, and so is one up to UINT32_MAX against MOV_RI64: the producer picks.
 //   - cc_scale's low nibble: the condition of SETCC, CMOVCC and JCC, or the source width in bytes of ZEXT, SEXT,
@@ -43,9 +45,12 @@
 #define BUSTER_WF_ENC_OUT_SLACK 64u
 #define BUSTER_WF_ENC_BATCH 64u
 
-// R_X86_64_PC32 and R_X86_64_PLT32
+#define BUSTER_WF_ENC_F_MEM_TPOFF (BUSTER_WF_PMOP_F_MEM_RIP | BUSTER_WF_PMOP_F_MEM_FRAME)
+
+// R_X86_64_PC32, R_X86_64_PLT32 and R_X86_64_TPOFF32
 #define BUSTER_WF_ENC_RELOC_PC32 2u
 #define BUSTER_WF_ENC_RELOC_PLT32 4u
+#define BUSTER_WF_ENC_RELOC_TPOFF32 23u
 
 // Machine-only opcodes, above every opcode B2 emits (WF_MOP2_OP_COUNT).
 enum WfOptMachOp

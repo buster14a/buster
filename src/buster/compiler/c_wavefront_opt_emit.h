@@ -10,9 +10,11 @@
 //     predecessor or successor, on the branch's fall-through path or, last, in a stub after the function.
 //   - The calling convention: a call's register arguments and the function's own parameters as parallel copies.
 //   - The ops that are zero or several instructions.
+//   - Which thread's: an op of B2's that names a thread-local object becomes the instructions that reach this thread's.
 //
-// Symbols in the ops are the module's, or BUSTER_WF_EMIT_SYM_CONSTS and _HELPER + k, which the caller resolves. A function
-// it can't emit is refused with a reason, and none of its ops may be used.
+// Symbols in the ops are the module's, or BUSTER_WF_EMIT_SYM_CONSTS and _HELPER + k, which the caller resolves; with
+// _GOTTPOFF, the entry of the global offset table that holds the module's symbol's distance from the thread pointer. A
+// function it can't emit is refused with a reason, and none of its ops may be used.
 #pragma once
 
 #include <buster/compiler/c_wavefront_opt_enc.h>
@@ -20,6 +22,7 @@
 // The function's own constants, WfOptEmitOut.consts, 16 bytes each and 16-byte aligned.
 #define BUSTER_WF_EMIT_SYM_CONSTS UINT32_C(0x80000000)
 #define BUSTER_WF_EMIT_SYM_HELPER UINT32_C(0x80000001)
+#define BUSTER_WF_EMIT_SYM_GOTTPOFF UINT32_C(0x40000000)
 
 enum WfOptEmitHelper
 {
