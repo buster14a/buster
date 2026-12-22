@@ -712,7 +712,13 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
     }
     else
     {
-        snprintf(unit, sizeof(unit), "%s/case.c", dir);
+        // With --dir an earlier run's program may be here, and it must not stand in for a file that the generator doesn't write.
+        static const char* const files[] = { "init.h", "func.c", "driver.c", "case.c" };
+        for (uint32_t f = 0u; f < BUSTER_DIFF_COUNT(files); f += 1u)
+        {
+            snprintf(unit, sizeof(unit), "%s/%s", dir, files[f]);
+            ok = ok && (unlink(unit) == 0 || errno == ENOENT);
+        }
         ok = ok && (cfg->from_yarpgen ? diff_yarpgen : diff_csmith)(cfg, cfg->seed_first + i, unit, dir, log);
     }
     if (ok)
@@ -1151,7 +1157,8 @@ static const DiffCheck diff_checks[] = {
       NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: undefined" },
 };
 
-// The same for the yarpgen mode: `unit` is the func.c that diff_write_generator's script writes, or NULL for a script that fails.
+// The same for the yarpgen mode: `unit` is the func.c that diff_write_generator's script writes, NULL for a script that
+// fails, or "" for one that succeeds without writing func.c. Every check finds a right func.c of an earlier run in the case's directory.
 static const DiffCheck diff_yarpgen_checks[] = {
     { "a right program of YARPGen's", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
     { "a wrong program of YARPGen's, in func.c", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
@@ -1159,23 +1166,25 @@ static const DiffCheck diff_yarpgen_checks[] = {
     { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_FUNC,
       "7\tO1\twrong: it prints\t#1\n7\tO2\twrong: it prints\t#1\n7\tO3\twrong: it prints\t#1\n", 1, "3 known failures, 0 new, 0 listed that didn't happen" },
     { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+    { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
 };
 
 #define BUSTER_DIFF_CHECKS (BUSTER_DIFF_COUNT(diff_checks) + BUSTER_DIFF_COUNT(diff_yarpgen_checks))
 
 // A generator with YARPGen's command line and files, as the shell script PATH: for the seed 7 alone it writes the program whose
-// func.c is FUNC. With FUNC NULL it writes the files and fails.
+// func.c is FUNC. With FUNC NULL it writes the files and fails, and with FUNC empty it
+// writes no func.c and succeeds.
 static bool diff_write_generator(const char* path, const char* func)
 {
     char script[2048];
     const int length = snprintf(script, sizeof(script),
                                 "#!/bin/sh\n[ \"$*\" = '--std=c --out-dir=. --check-algo=hash --seed=7' ] || exit 1\n"
                                 "cat > init.h << 'END'\nextern int total;\nEND\n"
-                                "cat > func.c << 'END'\n%sEND\n"
+                                "cat > %s << 'END'\n%sEND\n"
                                 "cat > driver.c << 'END'\nint printf(const char* format, ...);\nint total = 0;\nvoid f0(int x);\n"
                                 "int main(void)\n{\n    volatile int one = 1;\n    f0(one);\n    printf(\"%%d %%d\\n\", total, one + 0x5a5a0001);\n    return 0;\n}\nEND\n"
                                 "exit %d\n",
-                                func != NULL ? func : BUSTER_DIFF_FUNC, func != NULL ? 0 : 1);
+                                func != NULL && func[0] == '\0' ? "/dev/null" : "func.c", func != NULL ? func : BUSTER_DIFF_FUNC, func != NULL ? 0 : 1);
     return length > 0 && (size_t)length < sizeof(script) && diff_write(path, script, (size_t)length) && chmod(path, 0755) == 0;
 }
 
@@ -1231,7 +1240,11 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     }
     else if (yarpgen)
     {
-        ok = ok && diff_write_generator(generator, c->unit);
+        char stale[PATH_MAX];
+        snprintf(stale, sizeof(stale), "%s/0-7", dir);
+        ok = ok && diff_write_generator(generator, c->unit) && mkdir(stale, 0755) == 0;
+        snprintf(stale, sizeof(stale), "%s/0-7/func.c", dir);
+        ok = ok && diff_write(stale, BUSTER_DIFF_FUNC, sizeof(BUSTER_DIFF_FUNC) - 1u);
         argv[n++] = "--yarpgen";
         argv[n++] = generator;
         argv[n++] = "--seeds";

@@ -1995,6 +1995,8 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   and gets `--std=c --out-dir=. --check-algo=hash --seed=N`. Ubuntu has no package of it, so `--yarpgen` names a build. It writes
   `init.h`, `func.c` and `driver.c`. `case.c` includes `func.c` and then `driver.c`, so a program is one unit, and the search
   for a wrong function covers both files. The self-test runs the mode with a script in the generator's place. No gate runs it.
+  Its seeds are also Csmith's, so its known failures need a list of their own, never `csmith_known.tsv`.
+- **A generated program is always new.** With `--dir`, a seed's files from an earlier run are removed before it is generated again.
 - **`--dir DIR`** keeps the files of a failed program: the source as `case.c`, each compiler's object, output and messages.
 
 `self-test`, in `wf_gates`' `self` gate, plants faults: a wrapper damages one function's code in the object, only if
