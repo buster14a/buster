@@ -254,7 +254,8 @@ changes: a removed one fails the build, but one whose meaning changes fails noth
 `buster-wf-opt` keeps its flags without them: with `--wf-opt -O2` they gained nothing on `sqlite3.c` and Lua and cost
 0.4 to 0.7% on musl.
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
-`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
+`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)). It also builds `wf_bench` and runs its
+`--self-test` (#5936), which needs no `perf`, AVX-512 or pinned CPU.
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
 and `wf_bench` alongside the Release compiler and `buster-ld` on
 the 9700X, each tree with its own `drivers.flags` and its own `build.sh`'s host flags, so a paired run measures a flag
