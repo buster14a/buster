@@ -1918,8 +1918,8 @@ written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `w
 `wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
 (`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. A `#define` body with
 splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
-the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name, and
-one inside a comment opener in a `#define` before a quote.
+the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
+(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
 
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
 tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
