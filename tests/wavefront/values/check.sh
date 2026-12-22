@@ -69,7 +69,8 @@
 # the engine's own (#5450).
 # addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
-# engine's not-a-compile-time-constant diagnostic and leave no object (#5577).
+# engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
+# literals' elements, plain and wide, by subscript, dereference and offset (#5860).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -1330,6 +1331,10 @@ int* q = &arr[1] + (long)&arr[0];
 short s = (long)arr;
 int* r = -arr;
 int f(void) { static long d = (char*)&arr[1] - (char*)&brr[1]; return (int)d; }
+int x = (int)(long)&"XY"[1];
+const char* p = &("XY"[0] + 1);
+const char* p = &+"XY"[1];
+const char* p = &"XY"[arr[0]];
 UNITS
 if [ "$addr_refused" -ne "$addr_nrefuse" ]; then bad=$((bad + 1)); fi
 # GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.

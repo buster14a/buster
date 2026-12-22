@@ -4,7 +4,9 @@
 // its pointee (`(char*)&s.c + 4` is 4 bytes on), a cast to an integer type makes them plain integers, two addresses
 // in one object subtract and compare as their offsets do, an address tested for truth is nonzero, and `!` of one is
 // 0. An object's initializer may name the object itself, before its definition gives it a symbol. File-scope objects,
-// static locals, struct members and arrays of them must hold clang's values.
+// static locals, struct members and arrays of them must hold clang's values. The address of a string literal's element
+// (#5860) is the literal's plus the index in elements, for each literal width, and a literal is offset by its own
+// element or by what it is cast to.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -111,6 +113,54 @@ long ac_lazy_s1 = 0 && ((long)&ac_arr[1] * 2);
 long ac_lazy_s2 = 1 || ((long)&ac_arr[1] | 1);
 long ac_lazy_s3 = ac_arr && 7;
 int* ac_lazy_t4 = 1 ? (0 ? (int*)0 : ac_arr + 4) : (int*)((long)ac_arr ^ 1);
+
+// The address of a string literal's element (#5860).
+const char* ac_str[] = {
+    &"XY"[1],
+    &("XY"[1]),
+    &(("XY")[0]),
+    &*"XY",
+    &(*"XY"),
+    "XY" + 1,
+    1 + "XY",
+    &1["XY"],
+    &(1["XY"]),
+    &"WXYZ"[3] - 1,
+    &"XY"[3] - 2,
+    &*("XY" + 1),
+    &*&"XY"[1],
+    &"UV" "WXYZ"[sizeof(int) - 1],
+    "WXYZ" + 3 - 1,
+    (const char*)(&"XY" + 1) - 2,
+    &((const char*)"XY")[1],
+    __extension__ &"XY"[1],
+    0 ? "no" : &"XY"[1],
+    &"WXYZ"["\1\2"[1]],
+    &"WXYZ"[&ac_arr[3] - &ac_arr[1]],
+    u8"XY" + 1,
+    &u8"XY"[1],
+};
+const int ac_nstr = sizeof(ac_str) / sizeof(ac_str[0]);
+void* ac_str_vp = (void*)&("X"[0]);
+uintptr_t ac_str_int = (uintptr_t)&"WXYZ"[1] + 1;
+_Bool ac_str_bool = &"XY"[1];
+int ac_str_not = !&"XY"[1];
+struct AcOp ac_str_op = {&"op"[1], ac_f1, &ac_arr[1], 3};
+const __WCHAR_TYPE__* ac_wstr[] = {&L"XYZ"[1], &(L"XYZ"[2]), L"XYZ" + 1, &*L"XYZ", &1[L"XYZ"], &L"X" "YZ"[2]};
+const unsigned short* ac_u16[] = {&u"XYZ"[1], u"XYZ" + 2, &2[u"XYZ"]};
+const __CHAR32_TYPE__* ac_u32[] = {&U"XYZ"[1], U"XYZ" + 2, &2[U"XYZ"]};
+const char* ac_wbytes = (const char*)L"XYZ" + 4;
+const short* ac_sbytes = (const short*)"abcdef" + 1;
+// The element's value, not its address, is what a postfix operator after the subscript applies to.
+int* ac_str_val = &("\1\2"[1])[ac_arr];
+int* ac_str_val2 = &"\1\2"[1][ac_arr];
+
+const char* ac_str_local(int i)
+{
+    static const char* const s[] = {&"XY"[1], &("XY"[0]), &*"XY", "XY" + 1, &1["XY"], (void*)&("X"[0])};
+    static const char* const one = &"XY"[1];
+    return i < 6 ? s[i] : one;
+}
 
 int ac_call(int i, int x)
 {
