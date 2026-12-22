@@ -293,23 +293,48 @@ static const char* wf_dr_value(const WfFx* fx, const char* program, const char* 
     return value;
 }
 
-// Both drivers' values must be clang's, which must be EXPECTED where that isn't NULL.
+// Whether a value is a number that a program printed, not a refusal, a failed link or an exit.
+static bool wf_dr_is_number(const char* value)
+{
+    const char* const digits = value[0] == '-' ? value + 1 : value;
+    return digits[0] != '\0' && strspn(digits, "0123456789") == strlen(digits);
+}
+
+// Both drivers' values must be clang's, which must be a number, and EXPECTED where that isn't NULL: two builds that fail alike
+// show nothing.
 static void wf_dr_same_value(WfFx* fx, const char* arguments, const char* expected)
 {
     const char* const drivers[2] = { fx->cc, fx->extra };
     char want[64];
     snprintf(want, sizeof(want), "%s", wf_dr_value(fx, fx->clang, arguments));
-    if (expected != NULL && strcmp(want, expected) != 0)
+    const bool reference = wf_dr_is_number(want) && (expected == NULL || strcmp(want, expected) == 0);
+    if (!reference)
     {
-        wf_fx_fail(fx, "clang %s: value %s, not %s", arguments, want, expected);
+        wf_fx_fail(fx, "clang %s: value %s, not %s", arguments, want, expected != NULL ? expected : "a number");
     }
-    for (uint32_t d = 0u; d < 2u; d += 1u)
+    for (uint32_t d = 0u; d < 2u && reference; d += 1u)
     {
         const char* const got = wf_dr_value(fx, drivers[d], arguments);
         if (strcmp(got, want) != 0)
         {
             wf_fx_fail(fx, "%s %s: value %s, clang's %s", wf_dr_name(drivers[d]), arguments, got, want);
         }
+    }
+}
+
+// The comparison's control: a unit without get(), which no build links, must fail.
+static void wf_dr_value_control(WfFx* fx)
+{
+    WfFx control = *fx;
+    control.bad = 0u;
+    control.quiet = true;
+    wf_dr_write(fx, "nolink.c", "int other(void) { return 5; }\n");
+    const bool compiles = wf_dr_need(fx, "the control", fx->clang, "", "-c nolink.c -o nolink.o") && wf_dr_need(fx, "the control", fx->cc, "", "-c nolink.c -o nolink.o");
+    const bool unlinked = strcmp(wf_dr_value(fx, fx->cc, "nolink.c"), "no link") == 0;
+    wf_dr_same_value(&control, "nolink.c", NULL);
+    if (!compiles || !unlinked || control.bad != 1u)
+    {
+        wf_fx_fail(fx, "the value comparison's control: a unit that no build links must fail once, not %u times", control.bad);
     }
 }
 
@@ -397,6 +422,7 @@ static bool wf_dr_start(WfFx* fx)
         wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
         wf_dr_mkdir(fx, "run");
         ok = wf_dr_need(fx, "main.c", fx->clang, "", "-c main.c -o main.o");
+        wf_dr_value_control(fx);
     }
     else
     {
