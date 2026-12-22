@@ -4507,7 +4507,8 @@ Three things differ from the RAD Debugger, each measured below:
 - **The barrier waits before it sleeps.** On Linux the RAD Debugger's barrier
   is `pthread_barrier_wait`, which sleeps in the kernel at every wait. Here a
   waiting lane spins for 128 pauses (1.5 µs on the 9700X), then waits in
-  `mwaitx` for the generation word's line to be written, for up to 1 ms,
+  `mwaitx` for the generation word's line to be written (in the shipped build,
+  which has no `mwaitx`, it goes on spinning, #5827), for up to 1 ms,
   before it sleeps ("How long to wait before sleeping" below). It sets a bit
   in the generation word first, so a sync at which no lane slept makes no
   system call.
@@ -4724,8 +4725,8 @@ the futex:
 CPUs the process may run on (`lane_group_shares_cpus`: one `sched_getaffinity`
 as it starts, 0.40 µs, and a group of one lane or one pinned to a CPU per lane
 makes none) skips the wait in `mwaitx`, and the spin that takes its place in a
-build without it (every Intel host, and a baseline `-march=x86-64` build on AMD
-too), for `lane_sleep` at once: either holds a CPU a lane that hasn't arrived
+build without it (every Intel host, and since #5827 the shipped `znver5` and
+`vector` builds on AMD too), for `lane_sleep` at once: either holds a CPU a lane that hasn't arrived
 needs, for up to 1 ms, so that every sync costs a timeslice. On a two-core,
 four-CPU set of the development host (a Ryzen 9 7940HS, so these are not 9700X
 figures), `test-lanes`' eight lanes and 10,000 rounds took 97.8 s before the
