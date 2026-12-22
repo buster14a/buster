@@ -282,8 +282,10 @@ themselves: `tailscale ssh david@benchpress` ([guide](docs/commands/benchpress.m
 `EXCLUSIVE_TITLE` (session title) and `EXCLUSIVE_LINK` (session, PR or issue).
 The runner hooks take the same lock; sessions and CI wait alike. Hold it **per
 run, never around a series of runs**: CI times out waiting after 10 minutes.
-Keep PR jobs short. Benchmark timings come from this host under that lock, not
-cloud runners or the owner's desktop. The `cores` queue doesn't replace it.
+One paired comparison, base and head interleaved, counts as one run when the
+whole hold stays under about 2 minutes. Keep PR jobs short. Benchmark timings
+come from this host under that lock, not cloud runners or the owner's desktop.
+The `cores` queue doesn't replace it.
 
 Read [CI and benchmark selection](docs/commands/ci.md) before changing gates,
 suite inventory, benchmark steps or harness pins; it retains the full hosted

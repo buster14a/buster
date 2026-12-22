@@ -62,6 +62,11 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
 - Run every build, test, benchmark and perf run through
   `EXCLUSIVE_OWNER=<name> EXCLUSIVE_TITLE=<title> EXCLUSIVE_LINK=<link> ~/buster-fast-bench/exclusive.sh COMMAND...`,
   per run, never around a series: a CI job waits at most 10 minutes for it.
+  One paired comparison counts as one run: take its base and head runs
+  interleaved, round by round, in one hold of at most about 2 minutes, since
+  one build's cycles have varied by 0.9% between runs minutes apart (#2769).
+  Split a longer comparison into several holds, each with whole rounds of
+  every build.
   `cat /var/lib/buster-9700x/owner` shows who holds it.
 - As it takes the lock, `exclusive.sh` lists on stderr the other processes
   that have used half a CPU or more over their lives (`exclusive.sh: other
