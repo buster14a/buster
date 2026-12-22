@@ -52,6 +52,9 @@ typedef enum ForeignLinkError
     // A selected input requests an executable stack (.note.GNU-stack with SHF_EXECINSTR) and -z execstack wasn't
     // given: refused by input and section, as lld refuses it (#5031).
     FOREIGN_LINK_ERROR_EXEC_STACK,
+    // A --defsym whose symbol has no place it can take (#5848): the result's name is the one defined, its symbol_name the
+    // symbol and its place_section why.
+    FOREIGN_LINK_ERROR_DEFSYM,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -1096,7 +1099,8 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const bool script_assigns = script_assignment != 0 && resolution != FOREIGN_RESOLUTION_SHARED &&
                                 (!script_assignment->provide || !defined);
     // --defsym's definition of this name, if any (the last given): absolute, winning over an object's own
-    // definition and a script's, as GNU ld's does (#5034).
+    // definition and a script's, as GNU ld's does (#5034). One that names another symbol is absolute only until
+    // foreign_link_defsyms gives it that symbol's place.
     uint64_t defsym_value = 0;
     bool defsym_found = false;
     for (uint32_t d = output->defsym_count; d != 0 && !defsym_found; d -= 1)
@@ -4534,6 +4538,101 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
     }
 }
 
+// The name id (from 1) of `name` among the inputs' names, or 0.
+static uint32_t foreign_link_name_id(const Foreign* foreign, String8 name)
+{
+    const uint32_t length = (uint32_t)name.length;
+    return name.length != 0 && name.length <= UINT32_MAX ? foreign_find_name(foreign, (const uint8_t*)name.pointer, length, link_hash((const uint8_t*)name.pointer, length)) : 0;
+}
+
+// The index of the last --defsym of `name`, which counts, or the count for none.
+static uint32_t foreign_link_defsym_of(const ForeignLink* output, String8 name)
+{
+    uint32_t result = output->defsym_count;
+    for (uint32_t d = output->defsym_count; d != 0 && result == output->defsym_count; d -= 1)
+    {
+        const String8 other = output->defsyms[d - 1].name;
+        result = other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? d - 1 : result;
+    }
+    return result;
+}
+
+// --defsym NAME=SYMBOL[+N] (#5848), once every name has its symbol and the bounds' merges have moved theirs: NAME gets
+// SYMBOL's atom, so that it moves with it wherever a PIE is loaded, its value there plus the offset, and with no offset
+// its type (lld's rule; GNU ld keeps the type), with a size of 0. SYMBOL may be another --defsym's name, in any order,
+// whose own offsets add up. Refused where SYMBOL has no definition in the link's objects: a shared library's is the
+// loader's to place, as GNU ld and lld refuse it, and a name the linker defines gets its value only from the layout.
+// So is a place outside the section that SYMBOL is in, which no atom could carry.
+static ForeignLinkResult foreign_link_defsyms(ForeignLink* output, const Foreign* foreign)
+{
+    ForeignLinkResult result = { 0 };
+    LinkSymbols* symbols = &output->link.symbols;
+    for (uint32_t d = 0; result.error == FOREIGN_LINK_ERROR_NONE && d < output->defsym_count; d += 1)
+    {
+        const ForeignDefsym* defsym = &output->defsyms[d];
+        const uint32_t id = foreign_link_name_id(foreign, defsym->name);
+        const SymbolId symbol = id != 0 ? output->names[id - 1] : 0;
+        if (defsym->target.length != 0 && symbol != 0 && foreign_link_defsym_of(output, defsym->name) == d)
+        {
+            // Along the --defsyms between the two; one that comes back to a name it passed has taken as many steps as
+            // there are.
+            uint64_t offset = 0;
+            uint32_t at = d;
+            uint32_t steps = 0;
+            String8 target = defsym->target;
+            while (at < output->defsym_count && output->defsyms[at].target.length != 0 && steps <= output->defsym_count)
+            {
+                offset += output->defsyms[at].value;
+                target = output->defsyms[at].target;
+                at = foreign_link_defsym_of(output, target);
+                steps += 1;
+            }
+            const bool numeric = at < output->defsym_count && output->defsyms[at].target.length == 0;
+            const uint32_t target_id = foreign_link_name_id(foreign, target);
+            const SymbolId source = target_id != 0 ? output->names[target_id - 1] : 0;
+            const uint8_t kind = source != 0 ? symbols->source[source] : BUSTER_LINK_SOURCE_NONE;
+            const AtomId atom = source != 0 ? symbols->atom[source] : 0;
+            const uint64_t value = (numeric ? output->defsyms[at].value : source != 0 ? symbols->value[source] : 0) + offset;
+            const char* refusal = 0;
+            if (steps > output->defsym_count)
+            {
+                refusal = "it is defined by itself";
+            }
+            else if (numeric || (kind == BUSTER_LINK_SOURCE_ABSOLUTE && atom == 0))
+            {
+                symbols->value[symbol] = value;
+            }
+            else if (atom == 0)
+            {
+                refusal = kind == BUSTER_LINK_SOURCE_FOREIGN_SHARED ? "a shared library defines it" :
+                          kind == BUSTER_LINK_SOURCE_LINKER         ? "the linker defines it, once the output is laid out" :
+                                                                      "nothing defines it";
+            }
+            else if (value > output->link.atoms.size[atom])
+            {
+                refusal = "the place is outside its section";
+            }
+            else
+            {
+                const uint8_t type = symbols->flags[source] & BUSTER_LINK_SYMBOL_TYPE;
+                const uint8_t kept = offset == 0 || type == BUSTER_LINK_SYMBOL_TLS ? type : BUSTER_LINK_SYMBOL_NOTYPE;
+                symbols->atom[symbol] = atom;
+                symbols->value[symbol] = value;
+                symbols->source[symbol] = kind;
+                symbols->flags[symbol] = (uint8_t)((symbols->flags[symbol] & ~BUSTER_LINK_SYMBOL_TYPE) | kept);
+            }
+            if (refusal != 0)
+            {
+                result.error = FOREIGN_LINK_ERROR_DEFSYM;
+                result.name = id;
+                result.symbol_name = target;
+                result.place_section = foreign_string(refusal);
+            }
+        }
+    }
+    return result;
+}
+
 // The steps between the global names and the relocations: the COMDAT unwind plans' symbols, and the __start_ and
 // __stop_ sections merged. Each object's map of its global symbols comes before (foreign_link_map_object).
 static void foreign_link_build_middle(ForeignLinkBuild* build)
@@ -4550,14 +4649,11 @@ static void foreign_link_build_middle(ForeignLinkBuild* build)
         // With a linker script the script defines its bounds (or the layout synthesizes orphans'): no merge.
         result = foreign_link_bounds_merge(output, build->foreign, &build->bounds, build->arena);
     }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && output->defsym_count != 0)
+    {
+        result = foreign_link_defsyms(output, foreign);
+    }
     build->result = result;
-}
-
-// The name id (from 1) of `name` among the inputs' names, or 0.
-static uint32_t foreign_link_name_id(const Foreign* foreign, String8 name)
-{
-    const uint32_t length = (uint32_t)name.length;
-    return name.length != 0 && name.length <= UINT32_MAX ? foreign_find_name(foreign, (const uint8_t*)name.pointer, length, link_hash((const uint8_t*)name.pointer, length)) : 0;
 }
 
 // Whether the object the link takes name `definer`'s definition from (name ids from 1) refers to name `referenced`: an
