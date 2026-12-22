@@ -21402,10 +21402,47 @@ static void wf_ac_reduce_above_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s, ui
     }
 }
 
-// The primary expression at the cursor, an operand: a literal, an identifier, `"..."[i]`, sizeof, _Alignof or
-// __builtin_offsetof. Anything else (a floating literal, for one) is unsupported, and the callers' other paths take it.
+// Whether a pending `&` takes the address of the string literal's element whose `[` is token q (#5860): `&"XY"[1]` or
+// `&("XY"[1])`, where only the open groups' `)` separate the element from the `&`. A postfix operator after that
+// applies to the element's value first, as in `&"\1"[0][array]`.
 BUSTER_WF_COLD
-static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c)
+static bool wf_ac_str_elem_addr_cold(const WfEngine* eng, const WfAcCtx* c, const WfAcStacks* s, uint32_t q)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t open = s->osp;
+    while (open > 0u && s->ops[open - 1u].kind == WF_AC_OP_GROUP)
+    {
+        open -= 1u;
+    }
+    bool result = open > 0u && s->ops[open - 1u].kind == WF_AC_OP_ADDR;
+    if (result)
+    {
+        uint32_t depth = 0u;
+        uint32_t e = q;
+        do
+        {
+            depth += kinds[e] == WF_TOK_LBRACKET ? 1u : 0u;
+            depth -= kinds[e] == WF_TOK_RBRACKET ? 1u : 0u;
+            e += 1u;
+        } while (e < c->limit && depth > 0u);
+        uint32_t groups = s->osp - open;
+        while (groups > 0u && e < c->limit && kinds[e] == WF_TOK_RPAREN)
+        {
+            groups -= 1u;
+            e += 1u;
+        }
+        const uint8_t after = e < c->limit ? kinds[e] : WF_TOK_EOF;
+        result = depth == 0u && groups == 0u && after != WF_TOK_LBRACKET && after != WF_TOK_DOT && after != WF_TOK_ARROW;
+    }
+    return result;
+}
+
+// The primary expression at the cursor, an operand: a literal, an identifier, the value of `"..."[i]`, sizeof,
+// _Alignof or __builtin_offsetof. Where s's pending `&` takes that element's address, the operand is the literal and
+// its `[` is left to the caller. Anything else (a floating literal, for one) is unsupported, and the callers' other
+// paths take it.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c, const WfAcStacks* s)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -21442,7 +21479,7 @@ static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c)
         {
             q += 1u;
         }
-        if (q < c->limit && kinds[q] == WF_TOK_LBRACKET)
+        if (q < c->limit && kinds[q] == WF_TOK_LBRACKET && !wf_ac_str_elem_addr_cold(eng, c, s, q))
         {
             const int64_t v = wf_eval_str_subscript_cold(eng, c->p, c->limit, &c->p);
             x = wf_ac_int(v, v > INT32_MAX ? 1u : 0u);
@@ -21561,7 +21598,7 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
             }
             else
             {
-                wf_ac_push_val_cold(c, &s, wf_ac_primary_cold(eng, c));
+                wf_ac_push_val_cold(c, &s, wf_ac_primary_cold(eng, c, &s));
                 expect = false;
             }
         }
@@ -21911,13 +21948,28 @@ static bool wf_eval_global_scalar_cold(
     }
     if (!done)
     {
-        // 1. String literal -> .rodata + R_X86_64_64 reloc (with optional `+ const_off`!), also its address `&"..."`.
+        // 1. String literal alone -> .rodata + R_X86_64_64 reloc, also its address `&"..."`. One that an operator or a
+        // subscript follows goes to the evaluator below, which scales by the pointer's type (#5860).
         if (p + 1u < limit && kinds[p] == WF_TOK_AMP && kinds[p + 1u] == WF_TOK_STR &&
             (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
         {
             p += 1u;
         }
-        if (p < limit && kinds[p] == WF_TOK_STR && (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
+        bool lone_str = p < limit && kinds[p] == WF_TOK_STR && (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+        if (lone_str)
+        {
+            uint32_t q = p + 1u;
+            while (q < limit && kinds[q] == WF_TOK_STR)
+            {
+                q += 1u;
+            }
+            for (uint32_t open = open_parens; open > 0u && q < limit && kinds[q] == WF_TOK_RPAREN; open -= 1u)
+            {
+                q += 1u;
+            }
+            lone_str = q >= limit || kinds[q] == WF_TOK_COMMA || kinds[q] == WF_TOK_RBRACE || kinds[q] == WF_TOK_SEMI;
+        }
+        if (lone_str)
         {
             // A wide literal is an array of its code units, aligned to their width (#5345).
             const uint32_t width = wf_str_adj_width(eng, p, limit);
@@ -21933,19 +21985,7 @@ static bool wf_eval_global_scalar_cold(
                 wf_fail_cold(eng, "rodata buffer capacity exceeded");
             }
             eng->rodata_used = roff + ulen + width;
-            int64_t addend = (int64_t)roff;
-            while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
-            {
-                open_parens -= 1u;
-                p += 1u;
-            }
-            if (p < limit && (kinds[p] == WF_TOK_PLUS || kinds[p] == WF_TOK_MINUS))
-            {
-                const bool is_sub = (kinds[p++] == WF_TOK_MINUS);
-                const int64_t off = wf_eval_const_expr_cold(eng, p, limit, &p);
-                addend += is_sub ? -off : off;
-            }
-            wf_add_data_reloc_cold(eng, data_off, UINT32_C(0x80000002), (int32_t)addend, R_X86_64_64);
+            wf_add_data_reloc_cold(eng, data_off, UINT32_C(0x80000002), (int32_t)roff, R_X86_64_64);
             while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
             {
                 open_parens -= 1u;
