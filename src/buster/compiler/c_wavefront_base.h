@@ -236,6 +236,8 @@ __asm__(
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
+// Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
+#define BUSTER_WF_FN_LABEL_ROOM 16384u
 #define BUSTER_WF_MAX_RAW_RELOCS 512u
 #define BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_MAX_LABELS
 #define BUSTER_WF_LABEL_OFF_CAP (BUSTER_WF_MAX_LABELS + BUSTER_WF_MAX_RAW_RELOCS)
@@ -1443,6 +1445,8 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
 // parameters):
 //   bit 4:  a file-scope external declaration was not `inline` without `extern` (C17 6.7.4p7)
+//   bit 6:  a file-scope declaration was `always_inline` (#5830): wf_eval_direct_call_hot leaves its calls to
+//           wf_eval_always_inline_call_cold
 //   bit 55: with bit 32, variadic all-GP fast call (set by wf_bind_func_sig_cold); without, BUSTER_WF_FUNC_NARROW_BIT
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)
@@ -1450,7 +1454,9 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 #define BUSTER_WF_FUNC_GP_VAR_BIT (UINT64_C(1) << 55)
 #define BUSTER_WF_FUNC_STATIC_BIT (UINT64_C(1) << 56)
 #define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
-#define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)
+#define BUSTER_WF_FUNC_ALWAYS_INLINE_BIT (UINT64_C(1) << 6)
+#define BUSTER_WF_FUNC_LINKAGE_MASK \
+    (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
 
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
@@ -2039,6 +2045,8 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_DTOR 0x08u
 #define BUSTER_WF_LINK_SECTION 0x10u
 #define BUSTER_WF_LINK_IFUNC 0x20u
+// `always_inline` (#5830). It changes no linkage: wf_decl_inline_flag reads it as `inline` beside `static` alone.
+#define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
 // decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
 #define BUSTER_WF_ATTR_VIS_DEFAULT 4u
 // constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
@@ -3101,6 +3109,10 @@ struct WfEngine
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
     uint32_t lex_hash_pos;
+    // The unit's always_inline functions (c_wavefront_always_inline.c, #5830), mapped by the first call of one. The
+    // state holds for the unit whose number it has. At the tail so no hot field moves.
+    struct WfAlwaysInline* always_inline;
+    uint32_t always_inline_unit;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -5052,6 +5064,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
 #define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
+#define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

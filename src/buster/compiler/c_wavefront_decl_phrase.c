@@ -493,7 +493,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
 // Binds the function or typedef id, whose np parameter tokens stand at ps. The parameters are kept for every one; only a
 // name that waits for them, wf_materialize_fn_proto_cold's, points there. The caller checked wf_fs_room.
 static inline __attribute__((always_inline)) void wf_fs_bind_params(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, const uint8_t* kinds,
-                                                                     const uint32_t* datas, uint32_t ps, uint32_t np, uint32_t vis)
+                                                                     const uint32_t* datas, uint32_t ps, uint32_t np, uint32_t vis, uint64_t link)
 {
     uint16_t two;
     memcpy(&two, kinds + ps, sizeof(two));
@@ -512,7 +512,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_params(WfEngine* en
     eng->lazy_tok_used = off + np;
     eng->lazy_proto_count = pidx;
     eng->fn_proto_idx[id] = (uint16_t)(pidx & f->kept[none]);
-    wf_fs_bind_new(eng, id, f->bind[none], f->ex | (vis & f->fn_mask));
+    wf_fs_bind_new(eng, id, f->bind[none] | link, f->ex | (vis & f->fn_mask));
 }
 
 // How many more prototypes of up to 64 tokens the tables hold.
@@ -662,7 +662,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
                 {
                     if (!made_inline && (tail == end || (end - tail < 32u && wf_fs_tail_ignored(eng, kinds, datas, tail, end, count))))
                     {
-                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis << BUSTER_WF_IDENT_VIS_SHIFT);
+                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis << BUSTER_WF_IDENT_VIS_SHIFT, 0u);
                         next = end + 1u;
                     }
                 }
@@ -683,13 +683,15 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
                         .tok_off = tok_off,
                         .data_off = data_off,
                         .tok_count = body,
-                        .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u),
+                        .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u) |
+                                     (made_inline ? BUSTER_WF_INL_ALWAYS : 0u),
                         .emitted = false,
                         .pad = 0u,
                         .pack = eng->pragma_pack,
                     };
                     eng->inl_def_count += 1u;
-                    wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, 0u);
+                    wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, 0u,
+                                      made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u);
                     next = end + 1u;
                 }
             }
@@ -757,7 +759,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     if (BUSTER_LIKELY((np | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
                                       (tail_len == 0u || wf_fs_tail_ignored(eng, kinds, datas, tail, end, count))))
                     {
-                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis);
+                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, 0u);
                         room -= 1u;
                         next = end + 1u;
                     }

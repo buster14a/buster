@@ -283,6 +283,10 @@ struct WfVlUnit
 // every tile target too.
 // stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
 // every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
+// always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
+// results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
+// inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
+// programs link only if every call is expanded. All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -383,6 +387,9 @@ struct WfVlUnit
 // initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
 // object.
 static const WfVlUnit wf_vl_units[] = {
+    { "always_inline", true },
+    { "always_inline_c99", true },
+    { "always_inline_needed", true },
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
@@ -2480,6 +2487,16 @@ static void wf_vl_same_as_cold(WfFx* fx, const char* dir, const char* cold, cons
     }
 }
 
+// always_inline.c's expanded functions leave no copy behind, those that stay calls do, and `always_inline` alone takes no
+// external definition away (#5830).
+static void wf_vl_always_inline(WfFx* fx)
+{
+    wf_vl_need_symbols(fx, "always_inline.c", BUSTER_WF_VL_SHARED("always_inline-wf.o"),
+                       "r_sc:- u48:- vadd:- vsame:- vtwice:- between:- k_ptr:- k_level:- changes:t conditional:t vloadu:t "
+                       "statics:t labels:t loops:t fact:t late:t by_address:t "
+                       "ai_external:T ai_extern_inline:T");
+}
+
 static void wf_vl_static_linkage(WfFx* fx)
 {
     static const char locals[] = "sl_plain:t sl_void:t sl_ext_def:t sl_ext_proto:t sl_called_early:t sl_fp_sig:t sl_kr:t sl_empty_proto:t sl_block_ext:t sl_block_shadow:t "
@@ -3168,6 +3185,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_always_inline,
     wf_vl_long_double_header,
     wf_vl_hashes,
     wf_vl_accepted,

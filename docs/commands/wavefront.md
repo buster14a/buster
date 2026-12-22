@@ -524,6 +524,46 @@ compiled them all.
   base's, and the same binary without the scan read the same.
 - **Fixture:** `tests/wavefront/values/unity.c` (below).
 
+## Calls of `always_inline` functions are expanded where they stand (#5830)
+
+clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17
+`inline` definition without `extern` (6.7.4p7) has no other body to call: GCC's torture test `stdarg-4` doesn't link
+without the expansion. `c_wavefront_always_inline.c` has all of it.
+
+- **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
+  kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
+  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
+  attribute keeps its external definition.
+- **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
+  of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
+  the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
+  `return` is converted to the function's type. A struct or vector that is in the frame stays there, and one behind an
+  address is copied into it, since another operand's call may change the object before the value is used.
+- **An argument that is the parameter:** when the body assigns nothing and takes no address, a variable of the
+  parameter's type is bound as it is, if nothing in the caller takes its address. A vector's elements can be addressed
+  without a mark, so a vector is bound so only for a body that can reach no memory: no pointer parameter, no global and
+  no call but builtins and other such functions.
+- **What is expanded:** a body of at most one statement and 32 tokens, and any body of a C17 inline definition, which has
+  nothing to call. The compiler lowers a body again at each call, which is nearly all that an expansion costs it: with
+  statements and 96 tokens, `lnk.c` took 2.6% longer to compile and radbin ran no faster. 88% of the calls that radbin
+  executes are to bodies of one `return`.
+- **What always stays a call:** a body with a `static` object, a label, `goto`, a `switch`, an `asm` statement, `__func__`,
+  `cleanup` or its own `va_start`; a variadic function, and one that returns an `__int128` or a `long double`; one that is
+  being expanded already; and a call before the definition. A C17 inline definition that can't be expanded is called too,
+  as another unit may have its external definition; without one, the linker names it. A function whose address is taken
+  has its copy.
+- **Limits:** eight levels, 256 body tokens for one outermost call, nested ones included (BLAKE3's portable rounds would hold
+  56 copies of one function; 16,384 where nothing can be called), 65,536 for one function, and 512 expansions in a unit of
+  bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on the
+  function and the definitions before it, so objects are the same at every tile target.
+- **Reading a function** happens once a unit, at its first call: first its tokens' kinds, which decide most, then its
+  parameters and names. The intrinsics' headers define 4,104 of these functions and radbin calls 64 of them, so a
+  definition costs one flag, and the first call lists their names for a look through 16 at a time.
+- **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
+- **The optimizing path** has no inliner yet and calls these functions
+  ([#6080](https://github.com/buster14a/buster/issues/6080)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values`, below.
+
 ## Header declarations are read by the phrase in front of their name (#5928)
 
 Headers mix keyword and named types, pointers, attributes and parentheses in no order a branch predictor knows, and
@@ -1081,6 +1121,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
     `wf_stmt_kind_cold` then says, for both, whether the last statement has a value. The fixture asks for the types of
     such expressions as well as their values.
+  - `always_inline.c` ([#5830](https://github.com/buster14a/buster/issues/5830)): calls of `always_inline` functions with
+    parameters and results of every kind of type, alone, right of a live value and as an argument; names that the caller
+    and the body share; arguments that the body changes or takes the address of; bodies that stay calls; and callers that
+    are variadic, that realign their frame or that have 20 parameters. The suite also checks that an expanded function
+    leaves no copy in the object. `always_inline_needed.c` is the same text with C17 inline definitions that have no external
+    one, and `always_inline_c99.c` has more, with loops and early returns: they link only when every call is expanded.
   - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
     `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
     lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a

@@ -4276,6 +4276,89 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     }
 }
 
+// The depths and masks of the tok_len tokens at base of the lazy tile lt, which start at depth 0, and the end markers
+// behind them.
+static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile* lt, uint32_t base, uint32_t tok_len)
+{
+    memset(lt->kind + base + tok_len, 0, 64u);
+    const uint32_t w0 = base >> 6;
+    const uint32_t w1 = (base + tok_len + 63u) >> 6;
+    const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i v_rp = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    const __m512i v_rb = _mm512_set1_epi8((char)WF_TOK_RBRACE);
+    const __m512i v_semi = _mm512_set1_epi8((char)WF_TOK_SEMI);
+    const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
+    const __m512i v_zero = _mm512_setzero_si512();
+    uint8_t cp = 0u;
+    uint8_t cb = 0u;
+    for (uint32_t w = w0; w < w1; w += 1u)
+    {
+        const uint32_t i0 = w << 6;
+        const __m512i vk = _mm512_load_si512((const void*)(lt->kind + i0));
+        const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
+        const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, v_rp);
+        const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
+        const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
+        const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
+        const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
+        lt->semi_mask[w] = (uint64_t)m_semi;
+        lt->comma_mask[w] = (uint64_t)m_comma;
+        lt->rparen_mask[w] = (uint64_t)mp_r;
+        if (BUSTER_LIKELY(((uint64_t)(mp_l | mp_r | mb_l | mb_r) | cp | cb) == 0u))
+        {
+            _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
+            _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
+            lt->rbrace_b0_mask[w] = 0u;
+            lt->rparen_p0_mask[w] = 0u;
+        }
+        else
+        {
+            const __m512i v_one = _mm512_set1_epi8(1);
+            const __m512i v_ends4 = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            const __m512i v_cperm = _mm512_setr_epi32(
+                0x00000000, 0x00000000, 0x00000000, 0x00000000,
+                0x01010101, 0x01010101, 0x01010101, 0x01010101,
+                0x02020202, 0x02020202, 0x02020202, 0x02020202,
+                0x03030303, 0x03030303, 0x03030303, 0x03030303);
+            const uint8_t cb_cur = cb;
+            const uint8_t cp_cur = cp;
+            cb = (uint8_t)(cb_cur + (uint8_t)__builtin_popcountll((uint64_t)mb_l) - (uint8_t)__builtin_popcountll((uint64_t)mb_r));
+            cp = (uint8_t)(cp_cur + (uint8_t)__builtin_popcountll((uint64_t)mp_l) - (uint8_t)__builtin_popcountll((uint64_t)mp_r));
+            __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
+            __m512i dp = _mm512_mask_mov_epi8(_mm512_movm_epi8(mp_r), mp_l, v_one);
+            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
+            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 1));
+            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
+            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 2));
+            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
+            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 4));
+            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
+            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 8));
+            __m128i eb_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, db));
+            __m128i ep_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, dp));
+            eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 1));
+            ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 1));
+            eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 2));
+            ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 2));
+            const __m128i bc4 = _mm_add_epi8(_mm_set1_epi8((char)cb_cur), _mm_bslli_si128(eb_v, 1));
+            const __m128i pc4 = _mm_add_epi8(_mm_set1_epi8((char)cp_cur), _mm_bslli_si128(ep_v, 1));
+            const __m512i fb = _mm512_add_epi8(db, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(bc4)));
+            const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
+            _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
+            _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
+            const uint64_t mp0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
+            lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
+            lt->rparen_p0_mask[w] = (uint64_t)mp_r & mp0;
+        }
+    }
+    lt->rparen_mask[w1] = ~UINT64_C(0);
+    lt->rparen_p0_mask[w1] = ~UINT64_C(0);
+    lt->semi_mask[w1] = ~UINT64_C(0);
+    lt->comma_mask[w1] = ~UINT64_C(0);
+    lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
+}
+
 BUSTER_WF_PRESERVE_MOST
 static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off, uint32_t tok_len)
 {
@@ -4297,83 +4380,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
             memcpy(dk, eng->lazy_tok_k + tok_off, tok_len);
             memcpy(dd, eng->lazy_tok_d + tok_off, (size_t)tok_len * sizeof(uint32_t));
         }
-        memset(dk + tok_len, 0, 64u);
-        const uint32_t w0 = base >> 6;
-        const uint32_t w1 = (base + tok_len + 63u) >> 6;
-        const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
-        const __m512i v_rp = _mm512_set1_epi8((char)WF_TOK_RPAREN);
-        const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
-        const __m512i v_rb = _mm512_set1_epi8((char)WF_TOK_RBRACE);
-        const __m512i v_semi = _mm512_set1_epi8((char)WF_TOK_SEMI);
-        const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
-        const __m512i v_zero = _mm512_setzero_si512();
-        uint8_t cp = 0u;
-        uint8_t cb = 0u;
-        for (uint32_t w = w0; w < w1; w += 1u)
-        {
-            const uint32_t i0 = w << 6;
-            const __m512i vk = _mm512_load_si512((const void*)(lt->kind + i0));
-            const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
-            const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, v_rp);
-            const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
-            const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
-            const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
-            const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
-            lt->semi_mask[w] = (uint64_t)m_semi;
-            lt->comma_mask[w] = (uint64_t)m_comma;
-            lt->rparen_mask[w] = (uint64_t)mp_r;
-            if (BUSTER_LIKELY(((uint64_t)(mp_l | mp_r | mb_l | mb_r) | cp | cb) == 0u))
-            {
-                _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
-                _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
-                lt->rbrace_b0_mask[w] = 0u;
-                lt->rparen_p0_mask[w] = 0u;
-            }
-            else
-            {
-                const __m512i v_one = _mm512_set1_epi8(1);
-                const __m512i v_ends4 = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-                const __m512i v_cperm = _mm512_setr_epi32(
-                    0x00000000, 0x00000000, 0x00000000, 0x00000000,
-                    0x01010101, 0x01010101, 0x01010101, 0x01010101,
-                    0x02020202, 0x02020202, 0x02020202, 0x02020202,
-                    0x03030303, 0x03030303, 0x03030303, 0x03030303);
-                const uint8_t cb_cur = cb;
-                const uint8_t cp_cur = cp;
-                cb = (uint8_t)(cb_cur + (uint8_t)__builtin_popcountll((uint64_t)mb_l) - (uint8_t)__builtin_popcountll((uint64_t)mb_r));
-                cp = (uint8_t)(cp_cur + (uint8_t)__builtin_popcountll((uint64_t)mp_l) - (uint8_t)__builtin_popcountll((uint64_t)mp_r));
-                __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-                __m512i dp = _mm512_mask_mov_epi8(_mm512_movm_epi8(mp_r), mp_l, v_one);
-                db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-                dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 1));
-                db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-                dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 2));
-                db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-                dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 4));
-                db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-                dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 8));
-                __m128i eb_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, db));
-                __m128i ep_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, dp));
-                eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 1));
-                ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 1));
-                eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 2));
-                ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 2));
-                const __m128i bc4 = _mm_add_epi8(_mm_set1_epi8((char)cb_cur), _mm_bslli_si128(eb_v, 1));
-                const __m128i pc4 = _mm_add_epi8(_mm_set1_epi8((char)cp_cur), _mm_bslli_si128(ep_v, 1));
-                const __m512i fb = _mm512_add_epi8(db, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(bc4)));
-                const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
-                _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
-                _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
-                const uint64_t mp0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
-                lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
-                lt->rparen_p0_mask[w] = (uint64_t)mp_r & mp0;
-            }
-        }
-        lt->rparen_mask[w1] = ~UINT64_C(0);
-        lt->rparen_p0_mask[w1] = ~UINT64_C(0);
-        lt->semi_mask[w1] = ~UINT64_C(0);
-        lt->comma_mask[w1] = ~UINT64_C(0);
-        lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
+        wf_lazy_structure_slice(lt, base, tok_len);
         result = base;
     }
     return result;
@@ -11858,6 +11865,10 @@ static WfExprOut wf_eval_direct_call_after_materialize_cold(
     return result;
 }
 
+BUSTER_WF_PRESERVE_UNLIKELY
+static WfExprOut wf_eval_always_inline_call_cold(
+    WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase);
+
 // Unified hot direct call lowerer (inside .text.wf_hot_be, ~1.2 KB, ZERO stack canary!): a call that converts
 // (BUSTER_WF_FUNC_NARROW_BIT) goes to wf_eval_direct_call_narrow_cold.
 BUSTER_WF_HOT_BE_PM_CC
@@ -11888,10 +11899,18 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
     WfBind bv = binds[id];
     WfVal ret_v;
     const uint32_t lbase = eng->call_leaf_top;
-    if (BUSTER_LIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT)) == 0u &&
+    if (BUSTER_LIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+                      (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) == 0u &&
                       lbase + 6u <= 128u))
     {
         const WfExprOut cr = wf_direct_call_body(eng, id, bv, kinds, datas, binds, end, p, save_mask, call_dst, lbase, false);
+        ret_v = cr.v;
+        p = cr.next_p;
+    }
+    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+                             (bv & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_VAL_FAST_LOCAL)) == BUSTER_WF_FUNC_ALWAYS_INLINE_BIT))
+    {
+        const WfExprOut cr = wf_eval_always_inline_call_cold(eng, id, bv, p, save_mask, call_dst, lbase);
         ret_v = cr.v;
         p = cr.next_p;
     }
@@ -31333,7 +31352,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t body_len = body_end - body_start;
 
     if (BUSTER_UNLIKELY(body_len > 4096u ||
-                         eng->label_count + 256u >= BUSTER_WF_MAX_LABELS ||
+                         eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
                          eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
                          eng->fn_fixup_count >= BUSTER_WF_MAX_FN_FIXUPS ||
                          eng->label_data_fixup_count != 0u))
@@ -33158,6 +33177,19 @@ static inline __attribute__((always_inline)) bool wf_fn_decl_needs_extdef(uint32
     return !is_static && !gnu_inline && (is_extern || !is_inline);
 }
 
+// The `inline` flag, 4, of a declaration's flags. `always_inline` alone keeps a static function's body back as `inline`
+// does, but an external function that has only the attribute still gets its external definition (#5830).
+static inline uint32_t wf_decl_inline_flag(const WfEngine* eng, bool is_static, bool is_inline)
+{
+    return (is_inline || (is_static && (eng->decl_link_attrs & BUSTER_WF_LINK_ALWAYS_INLINE) != 0u)) ? 4u : 0u;
+}
+
+// The declaration's `always_inline` as a bit of its function's binding.
+static inline uint64_t wf_decl_always_inline_bit(const WfEngine* eng)
+{
+    return (eng->decl_link_attrs & BUSTER_WF_LINK_ALWAYS_INLINE) != 0u ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u;
+}
+
 // Keeps a static inline function's body back until something names it. It flushes no queue: wf_flush_queued_fns
 // calls it from inside its own loop, with the queue already emptied, so the flush goes in wf_defer_static_inline_cold,
 // which the declarations call, and the two never call each other (#5443).
@@ -33337,10 +33369,13 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         const uint16_t prev_pidx = eng->fn_proto_idx[name_id];
         const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev_b) : 0u;
         const bool prev_is_var = (prev_sig != 0u && prev_sig <= eng->fn_sig_count && wf_fn_sig_is_variadic(&eng->fn_sigs[prev_sig]));
-        const uint64_t kept_linkage = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
+        const uint64_t kept_linkage = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) |
+                                      (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK) | wf_decl_always_inline_bit(eng);
+        const uint8_t always_flag = (kept_linkage & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u ? BUSTER_WF_INL_ALWAYS : 0u;
         if (BUSTER_UNLIKELY(eng->qfn_count != 0u && prev_is_fn))
         {
-            if ((prev_pidx != 0u && eng->lazy_protos[prev_pidx].tok_len == 0u) ||
+            // The functions before an always_inline definition call it, wherever the tile ends (#5830).
+            if (always_flag != 0u || (prev_pidx != 0u && eng->lazy_protos[prev_pidx].tok_len == 0u) ||
                 (prev_pidx == 0u && (prev_is_var || wf_val_type(prev_b) != base_ty)))
             {
                 wf_flush_queued_fns(eng);
@@ -33422,7 +33457,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         {
             if (wf_defer_static_inline_cold(eng, name_id, base_ty, (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                             NULL, NULL, 0u, false, body_start, body_end,
-                                            c99_only ? BUSTER_WF_INL_C99_ONLY : 0u))
+                                            (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag))
             {
                 if (BUSTER_UNLIKELY(prev_pidx != 0u))
                 {
@@ -33473,7 +33508,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
                     const uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY |
                                               (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u) |
-                                              (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u);
+                                              (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag;
                     defs[eng->inl_def_count++] = (WfDeferredInline){
                         .name_id = name_id,
                         .ret_ty = base_ty,
@@ -34935,7 +34970,7 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     const bool gnu_inline = ((flags & 8u) != 0u) || eng->decl_is_gnu_inline;
     const uint64_t fn_linkage_bits =
         (((flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u) |
-        (wf_fn_decl_needs_extdef(flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
+        (wf_fn_decl_needs_extdef(flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u) | wf_decl_always_inline_bit(eng);
     const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
     WfFnParamRes pr = {
         .dst_pids = eng->param_ids_ext,
@@ -35075,7 +35110,7 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
         const bool gnu_inline = ((decl_flags & 8u) != 0u) || eng->decl_is_gnu_inline;
         const uint64_t fn_linkage_bits =
             (((decl_flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u) |
-            (wf_fn_decl_needs_extdef(decl_flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
+            (wf_fn_decl_needs_extdef(decl_flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u) | wf_decl_always_inline_bit(eng);
         const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
         const uint32_t target = eng->decl_alias_target_id;
         if (target != 0u && wf_bind_sym_kind(eng->binds[target]) == WF_SYM_FUNC && eng->fn_proto_idx[target] == 0u)
@@ -35525,7 +35560,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         {
             // `F f;`, `extern F f;`, `static F g, h;` (#5740) and `__typeof__(f) g;` (#6042) declare functions; the caller
             // records the declaration for the optimizing path.
-            const uint32_t pt_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | (pt_inl ? 4u : 0u) | ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u);
+            const uint32_t pt_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) | ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u);
             eng->decl_is_inline = pt_inl;
             eng->last_ty_extra = pt_base_ex;
             p = wf_lower_fn_typedef_decls_cold(eng, p, count, pt_spec, pt_base_ex, pt_flags, wf_tyex_ptr(pt_base_ex));
@@ -35663,7 +35698,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     io->name_id = pitem.name_id;
                     io->base_ty = pitem.ty;
                     io->spec_ty = pt_spec;
-                    io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | (pt_inl ? 4u : 0u) | ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u);
+                    io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) | ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u);
                     io->item_end = pitem.p;
                     proceed = true;
                 }
@@ -35703,7 +35738,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     wf_set_ty_extra(eng, nid, pt_decl_ex);
                     io->base_ty = pt_ty;
                     io->spec_ty = pt_spec;
-                    io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | (pt_inl ? 4u : 0u) |
+                    io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) |
                                      ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u) | (pt_tls ? 16u : 0u);
                     io->name_id = nid;
                     proceed = true;
@@ -36163,7 +36198,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         (((decl_flags & 1u) != 0u)
                              ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u))
                              : 0u) |
-                        (wf_fn_decl_needs_extdef(decl_flags, fn_gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
+                        (wf_fn_decl_needs_extdef(decl_flags, fn_gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u) |
+                        wf_decl_always_inline_bit(eng);
                     uint32_t rp = count;
                     uint8_t pk_after = 0u;
                     // M2.5b: Keep file-scope prototypes and static inline defs as compact token slices!
@@ -36259,7 +36295,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                         }
                                         const WfBind prev_b = eng->binds[name_id];
                                         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
-                                        const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
+                                        const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) |
+                                                                 fn_linkage_bits | wf_decl_always_inline_bit(eng);
                                         if (BUSTER_UNLIKELY(eng->qfn_count != 0u && eng->decl_alias_target_id != 0u))
                                         {
                                             wf_flush_queued_fns(eng);
@@ -36540,10 +36577,16 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #endif
                         if (BUSTER_UNLIKELY(defer_inline))
                         {
+                            const bool always = (keep_hi & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
+                            if (always && prev_fb_is_fn)
+                            {
+                                wf_flush_queued_fns(eng);
+                            }
                             if (wf_defer_static_inline_cold(eng, name_id, base_ty,
                                                             fn_flags | (c99_inline_only_decl ? 0u : 1u),
                                                             dst_pids, dst_ptys, nparams, is_variadic, body_start, body_end,
-                                                            c99_inline_only_decl ? BUSTER_WF_INL_C99_ONLY : 0u))
+                                                            (c99_inline_only_decl ? BUSTER_WF_INL_C99_ONLY : 0u) |
+                                                                (always ? BUSTER_WF_INL_ALWAYS : 0u)))
                             {
                                 continue;
                             }
@@ -36966,3 +37009,5 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         eng->emitting_deferred = false;
     }
 }
+
+#include <buster/compiler/c_wavefront_always_inline.c>

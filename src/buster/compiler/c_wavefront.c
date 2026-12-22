@@ -1524,6 +1524,11 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->ginit = NULL;
         eng->ginit_top = 0u;
     }
+    if (eng->always_inline != NULL)
+    {
+        (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));
+        eng->always_inline = NULL;
+    }
     eng->inl_defs = NULL;
     eng->inl_param_ids = NULL;
     eng->inl_param_types = NULL;
@@ -2244,6 +2249,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->lazy_tok_used = 0u;
     eng->lazy_tile_used = 0u;
+    eng->always_inline_unit += 1u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
@@ -7264,6 +7270,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->lex_in_raw_init = false;
     eng->lex_raw_need_comma = false;
     eng->lazy_tile_used = 0u;
+    eng->always_inline_unit += 1u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
@@ -7788,6 +7795,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->pp_elif_resume = false;
                         eng->hdr_replay_var = NULL;
                         eng->lazy_tile_used = 0u;
+                        eng->always_inline_unit += 1u;
                         eng->raw_byte_buf_used = 0u;
                         eng->lex_in_raw_init = false;
                         eng->lex_raw_need_comma = false;
