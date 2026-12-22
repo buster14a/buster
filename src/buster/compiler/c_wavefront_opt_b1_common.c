@@ -1135,13 +1135,38 @@ static bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
     return binary128 || complex;
 }
 
-// Declares a local. The engine's own evaluators and parsers, which constant expressions, typeof and local types go through,
-// find it in binds, where only its type counts; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
-static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
-                                  uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
+// The type extras of an optimizer type (BUSTER_WF_TYEX_*).
+static WfTyEx wf_b1_opt_ty_ex(const WfOptCtx* opt, uint32_t oty)
+{
+    uint32_t ex = 0u;
+    uint32_t level = 0u;
+    bool returned = false; // the type is a function's return type, whose own qualifiers don't count
+    bool more = opt != NULL;
+    while (more && oty != 0u && oty < opt->type_count)
+    {
+        const WfOptType* const t = &opt->types[oty];
+        const uint32_t top_c = !returned && (t->quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u;
+        const uint32_t top_v = !returned && (t->quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u;
+        ex |= ((top_c << level) & BUSTER_WF_TYEX_CONSTS) | ((top_v << level) & BUSTER_WF_TYEX_VOLATILES);
+        ex |= t->kind == WF_OPT_TY_SCHAR ? BUSTER_WF_TYEX_SIGNED_CHAR : 0u;
+        ex |= t->kind == WF_OPT_TY_LLONG || t->kind == WF_OPT_TY_ULLONG ? BUSTER_WF_TYEX_LONG_LONG : 0u;
+        returned = t->kind == WF_OPT_TY_FUNC;
+        more = returned || t->kind == WF_OPT_TY_POINTER || t->kind == WF_OPT_TY_ARRAY;
+        const bool to_function = t->kind == WF_OPT_TY_POINTER && t->target < opt->type_count && opt->types[t->target].kind == WF_OPT_TY_FUNC;
+        level += t->kind == WF_OPT_TY_POINTER && !to_function ? 1u : 0u;
+        oty = t->target;
+    }
+    return (WfTyEx)ex;
+}
+
+// Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
+// have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
+// go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
+#define BUSTER_WF_B1_LOC_TYPEDEF 8u
+static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx ex, uint32_t var_id, uint32_t sym_id,
+                           uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
-    (void)wf_b1_refuse_type(fc, wf_ty);
     if (ident_id != 0u && ident_id < mc->ident_cap)
     {
         if ((mc->loc_flags[ident_id] & 4u) == 0u && fc->loc_dirty_count < fc->loc_dirty_cap)
@@ -1163,13 +1188,21 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
-        wf_bind_push(mc->eng, ident_id, wf_bind_local_stack(0, wf_ty));
+        wf_bind_push(mc->eng, ident_id, bind, ex);
         mc->loc_var[ident_id] = var_id;
         mc->loc_wf_ty[ident_id] = wf_ty;
         mc->loc_opt_ty[ident_id] = opt_ty;
         mc->loc_sym[ident_id] = sym_id;
         mc->loc_flags[ident_id] = (uint8_t)((flags & ~4u) | 4u);
     }
+}
+
+// Declares a local variable, of which only the type counts in binds.
+static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
+                                  uint32_t wf_ty, WfTyEx ex, uint32_t opt_ty, uint8_t flags)
+{
+    (void)wf_b1_refuse_type(fc, wf_ty);
+    wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), ex, var_id, sym_id, wf_ty, opt_ty, flags);
 }
 
 static inline void wf_b1_loc_pop_to(WfB1FnCtx* fc, uint32_t mark)

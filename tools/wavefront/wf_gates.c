@@ -4701,6 +4701,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "t1l_pp",
                                 "tiles",
                                 "two_phase",
+                                "type_quals",
                                 "uint_fold",
                                 "unity",
                                 "va_opt",

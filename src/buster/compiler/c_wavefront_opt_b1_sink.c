@@ -2714,7 +2714,9 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     if (v_id != 0u)
                     {
                         const uint32_t ty = d.is_fn_proto ? wf_ty_fn_type_of_fnptr(d.fnptr_ty) : v_wty;
-                        wf_bind_push(eng, v_id, wf_bind_typedef_cold(eng, ty, 0u));
+                        const WfTyEx ex = d.is_fn_proto ? wf_tyex_deref(d.ex) : d.ex;
+                        wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, ty, 0u), ex, UINT32_MAX, UINT32_MAX, ty, d.is_fn_proto ? 0u : v_oty,
+                                       BUSTER_WF_B1_LOC_TYPEDEF);
                     }
                 }
                 else if (wf_ty_is_fn_type(v_wty))
@@ -2731,7 +2733,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     if (v_id != 0u && !d.is_fn_proto)
                     {
                         const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
-                        wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, v_oty, 2u);
+                        wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, d.ex, v_oty, 2u);
                     }
                 }
                 else if (ds.is_static)
@@ -2782,7 +2784,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
                         {
                             fc->mc->mod->syms[sym].flags |= ds.is_thread_local ? BUSTER_WF_IR_SYM_TLS : 0u;
-                            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, v_oty, 2u);
+                            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d.ex, v_oty, 2u);
                         }
                     }
                 }
@@ -2804,7 +2806,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
                     if (vid != UINT32_MAX && wf_opt_ssa_write_var(fc->ssa, vid, aptr, 0u, 0u) && v_id != 0u)
                     {
-                        wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_oty, 1u);
+                        wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.ex, v_oty, 1u);
                     }
                 }
                 else
@@ -2844,7 +2846,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     }
                     if (v_id != 0u)
                     {
-                        wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_oty, 0u);
+                        wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.ex, v_oty, 0u);
                     }
                     if (has_init)
                     {
@@ -2993,7 +2995,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
         for (uint32_t pi = 0u; pi < np && wf_b1_ok(&fc); pi += 1u)
         {
-            const uint32_t pid = pids != NULL ? pids[pi] : 0u;
+            const uint32_t pid = pids != NULL ? pids[pi] & BUSTER_WF_PARAM_ID_MASK : 0u;
             uint32_t pwty = pwtys != NULL ? pwtys[pi] : wf_ty_scalar(2u, false);
             if ((pwty & BUSTER_WF_TY_ARRAY) != 0u)
             {
@@ -3040,7 +3042,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     {
                         (void)wf_opt_ssa_write_var(fc.ssa, vid, pv, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias);
                     }
-                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, poty, 0u);
+                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, (WfTyEx)(pids[pi] >> BUSTER_WF_PARAM_EX_SHIFT), poty, 0u);
                 }
             }
         }
