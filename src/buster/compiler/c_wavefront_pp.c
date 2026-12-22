@@ -1274,7 +1274,7 @@ BUSTER_WF_WARM_FE
 static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_t* dep_mids, uint32_t dep_cnt)
 {
     bool done = false;
-    if (!(!(eng->batch_mode || eng->hdr_cache_enabled) || mid == 0u || mid >= BUSTER_WF_MAX_MACROS))
+    if (eng->batch_mode && mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
         wf_note_mac_cache_mut(eng, mid, 0u);
         if (dep_cnt == 0u)
@@ -1465,7 +1465,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode || eng->hdr_cache_enabled;
+    return eng->batch_mode;
 }
 
 BUSTER_WF_WARM_FE
@@ -1485,7 +1485,7 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
             pool->rec_depth -= 1u;
             wf_hdr_rec_clear_tables_cold(&pool->rec_stack[pool->rec_depth]);
         }
-        if (pool->var_count > 0u || eng->hdr_cache_enabled)
+        if (pool->var_count > 0u)
         {
             memset(pool->ino_ht, 0, sizeof(pool->ino_ht));
         }
@@ -2178,72 +2178,57 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
     // (wf_hdr_rec_rel_sys, #5368). The header's frame is on top here, its includer's below.
     const int32_t includer = eng->inc_depth >= 1u ? wf_dep_frame_hdr(eng, eng->inc_depth - 1u) : -1;
     bool done = false;
-    if (!eng->batch_mode && eng->hdr_cache_enabled)
+    WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(eng);
+    if (!(pool == NULL || pool->var_count >= BUSTER_WF_HR_MAX_VARS || pool->rec_depth >= BUSTER_WF_HR_REC_STACK))
     {
-        const WfIncFrame* const cf = &eng->inc_stack[eng->inc_depth];
-        if (cf->file_path_len >= 2u)
+        // Skip pushing a new recorder for multi-inclusion/X-macro headers (e.g. <bits/alltypes.h>) once variant cap is reached,
+        // letting nested includes record directly into their parent recorder instead of aborting the parent on commit!
+        // A header records at most 4 variants. A parent inlines its nested headers, so it depends on their state too: musl's
+        // headers split into a variant per set of `__NEED_*`/`__DEFINED_*` macros already defined. With 32 variants a
+        // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
+        // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
+        // (#4961, measured on the 9700X).
+        const uint32_t vcap = 4u;
+        uint32_t slot = wf_hdr_ino_hash(dev, ino);
+        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
         {
-            const uint8_t* const fp = eng->src + cf->file_path_off;
-            if (fp[cf->file_path_len - 2u] == '.' && fp[cf->file_path_len - 1u] == 'c')
+            const WfHdrInoSlot* const s = &pool->ino_ht[slot];
+            if (s->dev == 0u && s->ino == 0u)
             {
-                done = true;
+                break;
             }
+            if (s->dev == dev && s->ino == ino)
+            {
+                if (s->var_count >= vcap)
+                {
+                    done = true;
+                    break;
+                }
+                break;
+            }
+            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
         }
-    }
-    if (!done)
-    {
-        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(eng);
-        if (!(pool == NULL || pool->var_count >= BUSTER_WF_HR_MAX_VARS || pool->rec_depth >= BUSTER_WF_HR_REC_STACK))
+        if (!done)
         {
-            // Skip pushing a new recorder for multi-inclusion/X-macro headers (e.g. <bits/alltypes.h>) once variant cap is reached,
-            // letting nested includes record directly into their parent recorder instead of aborting the parent on commit!
-            // A header records at most 4 variants. A parent inlines its nested headers, so it depends on their state too: musl's
-            // headers split into a variant per set of `__NEED_*`/`__DEFINED_*` macros already defined. With 32 variants a
-            // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
-            // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
-            // (#4961, measured on the 9700X).
-            const uint32_t vcap = 4u;
-            uint32_t slot = wf_hdr_ino_hash(dev, ino);
-            for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-            {
-                const WfHdrInoSlot* const s = &pool->ino_ht[slot];
-                if (s->dev == 0u && s->ino == 0u)
-                {
-                    break;
-                }
-                if (s->dev == dev && s->ino == ino)
-                {
-                    if (s->var_count >= vcap)
-                    {
-                        done = true;
-                        break;
-                    }
-                    break;
-                }
-                slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
-            }
-            if (!done)
-            {
-                WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth++];
-                wf_hdr_rec_clear_tables_cold(rec);
-                rec->aborted = false;
-                rec->dev = dev;
-                rec->ino = ino;
-                rec->dir_idx = dir_idx;
-                rec->inc_depth = eng->inc_depth;
-                rec->if_depth_base = eng->pp_if_depth;
-                rec->hdr_cache_base = hdr_cache_base;
-                rec->var_count_start = pool->var_count;
-                rec->str_rec_start = pool->str_used;
-                rec->compose = eng->hdr_compose && !eng->hdr_cache_enabled;
-                rec->suspend_depth = 0u;
-                rec->ip_count = 0u;
-                rec->dep_extra_base = eng->dep_extra_count;
-                rec->dep_enter_base = eng->dep_enter_counter;
-                rec->dep_includer = includer;
-                eng->hdr_rec = rec;
-                eng->hdr_rec_active = true;
-            }
+            WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth++];
+            wf_hdr_rec_clear_tables_cold(rec);
+            rec->aborted = false;
+            rec->dev = dev;
+            rec->ino = ino;
+            rec->dir_idx = dir_idx;
+            rec->inc_depth = eng->inc_depth;
+            rec->if_depth_base = eng->pp_if_depth;
+            rec->hdr_cache_base = hdr_cache_base;
+            rec->var_count_start = pool->var_count;
+            rec->str_rec_start = pool->str_used;
+            rec->compose = eng->hdr_compose;
+            rec->suspend_depth = 0u;
+            rec->ip_count = 0u;
+            rec->dep_extra_base = eng->dep_extra_count;
+            rec->dep_enter_base = eng->dep_enter_counter;
+            rec->dep_includer = includer;
+            eng->hdr_rec = rec;
+            eng->hdr_rec_active = true;
         }
     }
 }
@@ -2754,781 +2739,6 @@ static void wf_hdr_rec_merge_variant_cold(
     }
 }
 
-#define BUSTER_WF_HR_DISK_MAGIC UINT64_C(0x5746484452433033)
-#define BUSTER_WF_HR_DISK_MAX_FILES 128u
-#define BUSTER_WF_HR_DISK_MAX_RECS 4u
-#define BUSTER_WF_HR_DISK_MAX_BYTES (2u << 20)
-
-typedef struct WfHdrDiskFile WfHdrDiskFile;
-struct WfHdrDiskFile
-{
-    uint64_t dev;
-    uint64_t ino;
-    uint64_t size;
-    uint64_t mtime_sec;
-    uint64_t mtime_nsec;
-    uint32_t path_off;
-    uint32_t path_len;
-    uint8_t pragma_once;
-    uint8_t pad[7];
-};
-
-typedef struct WfHdrDiskHdr WfHdrDiskHdr;
-struct WfHdrDiskHdr
-{
-    uint64_t magic;
-    uint64_t dev;
-    uint64_t ino;
-    uint64_t used_kw_mask[2];
-    uint32_t dir_idx;
-    uint32_t tok_count;
-    uint32_t dep_count;
-    uint32_t sym_count;
-    uint32_t mac_count;
-    uint32_t i64_count;
-    uint32_t f64_count;
-    uint32_t file_count;
-    uint32_t str_bytes;
-    uint32_t path_bytes;
-    uint32_t payload_bytes;
-    uint8_t has_float;
-    uint8_t used_inc_next;
-    uint8_t pad[2];
-};
-
-BUSTER_WF_COLD
-static void wf_hdr_disk_save_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t hc_start, uint32_t hc_end)
-{
-    bool done = false;
-    if (!(!eng->hdr_cache_enabled || eng->hdr_cache_dir == NULL || eng->hdr_cache_dir[0] == '\0' || eng->hdr_pool == NULL))
-    {
-        const WfHdrReplayPool* const pool = eng->hdr_pool;
-
-        // 1. Collect root header + all transitive subheaders touched during this recording and stat() each for freshness.
-        WfHdrDiskFile files[BUSTER_WF_HR_DISK_MAX_FILES];
-        uint8_t paths[16384];
-        uint32_t n_files = 0u;
-        uint32_t path_used = 0u;
-
-        uint32_t idxs[BUSTER_WF_HR_DISK_MAX_FILES];
-        uint32_t n_idxs = 0u;
-        bool have_root = false;
-        for (uint32_t hi = hc_start; hi < hc_end && n_idxs < BUSTER_WF_HR_DISK_MAX_FILES; hi += 1u)
-        {
-            const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
-            if (ce->dev == v->dev && ce->ino == v->ino)
-            {
-                have_root = true;
-            }
-            idxs[n_idxs++] = hi;
-        }
-        if (!have_root)
-        {
-            for (uint32_t hi = 0u; hi < eng->hdr_cache_count && n_idxs < BUSTER_WF_HR_DISK_MAX_FILES; hi += 1u)
-            {
-                if (eng->hdr_cache[hi].dev == v->dev && eng->hdr_cache[hi].ino == v->ino)
-                {
-                    idxs[n_idxs++] = hi;
-                    have_root = true;
-                    break;
-                }
-            }
-        }
-        if (!(!have_root || n_idxs == 0u))
-        {
-            for (uint32_t ii = 0u; ii < n_idxs; ii += 1u)
-            {
-                const WfHdrCacheEntry* const ce = &eng->hdr_cache[idxs[ii]];
-                if (ce->path_off == 0u || ce->path_len == 0u || ce->path_len >= 1024u)
-                {
-                    done = true;
-                    break;
-                }
-                const char* const pstr = (const char*)(eng->src_arena + ce->path_off);
-                struct stat st;
-                if (stat(pstr, &st) != 0 || st.st_size < 0)
-                {
-                    done = true;
-                    break;
-                }
-                if ((uint64_t)st.st_dev != ce->dev || (uint64_t)st.st_ino != ce->ino)
-                {
-                    done = true;
-                    break;
-                }
-                if (path_used + ce->path_len + 1u > sizeof(paths))
-                {
-                    done = true;
-                    break;
-                }
-                const uint32_t poff = path_used;
-                memcpy(paths + poff, pstr, ce->path_len);
-                paths[poff + ce->path_len] = '\0';
-                path_used += ce->path_len + 1u;
-                files[n_files++] = (WfHdrDiskFile){
-                    .dev = ce->dev,
-                    .ino = ce->ino,
-                    .size = (uint64_t)st.st_size,
-                    .mtime_sec = (uint64_t)st.st_mtim.tv_sec,
-                    .mtime_nsec = (uint64_t)st.st_mtim.tv_nsec,
-                    .path_off = poff,
-                    .path_len = ce->path_len,
-                    .pragma_once = ce->pragma_once ? 1u : 0u,
-                    .pad = { 0 },
-                };
-            }
-            if (!done)
-            {
-                // 2. Measure string blob & raw VFS payload blob (eff_kind==3 lazy macro bodies + WF_TOK_STR literals).
-                uint32_t str_bytes = 0u;
-                const WfHdrDep* const src_deps = pool->deps + v->dep_start;
-                const WfHdrSym* const src_syms = pool->syms + v->sym_start;
-                const WfHdrMacEff* const src_macs = pool->macs + v->mac_start;
-                for (uint32_t i = 0u; i < v->dep_count; i += 1u)
-                {
-                    str_bytes += (uint32_t)src_deps[i].name_len + 1u;
-                }
-                for (uint32_t i = 0u; i < v->sym_count; i += 1u)
-                {
-                    str_bytes += (uint32_t)src_syms[i].name_len + 1u;
-                }
-                for (uint32_t i = 0u; i < v->mac_count; i += 1u)
-                {
-                    str_bytes += (uint32_t)src_macs[i].name_len + 1u;
-                }
-
-                uint32_t payload_bytes = 0u;
-                const uint8_t* const src_tk = pool->tok_kind + v->tok_start;
-                const uint32_t* const src_td = pool->tok_data + v->tok_start;
-                for (uint32_t i = 0u; i < v->tok_count; i += 1u)
-                {
-                    if (src_tk[i] == WF_TOK_STR)
-                    {
-                        const uint32_t sd = src_td[i];
-                        if (sd < BUSTER_WF_VFS_ARENA_BASE)
-                        {
-                            done = true;
-                            break;
-                        }
-                        const uint64_t send = wf_scan_string(eng->src, (uint64_t)sd, eng->src_arena_cap);
-                        if (send <= (uint64_t)sd)
-                        {
-                            done = true;
-                            break;
-                        }
-                        payload_bytes += (uint32_t)(send - (uint64_t)sd) + 1u;
-                    }
-                }
-                if (!done)
-                {
-                    for (uint32_t i = 0u; i < v->mac_count; i += 1u)
-                    {
-                        if (src_macs[i].eff_kind == 3u)
-                        {
-                            if (src_macs[i].val_a < BUSTER_WF_VFS_ARENA_BASE)
-                            {
-                                done = true;
-                                break;
-                            }
-                            payload_bytes += src_macs[i].val_b + 1u;
-                        }
-                    }
-                    if (!done)
-                    {
-                        const size_t rec_bytes =
-                            sizeof(WfHdrDiskHdr) +
-                            (size_t)n_files * sizeof(WfHdrDiskFile) +
-                            (size_t)path_used +
-                            (size_t)v->tok_count +
-                            (size_t)v->tok_count * sizeof(uint32_t) +
-                            (size_t)v->dep_count * sizeof(WfHdrDep) +
-                            (size_t)v->sym_count * sizeof(WfHdrSym) +
-                            (size_t)v->mac_count * sizeof(WfHdrMacEff) +
-                            (size_t)v->i64_count * sizeof(WfHdrI64Lit) +
-                            (size_t)v->f64_count * sizeof(WfHdrF64Lit) +
-                            (size_t)str_bytes +
-                            (size_t)payload_bytes;
-                        if (rec_bytes <= (1u << 20))
-                        {
-                            // 3. Serialize single record into contiguous flat buffer.
-                            uint8_t* const buf = (uint8_t*)malloc(rec_bytes);
-                            if (buf != NULL)
-                            {
-                                const WfHdrDiskHdr dh = {
-                                    .magic = BUSTER_WF_HR_DISK_MAGIC,
-                                    .dev = v->dev,
-                                    .ino = v->ino,
-                                    .used_kw_mask = { v->used_kw_mask[0], v->used_kw_mask[1] },
-                                    .dir_idx = v->dir_idx,
-                                    .tok_count = v->tok_count,
-                                    .dep_count = v->dep_count,
-                                    .sym_count = v->sym_count,
-                                    .mac_count = v->mac_count,
-                                    .i64_count = v->i64_count,
-                                    .f64_count = v->f64_count,
-                                    .file_count = n_files,
-                                    .str_bytes = str_bytes,
-                                    .path_bytes = path_used,
-                                    .payload_bytes = payload_bytes,
-                                    .has_float = v->has_float,
-                                    .used_inc_next = v->used_inc_next,
-                                    .pad = { 0 },
-                                };
-                                size_t off = 0u;
-                                memcpy(buf + off, &dh, sizeof(dh));
-                                off += sizeof(dh);
-                                memcpy(buf + off, files, (size_t)n_files * sizeof(WfHdrDiskFile));
-                                off += (size_t)n_files * sizeof(WfHdrDiskFile);
-                                memcpy(buf + off, paths, (size_t)path_used);
-                                off += (size_t)path_used;
-                                if (v->tok_count > 0u)
-                                {
-                                    memcpy(buf + off, src_tk, v->tok_count);
-                                    off += v->tok_count;
-                                }
-                                const size_t td_off = off;
-                                off += (size_t)v->tok_count * sizeof(uint32_t);
-                                const size_t dep_off = off;
-                                off += (size_t)v->dep_count * sizeof(WfHdrDep);
-                                const size_t sym_off = off;
-                                off += (size_t)v->sym_count * sizeof(WfHdrSym);
-                                const size_t mac_off = off;
-                                off += (size_t)v->mac_count * sizeof(WfHdrMacEff);
-                                if (v->i64_count > 0u)
-                                {
-                                    memcpy(buf + off, pool->i64s + v->i64_start, (size_t)v->i64_count * sizeof(WfHdrI64Lit));
-                                    off += (size_t)v->i64_count * sizeof(WfHdrI64Lit);
-                                }
-                                if (v->f64_count > 0u)
-                                {
-                                    memcpy(buf + off, pool->f64s + v->f64_start, (size_t)v->f64_count * sizeof(WfHdrF64Lit));
-                                    off += (size_t)v->f64_count * sizeof(WfHdrF64Lit);
-                                }
-                                uint8_t* const dst_strs = buf + off;
-                                off += (size_t)str_bytes;
-                                uint8_t* const dst_pay = buf + off;
-
-                                uint32_t so = 0u;
-                                uint32_t po = 0u;
-                                for (uint32_t i = 0u; i < v->tok_count; i += 1u)
-                                {
-                                    uint32_t d = src_td[i];
-                                    if (src_tk[i] == WF_TOK_STR)
-                                    {
-                                        const uint64_t send = wf_scan_string(eng->src, (uint64_t)d, eng->src_arena_cap);
-                                        const uint32_t sl = (uint32_t)(send - (uint64_t)d);
-                                        memcpy(dst_pay + po, eng->src + d, sl);
-                                        dst_pay[po + sl] = '\0';
-                                        d = po;
-                                        po += sl + 1u;
-                                    }
-                                    memcpy(buf + td_off + (size_t)i * sizeof(uint32_t), &d, sizeof(uint32_t));
-                                }
-                                for (uint32_t i = 0u; i < v->dep_count; i += 1u)
-                                {
-                                    WfHdrDep d = src_deps[i];
-                                    memcpy(dst_strs + so, pool->strs + d.name_off, d.name_len);
-                                    dst_strs[so + d.name_len] = '\0';
-                                    d.name_off = so;
-                                    so += (uint32_t)d.name_len + 1u;
-                                    memcpy(buf + dep_off + (size_t)i * sizeof(WfHdrDep), &d, sizeof(WfHdrDep));
-                                }
-                                for (uint32_t i = 0u; i < v->sym_count; i += 1u)
-                                {
-                                    WfHdrSym s = src_syms[i];
-                                    memcpy(dst_strs + so, pool->strs + s.name_off, s.name_len);
-                                    dst_strs[so + s.name_len] = '\0';
-                                    s.name_off = so;
-                                    so += (uint32_t)s.name_len + 1u;
-                                    memcpy(buf + sym_off + (size_t)i * sizeof(WfHdrSym), &s, sizeof(WfHdrSym));
-                                }
-                                for (uint32_t i = 0u; i < v->mac_count; i += 1u)
-                                {
-                                    WfHdrMacEff m = src_macs[i];
-                                    memcpy(dst_strs + so, pool->strs + m.name_off, m.name_len);
-                                    dst_strs[so + m.name_len] = '\0';
-                                    m.name_off = so;
-                                    so += (uint32_t)m.name_len + 1u;
-                                    if (m.eff_kind == 3u)
-                                    {
-                                        memcpy(dst_pay + po, eng->src + m.val_a, m.val_b);
-                                        dst_pay[po + m.val_b] = '\n';
-                                        m.val_a = po;
-                                        po += m.val_b + 1u;
-                                    }
-                                    memcpy(buf + mac_off + (size_t)i * sizeof(WfHdrMacEff), &m, sizeof(WfHdrMacEff));
-                                }
-
-                                // 4. Atomically write (or append up to 4 variants) to <dir>/wf_hdr_v1_<dev>_<ino>.bin.
-                                (void)mkdir(eng->hdr_cache_dir, 0755);
-                                char final_path[1024];
-                                char tmp_path[1088];
-                                const int fn = snprintf(final_path, sizeof(final_path), "%s/wf_hdr_v1_%llx_%llx.bin",
-                                                        eng->hdr_cache_dir, (unsigned long long)v->dev, (unsigned long long)v->ino);
-                                if (fn <= 0 || (size_t)fn >= sizeof(final_path))
-                                {
-                                    free(buf);
-                                }
-                                else
-                                {
-                                    const int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", final_path, (long)getpid());
-                                    if (tn <= 0 || (size_t)tn >= sizeof(tmp_path))
-                                    {
-                                        free(buf);
-                                    }
-                                    else
-                                    {
-                                        uint8_t* prev_buf = NULL;
-                                        size_t prev_sz = 0u;
-                                        const int rfd = open(final_path, O_RDONLY);
-                                        if (rfd >= 0)
-                                        {
-                                            struct stat pst;
-                                            if (fstat(rfd, &pst) == 0 && pst.st_size > 0 && (size_t)pst.st_size + rec_bytes <= BUSTER_WF_HR_DISK_MAX_BYTES)
-                                            {
-                                                prev_buf = (uint8_t*)malloc((size_t)pst.st_size);
-                                                if (prev_buf != NULL)
-                                                {
-                                                    size_t got = 0u;
-                                                    while (got < (size_t)pst.st_size)
-                                                    {
-                                                        const ssize_t r = read(rfd, prev_buf + got, (size_t)pst.st_size - got);
-                                                        if (r <= 0)
-                                                        {
-                                                            break;
-                                                        }
-                                                        got += (size_t)r;
-                                                    }
-                                                    if (got == (size_t)pst.st_size)
-                                                    {
-                                                        // Count existing records; drop append if already >= BUSTER_WF_HR_DISK_MAX_RECS - 1.
-                                                        uint32_t nrec = 0u;
-                                                        size_t roff = 0u;
-                                                        bool valid_prev = true;
-                                                        while (roff + sizeof(WfHdrDiskHdr) <= got)
-                                                        {
-                                                            WfHdrDiskHdr ph;
-                                                            memcpy(&ph, prev_buf + roff, sizeof(ph));
-                                                            if (ph.magic != BUSTER_WF_HR_DISK_MAGIC || ph.dev != v->dev || ph.ino != v->ino)
-                                                            {
-                                                                valid_prev = false;
-                                                                break;
-                                                            }
-                                                            const size_t rsz = sizeof(WfHdrDiskHdr) +
-                                                                               (size_t)ph.file_count * sizeof(WfHdrDiskFile) +
-                                                                               (size_t)ph.path_bytes +
-                                                                               (size_t)ph.tok_count * 6u +
-                                                                               (size_t)ph.dep_count * sizeof(WfHdrDep) +
-                                                                               (size_t)ph.sym_count * sizeof(WfHdrSym) +
-                                                                               (size_t)ph.mac_count * sizeof(WfHdrMacEff) +
-                                                                               (size_t)ph.i64_count * sizeof(WfHdrI64Lit) +
-                                                                               (size_t)ph.f64_count * sizeof(WfHdrF64Lit) +
-                                                                               (size_t)ph.str_bytes +
-                                                                               (size_t)ph.payload_bytes;
-                                                            if (roff + rsz > got)
-                                                            {
-                                                                valid_prev = false;
-                                                                break;
-                                                            }
-                                                            roff += rsz;
-                                                            nrec += 1u;
-                                                        }
-                                                        if (valid_prev && roff == got && nrec < BUSTER_WF_HR_DISK_MAX_RECS)
-                                                        {
-                                                            prev_sz = got;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            (void)close(rfd);
-                                        }
-
-                                        const int wfd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                                        if (wfd >= 0)
-                                        {
-                                            bool ok_w = true;
-                                            if (prev_buf != NULL && prev_sz > 0u)
-                                            {
-                                                size_t wr = 0u;
-                                                while (wr < prev_sz)
-                                                {
-                                                    const ssize_t w = write(wfd, prev_buf + wr, prev_sz - wr);
-                                                    if (w <= 0)
-                                                    {
-                                                        ok_w = false;
-                                                        break;
-                                                    }
-                                                    wr += (size_t)w;
-                                                }
-                                            }
-                                            if (ok_w)
-                                            {
-                                                size_t wr = 0u;
-                                                while (wr < rec_bytes)
-                                                {
-                                                    const ssize_t w = write(wfd, buf + wr, rec_bytes - wr);
-                                                    if (w <= 0)
-                                                    {
-                                                        ok_w = false;
-                                                        break;
-                                                    }
-                                                    wr += (size_t)w;
-                                                }
-                                            }
-                                            (void)close(wfd);
-                                            if (ok_w)
-                                            {
-                                                if (rename(tmp_path, final_path) != 0)
-                                                {
-                                                    (void)unlink(tmp_path);
-                                                }
-                                            }
-                                            else
-                                            {
-                                                (void)unlink(tmp_path);
-                                            }
-                                        }
-                                        if (prev_buf != NULL)
-                                        {
-                                            free(prev_buf);
-                                        }
-                                        free(buf);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-BUSTER_WF_COLD
-static void wf_hdr_disk_load_cold(WfEngine* eng, uint64_t dev, uint64_t ino)
-{
-    bool done = false;
-    if (!(!eng->hdr_cache_enabled || eng->hdr_cache_dir == NULL || eng->hdr_cache_dir[0] == '\0'))
-    {
-        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(eng);
-        if (pool != NULL)
-        {
-            uint32_t slot = wf_hdr_ino_hash(dev, ino);
-            WfHdrInoSlot* target = NULL;
-            for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-            {
-                WfHdrInoSlot* const s = &pool->ino_ht[slot];
-                if ((s->dev == 0u && s->ino == 0u) || (s->dev == dev && s->ino == ino))
-                {
-                    target = s;
-                    break;
-                }
-                slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
-            }
-            if (!(target == NULL || target->disk_loaded != 0u))
-            {
-                target->dev = dev;
-                target->ino = ino;
-                target->disk_loaded = 1u;
-
-                char path[1024];
-                const int fn = snprintf(path, sizeof(path), "%s/wf_hdr_v1_%llx_%llx.bin",
-                                        eng->hdr_cache_dir, (unsigned long long)dev, (unsigned long long)ino);
-                if (!(fn <= 0 || (size_t)fn >= sizeof(path)))
-                {
-                    const int fd = open(path, O_RDONLY);
-                    if (fd >= 0)
-                    {
-                        struct stat st;
-                        if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(WfHdrDiskHdr) || (size_t)st.st_size > BUSTER_WF_HR_DISK_MAX_BYTES)
-                        {
-                            (void)close(fd);
-                        }
-                        else
-                        {
-                            const size_t fsz = (size_t)st.st_size;
-                            uint8_t sbuf[65536];
-                            uint8_t* heap_buf = NULL;
-                            uint8_t* fbuf = sbuf;
-                            if (fsz > sizeof(sbuf))
-                            {
-                                heap_buf = (uint8_t*)malloc(fsz);
-                                if (heap_buf == NULL)
-                                {
-                                    (void)close(fd);
-                                    done = true;
-                                }
-                                else
-                                {
-                                    fbuf = heap_buf;
-                                }
-                            }
-                            if (!done)
-                            {
-                                size_t got = 0u;
-                                while (got < fsz)
-                                {
-                                    const ssize_t r = read(fd, fbuf + got, fsz - got);
-                                    if (r <= 0)
-                                    {
-                                        break;
-                                    }
-                                    got += (size_t)r;
-                                }
-                                (void)close(fd);
-                                if (got != fsz)
-                                {
-                                    if (heap_buf != NULL)
-                                    {
-                                        free(heap_buf);
-                                    }
-                                }
-                                else
-                                {
-                                    size_t off = 0u;
-                                    while (off + sizeof(WfHdrDiskHdr) <= fsz && target->var_count < 32u)
-                                    {
-                                        WfHdrDiskHdr dh;
-                                        memcpy(&dh, fbuf + off, sizeof(dh));
-                                        if (dh.magic != BUSTER_WF_HR_DISK_MAGIC || dh.dev != dev || dh.ino != ino ||
-                                            dh.file_count == 0u || dh.file_count > BUSTER_WF_HR_DISK_MAX_FILES ||
-                                            dh.tok_count > BUSTER_WF_HR_REC_MAX_TOKS ||
-                                            dh.dep_count > BUSTER_WF_HR_REC_MAX_DEPS ||
-                                            dh.sym_count > BUSTER_WF_HR_REC_MAX_SYMS ||
-                                            dh.mac_count > BUSTER_WF_HR_REC_MAX_MACS ||
-                                            dh.i64_count > BUSTER_WF_HR_REC_MAX_LITS ||
-                                            dh.f64_count > BUSTER_WF_HR_REC_MAX_LITS)
-                                        {
-                                            break;
-                                        }
-                                        const size_t files_off = off + sizeof(WfHdrDiskHdr);
-                                        const size_t paths_off = files_off + (size_t)dh.file_count * sizeof(WfHdrDiskFile);
-                                        const size_t tk_off = paths_off + (size_t)dh.path_bytes;
-                                        const size_t td_off = tk_off + (size_t)dh.tok_count;
-                                        const size_t dep_off = td_off + (size_t)dh.tok_count * sizeof(uint32_t);
-                                        const size_t sym_off = dep_off + (size_t)dh.dep_count * sizeof(WfHdrDep);
-                                        const size_t mac_off = sym_off + (size_t)dh.sym_count * sizeof(WfHdrSym);
-                                        const size_t i64_off = mac_off + (size_t)dh.mac_count * sizeof(WfHdrMacEff);
-                                        const size_t f64_off = i64_off + (size_t)dh.i64_count * sizeof(WfHdrI64Lit);
-                                        const size_t str_off = f64_off + (size_t)dh.f64_count * sizeof(WfHdrF64Lit);
-                                        const size_t pay_off = str_off + (size_t)dh.str_bytes;
-                                        const size_t next_off = pay_off + (size_t)dh.payload_bytes;
-                                        if (next_off > fsz)
-                                        {
-                                            break;
-                                        }
-
-                                        // Verify every transitive file's (dev, ino, size, mtime) via stat(), deduplicated per process!
-                                        bool fresh = true;
-                                        uint32_t n_po = 0u;
-                                        for (uint32_t fi = 0u; fi < dh.file_count; fi += 1u)
-                                        {
-                                            WfHdrDiskFile df;
-                                            memcpy(&df, fbuf + files_off + (size_t)fi * sizeof(WfHdrDiskFile), sizeof(df));
-                                            if (df.path_off + df.path_len >= dh.path_bytes || fbuf[paths_off + df.path_off + df.path_len] != '\0')
-                                            {
-                                                fresh = false;
-                                                break;
-                                            }
-                                            const uint32_t ss = wf_hdr_ino_hash(df.dev, df.ino) & (BUSTER_WF_HR_STAT_CACHE - 1u);
-                                            WfHdrStatOk* const sc = &pool->stat_ok[ss];
-                                            if (sc->dev == df.dev && sc->ino == df.ino && sc->size == df.size &&
-                                                sc->mtime_sec == df.mtime_sec && sc->mtime_nsec == df.mtime_nsec)
-                                            {
-                                                if (df.pragma_once != 0u)
-                                                {
-                                                    n_po += 1u;
-                                                }
-                                                continue;
-                                            }
-                                            struct stat fst;
-                                            if (stat((const char*)(fbuf + paths_off + df.path_off), &fst) != 0 ||
-                                                (uint64_t)fst.st_dev != df.dev || (uint64_t)fst.st_ino != df.ino ||
-                                                (uint64_t)fst.st_size != df.size ||
-                                                (uint64_t)fst.st_mtim.tv_sec != df.mtime_sec ||
-                                                (uint64_t)fst.st_mtim.tv_nsec != df.mtime_nsec)
-                                            {
-                                                fresh = false;
-                                                break;
-                                            }
-                                            *sc = (WfHdrStatOk){
-                                                .dev = df.dev,
-                                                .ino = df.ino,
-                                                .size = df.size,
-                                                .mtime_sec = df.mtime_sec,
-                                                .mtime_nsec = df.mtime_nsec,
-                                            };
-                                            if (df.pragma_once != 0u)
-                                            {
-                                                n_po += 1u;
-                                            }
-                                        }
-                                        if (!fresh)
-                                        {
-                                            off = next_off;
-                                            continue;
-                                        }
-
-                                        if (pool->var_count >= BUSTER_WF_HR_MAX_VARS ||
-                                            pool->tok_used + dh.tok_count > BUSTER_WF_HR_MAX_TOKS ||
-                                            pool->dep_used + dh.dep_count > BUSTER_WF_HR_MAX_DEPS ||
-                                            pool->sym_used + dh.sym_count > BUSTER_WF_HR_MAX_SYMS ||
-                                            pool->mac_used + dh.mac_count > BUSTER_WF_HR_MAX_MAC_EFFS ||
-                                            pool->hdr_used + n_po > BUSTER_WF_HR_MAX_HDR_EFFS ||
-                                            pool->i64_used + dh.i64_count > BUSTER_WF_HR_MAX_I64 ||
-                                            pool->f64_used + dh.f64_count > BUSTER_WF_HR_MAX_F64 ||
-                                            pool->str_used + dh.str_bytes > BUSTER_WF_HR_STR_CAP)
-                                        {
-                                            break;
-                                        }
-
-                                        uint32_t vfs_base = 0u;
-                                        if (dh.payload_bytes > 0u)
-                                        {
-                                            vfs_base = wf_vfs_arena_alloc_cold(eng, dh.payload_bytes + BUSTER_WF_SRC_PAD, 16u);
-                                            if (vfs_base == 0u)
-                                            {
-                                                break;
-                                            }
-                                            memcpy(eng->src_arena + vfs_base, fbuf + pay_off, dh.payload_bytes);
-                                            memset(eng->src_arena + vfs_base + dh.payload_bytes, 0, BUSTER_WF_SRC_PAD);
-                                        }
-
-                                        const uint32_t str_base = pool->str_used;
-                                        if (dh.str_bytes > 0u)
-                                        {
-                                            memcpy(pool->strs + str_base, fbuf + str_off, dh.str_bytes);
-                                            pool->str_used += dh.str_bytes;
-                                        }
-
-                                        const uint32_t vidx = pool->var_count++;
-                                        WfHdrVariant* const v = &pool->vars[vidx];
-                                        v->dev = dh.dev;
-                                        v->ino = dh.ino;
-                                        v->used_kw_mask[0] = dh.used_kw_mask[0];
-                                        v->used_kw_mask[1] = dh.used_kw_mask[1];
-                                        v->dir_idx = dh.dir_idx;
-                                        v->batch_tok_epoch = 0u;
-                                        v->baked_seg0 = 0u;
-                                        v->val_seg0 = 0u;
-
-                                        v->tok_start = pool->tok_used;
-                                        v->tok_count = dh.tok_count;
-                                        if (dh.tok_count > 0u)
-                                        {
-                                            memcpy(pool->tok_kind + v->tok_start, fbuf + tk_off, dh.tok_count);
-                                            memcpy(pool->tok_data + v->tok_start, fbuf + td_off, (size_t)dh.tok_count * sizeof(uint32_t));
-                                            uint8_t* const dk = pool->tok_kind + v->tok_start;
-                                            uint32_t* const dd = pool->tok_data + v->tok_start;
-                                            for (uint32_t i = 0u; i < dh.tok_count; i += 1u)
-                                            {
-                                                if (dk[i] == WF_TOK_STR)
-                                                {
-                                                    dd[i] += vfs_base;
-                                                }
-                                            }
-                                            pool->tok_used += dh.tok_count;
-                                        }
-
-                                        v->dep_start = pool->dep_used;
-                                        v->dep_count = dh.dep_count;
-                                        if (dh.dep_count > 0u)
-                                        {
-                                            memcpy(pool->deps + v->dep_start, fbuf + dep_off, (size_t)dh.dep_count * sizeof(WfHdrDep));
-                                            for (uint32_t i = 0u; i < dh.dep_count; i += 1u)
-                                            {
-                                                pool->deps[v->dep_start + i].name_off += str_base;
-                                            }
-                                            pool->dep_used += dh.dep_count;
-                                        }
-
-                                        v->sym_start = pool->sym_used;
-                                        v->sym_count = dh.sym_count;
-                                        if (dh.sym_count > 0u)
-                                        {
-                                            memcpy(pool->syms + v->sym_start, fbuf + sym_off, (size_t)dh.sym_count * sizeof(WfHdrSym));
-                                            for (uint32_t i = 0u; i < dh.sym_count; i += 1u)
-                                            {
-                                                pool->syms[v->sym_start + i].name_off += str_base;
-                                            }
-                                            pool->sym_used += dh.sym_count;
-                                        }
-
-                                        v->mac_start = pool->mac_used;
-                                        v->mac_count = dh.mac_count;
-                                        if (dh.mac_count > 0u)
-                                        {
-                                            memcpy(pool->macs + v->mac_start, fbuf + mac_off, (size_t)dh.mac_count * sizeof(WfHdrMacEff));
-                                            for (uint32_t i = 0u; i < dh.mac_count; i += 1u)
-                                            {
-                                                WfHdrMacEff* const m = &pool->macs[v->mac_start + i];
-                                                m->name_off += str_base;
-                                                if (m->eff_kind == 3u)
-                                                {
-                                                    m->val_a += vfs_base;
-                                                }
-                                            }
-                                            pool->mac_used += dh.mac_count;
-                                        }
-
-                                        v->hdr_start = pool->hdr_used;
-                                        v->hdr_count = n_po;
-                                        if (n_po > 0u)
-                                        {
-                                            for (uint32_t fi = 0u; fi < dh.file_count; fi += 1u)
-                                            {
-                                                WfHdrDiskFile df;
-                                                memcpy(&df, fbuf + files_off + (size_t)fi * sizeof(WfHdrDiskFile), sizeof(df));
-                                                if (df.pragma_once != 0u)
-                                                {
-                                                    pool->hdrs[pool->hdr_used++] = (WfHdrGuardEff){
-                                                        .dev = df.dev,
-                                                        .ino = df.ino,
-                                                        .vfs_idx = UINT32_MAX,
-                                                        .pragma_once = 1u,
-                                                    };
-                                                }
-                                            }
-                                        }
-
-                                        v->i64_start = pool->i64_used;
-                                        v->i64_count = dh.i64_count;
-                                        if (dh.i64_count > 0u)
-                                        {
-                                            memcpy(pool->i64s + v->i64_start, fbuf + i64_off, (size_t)dh.i64_count * sizeof(WfHdrI64Lit));
-                                            pool->i64_used += dh.i64_count;
-                                        }
-
-                                        v->f64_start = pool->f64_used;
-                                        v->f64_count = dh.f64_count;
-                                        if (dh.f64_count > 0u)
-                                        {
-                                            memcpy(pool->f64s + v->f64_start, fbuf + f64_off, (size_t)dh.f64_count * sizeof(WfHdrF64Lit));
-                                            pool->f64_used += dh.f64_count;
-                                        }
-
-                                        v->batch_epoch = 0u;
-                                        v->has_float = dh.has_float;
-                                        v->used_inc_next = dh.used_inc_next;
-                                        v->next_var = target->head_var;
-                                        target->head_var = (uint16_t)(vidx + 1u);
-                                        target->var_count += 1u;
-                                        off = next_off;
-                                    }
-                                    if (heap_buf != NULL)
-                                    {
-                                        free(heap_buf);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_finish_cold(WfEngine* eng)
 {
@@ -3542,8 +2752,6 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
     {
         WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth - 1u];
         const WfHdrVariant* committed = NULL;
-        const uint32_t hc_start_saved = rec->hdr_cache_base;
-        const uint32_t hc_end_saved = eng->hdr_cache_count;
         const uint32_t rec_inc_depth = rec->inc_depth;
 
         const bool ok_commit = !rec->aborted && !eng->failed &&
@@ -3752,12 +2960,6 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
             eng->hdr_rec_active = false;
         }
         wf_hdr_rec_clear_tables_cold(rec);
-
-        // Opt-in cross-process header cache (--hdr-cache <dir>, default OFF): persist top-level recorded headers!
-        if (committed != NULL && eng->hdr_cache_enabled && rec_inc_depth == 1u)
-        {
-            wf_hdr_disk_save_cold(eng, committed, hc_start_saved, hc_end_saved);
-        }
     }
 }
 
@@ -4156,10 +3358,6 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
 {
     const WfHdrVariant* result;
     bool done = false;
-    if (BUSTER_UNLIKELY(eng->hdr_cache_enabled && eng->inc_depth == 0u))
-    {
-        wf_hdr_disk_load_cold(eng, dev, ino);
-    }
     WfHdrReplayPool* const pool = eng->hdr_pool;
     if (pool == NULL || pool->var_count == 0u)
     {
@@ -10390,7 +9588,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
             {
                 m.mac_kind = WF_MAC_EMPTY;
                 wf_pp_install_macro_hashed(eng, id, &m, is_new_ident, np, name_len, hash, t1e);
-                if (BUSTER_UNLIKELY(eng->batch_mode || eng->hdr_cache_enabled))
+                if (BUSTER_UNLIKELY(eng->batch_mode))
                 {
                     const uint32_t mid = eng->macro_of_ident[id];
                     const uint64_t dh = UINT64_C(0x1111111111111111);
@@ -10587,7 +9785,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                 }
                 wf_pp_install_macro_hashed(eng, id, &m, is_new_ident, np, name_len, hash, t1e);
                 const uint32_t mid = eng->macro_of_ident[id];
-                if (BUSTER_UNLIKELY(eng->batch_mode || eng->hdr_cache_enabled))
+                if (BUSTER_UNLIKELY(eng->batch_mode))
                 {
                     const uint64_t dh = wf_hash_bytes64(src + after_name, (uint32_t)raw_len);
                     if (mid != 0u)
@@ -13203,7 +12401,7 @@ static uint64_t wf_pp_push_fd_cold(
                     {
                         const uint32_t fsz = (uint32_t)st.st_size;
                         bool mapped_inc = false;
-                        if (!eng->batch_mode && !eng->hdr_cache_enabled && S_ISREG(st.st_mode) &&
+                        if (!eng->batch_mode && S_ISREG(st.st_mode) &&
                             fsz >= 65536u && fsz < (UINT32_C(64) << 20))
                         {
                             const uint32_t map_len = (fsz + 4095u) & ~4095u;

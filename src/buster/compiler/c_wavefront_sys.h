@@ -132,9 +132,6 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_rename:
             result = rename((const char*)a0, (const char*)a1);
             break;
-        case SYS_mkdir:
-            result = mkdir((const char*)a0, (mode_t)a1);
-            break;
         case SYS_getpid:
             result = getpid();
             break;
@@ -335,11 +332,6 @@ static inline int wf_sys_rename(const char* from, const char* to)
     return (int)wf_sys_result(wf_sys_call3(SYS_rename, (long)from, (long)to, 0));
 }
 
-static inline int wf_sys_mkdir(const char* path, mode_t mode)
-{
-    return (int)wf_sys_result(wf_sys_call3(SYS_mkdir, (long)path, (long)mode, 0));
-}
-
 static inline long wf_sys_readlinkat(int dirfd, const char* path, char* buf, size_t bufsz)
 {
     return wf_sys_call6(SYS_readlinkat, (long)dirfd, (long)path, (long)buf, (long)bufsz, 0, 0);
@@ -398,7 +390,6 @@ static inline void wf_libc_free(void* pointer)
 #define madvise(address, length, advice) wf_sys_madvise(address, length, advice)
 #define unlink(path) wf_sys_unlink(path)
 #define rename(from, to) wf_sys_rename(from, to)
-#define mkdir(path, mode) wf_sys_mkdir(path, mode)
 #define getpid() wf_sys_getpid()
 #define syscall(...) wf_sys_syscall(BUSTER_WF_SYS_PAD7(__VA_ARGS__, 0, 0, 0, 0, 0, 0))
 #define _exit(code) wf_sys_exit(code)
