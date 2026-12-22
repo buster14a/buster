@@ -922,6 +922,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace elision. `check.sh`
     also requires the same object with and without the parentheses at file scope. Function bodies may differ in frame
     size alone, which follows the body's token count.
+  - `string_value.c`: where a string literal does and does not stand for the whole array. An array type of unknown
+    size that reaches the declaration whole, from a later declarator of a list or a typedef, takes its count from the
+    literal as `b[]` does ([#5938](https://github.com/buster14a/buster/issues/5938)). Inside braces a literal
+    initializes a character array only if it is the whole value (`wf_init_whole_str_cold`); `"abc"[2]` is a character,
+    which brace elision gives to the first element ([#5939](https://github.com/buster14a/buster/issues/5939)).
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
