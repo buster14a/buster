@@ -1469,83 +1469,23 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
             wf_tag_pop_to(eng, saved_tag_u);
         }
 
-        uint32_t match_s = 0u;
-        uint32_t match_e = 0u;
-        uint32_t def_s = 0u;
-        uint32_t def_e = 0u;
         if (q < glim && kinds[q] == WF_TOK_COMMA)
         {
             q += 1u;
         }
-        while (q < glim)
-        {
-            const uint32_t ts = q;
-            const bool is_def = (kinds[q] == WF_TOK_KW_DEFAULT);
-            uint32_t cpd = 0u;
-            while (q < glim && !(kinds[q] == WF_TOK_COLON && cpd == 0u))
-            {
-                if (kinds[q] == WF_TOK_LPAREN)
-                {
-                    cpd += 1u;
-                }
-                else if (kinds[q] == WF_TOK_RPAREN && cpd > 0u)
-                {
-                    cpd -= 1u;
-                }
-                q += 1u;
-            }
-            const uint32_t te = q;
-            if (q < glim && kinds[q] == WF_TOK_COLON)
-            {
-                q += 1u;
-            }
-            const uint32_t es = q;
-            uint32_t epd = 0u;
-            while (q < glim && !(kinds[q] == WF_TOK_COMMA && epd == 0u))
-            {
-                if (kinds[q] == WF_TOK_LPAREN)
-                {
-                    epd += 1u;
-                }
-                else if (kinds[q] == WF_TOK_RPAREN && epd > 0u)
-                {
-                    epd -= 1u;
-                }
-                q += 1u;
-            }
-            const uint32_t ee = q;
-            if (q < glim && kinds[q] == WF_TOK_COMMA)
-            {
-                q += 1u;
-            }
-            if (is_def)
-            {
-                def_s = es;
-                def_e = ee;
-            }
-            else if (match_s == 0u && te > ts)
-            {
-                uint32_t aty = 0u;
-                uint32_t tp = ts;
-                eng->last_ty_extra = 0u;
-                if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
-                {
-                    WfTyEx aex = eng->last_ty_extra;
-                    wf_parse_abstract_declarator_cold(eng, &tp, te, &aty, &aex);
-                    if (wf_generic_types_match_cold(eng, ctrl_ty, ctrl_ex, aty, aex))
-                    {
-                        match_s = es;
-                        match_e = ee;
-                    }
-                }
-            }
-        }
-        sel_s = match_s != 0u ? match_s : def_s;
-        sel_e = match_s != 0u ? match_e : def_e;
+        (void)wf_generic_pick_cold(eng, q, glim, ctrl_ty, ctrl_ex, &sel_s, &sel_e);
     }
     *out_sel_s = sel_s;
     *out_sel_e = sel_e;
     *out_end_p = end_p;
+}
+
+// Whether the name ID is a function or a pointer to one.
+static bool wf_b1d_is_function_value(const WfB1FnCtx* fc, uint32_t id)
+{
+    const bool local = wf_b1d_is_local_ident(fc->mc, id);
+    const WfBind b = !local && id <= fc->eng->ident_count ? fc->eng->binds[id] : 0u;
+    return local ? wf_ty_is_fnptr(fc->mc->loc_wf_ty[id]) : (wf_bind_sym_kind(b) == WF_SYM_FUNC || wf_ty_is_fnptr(wf_val_type(b)));
 }
 
 BUSTER_WF_COLD
@@ -1584,14 +1524,17 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     e = rp - 1u;
                 }
             }
-            if (p < e && kinds[p] == WF_TOK_STR && p + 1u == e)
+            // Functions and a string's alignment are the engine's to answer, below.
+            const uint32_t name = p + (p < e && kinds[p] == WF_TOK_STAR ? 1u : 0u);
+            const bool plain = name < e && kinds[name] == WF_TOK_IDENT && !wf_b1d_is_function_value(fc, datas[name]);
+            if (p < e && kinds[p] == WF_TOK_STR && p + 1u == e && !is_alignof)
             {
                 uint32_t sp = p;
                 uint32_t sl = 0u;
                 (void)wf_b1_decode_str_to_rodata(fc, kinds, datas, &sp, e, &sl, NULL);
-                sz = is_alignof ? 1u : sl;
+                sz = sl;
             }
-            else if (p < e && kinds[p] == WF_TOK_IDENT && p + 1u == e && (!is_alignof || wf_b1d_is_local_ident(fc->mc, datas[p])))
+            else if (plain && name == p && p + 1u == e && (!is_alignof || wf_b1d_is_local_ident(fc->mc, datas[p])))
             {
                 const uint32_t id = datas[p];
                 uint32_t wty = wf_ty_scalar(2u, false);
@@ -1618,7 +1561,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     sz = wf_expr_fn_align_cold(fc->eng, kinds, datas, p, e, sz);
                 }
             }
-            else if (p < e && kinds[p] == WF_TOK_STAR && p + 1u < e && kinds[p + 1u] == WF_TOK_IDENT && p + 2u == e)
+            else if (plain && name != p && p + 2u == e)
             {
                 const uint32_t id = datas[p + 1u];
                 uint32_t wty = wf_ty_scalar(2u, false);
