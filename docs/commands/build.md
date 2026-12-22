@@ -1282,6 +1282,16 @@ by. A file of several traces has its functions by how many of them ran each:
 ./build/compiler start-order symbols.txt assemble.txt link.txt > body.txt
 ```
 
+**`buster-ld`'s own order (#5848).** `buster-ld` is one unit, so a symbol
+ordering file alone orders it: `cmake/BusterLdStartOrder.txt`, the functions of
+a hello program's links, then `BusterStartOrder.txt`'s `- NAME` lines for the C
+library's variants of the 9700X (`buster_start_order_names`). A small link then
+faults in 15 fewer 64 KB windows of the executable, which took 2% off a hello
+PIE's link on the 9700X and nothing off a large one. Refresh it as above, with
+`build/cmake/VARIANT/Release/buster-ld` as the traced executable, its links on
+one lane, on the default lanes and `-static` as the traces, and no
+`link-foreign` word before clang's arguments.
+
 perf's samples (`perf record -b -e instructions:u -c PERIOD`, `perf script
 -F ip,brstack`), which made the list before, are still read. They miss a
 function that runs briefly: a compile is deterministic, so under one period

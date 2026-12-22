@@ -4715,8 +4715,9 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             executable_bound_symbols(link, sections);
         }
         // An atom without a section name is in no group, unless the link keeps its input order. Anything else that groups
-        // atoms by more than their names has to visit every atom too.
-        const bool every_atom = link_order;
+        // atoms by more than their names has to visit every atom too: a placement's sections hold its scripts' gaps and
+        // labels, which have no name (#5848).
+        const bool every_atom = link_order || placement != 0;
         memset(group_of, 0, (uint64_t)atoms->count * sizeof(*group_of));
         for (AtomId atom = every_atom ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = every_atom ? atom + 1 : executable_next_named(atoms, atom + 1))
         {
