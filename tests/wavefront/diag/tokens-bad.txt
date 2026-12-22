@@ -249,3 +249,18 @@ plusplus_d|double x = + +;
 mulsemi_d|double x = 3 *;
 semi_call|int g(int); int f(int x) { x = g(1) g(2); return x; }
 sizeof_ab2|int f(int a) { return sizeof(a a); }
+type_junk1|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ int x = 1; x; }) 2); }
+type_junk2|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ int x = 1; x; }) p); }
+type_junk3|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ int x = 1; x; }) + ); }
+type_junk4|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(_Generic(1, int: 1L, default: 2) 3); }
+type_junk5|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(_Generic(1, int: 1L, default: 2) p); }
+type_junk6|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(f() 3); }
+type_junk7|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(v[1] 3); }
+type_junk8|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof((p) 3); }
+type_junk9|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(1[v] 3); }
+type_junk10|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(s.a 3); }
+type_junk11|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __typeof__(({ 3L; }) 2) q = 1; return q; }
+type_junk12|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __typeof__(_Generic(1, int: 1L) 2) q = 1; return q; }
+type_junk13|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __auto_type q = _Generic(1, int: 1L) 2; return q; }
+type_junk14|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return _Generic((p) 3, default: 4); }
+type_junk15|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return _Generic(1, int: 1L 2, default: 4); }

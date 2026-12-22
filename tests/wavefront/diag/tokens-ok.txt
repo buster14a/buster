@@ -92,3 +92,16 @@ sz7|int f(int *p) { return sizeof(p)[0] + 1; }
 sz8|int f(int *p) { return sizeof "a" "b"; }
 sz9|int f(int p) { return sizeof ~p + sizeof +p + sizeof &p + sizeof ++p + sizeof p++ + sizeof sizeof p; }
 sz10|int f(int p) { return sizeof - p * 2; }
+type_ok1|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ int x = 1; x; })); }
+type_ok2|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ long x = 1; x; }) + 1); }
+type_ok3|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(({ struct S t; t; }).b); }
+type_ok4|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(_Generic(1, int: 1L, default: 2)); }
+type_ok5|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(_Generic(p, int*: v, default: 2)[1]); }
+type_ok6|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return _Generic(({ 1L; }), long: 3, default: 4); }
+type_ok7|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(int n) { return sizeof(struct S[n]); }
+type_ok8|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(int n) { return sizeof(int[n][3]); }
+type_ok9|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof 1[v]; }
+type_ok10|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(1[v]); }
+type_ok11|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return sizeof(++*p); }
+type_ok12|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __auto_type q = ({ 3L; }); return q; }
+type_ok13|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __typeof__(({ 3L; })) q = 1; return q; }

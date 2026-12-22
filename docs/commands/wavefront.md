@@ -2863,11 +2863,12 @@ hold whichever reader it is. Each fails the compile with a message such as `line
 is the unit's own, and is left out where the token comes from a header or a macro's body.
 
 - **Pairs** (`c_wavefront_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before any
-  reader does. There it refuses two neighbours that no C program holds, by 24 rules of the form "no token of this set just
-  after one of that set" (a constant after a constant, a `;` after a `*`, `float` after `int`), and `name name` after a
-  token that starts no declaration (`int a b`). So the body of a function that is never emitted is held to them too. The
-  rules must accept every valid program, GNU extensions included. A pair that is valid anywhere is in no rule, except in
-  an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
+  reader does. There it refuses two neighbours that no C program holds (a constant after a constant, a `;` after a `*`,
+  `float` after `int`), and `name name` after a token that starts no declaration (`int a b`). A token has one of 32
+  classes as the left neighbour and one of 27 as the right; `BUSTER_WF_PAIR_LEFTS` lists, by left class, the right ones
+  that never follow, and one `vpermi2b` looks the two up together. So the body of a function that is never emitted is
+  held to them too. The table must accept every valid program, GNU extensions included. A pair that is valid anywhere
+  is not in it, except for an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
 - **Ends.** Each reader's end is checked by the one that called it: an expression slice is read to its end, an operand
   exists, a statement ends at its `;`, an item of a declarator, member or enumerator list starts after a `,`
   (`wf_expect_item`), an initializer's element after a `,`, a `{` or its designator (`wf_expect_init_item`), and a
@@ -2884,12 +2885,12 @@ function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vecto
 bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
 ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
-What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
-`static inline` function that nothing calls. Items past the end of a braced initializer are stepped over, as clang
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
+`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select. Items past the end of a braced initializer are stepped over, as clang
 discards them, and an attribute's own arguments are read only for the attributes that change the object.
 
-- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 249 invalid one-line units, each refused by clang and gcc, and
-  `tokens-ok.txt` 93 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
+- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 264 invalid one-line units, each refused by clang and gcc, and
+  `tokens-ok.txt` 106 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
 - **Cost** on the 9700X against `16318df9b`: 0.89% more user instructions on `sqlite3.c` (0.76% on `shell.c`, 0.86% on
   Lua and on musl, 0.13% on a hello), about half of them the pairs'; mispredicts are level on `sqlite3.c` and 0.7% to 1.5%
