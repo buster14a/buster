@@ -416,6 +416,25 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
+            // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
+            // body, beside other types, and past the eighth floating argument.
+            "kr_float_params",
+            "#include <stdio.h>\n"
+            "float half(x) float x; { return x / 2; }\n"
+            "float addr(x, c) float x; int c; { float* p = &x; *p += c; return x; }\n"
+            "int skip(x, k) float x; int k; { return k; }\n"
+            "double many(a, b, c, d, e, f, g, h, i, k, j) float a, b, c, d, e, f, g, h, i, j; int k;\n"
+            "{ return a + b + c + d + e + f + g + h + i * 2 + j * 3 + k; }\n"
+            "int main(void) {\n"
+            "    float three = 3.0, x = 1.5;\n"
+            "    printf(\"%g %g %d %g\\n\", half(three), addr(x, 2), skip(x, 7),\n"
+            "           many(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, x + 8, 100, three));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1.5 3.5 7 168\n",
+        },
+        {
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
@@ -632,6 +651,20 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "ok=1\n",
         },
+        {
+            // Relocations of .tdata objects belong to them, not to the .data objects at the same offsets (#5850).
+            "tls_addr",
+            "#include <stdio.h>\n"
+            "int first = 1234;\n"
+            "int g = 5;\n"
+            "int *shared = &first;\n"
+            "_Thread_local int *tp = &g;\n"
+            "_Thread_local struct { const char *s; int *p; } r[2] = { { \"ab\", &first }, { \"cd\", &(int){ 7 } } };\n"
+            "int main(void) { printf(\"%d %d %d %d %s %d %s %d\\n\", first, g, *shared, *tp, r[0].s, *r[0].p, r[1].s,\n"
+            "                        *r[1].p); return 0; }\n",
+            0,
+            "1234 5 1234 5 ab 1234 cd 7\n",
+        },
     };
 
     bool ok = true;
@@ -812,6 +845,46 @@ static bool b1_run_float128_refusal(void)
             printf("[float128_refusal] PASS (5 of 6 fns refused as unsupported_expr, plain built)\n");
         }
         wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
+// alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
+static bool b1_run_label_diff_refusal(void)
+{
+    static const char* const src =
+        "int plain(int x) { static const void *const t[] = { &&a, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_int(int x) { static const int t[] = { &&a - &&a, &&b - &&a }; goto *(&&a + t[x]); a: x += 2; b: return x; }\n"
+        "int d_cast(int x) { static const long t[] = { (long)&&a, (long)&&b }; goto *(void *)t[x]; a: x += 2; b: return x; }\n"
+        "int d_off(int x) { static const void *const t[] = { &&a + 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_one(int x) { static const long t = &&b - &&a; goto *(&&a + t * x); a: x += 2; b: return x; }\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [label_diff_refusal]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint32_t fi = 0u;
+        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 5u && st.refused_fns == 4u &&
+             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 4u && b1_find_func_by_name(&mod, "plain", &fi);
+        if (ok)
+        {
+            printf("[label_diff_refusal] PASS (4 of 5 fns refused as unsupported_expr, the plain label table built)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u (want 5, 4, 4 and an IR body for plain)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+        }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
@@ -1661,6 +1734,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_float128_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_label_diff_refusal())
         {
             all_ok = false;
         }

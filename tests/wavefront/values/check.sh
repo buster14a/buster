@@ -2,7 +2,7 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_token.c (LF and CRLF), t1l_pp.c and
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_token.c (LF and CRLF), t1l_pp.c and
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
@@ -69,7 +69,21 @@
 # the engine's own (#5450).
 # addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
-# engine's not-a-compile-time-constant diagnostic and leave no object (#5577).
+# engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
+# literals' elements, plain and wide, by subscript, dereference and offset (#5860).
+# tls_addr.c (#5850) initializes thread-local objects at file and block scope from address constants: objects, string
+# literals, functions, compound literals and labels, in scalars, arrays and structures. It prints them beside the .data
+# objects at the same offsets, in two threads; it is checked at every tile target too. The tls_addr checks also want
+# every such relocation in .rela.tdata with none in .rela.data, in a batch as well, and an address of a thread-local
+# object refused.
+# tls_label.c (#5850, #5857) has label tables, thread-local and shared, whose relocations have the same indexes in their
+# sections' tables, and replaces elements of each: addresses by null, another label or a difference, and back. It is
+# checked at every tile target, and with tls_addr.c through buster-wf-opt -O2, whose functions fall back to this lowering.
+# label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
+# unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
+# past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. The check below
+# requires no relocation for a difference and a batch's objects to be the cold ones, and refuses what clang refuses:
+# elements of one or two bytes, arithmetic on a difference, a widened one and an address in a narrow element.
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -84,6 +98,11 @@
 # argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
 # float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
 # (#5614); checked at every tile target too.
+# kr_declarator_callee.c and kr_declarator_caller.c are the two sides of calls to old-style definitions whose
+# parameters have full declarators (#5859): pointers to functions (prototyped, unprototyped, variadic) and to arrays,
+# arrays and functions adjusted to pointers, several declarators in one declaration, any declaration order, promoted
+# char, short and float parameters, and more than six integer and eight floating arguments. Every pairing of the two
+# built by wavefront, clang and gcc must print the same, and both are checked at every tile target too.
 # fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
 # declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
 # with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
@@ -128,6 +147,8 @@
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 # array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
 # out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
+# splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
+# bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -137,10 +158,16 @@
 # Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
 # (#5574), as are near misses of musl's templates (matched whole, with their constraints and operand types);
 # gnu_asm.c checks musl's atomics and the accepted cpuid forms against clang.
+# empty_asm.c checks `asm` statements with an empty template (#5856): a matrix of matching, in-out, memory and input
+# constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
+# one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
+# tile target too. The forms outside it are refused, below.
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
+# disturbing the first one's value (#5862).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 # element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 # casts, and the plain and literal siblings after it; checked at every tile target too.
@@ -299,6 +326,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 esc_range
 expr_depth
 expr_type
@@ -321,6 +349,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -343,12 +372,15 @@ pragma_op
 pragma_pack_body
 predefines
 prefetch
+builtin_args
 request_align
 return_expressions
 scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+splice_escape
+splice_escape_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -364,6 +396,8 @@ switch_table
 t1l_pp
 tag_scope
 tiles
+tls_addr
+tls_label
 two_phase
 ucn
 uint_fold
@@ -404,6 +438,7 @@ declarator_types
 dense
 digraph
 elide
+empty_asm
 enum_scope
 enum_type
 expr_depth
@@ -424,6 +459,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -443,6 +479,8 @@ scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+splice_escape
+splice_escape_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -452,6 +490,8 @@ switch_table
 t1l_pp
 tag_scope
 tiles
+tls_addr
+tls_label
 two_phase
 unity
 va_opt
@@ -773,6 +813,17 @@ if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
     splice_check negative_unterminated_comment 'int good;\n#/* unterminated\n'
     splice_check negative_unterminated_comment_eof 'int good;\n#/* unterminated'
     splice_check negative_unterminated_comment_splice 'int good;\n#\\\n/* unterminated\n'
+    # #5775: a splice right after an escape's backslash. The macro body lost the rest of its file with exit 0. The
+    # escaped backslash and quote in the refusals close the string early, so that its last quote opens another.
+    splice_check escape_define '#define S "a\\\\\nb"\nint before = 1;\nint main(void) { return 0; }\nint after = 2;\n'
+    splice_check escape_define_quote '#define S "p\\\\\n"q" /* " */\nint before = 1;\nint after = 2;\n'
+    splice_check escape_define_char "#define C '\\\\\\\\\\nn'\\nint before = C;\\nint after = 2;\\n"
+    splice_check escape_line '#line 7 "a\\\\\nb"\nint after = 2;\n'
+    splice_check escape_skipped '#if 0\n"a\\\\\n#endif\n#define S "p\\\\\n"q"\n#endif\nint after;\n'
+    splice_check escape_refused 'const char s[] = "p\\\\\n\\"q";\nint after = 2;\n'
+    splice_check escape_refused_later 'const char s[] = "p\\\\\n\\"q"; const char t[] = "x";\nint after = 2;\n'
+    splice_check escape_refused_wide 'const int s[] = L"p\\\\\n\\"q";\nint after = 2;\n'
+    splice_check escape_refused_open 'const char s[] = "p\\\\\nq;\nconst char t[] = "x";\n'
 fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
@@ -1079,6 +1130,35 @@ if command -v readelf > /dev/null 2>&1; then
         bad=$((bad + 1))
     fi
 fi
+# A thread-local object's address constants are relocations against .tdata, and none against .data (#5850), also in a
+# batch whose earlier unit had some.
+cat > "$out/tls_rela.c" <<'EOF'
+int tr_x = 5;
+int* tr_f(void) { static _Thread_local int* t[] = { &tr_x }; return t[0]; }
+EOF
+printf 'int tr_n = 1;\n_Thread_local int tr_t = 2;\n' > "$out/tls_none.c"
+if (cd "$out" && rm -f tls_rela.o tls_none.o && "$cc" -c -w tls_rela.c tls_none.c); then
+    if command -v readelf > /dev/null 2>&1; then
+        readelf -Wr "$out/tls_rela.o" > "$out/tls_rela.txt"
+        if ! grep -q "'\.rela\.tdata' .* contains 1 entry" "$out/tls_rela.txt" || grep -q "'\.rela\.data'" "$out/tls_rela.txt" ||
+           readelf -Wr "$out/tls_none.o" | grep -q "'\.rela\.t\{0,1\}data'"; then
+            echo "tls_addr: a thread-local object's relocation is not in .rela.tdata alone"
+            cat "$out/tls_rela.txt"
+            bad=$((bad + 1))
+        fi
+    fi
+else
+    echo "tls_addr: the batch did not compile"
+    bad=$((bad + 1))
+fi
+for tls_unit in tls_addr tls_label; do
+    if ! "$cc" --wf-opt -O2 -c -w "$here/$tls_unit.c" -o "$out/$tls_unit-opt.o" ||
+       ! "$clang" -pthread "$out/$tls_unit-main.o" "$out/$tls_unit-opt.o" -o "$out/$tls_unit-opt" ||
+       ! "$out/$tls_unit-opt" > "$out/$tls_unit-opt.txt" || ! cmp -s "$out/$tls_unit-clang.txt" "$out/$tls_unit-opt.txt"; then
+        echo "$tls_unit: --wf-opt -O2 failed or its values differ from clang's"
+        bad=$((bad + 1))
+    fi
+done
 if command -v objdump > /dev/null 2>&1; then
     objdump -d --no-show-raw-insn "$out/callee_save-wf.o" > "$out/callee_save.dis"
     for spec in cs_use0_big:0 cs_use0_med:0 cs_use1_big:1 cs_use1_med:1 cs_use2_big:2 cs_use2_med:2 cs_use3_big:3 cs_use3_med:3 cs_use4_big:4 cs_use5_big:5 cs_multi_ret_zero:0 cs_variadic_odd:0 cs_cmpxchg16b_zero:0 cs_cpuid_zero:0 cs_borderline_mops:5 cs_flushed_large_frame:5 cs_flushed_small_frame:5; do
@@ -1330,6 +1410,13 @@ int* q = &arr[1] + (long)&arr[0];
 short s = (long)arr;
 int* r = -arr;
 int f(void) { static long d = (char*)&arr[1] - (char*)&brr[1]; return (int)d; }
+int x = (int)(long)&"XY"[1];
+const char* p = &("XY"[0] + 1);
+const char* p = &+"XY"[1];
+const char* p = &"XY"[arr[0]];
+_Thread_local int t; _Thread_local int* p = &t;
+_Thread_local int t[2]; _Thread_local int* p = t;
+_Thread_local int t[2]; int* p = t + 1;
 UNITS
 if [ "$addr_refused" -ne "$addr_nrefuse" ]; then bad=$((bad + 1)); fi
 # GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.
@@ -1376,6 +1463,78 @@ if command -v gcc > /dev/null 2>&1; then
         diff "$out/float128_gnu-gcc.txt" "$out/float128_gnu-wf.txt" | head -20 || true
         bad=$((bad + 1))
     fi
+fi
+# GNU label differences (#5857), described at the top.
+ldiff="$out/label_diff"
+mkdir -p "$ldiff/cold" "$ldiff/batch"
+printf 'int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const unsigned s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }\n' > "$ldiff/ld_norel.c"
+printf 'int g(int x) { static const void *const t[] = { &&a, &&b }; static const int d = &&b - &&a; goto *t[x]; a: x += d; b: return x; }\n' > "$ldiff/ld_mix.c"
+cp "$here/label_diff.c" "$ldiff/"
+if ! (cd "$ldiff/batch" && "$inl_cc" -c -w ../ld_norel.c ../label_diff.c ../ld_mix.c); then
+    echo "label_diff: the batch compile failed"
+    bad=$((bad + 1))
+fi
+for tu in ld_norel label_diff ld_mix; do
+    if ! (cd "$ldiff/cold" && "$inl_cc" -c -w "../$tu.c") || ! cmp -s "$ldiff/cold/$tu.o" "$ldiff/batch/$tu.o"; then
+        echo "label_diff: $tu.o from a batch differs from its cold compile"
+        bad=$((bad + 1))
+    fi
+done
+if readelf -SW "$ldiff/cold/ld_norel.o" | grep -q '\.rela\.data' ||
+   [ "$(readelf -rW "$ldiff/cold/ld_mix.o" | grep -c R_X86_64_64)" != 2 ]; then
+    echo "label_diff: a label difference has a relocation, or an address lacks one"
+    bad=$((bad + 1))
+fi
+while IFS='|' read -r msg decl; do
+    printf '#define P v = v * 33u + (v >> 7); v ^= v << 5;\n#define P8 P P P P P P P P\n#define P64 P8 P8 P8 P8 P8 P8 P8 P8\n#define P512 P64 P64 P64 P64 P64 P64 P64 P64\nunsigned f(unsigned v) { %s; if (v > 9) goto *(void *)(long)v; a: P8 b: P512 P512 c: return v + sizeof t; }\n' "$decl" > "$ldiff/refuse.c"
+    rm -f "$ldiff/refuse.o"
+    status=0
+    "$cc" -c -w "$ldiff/refuse.c" -o "$ldiff/refuse.o" > "$ldiff/refuse.txt" 2>&1 || status=$?
+    if [ -z "$msg" ]; then
+        if [ "$status" -ne 0 ]; then echo "label_diff: a valid initializer is refused: $decl"; cat "$ldiff/refuse.txt"; bad=$((bad + 1)); fi
+    elif [ "$status" -eq 0 ] || [ -e "$ldiff/refuse.o" ] || ! grep -qF -- "$msg" "$ldiff/refuse.txt"; then
+        echo "label_diff: not refused with \"$msg\" and no object (exit $status): $decl"
+        cat "$ldiff/refuse.txt"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+|static const int t[] = { &&c - &&a, &&a - &&c }
+|static const unsigned t[] = { &&a - &&b, (unsigned long)(&&c - &&a), (int)(unsigned)(&&b - &&c) }
+|static const int t[] = { (&&a + 4) - &&b, +(&&b - &&a) }
+does not fit its initializer element|static const int t[] = { (&&b + 0x7fffffff) - &&a }
+needs a 4- or 8-byte integer element|static const short t[] = { &&b - &&a }
+needs a 4- or 8-byte integer element|static const unsigned short t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const char t[] = { &&a - &&a }
+unsupported cast|static const int t[] = { (short)(&&b - &&a) }
+unsupported cast|static const long t[] = { (long)(int)(&&b - &&a) }
+narrowed difference|static const long t[] = { (int)(&&b - &&a) }
+narrowed difference|static const unsigned long t[] = { (unsigned)(&&a - &&b) }
+unsupported operation|static const int t[] = { &&b - &&a + 1 }
+unsupported operation|static const int t[] = { 1 + (&&b - &&a) }
+unsupported operation|static const int t[] = { &&b - &&a - 1 }
+narrower than a pointer|static const int t[] = { &&a }
+narrower than a pointer|static const int t[] = { (int)&&a }
+narrower than a pointer|static const short t[] = { &&a + 1 }
+unexpected token|static const void *const t[] = { &&a 5 }
+unexpected token|static const int t[] = { &&a - &&b 5 }
+unsupported operation|static const long t[] = { &&a + &&b }
+unsupported operation|static const long t[] = { &&a - &&b - &&c }
+unsupported operation|static const long t[] = { 1 - (&&a - &&b) }
+unsupported operation|static const int t[] = { (&&a - &&b) / 4 }
+unsupported operation|static const int t[] = { (&&a - &&b) * 2 }
+unsupported operation|static const int t[] = { &&a - &&b > 0 }
+unsupported operation|static const int t[] = { (int *)&&a - (int *)&&b }
+it tests a difference|static const int t[] = { (&&a - &&b) ? 1 : 2 }
+needs a 4- or 8-byte integer element|static const _Bool t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static const struct { int x : 20; } t[] = { &&a - &&b }
+needs a 4- or 8-byte integer element|static void *const t[] = { &&a - &&b }
+floating object|static const double t[] = { &&a - &&b }
+use of undeclared label 'nowhere'|static const int t[] = { &&a - &&nowhere }
+UNITS
+printf 'int f(void) { a: return 0; }\nint t[] = { &&a - &&a };\n' > "$ldiff/file.c"
+if "$cc" -c -w "$ldiff/file.c" -o "$ldiff/file.o" > "$ldiff/file.txt" 2>&1 || ! grep -q 'outside of a function body' "$ldiff/file.txt"; then
+    echo "label_diff: a file-scope label address is not refused"
+    bad=$((bad + 1))
 fi
 # There is no complex binary128 type (#5600): a mix of __float128 and a complex operand, in a function's expression
 # or folded in a static initializer (separate paths), a binary128 imaginary constant and _Complex __float128 must fail
@@ -1454,6 +1613,7 @@ int x = ''';
 int x = 'a;
 int x = 'a\';
 int x = '@@';
+int x = '\\@@@@';
 void f(void) { switch (0) { case L'ab': break; } }
 long x[] = { 1, u'\x12345' };
 #if u'ab'@@#endif
@@ -1974,6 +2134,24 @@ asm_refuse asm_bsf_short 'short f(short x) { short r; __asm__("bsf %1,%0" : "=r"
 asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(1L), "S"(2L), "d"(3L), "r"(x) : "rcx", "r11", "memory"); return r; }' 'syscall'
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
+asm_refuse asm_goto_pause 'void f(void) { __asm__ goto("pause" : : : : done); done:; }' 'pause'
+# An empty template is held to the same rule (#5856): these forms, which clang accepts, used to compile to nothing. gcc
+# refuses some of them or gives another value for the rest.
+asm_empty_refuse() { asm_refuse "asm_empty_$1" "$2" "''"; }
+asm_empty_refuse goto 'int f(int x) { __asm__ goto("" : : : : done); x += 1; done: return x; }'
+asm_empty_refuse float_double 'double f(float x) { double r; __asm__("" : "=x"(r) : "0"(x)); return r; }'
+asm_empty_refuse double_float 'float f(double x) { float r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse long_int128 '__int128 f(long x) { __int128 r; __asm__("" : "=r"(r) : "0"(x)); return r; }'
+asm_empty_refuse signed_bit_field 'struct S { int b : 5; }; int f(struct S *s) { int r; __asm__("" : "=r"(r) : "0"(s->b)); return r; }'
+asm_empty_refuse memory_copy 'int f(int x) { int r = 0; __asm__("" : "=m"(r) : "0"(x)); return r; }'
+asm_empty_refuse alternatives 'int f(int x) { int r; __asm__("" : "=r,m"(r) : "0,0"(x)); return r; }'
+asm_empty_refuse mixed_tie 'int f(int x) { int r; __asm__("" : "=r"(r) : "0m"(x)); return r; }'
+asm_empty_refuse reads_register 'int f(void) { int r; __asm__("" : "=a"(r)); return r; }'
+asm_empty_refuse reads_variable 'long f(void) { register long sp __asm__("rsp"); __asm__("" : "=r"(sp)); return sp; }'
+asm_empty_refuse variable_tie 'int f(int x) { register int v __asm__("ebx") = x; int r; __asm__("" : "=r"(r) : "0"(v)); return r; }'
+asm_empty_refuse shared_register 'int f(int x, int y) { __asm__("" : "+a"(x) : "a"(y)); return x; }'
+asm_empty_refuse constraint 'int f(int x) { __asm__("" : : "p"(&x)); return x; }'
+asm_empty_refuse operands 'int f(int x) { __asm__("" : : "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "r"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x), "m"(x)); return x; }'
 # Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
 # Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer
 # type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
@@ -2299,6 +2477,99 @@ else
     echo "variadic_long_double: a build or the reference run failed"
     vld_bad=$((vld_bad + 1))
 fi
+# kr_declarator (#5859): the caller and callee sides of calls to old-style definitions, paired as variadic_long_double.
+krd="$out/kr_declarator"
+mkdir -p "$krd"
+krd_bad=0
+krd_pairs=0
+krd_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then krd_builds="$krd_builds gcc-O0 gcc-O2"; fi
+krd_ready=1
+"$clang" -std=c17 -w -c "$here/kr_declarator_main.c" -o "$krd/main.o" || krd_ready=0
+for krd_side in callee caller; do
+    for krd_b in $krd_builds; do
+        case "$krd_b" in
+            wf) "$cc" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+        esac
+    done
+done
+if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
+    for krd_callee in $krd_builds; do
+        for krd_caller in $krd_builds; do
+            krd_pairs=$((krd_pairs + 1))
+            krd_run="$krd/run-$krd_callee-$krd_caller"
+            if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
+                echo "kr_declarator: callee $krd_callee with caller $krd_caller does not link"
+                head -5 "$krd_run.log"
+                krd_bad=$((krd_bad + 1))
+            elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
+                echo "kr_declarator: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
+                krd_bad=$((krd_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for krd_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "kr_declarator_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "kr_declarator: a build or the reference run failed"
+    krd_bad=$((krd_bad + 1))
+fi
+# Malformed declarations in an old-style definition's list (#5859): clang refuses each, and wavefront must fail with the
+# given diagnostic and leave no object. The same definition with a valid list compiles.
+while IFS='|' read -r krd_decl krd_want; do
+    printf 'int f(a, b) %s { return b; }\n' "$krd_decl" > "$krd/refuse.c"
+    rm -f "$krd/refuse.o"
+    if "$clang" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" 2> /dev/null; then krd_clang=ok; else krd_clang=refused; fi
+    rm -f "$krd/refuse.o"
+    krd_status=0
+    "$cc" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" > "$krd/refuse.txt" 2>&1 || krd_status=$?
+    if [ -z "$krd_want" ]; then
+        if [ "$krd_clang" != ok ] || [ "$krd_status" -ne 0 ] || [ ! -e "$krd/refuse.o" ]; then
+            echo "kr_declarator: valid control not compiled (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+            krd_bad=$((krd_bad + 1))
+        fi
+    elif [ "$krd_clang" != refused ] || [ "$krd_status" -eq 0 ] || [ -e "$krd/refuse.o" ] || ! grep -qF "$krd_want" "$krd/refuse.txt"; then
+        echo "kr_declarator: not refused with [$krd_want] (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+        cat "$krd/refuse.txt"
+        krd_bad=$((krd_bad + 1))
+    fi
+done <<'EOF'
+int (*a)(int), b;|
+int a[3]; int b;|
+int a b; int b;|malformed parameter declaration
+int a = 3; int b;|malformed parameter declaration
+int *; int a, b;|malformed parameter declaration
+int a, ; int b;|malformed parameter declaration
+int (*a)[3] b;|malformed parameter declaration
+int a[3; int b;|array parameter has no closing ']'
+EOF
+# A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far
+# end, must not cut it from its body: every object is the default target's (#5859).
+awk 'BEGIN {
+    printf "int before;\nint krd_long("
+    for (i = 0; i < 60; i += 1) printf "%sf%d", i ? ", " : "", i
+    print ")"
+    for (i = 0; i < 60; i += 1) printf "int (*f%d)(int, int*);\n", i
+    print "{ return f59(1, 0) * 10 + (*f0)(2, 0); }"
+}' > "$krd/long.c"
+"$clang" -std=c17 -w -c "$krd/long.c" -o "$krd/long-clang.o" || krd_bad=$((krd_bad + 1))
+"$cc" -std=c17 -w -c "$krd/long.c" -o "$krd/long-wf.o" || krd_bad=$((krd_bad + 1))
+t=100
+while [ "$t" -le 900 ]; do
+    rm -f "$krd/long-t.o"
+    "$cc" --tile-target "$t" -std=c17 -w -c "$krd/long.c" -o "$krd/long-t.o" 2> /dev/null || true
+    if ! cmp -s "$krd/long-t.o" "$krd/long-wf.o"; then echo "kr_declarator: long declaration list: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+    t=$((t + 10))
+done
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -2504,5 +2775,5 @@ if ! "$cc" -w -c "$out/align_edge.c" -o "$out/align_edge-wf.o" 2> "$out/align_ed
     cat "$out/align_edge.txt"
     align_bad=$((align_bad + 1))
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$krd_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

@@ -970,6 +970,8 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
 // 3. Static Local Constant Initializer Helper (Handles `luaV_execute` disptab[] Too!)
 // ---------------------------------------------------------------------------
 
+// Whether a static initializer names a label. A `&&` after `)` may follow a cast, so it counts; the table below then
+// refuses the initializer.
 static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t e)
 {
     bool found = false;
@@ -977,7 +979,7 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
     {
         const uint8_t pk = q > 0u ? kinds[q - 1u] : WF_TOK_EOF;
         const bool after_value = pk == WF_TOK_INT || pk == WF_TOK_CHAR || pk == WF_TOK_INT64 || pk == WF_TOK_FLOAT ||
-                                 pk == WF_TOK_STR || pk == WF_TOK_IDENT || pk == WF_TOK_RPAREN || pk == WF_TOK_RBRACKET;
+                                 pk == WF_TOK_STR || pk == WF_TOK_IDENT || pk == WF_TOK_RBRACKET;
         if (!after_value && kinds[q] == WF_TOK_LAND && kinds[q + 1u] == WF_TOK_IDENT)
         {
             found = true;
@@ -993,12 +995,30 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
                                               uint32_t init_s, uint32_t init_e)
 {
     // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
+    // Its elements are the pointers `&&label` alone: a difference, an offset or a cast (#5857) is refused.
     bool ok = false;
     uint32_t cnt = 0u;
     uint32_t q = init_s;
     if (q < init_e && kinds[q] == WF_TOK_LBRACE)
     {
         q += 1u;
+    }
+    const uint32_t elem_wty = (var_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_deref_ext(fc->eng, var_wty) : var_wty;
+    bool plain = (elem_wty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    for (uint32_t t = q; t + 1u < init_e; t += 1u)
+    {
+        if (kinds[t] == WF_TOK_LAND)
+        {
+            const uint8_t before = t > init_s ? kinds[t - 1u] : WF_TOK_ASSIGN;
+            const uint8_t after = t + 2u < init_e ? kinds[t + 2u] : WF_TOK_SEMI;
+            plain = plain && (before == WF_TOK_LBRACE || before == WF_TOK_COMMA || before == WF_TOK_ASSIGN) &&
+                    (after == WF_TOK_COMMA || after == WF_TOK_RBRACE || after == WF_TOK_SEMI);
+        }
+    }
+    if (!plain)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "static initializer computes with label addresses");
+        q = init_e;
     }
     for (uint32_t t = q; t + 1u < init_e && kinds[t] != WF_TOK_RBRACE; t += 1u)
     {
@@ -1845,6 +1865,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     wty = wf_val_type(b);
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
+                if (BUSTER_UNLIKELY(is_alignof && fc->eng->fn_align_count != 0u))
+                {
+                    sz = wf_expr_fn_align_cold(fc->eng, kinds, datas, p, e, sz);
+                }
             }
             else if (p < e && kinds[p] == WF_TOK_STAR && p + 1u < e && kinds[p + 1u] == WF_TOK_IDENT && p + 2u == e)
             {

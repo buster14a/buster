@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include <buster/compiler/c_wavefront_opt_b2.h>
+#include <buster/compiler/c_wavefront_opt_b2_score.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
 #include "wf_opt_finalize.c"
@@ -443,9 +444,12 @@ static uint32_t b2_tie_outcome(const WfOptB2FuncOut* out, uint32_t val)
     uint32_t outcome = 2u;
     for (uint32_t i = 0u; i < out->pmop_count && outcome == 2u; i += 1u)
     {
-        if (out->pcerts[i].kind == WF_CERT_TWO_ADDR && out->pcerts[i].dst_val == val)
+        const uint32_t k = out->pcerts[i].vmop;
+        if (k != BUSTER_WF_B2_VMOP_NONE && out->vmops[k].v_dst == val &&
+            (out->vmops[k].flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u)
         {
-            const bool copied = i > 0u && out->pcerts[i - 1u].kind == WF_CERT_COPY_RR &&
+            const bool copied = i > 0u && out->pcerts[i - 1u].vmop == BUSTER_WF_B2_VMOP_NONE &&
+                                out->pmops[i - 1u].op == WF_MOP2_MOV_RR &&
                                 out->pmops[i - 1u].dst_reg == out->pmops[i].dst_reg;
             outcome = (!copied && out->pmops[i].dst_reg == out->pmops[i].src0_reg) ? 1u : 0u;
         }
@@ -767,6 +771,8 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     return ok;
 }
 
+#include "wf_opt_b2_faults.c"
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -780,6 +786,8 @@ int main(int argc, char** argv)
     bool do_self_test = false;
     bool load_only = false;
     bool quiet = false;
+    bool do_faults = false;
+    bool every_fault = false;
     bool arg_ok = true;
 
     for (int i = 1; i < argc && arg_ok; i += 1)
@@ -844,6 +852,15 @@ int main(int argc, char** argv)
         {
             do_self_test = true;
         }
+        else if (strcmp(argv[i], "--faults") == 0)
+        {
+            do_faults = true;
+        }
+        else if (strcmp(argv[i], "--every-fault") == 0)
+        {
+            do_faults = true;
+            every_fault = true;
+        }
         else if (strcmp(argv[i], "--load-only") == 0)
         {
             load_only = true;
@@ -859,6 +876,12 @@ int main(int argc, char** argv)
         }
     }
 
+    if (arg_ok && do_faults && (do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
+                                iters != 1u || kernel_mask != WF_B2_K_ALL))
+    {
+        fprintf(stderr, "wf_opt_b2_test: --faults and --every-fault take only --dump and --quiet\n");
+        arg_ok = false;
+    }
     if (arg_ok && do_self_test)
     {
         if (dump_path != NULL || load_only || only_fn != NULL || iters != 1u || kernel_mask != WF_B2_K_ALL)
@@ -878,6 +901,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] "
                         "[--dump-enc OUT.wfenc] [--quiet]\n"
+                        "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
                         "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
     }
@@ -976,7 +1000,11 @@ int main(int argc, char** argv)
             const bool va_ok = wf_opt_ir_arena_init(&v_arena, 512u * 1024u * 1024u);
             bool all_ok = w_ok && va_ok;
 
-            if (all_ok && do_verify)
+            if (all_ok && do_faults)
+            {
+                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, every_fault, quiet);
+            }
+            else if (all_ok && do_verify)
             {
                 WfOptB2Stats stats;
                 memset(&stats, 0, sizeof(stats));
