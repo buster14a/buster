@@ -29,8 +29,8 @@
 #
 # print-compile-flags, print-sanitizer-flags, print-host-flags and print-sources print expanded arguments and source
 # paths as NUL-delimited argv, without building (cmake/BusterPrint.cmake); consumers read arrays rather than reevaluating
-# shell text from this script. print-host-flags is the host target alone: -march=BUSTER_HOST_ARCH, or the explicit
-# vector target's flags for BUSTER_HOST_ARCH=vector, which commands that compile for the build's host pass to clang and
+# shell text from this script. print-host-flags is the host target alone: -march=BUSTER_HOST_ARCH, or the Zen 5
+# version's flags for BUSTER_HOST_ARCH=znver5 or vector, which commands that compile for the build's host pass to clang and
 # to the compiler. print-output prints the configuration's executable's path.
 set -euo pipefail
 # Command substitutions fail as the commands in them do: a failed description stops the script.

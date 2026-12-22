@@ -221,7 +221,10 @@ says to leave it:
 - unwind links: 40 functions aligned so that the layout's buckets put them
   out of their FDEs' order, in 12 `.eh_frame` atoms of the CIEs the header
   indexes, written by every lane count into the same
-  file, whose table must come out sorted and whose program must run; an
+  file, whose table must come out sorted and whose program must run; the
+  same with its CIEs pooled (`pool_cies`), staged and patched in place, on 1
+  and 3 lanes, the same bytes each time, and a write without pooling after
+  them, which must give what it gave before; an
   initial location at `INT32_MAX` from the header (linked) and one past it
   (refused, naming its atom), and one from a wide addend (linked); and the
   first of two atoms the header can't index, in different lanes' ranges,

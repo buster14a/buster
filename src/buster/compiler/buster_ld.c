@@ -55,11 +55,6 @@
 #include <buster/compiler/foreign_gc.c>
 #include <buster/compiler/foreign_link.c>
 #include <buster/compiler/foreign_gc_link.c>
-#include <buster/compiler/foreign_unwind_dedup.c>
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include <buster/compiler/foreign_unwind_dedup_link.c>
-#pragma clang diagnostic pop
 #include <buster/compiler/foreign_strings.c>
 #include <buster/compiler/foreign_strings_link.c>
 #include <buster/compiler/foreign_relink.c>

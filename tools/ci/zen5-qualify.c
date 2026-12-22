@@ -1694,10 +1694,14 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
         free(source_data);
         free(flags_target);
         free(source_target);
-        char* target_arguments[] = { "clang", "-march=znver5", "-dM", "-E", "-x", "c", "/dev/null", NULL };
+        char* target_arguments[] = {
+            "bash", "-c",
+            "set -euo pipefail; mapfile -d '' -t host_flags < <(./build.sh print-host-flags); test \"${#host_flags[@]}\" -gt 0; "
+            "clang \"${host_flags[@]}\" -dM -E -x c /dev/null", NULL
+        };
         int target_status = 1;
         size_t target_length = 0;
-        char* target_data = capture_command(target_arguments, NULL, 0, &target_status, &target_length);
+        char* target_data = capture_command(target_arguments, source, 0, &target_status, &target_length);
         char* target_target = format_alloc("%s/reference-%s-target", output, side);
         if (target_status != 0 || target_data == NULL || !sort_lines_into(target_data, target_length, target_target))
         {

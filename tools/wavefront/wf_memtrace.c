@@ -1841,7 +1841,7 @@ static void wfm_usage(void)
                     "  --lean PATH        a lean buster-wf-cc: fail unless its object for the same arguments is byte-identical\n"
                     "  --clang PATH       default clang\n"
                     "  --gdb PATH         default gdb\n"
-                    "  --host-flags FLAGS default -march=znver5\n"
+                    "  --host-flags FLAGS default the Zen 5 version's, BUSTER_HOST_ARCH=znver5\n"
                     "  --top N            rows of the buffer table (default 40)\n"
                     "  --all-rows         every stage x buffer entry\n"
                     "  --src-bytes N      the divisor, in place of the source bytes the system calls show\n"
@@ -1860,7 +1860,7 @@ int main(int argc, char** argv)
         .work = "build/wf_memtrace_work",
         .clang = "clang",
         .gdb = "gdb",
-        .host_flags = "-march=znver5",
+        .host_flags = "-march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5",
         .top = 40u,
     };
     int i = 1;

@@ -3867,7 +3867,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 // vector target must be host_isa.h's predicate: the probe's #if names the predicate's macros, in its order; it asks
 // __builtin_cpu_supports for x86-64-v4 and then each macro's feature, in that order, each on a line that prints the name
 // it asks for; and the draw's script (tools/ci/vector-draw.c) builds it with the flags that cmake/BusterSettings.cmake
-// gives BUSTER_HOST_ARCH=vector, character for character, and names its records by the row and this run attempt. A
+// gives BUSTER_HOST_ARCH=vector and znver5, character for character but their tuning, and names its records by the row and this run attempt. A
 // feature added to the predicate without the probe, or flags changed in one place alone, fail here, before a runner
 // could pass a CPU the build's code doesn't run on. The row's draws are changes_draw_scaffold's; an item's configuration
 // is checked after the take set it; builders publish their terminal marker after the product step.
@@ -3877,6 +3877,12 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     const TextList predicate = changes_predicate_macros(host_isa, "#if ");
     const TextList probe = changes_predicate_macros(probe_source, "#if !(");
     bool valid = predicate.count != 0 && predicate.count == probe.count;
+    // Each draw's job limit and its commands' are the short ones on the same events (#5963).
+    const char* limits_text = text_terminated(row);
+    static const char job_limit[] = "\n    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}\n";
+    static const char command_limit[] = "\n          case $GITHUB_EVENT_NAME in\n              pull_request | merge_group) ;;\n"
+                                        "              *) if [ \"$BUSTER_SANITIZER\" != none ]; then timeout=7200; fi ;;\n          esac\n";
+    valid = valid && changes_count(limits_text, job_limit) == 4 && changes_count(limits_text, command_limit) == 1;
     for (uint32_t i = 0; valid && i < predicate.count; i += 1)
     {
         valid = text_equal(predicate.items[i], probe.items[i]);
@@ -3900,14 +3906,18 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         at = strstr(name, ask);
     }
     valid = valid && asked == predicate.count + 1;
-    // The build's vector flags, on the line after its `vector` test, and the probe's build with the same.
+    // The Zen 5 version's flags, on the line after the test for its names, and the probe's build with the same but the
+    // tuning at their end: the image's cc may be a GCC that doesn't know it, and it adds no feature (#5827).
     const char* script_text = text_terminated(script);
-    static const char test[] = "\n    if(arch STREQUAL \"vector\")\n        set(host_flags ";
+    static const char test[] = "\n    if(arch STREQUAL \"vector\" OR arch STREQUAL \"znver5\")\n        set(host_flags ";
+    static const char tuning[] = " -mtune=znver5";
     const char* settings_text = text_terminated(settings);
     const char* flags = strstr(settings_text, test);
     const char* end = flags != NULL ? strstr(flags + sizeof(test) - 1, ")\n") : NULL;
     const char* newline = flags != NULL ? strchr(flags + sizeof(test) - 1, '\n') : NULL;
-    valid = valid && end != NULL && end < newline && strncmp(flags + sizeof(test) - 1, "-march=x86-64-v4 ", 17) == 0;
+    valid = valid && end != NULL && end < newline && strncmp(flags + sizeof(test) - 1, "-march=x86-64-v4 ", 17) == 0 &&
+            strncmp(end - (sizeof(tuning) - 1), tuning, sizeof(tuning) - 1) == 0;
+    end = valid ? end - (sizeof(tuning) - 1) : end;
     if (valid)
     {
         char build[2048];
@@ -3981,6 +3991,63 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     return valid && products == 1;
 }
 
+// The tools that build the Zen 5 version without asking build.sh for its flags (#5827) name cmake/BusterSettings.cmake's,
+// character for character: wf_gates' and wf_memtrace's defaults as one string, the hosted preparation's and /bench's
+// worker's as one argument each. None names -march=znver5 for the host build, whose instructions the start check
+// (host_tier.h) doesn't ask for.
+static const char* const changes_zen5_tools[] = {
+    "tools/wavefront/wf_gates.c",
+    "tools/wavefront/wf_memtrace.c",
+    "tools/ci/build-benchmarks.c",
+    "tools/ci/bench-run-worker.c",
+};
+
+static bool changes_zen5_flags_policy(Text settings, Text tool, bool arguments)
+{
+    static const char set[] = "\n        set(host_flags -march=x86-64-v4 ";
+    const char* settings_text = text_terminated(settings);
+    const char* flags = strstr(settings_text, set);
+    const char* end = flags != NULL ? strstr(flags, ")\n") : NULL;
+    bool valid = end != NULL;
+    char expected[1024];
+    size_t length = 0;
+    if (valid)
+    {
+        expected[length++] = '"';
+        for (const char* at = flags + sizeof("\n        set(host_flags ") - 1; at < end && length + 8 < sizeof(expected); at += 1)
+        {
+            if (*at == ' ' && arguments)
+            {
+                memcpy(expected + length, "\", \"", 4);
+                length += 4;
+            }
+            else
+            {
+                expected[length++] = *at;
+            }
+        }
+        expected[length++] = '"';
+        expected[length] = 0;
+        valid = changes_count(text_terminated(tool), expected) == 1;
+    }
+    return valid;
+}
+
+static void changes_test_zen5_flags_policy(ChangesTest* test, Text settings, const char* root)
+{
+    for (uint32_t i = 0; i < sizeof(changes_zen5_tools) / sizeof(changes_zen5_tools[0]); i += 1)
+    {
+        const Text path = text_c(changes_zen5_tools[i]);
+        const bool arguments = i >= 2;
+        Text tool = { 0 };
+        const bool readable = read_file(path_join(root, path), &tool);
+        changes_expect(test, readable && changes_zen5_flags_policy(settings, tool, arguments), "Zen 5 version's flags: the tool's are the build's", path);
+        bool found = false;
+        const Text changed = readable ? changes_mutant(settings, NULL, " -mtune=znver5)", " -mavx512ifma -mtune=znver5)", &found) : settings;
+        changes_expect(test, found && !changes_zen5_flags_policy(changed, tool, arguments), "Zen 5 version's flags: a build's flag the tool lacks is rejected", path);
+    }
+}
+
 static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_isa, Text settings, Text probe, Text script)
 {
     changes_expect(test, changes_vector_policy(row, host_isa, settings, probe, script), "vector policy: the probe and the build's vector target are host_isa.h's predicate; items assigned per attempt", (Text){ 0 });
@@ -3991,6 +4058,8 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         const char* after;
         const char* name;
     } mutants[] = {
+        { 0, " || github.event_name == 'merge_group') && 15 || (inputs", ") && 15 || (inputs", "a candidate's job with the daily limit" },
+        { 0, "              pull_request | merge_group) ;;\n", "              merge_group) ;;\n", "a command limit on other events than its job's" },
         { 1, "defined(__AVX512VNNI__) && ", "defined(__AVX512VNNI__) && defined(__AVX512IFMA__) && ", "a predicate feature the probe lacks" },
         { 1, "defined(__XSAVE__)", "defined(__XSAVE__) && defined(__SHA__)", "a predicate feature at the end the probe lacks" },
         { 3, "defined(__GFNI__) && ", "", "a probe #if without a predicate feature" },
@@ -3998,10 +4067,12 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 3, "    qualified &= probe_feature(\"x86-64-v4\", __builtin_cpu_supports(\"x86-64-v4\"));\n", "", "a probe that doesn't ask for x86-64-v4" },
         { 3, "probe_feature(\"vaes\", __builtin_cpu_supports(\"vaes\"))", "probe_feature(\"vaes\", __builtin_cpu_supports(\"aes\"))", "a probe that asks for another feature than it prints" },
         { 3, "probe_feature(\"sse4.1\", __builtin_cpu_supports(\"sse4.1\"))", "probe_feature(\"sse4.2\", __builtin_cpu_supports(\"sse4.2\"))", "a probe that asks for a feature the predicate doesn't name" },
-        { 2, "-mavx512bitalg -mavx512vnni)", "-mavx512bitalg -mavx512vnni -mavx512ifma)", "build flags the probe isn't built with" },
+        { 2, "-mavx512bitalg -mavx512vnni -mtune=znver5)", "-mavx512bitalg -mavx512vnni -mavx512ifma -mtune=znver5)", "build flags the probe isn't built with" },
         { 4, "\"-mavx512bitalg\", \"-mavx512vnni\", source", "\"-mavx512bitalg\", source", "a probe built without a flag of the build's" },
         { 4, "        \"cc\", \"-std=c17\", \"-O2\", \"-Wall\", \"-Wextra\", \"-Werror\", \"-march=x86-64-v4\",", "        \"cc\", \"-std=c17\", \"-O2\", \"-Wall\", \"-Wextra\", \"-Werror\", \"-march=x86-64-v4\", \"-mno-avx512f\",", "a probe built with flags beside the build's" },
         { 2, "set(host_flags -march=x86-64-v4 ", "set(host_flags -march=znver5 ", "a vector target of one CPU model" },
+        { 2, " -mtune=znver5)", ")", "a vector target without the shipped version's tuning" },
+        { 2, "arch STREQUAL \"vector\" OR arch STREQUAL \"znver5\"", "arch STREQUAL \"vector\"", "a znver5 target of its own" },
         { 4, "prefix=%s-%s\\nproduct=%s-%s\\n", "prefix=%s-1\\nproduct=%s-%s\\n", "records shared between attempts" },
         { 4, "        format_text(prefix_text, sizeof(prefix_text), \"%s-O%s\", row_arch, optimization_text);\n", "        format_text(prefix_text, sizeof(prefix_text), \"%s-O%s\", \"vector\", optimization_text);\n", "rows sharing their records" },
         { 4, "        format_text(prefix_text, sizeof(prefix_text), \"%s\", draw_row);\n", "        format_text(prefix_text, sizeof(prefix_text), \"%s\", \"vector-O3\");\n", "jobs sharing a row's records" },
@@ -4106,6 +4177,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = valid && strstr(text, required[i]) != NULL;
     }
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
+    valid = valid && changes_count(text, "\n    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{\"regressions\":50,\"fuzz\":50,\"wavefront\":30}')[inputs.row] }}\n") == 4;
     const char* script_text = text_terminated(script);
     static const char fuzz_table[] =
         "\n        else if (strcmp(draw_row, \"fuzz\") == 0)\n"
@@ -4424,6 +4496,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "          \"$RUNNER_TEMP/parent-objects-bin\" setup\n", "          true\n", "a linker fuzzer that never restores parent objects" },
         { 0, "then runs=100; fi", "then runs=10000; fi", "the override campaign as long as the default" },
         { 0, "    strategy:\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "    strategy:\n      fail-fast: false", "a candidate's job that doesn't fail fast" },
+        { 0, " || github.event_name == 'merge_group') && 15 || fromJSON", ") && 15 || fromJSON", "a candidate's drawn job with the daily limit" },
         { 0, "      - name: Check the build's regressions\n        if: env.BUSTER_SHARD != '' && inputs.row == 'regressions'", "      - name: Check the build's regressions\n        if: inputs.row == 'regressions'", "a job's step in every redraw" },
         { 0, "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'", "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && inputs.row == 'fuzz'", "a job's upload in every redraw" },
         { 0, "      - name: Check out triggering commit\n        if: env.BUSTER_SHARD != ''\n", "      - name: Check out triggering commit\n", "a redraw's checkout" },
@@ -4496,6 +4569,10 @@ static int changes_self_test(const char* root)
     if (drawn_readable && script_readable)
     {
         changes_test_drawn_policy(&test, drawn, script);
+    }
+    if (settings_readable)
+    {
+        changes_test_zen5_flags_policy(&test, settings, root);
     }
     if (row_readable && isa_readable && settings_readable && probe_readable && script_readable)
     {

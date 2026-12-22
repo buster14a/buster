@@ -541,7 +541,8 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
                         {
                             count = executable_eh_frame(link, atom, marks + used, &plain, &cache);
                         }
-                        else if (!executable_eh_frame_entries(link, atom, count, walked ? marks + used : 0, table + 2 * found, 0, link->atoms.address[atom]))
+                        else if (!executable_eh_frame_entries(link, link->atoms.fixup_begin[atom], link->atoms.fixup_count[atom], count, walked ? marks + used : 0, table + 2 * found, 0,
+                                                              link->atoms.address[atom]))
                         {
                             count = 0;
                         }
@@ -731,7 +732,9 @@ static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uin
             {
                 const uint32_t count = counts[atom - 1] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
                 const bool walked = (counts[atom - 1] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
-                fit = executable_eh_frame_entries(&link, atom, count, walked ? marks + (atom - 1) * atom_marks : 0, table + 2 * written, 0x1000, link.atoms.address[atom]) && fit;
+                fit = executable_eh_frame_entries(&link, link.atoms.fixup_begin[atom], link.atoms.fixup_count[atom], count, walked ? marks + (atom - 1) * atom_marks : 0,
+                                                  table + 2 * written, 0x1000, link.atoms.address[atom]) &&
+                      fit;
                 written += count;
             }
             times[run] = executable_now() - begin;
