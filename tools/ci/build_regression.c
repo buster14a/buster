@@ -1833,7 +1833,7 @@ static void check_configurations(void)
         }
         char* lld_version[] = { lld, "--version", 0 };
         Text version = lld[0] != 0 ? capture(lld_version) : (Text){ 0 };
-        const bool recognized = version.data != 0 && strncmp(version.data, "LLD ", 4) == 0;
+        const bool recognized = version.data != 0 && strstr(version.data, "LLD ") != 0;
         free(version.data);
         if (recognized)
         {
@@ -3267,6 +3267,55 @@ static void check_codegen_system_libraries(void)
     pass("llvm-config's system libraries at paths the host lacks link by name, or by their runtime file's path where the host has no development file, the others as given");
 }
 
+// BusterSettings.cmake takes a linker for lld by its --version, with or without a distribution's name before LLD (#6030):
+// it links with -O0 (#652) and the start's code order (#1444). No other linker's version reads as lld's.
+static void check_linker_versions(void)
+{
+    static const struct
+    {
+        const char* version;
+        const char* expected;
+    } cases[] = {
+        { "LLD 23.1.4 (compatible with GNU linkers)", "lld: TRUE" },
+        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "lld: TRUE" },
+        { "Android (1234, based on r5) LLD 21.0.0 (compatible with GNU linkers)", "lld: TRUE" },
+        { "GNU ld (GNU Binutils for Ubuntu) 2.46", "lld: FALSE" },
+        { "mold 2.41.0 (compatible with GNU ld)", "lld: FALSE" },
+        { "Wild 0.10.0 (compatible with GNU linkers)", "lld: FALSE" },
+        { "buster link-foreign (GNU ld-compatible, development build)", "lld: FALSE" },
+    };
+    char linker[PATH_MAX];
+    char script[PATH_MAX];
+    char text[4 * PATH_MAX];
+    snprintf(linker, sizeof(linker), "%s/versioned-linker", work);
+    snprintf(script, sizeof(script), "%s/linker-versions.cmake", work);
+    snprintf(text, sizeof(text),
+        "cmake_minimum_required(VERSION 3.25)\n"
+        "include(\"%s/cmake/BusterSettings.cmake\")\n"
+        "set(BUSTER_LINKER \"%s\")\n"
+        "buster_settings_linker()\n"
+        "string(FIND \"${buster_linker_flags}\" \"-Wl,-O0\" option)\n"
+        "if((buster_lld AND option EQUAL -1) OR (NOT buster_lld AND NOT option EQUAL -1))\n"
+        "    message(FATAL_ERROR \"lld ${buster_lld} with the flags ${buster_linker_flags}\")\n"
+        "endif()\n"
+        "message(\"lld: ${buster_lld}\")\n",
+        root, linker);
+    write_file(script, text, 0644);
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        snprintf(text, sizeof(text), "#!/bin/sh\necho '%s'\n", cases[i].version);
+        write_file(linker, text, 0755);
+        char* argv[] = { "cmake", "-P", script, 0 };
+        Text log = capture(argv);
+        if (strncmp(log.data, cases[i].expected, strlen(cases[i].expected)) != 0)
+        {
+            fail("BusterSettings.cmake on a linker of version \"%s\": expected \"%s\", got \"%s\"", cases[i].version, cases[i].expected, log.data);
+        }
+        free(log.data);
+    }
+    pass("a linker is lld by its --version, with or without a distribution's name before it, and no other linker is");
+}
+
 // Exercise the real CMake split/merge helpers on two independent translation units with colliding private names.
 // Copies keep the source edits, malformed IR and export-manifest failures inside the disposable fixture tree.
 static void check_split_first(void);
@@ -4085,6 +4134,7 @@ static void check_fixtures(void)
     check_driver();
     check_toolchain();
     check_codegen_system_libraries();
+    check_linker_versions();
     check_parallel_codegen();
     check_parallel_codegen_sanitizers();
     check_compile_commands();
@@ -4235,6 +4285,7 @@ int main(int argc, char** argv)
     if (codegen_only)
     {
         check_codegen_system_libraries();
+        check_linker_versions();
         check_parallel_codegen();
         check_parallel_codegen_sanitizers();
     }
