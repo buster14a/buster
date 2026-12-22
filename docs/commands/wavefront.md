@@ -56,6 +56,11 @@ below a multiple of the largest parameter alignment, and `wf_local_align_slot_co
 there. Only a local that needs more than the parameters do realigns the frame, whose record then goes 16 below such a
 multiple too, so that the copied arguments keep their alignment.
 
+**Results aligned above 16** (#6043): the caller's temporary for a result in memory is in its frame, at a multiple of 16. For
+a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rounds the address in `rdi` up at the call. The
+frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
+such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
@@ -254,7 +259,8 @@ changes: a removed one fails the build, but one whose meaning changes fails noth
 `buster-wf-opt` keeps its flags without them: with `--wf-opt -O2` they gained nothing on `sqlite3.c` and Lua and cost
 0.4 to 0.7% on musl.
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
-`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
+`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)). It also builds `wf_bench` and runs its
+`--self-test` (#5936), which needs no `perf`, AVX-512 or pinned CPU.
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
 and `wf_bench` alongside the Release compiler and `buster-ld` on
 the 9700X, each tree with its own `drivers.flags` and its own `build.sh`'s host flags, so a paired run measures a flag
@@ -733,6 +739,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     checked at every tile target and compiled in `san` as `variadic_long_double`'s is. Every pairing names
     `-march=x86-64`: a gcc whose default target has AVX passes the vector in a register. No call is in a function with a
     variable length array: clang `-O0` itself doesn't align the area there, though gcc does.
+  - `aligned_results_callee.c`, `aligned_results_caller.c` ([#6043](https://github.com/buster14a/buster/issues/6043)):
+    the two sides of calls that return such types in memory: stored, read by member, subscript and address, as arguments,
+    in conditionals, statement expressions and initializers, beside live values, and through pointers, in variadic and
+    realigned functions and beside 112 bytes of stack arguments. Each callee adds the misalignment of the object it returns
+    to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
+    multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
+    and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
   - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
     soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
     subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,

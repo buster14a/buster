@@ -7824,6 +7824,16 @@ static int32_t wf_call_align_stack_cold(WfEngine* eng, uint32_t stack_bytes, uin
     return slot;
 }
 
+// Points rdi, where a callee takes the address of a result in memory, at the first multiple of ret_align in the
+// temporary at ret_slot, which has ret_align - 16 bytes to spare. The frame keeps only 16, and realigning it instead
+// would refuse the call in a function that can't be (#6043).
+BUSTER_WF_PRESERVE_COLD
+static void wf_call_align_ret_cold(WfEngine* eng, int32_t ret_slot, uint32_t ret_align)
+{
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, ret_slot + (int32_t)ret_align - 16));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, WF_REG_RDI, 0u, 0u, 0u, -(int32_t)ret_align));
+}
+
 // Returns the slot of wf_call_align_stack_cold, or 0 when the arguments need no more than the frame's alignment.
 BUSTER_WF_PRESERVE_COLD_OZ
 static int32_t wf_call_emit_stack_args_cold(
@@ -7986,15 +7996,19 @@ static WfVal wf_emit_call_full_cold(
         const bool ret_is_x87 = ret_is_struct && (ret_cls == WF_SYSV_X87 || ret_cls == WF_SYSV_X87_PAIR);
         const bool use_sret = ret_is_struct && ret_cls == WF_SYSV_MEMORY;
 
+        // A result in memory that asks for more than 16 bytes has an address known only at the call, in dst_reg after it.
+        const uint32_t ret_align = use_sret ? wf_type_align(eng, rty) : 0u;
+        const bool ret_in_reg = !ret_is_struct || ret_align > 16u;
+
         int32_t ret_slot = 0;
         if (ret_is_struct)
         {
             eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-            (void)wf_frame_sub(eng, ret_st_sz > 0u ? ((ret_st_sz + 15u) & ~15u) : 16u);
+            (void)wf_frame_sub(eng, (ret_st_sz > 0u ? ((ret_st_sz + 15u) & ~15u) : 16u) + (ret_align > 16u ? ret_align - 16u : 0u));
             ret_slot = eng->fn_next_slot;
         }
 
-        const uint32_t save_mask = ret_is_struct ? outer_live : (outer_live & ~(UINT32_C(1) << dst_reg));
+        const uint32_t save_mask = ret_in_reg ? (outer_live & ~(UINT32_C(1) << dst_reg)) : outer_live;
         if (save_mask != 0u)
         {
             wf_call_save_regs_cold(eng, save_mask);
@@ -8203,7 +8217,11 @@ static WfVal wf_emit_call_full_cold(
         }
 
         // Load GP & XMM argument registers (ordered branches eliminate indirect jump table mispredicts):
-        if (use_sret)
+        if (BUSTER_UNLIKELY(ret_align > 16u))
+        {
+            wf_call_align_ret_cold(eng, ret_slot, ret_align);
+        }
+        else if (use_sret)
         {
             wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), WF_REG_RDI, WF_REG_RBP, ret_slot);
         }
@@ -8286,7 +8304,7 @@ static WfVal wf_emit_call_full_cold(
             }
         }
 
-        if (ret_is_struct)
+        if (!ret_in_reg)
         {
             if (BUSTER_UNLIKELY(ret_is_x87))
             {
@@ -8328,7 +8346,8 @@ static WfVal wf_emit_call_full_cold(
             {
                 wf_call_restore_regs_cold(eng, save_mask);
             }
-            result = wf_val_pack(out_r, 0u, rty, 0);
+            // A callee returns the address of its result in memory in rax.
+            result = wf_val_pack(out_r, ret_is_struct ? BUSTER_WF_VAL_LVAL : 0u, rty, 0);
         }
     }
     return result;
