@@ -1976,7 +1976,7 @@ static bool copy_limited(const char* source, const char* destination, size_t lim
 
 static void load_ledger(const char* ledger_path)
 {
-    write_text(ledger_path, "# buster-nightly-ledger 2\n", false);
+    write_text(ledger_path, "# buster-nightly-ledger 3\n", false);
     char previous[PATH_MAX];
     char zip_path[PATH_MAX];
     format_text(previous, sizeof(previous), "%s/ledger.previous", work_directory);

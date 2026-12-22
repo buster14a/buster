@@ -1373,7 +1373,8 @@ qualified by reuse whose measurements weren't reusable), `blocked-hosted`,
 `blocked-native`, `failed` (a measurement after native correctness),
 `interrupted` (cancelled or timed out) and `rejected`. Version 2 campaign
 records additionally name `hardware_protocol=campaign`: completion requires
-the preparation, every block job and the hosted collector to succeed.
+the preparation, the hosted collector and exactly the block jobs the run's own
+commit declares to succeed ("Historical campaign blocks" below).
 Historical version 1 records retain their single hardware job rule (or, in
 records from before #1272, a push's evidenced reuse). Version 3 records (#4428)
 add `moves`: the measures past their band, `CASE:MEASURE:VERDICT` separated by
@@ -1409,8 +1410,10 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
 1. **Harvest.** Each step reads a fortnight's runs (later steps a day's):
    pushes, the daily run, dispatches and merge-queue candidates. It harvests
    the records of completed runs of a state that the ledger lacks. A record
-   that disagrees with the API's job conclusions counts as nothing, and so
-   does a candidate's pass that its aggregate job didn't make.
+   that disagrees with the API's job conclusions is `invalid`, and so is a
+   candidate's pass that its aggregate job didn't make. An `invalid` row covers
+   nothing, but an admitted nightly run's counts toward its state's attempts.
+   Its purpose is its event's and run name's, not the record's.
 2. **Pin.** The cycle (the night ahead, from noon) pins main's head as its
    snapshot once, from 22:00 Europe/Madrid the evening before the window, in
    local time whatever the clocks do that night. A step
@@ -1460,6 +1463,30 @@ at 30 and 60 seconds during the usual 90-second wait. A confirmed terminal
 response starts a fresh full plan using the complete run listing and ledger.
 An unsuccessful point request or a stale listing after an early wake falls
 back to the scheduled full refresh.
+
+**Historical campaign blocks (#5838).** A `nightly/SHA` dispatch runs that
+commit's own workflow, so its measurement-block jobs are that commit's set, not
+today's. main's history has three, each the one its commit's `tools/ci/nightly.c`
+declares in `nightly_campaign_blocks` and its campaign inventory names:
+
+| Since | Blocks |
+| --- | --- |
+| #3842, 2026-12-01 | `machine`, `object`, `frontend`, `paired`, `checker-compare`, `compiler`, `backend`, `programs`, `vectors`, `helpers` |
+| #5156, 2026-12-15 | `machine`, `object`, `backend` |
+| #5469, 2026-12-19 | `machine`, `object`, `backend`, `wavefront` |
+
+Earlier commits declare none: their one 9700X job needs no blocks. The
+coordinator and the calendar observer read the declaration as data from each
+commit's own blob, as they read its window (`nightly worker-window` prints it as
+`worker-blocks`, or `-`), and the harvest judges a run by its own commit's set
+alone. So a current run without `wavefront` can't pass as one of the three-block
+set, and a new set needs no table entry. A missing, repeated, failed, unfinished
+or undeclared block, or a mix of two sets, completes nothing, and neither does
+any campaign whose commit's declaration is absent or has another form than one
+quoted name a line. Until #5838 every run was judged by the coordinator's own
+set: from 16 to 22 December the successful runs of two older commits were filed
+as `invalid`, which then counted toward no limit, and the same commit was
+dispatched again all night, 87 runs in all.
 
 **Historical worker windows.** A `nightly/SHA` dispatch runs that state's own
 workflow and tool. States before the window expansion still admit only
@@ -1570,7 +1597,8 @@ checker (c050) compared a pair whose compilers' build recipes differed
 States move between `not-required`, `complete`, `covered`, `moved`,
 `in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
 `bisecting` and `legacy`; `blocked-hosted`,
-`blocked-native` and `failed` (three failed or interrupted measurements) are
+`blocked-native` and `failed` (three failed, interrupted or `invalid` admitted
+runs) are
 reported and skipped, and never block later states. A state is `blocked-hosted`
 when its plain rows fail, or after three of the coordinator's preparations of it
 (its `defer` requests) end with no plain verdict: a job the rows need failed, or
@@ -1583,7 +1611,10 @@ conclusive pass of the plain rows, such as a person's `full` dispatch of that
 commit, still makes the state ready. A rerun keeps its run's ID and takes the
 next attempt. So a state's hosted and native verdicts are its latest run's
 latest attempt's, whatever order the ledger holds them in. Each failed attempt
-counts toward the three, since each one occupied the 9700X. The cycle's report
+counts toward the three, since each one occupied the 9700X. So does each
+`invalid` one the coordinator admitted, whatever made it invalid, or the state
+would be dispatched again until the window closes (#5838). A merge-queue
+candidate's `invalid` row and a preparation's count toward nothing. The cycle's report
 counts each run once, by its latest attempt. Nothing depends on dates but the
 cycle, so unfinished states carry over, and a completion never moves a cursor
 past an earlier gap. Pending dispatches that aren't yet visible as runs prevent
@@ -1703,8 +1734,14 @@ that repository alone, and the environment should allow main only. Each run's
 own record is the source the ledger is rebuilt from, so a lost ledger costs
 only the re-harvest. Its version 2 (#4428) adds each run row's moves and
 paired base as its 17th and 18th columns; a version 1 ledger is read as moving
-nothing against no recorded base and carried forward as version 2
-(`nightly ledger`).
+nothing against no recorded base and carried forward in the current version
+(`nightly ledger`). Version 3 (#5838) has the same columns. Carrying an earlier
+version forward drops the `invalid` rows of dispatched runs that ran on the
+9700X, so that the step's harvest, which skips the runs the ledger has, reads
+their records again and judges them by their own commits' blocks. That happens
+once: version 3 keeps its `invalid` rows, which count toward the limit. A
+dropped run older than the harvest's fortnight stays out of the ledger, where it
+counted as nothing.
 
 Publication is best effort. A refused token, a network error or a branch that
 moved on meanwhile gives a warning with git's reason. It changes nothing else:
@@ -1729,7 +1766,7 @@ and each links its pair's run or the probe that covered it. Moved states count
 with the measured ones too, and link the run that confirmed their culprit; the
 line counts the states being bisected and those a culprit range includes that
 no probe could measure. Pending work includes the states being bisected. An exhausted measurement links its latest
-admitted run and the failed/interrupted attempt count. Stopping retries does not
+admitted run and the failed/interrupted/invalid attempt count. Stopping retries does not
 satisfy its coverage obligation. The capacity alert includes these terminal
 gaps, even when no work remains retryable.
 
@@ -1877,7 +1914,9 @@ campaign records explicitly support failed-job reruns: independently validated
 earlier jobs from the same workflow run may be retained, and the latest
 execution of each required job decides. A later failure replaces its earlier
 success. The hardware deadline uses actual preparation/block end times, not
-the later hosted collector's completion. Missing or inconsistent identity
+the later hosted collector's completion. The required blocks are the ones the
+measured commit's own `nightly.c` declares, retained in the attempt's
+observation; an unknown set completes no campaign. Missing or inconsistent identity
 remains unavailable evidence.
 
 The full selection is `measure=all`, or the existing snapshot convention
