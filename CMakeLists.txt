@@ -420,6 +420,12 @@ target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_fla
 # newer than the CPU this check refuses (#5672).
 if(buster_static)
     target_link_options(buster-ld PRIVATE -Wl,-e,buster_ld_entry)
+    # buster-ld refuses a static link's IFUNCs unless the entry is glibc's own startup or the line says that the
+    # program applies their IRELATIVE relocations: it can't tell that an entry which first calls other code gets to
+    # _start. This one does, or exits before any IFUNC is called (buster_ld.c's buster_ld_entry, #5848).
+    if(buster_own_linker)
+        target_link_options(buster-ld PRIVATE -Wl,--startup-applies-irelative)
+    endif()
 endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 buster_compile_commands(compiler buster-ld)
