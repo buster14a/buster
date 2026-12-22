@@ -1759,12 +1759,14 @@ struct ExecutableFrameShare
 };
 
 // The pooled CIEs of a link that asks for it (ExecutableOptions.pool_cies): whether each atom keeps all of its own, a
-// byte each; the lanes' shares; the first of each kind of CIE's image offset, by its id; and .eh_frame's pieces' runs,
-// from piece `piece` of the file, one each.
+// byte each; the bitset of the symbols that are .eh_frame sections' own, each lane its range of words; the lanes' shares;
+// the first of each kind of CIE's image offset, by its id; and .eh_frame's pieces' runs, from piece `piece` of the file,
+// one each.
 typedef struct ExecutableFramePool ExecutableFramePool;
 struct ExecutableFramePool
 {
     uint8_t* whole;
+    uint64_t* sections;
     ExecutableFrameShare* shares;
     uint32_t* places;
     ExecutableFrameRun* runs;
@@ -5381,7 +5383,7 @@ static uint64_t executable_ifunc_slots(const Link* link, const ExecutableShared*
 // BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
 // each of the atom's fixups and one more, the walked atoms' bytes one after another. In a link that pools its CIEs, also
 // `cies`, the share's, atom after atom, `cie_counts` of each atom's (0 for one whose CIEs aren't pooled), `pieces`, how
-// many pieces each atom is, and `frame_atoms`, the link's .eh_frame atoms' bitset, atom 1 its first bit.
+// many pieces each atom is.
 #define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
 
 typedef struct ExecutableFrames ExecutableFrames;
@@ -5393,7 +5395,6 @@ struct ExecutableFrames
     ExecutableCie* cies;
     uint8_t* cie_counts;
     uint8_t* pieces;
-    uint64_t* frame_atoms;
     uint32_t count;
     uint32_t cie_count;
 };
@@ -5602,7 +5603,7 @@ static bool executable_share_cies(const Link* link, ExecutableFrames* frames, Ex
     return room;
 }
 
-// The lanes of `atoms` that are .eh_frame's, by the bitset `frame_atoms`; atom 0, none, isn't.
+// The lanes of `atoms` that are .eh_frame's, by the bitset `frame_atoms`, atom 1 its first bit; atom 0, none, isn't.
 static __mmask16 executable_frame_lanes(const uint64_t* frame_atoms, __mmask16 lanes, __m512i atoms)
 {
     const __mmask16 defined = _mm512_mask_test_epi32_mask(lanes, atoms, atoms);
@@ -5611,44 +5612,57 @@ static __mmask16 executable_frame_lanes(const uint64_t* frame_atoms, __mmask16 l
     return _mm512_mask_test_epi32_mask(defined, words, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(bits, _mm512_set1_epi32(31))));
 }
 
-// This lane's range of the symbols: each .eh_frame atom that one names a place in, or has a size there, keeps its CIEs.
-// A section's own symbol is there in any object of an older GNU as, referenced or not: whether there is one, for
-// executable_frame_references. Returns that.
-static bool executable_frame_symbols(const Link* link, ExecutableFramePool* pool, const uint64_t* frame_atoms)
+// This lane's words of the symbols: each .eh_frame atom that one names a place in, or has a size there, keeps its CIEs.
+// A section's own symbol is there in any object of an older GNU as, referenced or not: those go in pool->sections, for
+// executable_frame_references, unless their atom has no bytes, as crtbeginT.o's in every static link, and so no CIE.
+// Returns whether there is one.
+static bool executable_frame_symbols(const Link* link, ExecutableFramePool* pool, const uint64_t* frame_atoms, uint64_t words)
 {
     const LinkSymbols* symbols = &link->symbols;
-    const Range64 range = lane_range(symbols->count);
-    bool sections = false;
-    for (uint64_t first = range.begin; first < range.end; first += 16)
+    const Range64 range = lane_range(words);
+    uint64_t any = 0;
+    for (uint64_t word = range.begin; word < range.end; word += 1)
     {
-        const __mmask16 lanes = executable_block_lanes(first, range.end);
-        for (uint32_t left = executable_frame_lanes(frame_atoms, lanes, _mm512_maskz_loadu_epi32(lanes, symbols->atom + first)); left != 0; left &= left - 1)
+        const uint64_t begin = 64 * word;
+        const uint64_t end = symbols->count - begin < 64 ? symbols->count : begin + 64;
+        uint64_t sections = 0;
+        for (uint64_t first = begin; first < end; first += 16)
         {
-            const SymbolId symbol = (SymbolId)(first + (uint64_t)__builtin_ctz(left));
-            const bool section = symbols->name[symbol] == 0 && symbols->value[symbol] == 0 && symbols->size[symbol] == 0;
-            if (!section)
+            const __mmask16 lanes = executable_block_lanes(first, end);
+            for (uint32_t left = executable_frame_lanes(frame_atoms, lanes, _mm512_maskz_loadu_epi32(lanes, symbols->atom + first)); left != 0; left &= left - 1)
             {
-                executable_frame_keep(pool, symbols->atom[symbol]);
+                const uint64_t symbol = first + (uint64_t)__builtin_ctz(left);
+                const AtomId atom = symbols->atom[symbol];
+                const bool section = symbols->name[symbol] == 0 && symbols->value[symbol] == 0 && symbols->size[symbol] == 0;
+                if (!section)
+                {
+                    executable_frame_keep(pool, atom);
+                }
+                sections |= (uint64_t)(section && link->atoms.size[atom] != 0) << (symbol - begin);
             }
-            sections = sections || section;
         }
+        pool->sections[word] = sections;
+        any |= sections;
     }
-    return sections;
+    return any != 0;
 }
 
-// This lane's range of the fixups, in a link with .eh_frame sections' own symbols: each .eh_frame atom that a fixup
-// reaches keeps its CIEs.
-static void executable_frame_references(const Link* link, ExecutableFramePool* pool, const uint64_t* frame_atoms)
+// This lane's range of the fixups, in a link with .eh_frame sections' own symbols (pool->sections): each .eh_frame atom
+// that a fixup reaches through one keeps its CIEs.
+static void executable_frame_references(const Link* link, ExecutableFramePool* pool)
 {
     const Range64 range = lane_range(link->fixups.count);
+    const uint32_t* target_of = link->fixups.target;
+    const uint64_t* sections = pool->sections;
     for (uint64_t first = range.begin; first < range.end; first += 16)
     {
         const __mmask16 lanes = executable_block_lanes(first, range.end);
-        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, link->fixups.target + first);
-        const __m512i atoms = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, targets, link->symbols.atom, sizeof(uint32_t));
-        for (uint32_t left = executable_frame_lanes(frame_atoms, lanes, atoms); left != 0; left &= left - 1)
+        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, target_of + first);
+        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_srli_epi32(targets, 5), sections, sizeof(uint32_t));
+        const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
+        for (uint32_t left = _mm512_mask_test_epi32_mask(lanes, words, bits); left != 0; left &= left - 1)
         {
-            executable_frame_keep(pool, link->symbols.atom[link->fixups.target[first + (uint64_t)__builtin_ctz(left)]]);
+            executable_frame_keep(pool, link->symbols.atom[target_of[first + (uint64_t)__builtin_ctz(left)]]);
         }
     }
 }
@@ -5819,7 +5833,6 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             .marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
             .cie_counts = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, atom_count) : 0,
             .pieces = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, atom_count) : 0,
-            .frame_atoms = frame_atoms,
         };
         bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0 && (pool == 0 || (frames->cie_counts != 0 && frames->pieces != 0));
         if (!room)
@@ -5870,7 +5883,7 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             {
                 executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
             }
-            pool->shares[lane].section_symbols = executable_frame_symbols(link, pool, frame_atoms);
+            pool->shares[lane].section_symbols = executable_frame_symbols(link, pool, frame_atoms, shared->words_per_lane);
         }
     }
     if (scratch.arena != 0)
@@ -9040,12 +9053,14 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         ExecutableFramePool* pool = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableFramePool, 1);
         ExecutableFrameShare* shares = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableFrameShare, lanes);
         uint8_t* whole = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, link->atoms.count);
-        fits = pool != 0 && shares != 0 && whole != 0;
+        uint64_t* sections = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
+        fits = pool != 0 && shares != 0 && whole != 0 && sections != 0;
         if (fits)
         {
             memset(whole, 0, link->atoms.count);
             *pool = (ExecutableFramePool){
                 .whole = whole,
+                .sections = sections,
                 .shares = shares,
             };
             shared->frame_pool = pool;
@@ -11894,7 +11909,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (sections)
         {
-            executable_frame_references(link, shared->frame_pool, frames.frame_atoms);
+            executable_frame_references(link, shared->frame_pool);
             lane_sync();
         }
         executable_pool_frames(link, shared, &frames, lane, lanes, scratch.arena, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
