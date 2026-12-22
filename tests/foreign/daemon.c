@@ -979,7 +979,7 @@ struct DaemonTestUnit
     uint32_t picked;
     uint32_t pointed;
     uint32_t alignment;
-    // More assembly, at the end.
+    // More assembly, at the start: its symbols are the first in every edit.
     const char* more;
     // Compiled from C with debug information, whose literals and addresses these are, rather than assembled.
     bool compiled;
@@ -1002,6 +1002,9 @@ struct DaemonTestPair
 #define DAEMON_TEST_MERGE "--merge-strings"
 #define DAEMON_TEST_POOL "--dedup-unwind"
 #define DAEMON_TEST_BOTH "--merge-strings,--dedup-unwind"
+// References that no loaded section has, for the object to have the symbols whichever the edit uses.
+#define DAEMON_TEST_PERSONS ".section .note.names,\"\",@progbits\n.quad person_one, person_two\n"
+#define DAEMON_TEST_FRAME(target) ".section .note.names,\"\",@progbits\n.quad .eh_frame, person_one\n.section .rodata,\"a\"\n.long " target " - .\n"
 #define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
 
 static const DaemonTestPair daemon_test_pairs[] = {
@@ -1021,9 +1024,11 @@ static const DaemonTestPair daemon_test_pairs[] = {
       { { .cfa = 24 }, { .cfa = 32, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } } },
     { "a moved function in pooled frames", "-pie", DAEMON_TEST_POOL ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a CIE's bytes", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_return_column 17" }, { .cfa = 16, .cie = ".cfi_return_column 17" } }, { { .cfa = 24, .cie = ".cfi_return_column 18" } } },
-    { "a CIE's personality", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" }, { .cie = ".cfi_personality 0x1b, person_one" } },
-      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_two" } } },
-    { "a new reference to a frame", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .more = ".section .rodata\n.long person_one - .\n" } }, { { .cfa = 24, .more = ".section .rodata\n.long .eh_frame - .\n" } } },
+    { "a CIE's personality", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one", .more = DAEMON_TEST_PERSONS }, { .cie = ".cfi_personality 0x1b, person_one" } },
+      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_two", .more = DAEMON_TEST_PERSONS } } },
+    // The second unit's frame keeps its CIEs when something refers to a place in it, and not otherwise.
+    { "a new reference to a frame", "-pie", DAEMON_TEST_POOL, 2, false, { { .cfa = 16 }, { .more = DAEMON_TEST_FRAME("person_one") } }, { { .cfa = 24 }, { .more = DAEMON_TEST_FRAME(".eh_frame") } } },
+    { "a moved personality", "-pie", DAEMON_TEST_POOL ",--incremental,--no-eh-frame-hdr", 1, false, { { .nops = { 16, 64 } }, { .cie = ".cfi_personality 0x1b, a_second" } }, { { .nops = { 48, 32 } } } },
     // A string that only one unit has keeps its place in the pool.
     { "a string's letter", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
     { "a string's letter", "-no-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
@@ -1034,8 +1039,11 @@ static const DaemonTestPair daemon_test_pairs[] = {
       { { .texts = { "alinged", "it", "fight" }, .alignment = 8 }, { .texts = { "the ether", "two", "yet" }, .alignment = 8 } } },
     { "a string that a pool of another alignment has", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "here" } }, { .texts = { "there", "too" }, .alignment = 8 } }, { { .texts = { "too?" } } } },
     { "a reference to another string", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "first", "second", "third" }, .picked = 0 } }, { { .texts = { "first", "second", "third" }, .picked = 2 } } },
-    { "a reference to another string, and its letters", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "first", "second", "third" }, .picked = 1 }, { .texts = { "4th", "5th", "6th" }, .pointed = 2 } },
-      { { .texts = { "first", "second", "thorn" }, .picked = 2 }, { .texts = { "4th", "fth", "6th" }, .pointed = 1 } } },
+    // The second unit's section isn't the pool's first, and one of its strings is before the others in the pool.
+    { "references to other strings, and their letters", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "first", "second", "third" }, .picked = 1 }, { .texts = { "4th", "first", "6th" }, .picked = 2, .pointed = 2 } },
+      { { .texts = { "first", "second", "thorn" }, .picked = 2 }, { .texts = { "fth", "first", "6th" }, .picked = 1, .pointed = 1 } } },
+    { "both units' strings to one in pools of two alignments", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "red" } }, { .texts = { "rod", "at" }, .alignment = 8, .picked = 1 } },
+      { { .texts = { "rid" } }, { .texts = { "rid", "it" }, .alignment = 8, .picked = 1 } } },
     { "a pointer that the loader relocates", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
     // Edits after which a fresh link's pool has other places.
     { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
@@ -1044,8 +1052,11 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "two strings that change places", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "wing", "left" } } } },
     { "two strings of a unit to one", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "ring", "ring" } } } },
     { "a string's end that moves", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "ab", "cdef" } } }, { { .texts = { "abc", "def" } } } },
+    { "a string's end that moves without a symbol", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "ab\\000cdef" } } }, { { .texts = { "first", "second", "abc\\000def" } } } },
     { "a string of a section kept whole", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "one letter" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } },
       { { .texts = { "one better" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } } },
+    { "a symbol that moves in a string", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "one letter" } }, { .more = ".globl inside\n.type inside, @object\n.set inside, .Lb0 + 4\n" } },
+      { { .texts = { "one better" } }, { .more = ".globl inside\n.type inside, @object\n.set inside, .Lb0 + 5\n" } } },
     // Both options, and what a compiler makes: the literals' addresses are in the debug information.
     { "strings and unwind records", "-pie", DAEMON_TEST_BOTH, 2, true, { { .cfa = 16, .texts = { "here" } }, { .cfa = 16, .texts = { "gone" } } }, { { .cfa = 24, .texts = { "hire" } }, { .cfa = 32, .texts = { "gene" } } } },
     { "strings and moved functions", "-pie", DAEMON_TEST_BOTH ",--incremental", 2, true, { { .nops = { 16, 64 }, .texts = { "here" } }, { .nops = { 16, 64 }, .texts = { "gone" } } },
@@ -1094,6 +1105,12 @@ static bool daemon_test_pair_unit(const DaemonTest* test, uint32_t u, const Daem
         texts[i] = unit->texts[i] != NULL ? unit->texts[i] : own[u][i];
     }
     const uint32_t alignment = unit->alignment != 0 ? unit->alignment : 1;
+    // Where the string that the distance is to starts in its section, whose own symbol the distance names.
+    uint32_t picked = 0;
+    for (uint32_t i = 0; i < unit->picked; i += 1)
+    {
+        picked = (picked + (uint32_t)strlen(texts[i]) + 1 + alignment - 1) / alignment * alignment;
+    }
     int length = 0;
     if (unit->compiled)
     {
@@ -1106,20 +1123,20 @@ static bool daemon_test_pair_unit(const DaemonTest* test, uint32_t u, const Daem
     else
     {
         length = snprintf(source, sizeof(source),
-                          ".text\n"
+                          "%s.text\n"
                           ".globl %c_first\n%c_first: .cfi_startproc\n push %%rbx\n .cfi_adjust_cfa_offset 8\n .fill %u, 1, 0x90\n call thrower@PLT\n"
                           " pop %%rbx\n .cfi_adjust_cfa_offset -8\n ret\n .cfi_endproc\n"
                           ".globl %c_second\n%c_second: .cfi_startproc\n %s\n nop\n .cfi_def_cfa_offset %u\n .fill %u, 1, 0x90\n mov $%u, %%eax\n ret\n .cfi_endproc\n"
                           ".globl %c_text\n%c_text: .cfi_startproc\n lea .L%c0(%%rip), %%rax\n sub $1, %%edi\n js 1f\n lea .L%c1(%%rip), %%rax\n sub $1, %%edi\n js 1f\n"
                           " lea .L%c2(%%rip), %%rax\n1: ret\n .cfi_endproc\n"
                           ".globl %c_picked\n%c_picked: .cfi_startproc\n lea distance(%%rip), %%rcx\n movslq (%%rcx), %%rax\n add %%rcx, %%rax\n ret\n .cfi_endproc\n"
-                          ".section .rodata,\"a\"\n.balign 4\ndistance: .long .L%c%u - .\n"
+                          ".section .rodata,\"a\"\n.balign 4\ndistance: .long .rodata.str1.%u + %u - .\n"
                           ".data\n.balign 8\n.globl %c_pointer\n%c_pointer: .quad .L%c%u\n"
                           ".section .rodata.str1.%u,\"aMS\",@progbits,1\n.balign %u\n.L%c0: .asciz \"%s\"\n.balign %u\n.L%c1: .asciz \"%s\"\n.balign %u\n.L%c2: .asciz \"%s\"\n"
-                          ".section .note.GNU-stack,\"\",@progbits\n%s",
-                          name, name, unit->nops[0], name, name, unit->cie != NULL ? unit->cie : "", unit->cfa != 0 ? unit->cfa : 16, unit->nops[1], unit->nops[0] + unit->cfa,
-                          name, name, name, name, name, name, name, name, unit->picked, name, name, name, unit->pointed, alignment, alignment, name, texts[0], alignment, name,
-                          texts[1], alignment, name, texts[2], unit->more != NULL ? unit->more : "");
+                          ".section .note.GNU-stack,\"\",@progbits\n",
+                          unit->more != NULL ? unit->more : "", name, name, unit->nops[0], name, name, unit->cie != NULL ? unit->cie : "", unit->cfa != 0 ? unit->cfa : 16, unit->nops[1], unit->nops[0] + unit->cfa,
+                          name, name, name, name, name, name, name, alignment, picked, name, name, name, unit->pointed, alignment, alignment, name, texts[0], alignment, name,
+                          texts[1], alignment, name, texts[2]);
     }
     snprintf(path, sizeof(path), "%s/pair-%c.%s", test->directory, name, unit->compiled ? "c" : "s");
     snprintf(object, sizeof(object), "pair-%c.o", name);

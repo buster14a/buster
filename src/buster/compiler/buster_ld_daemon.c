@@ -4064,8 +4064,8 @@ static bool daemon_patch_frame_header(DaemonState* daemon, int fd, const Executa
     {
         const DaemonFrameBytes* frame = &frames[f];
         const int64_t start = (int64_t)frame->address - address;
-        const uint8_t* bytes = daemon_lane_scratch_ensure(daemon, 0, frame->size, tmp);
-        result = bytes != 0 && start == (int32_t)start && daemon_pread_exact(fd, (uint8_t*)(uintptr_t)bytes, frame->size, frame->offset);
+        uint8_t* bytes = daemon_lane_scratch_ensure(daemon, 0, frame->size, tmp);
+        result = bytes != 0 && start == (int32_t)start && daemon_pread_exact(fd, bytes, frame->size, frame->offset);
         const __m512i starts = _mm512_set1_epi64((int64_t)((uint64_t)(uint32_t)start << 32));
         const __m512i sizes = _mm512_set1_epi64((int64_t)frame->size);
         for (uint32_t first = 0; result && first < count; first += 8)

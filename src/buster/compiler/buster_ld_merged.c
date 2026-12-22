@@ -232,31 +232,27 @@ static uint32_t daemon_literal_pool(const ForeignLiterals* literals, uint32_t s)
     return pool;
 }
 
-// Whether a single string of the pool's sections is at `place`, 16 of their maps' strings a compare.
+// Whether a single string of the pool's sections is at `place`, 16 of their maps' strings a compare. False for a pool whose
+// places need wide maps, of 32 MB or more, whose edits are linked in full.
 static bool daemon_string_is_alone(const ForeignLiterals* literals, uint32_t pool, uint32_t place)
 {
-    uint64_t found = 0;
-    for (uint32_t s = literals->pool_begin[pool]; found < 2 && s < literals->pool_begin[pool + 1]; s += 1)
+    const __m512i wanted = _mm512_set1_epi32((int32_t)place);
+    const __m512i mask = _mm512_set1_epi32((int32_t)BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK);
+    uint32_t found = 0;
+    bool compact = true;
+    for (uint32_t s = literals->pool_begin[pool]; compact && found < 2 && s < literals->pool_begin[pool + 1]; s += 1)
     {
-        const ExecutableDebugStrings* map = &literals->maps[s];
+        const uint32_t* strings = literals->maps[s].compact_strings;
         const uint32_t count = literals->sections[s].count;
-        const __m512i wanted = _mm512_set1_epi32((int32_t)place);
-        const __m512i mask = _mm512_set1_epi32((int32_t)BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK);
-        for (uint32_t i = 0; map->compact_strings != 0 && i < count; i += 16)
+        compact = strings != 0;
+        for (uint32_t i = 0; compact && i < count; i += 16)
         {
             const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - i < 16 ? count - i : 16);
-            const __m512i group = _mm512_maskz_loadu_epi32(lanes, map->compact_strings + i);
+            const __m512i group = _mm512_maskz_loadu_epi32(lanes, strings + i);
             found += (uint32_t)__builtin_popcount(_mm512_mask_cmpeq_epi32_mask(lanes, _mm512_and_si512(group, mask), wanted));
         }
-        // A wide string's place is its low half.
-        for (uint32_t i = 0; map->compact_strings == 0 && i < count; i += 8)
-        {
-            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - i < 8 ? count - i : 8);
-            const __m512i group = _mm512_maskz_loadu_epi64(lanes, map->strings + i);
-            found += (uint32_t)__builtin_popcount(_mm512_mask_cmpeq_epi32_mask((__mmask16)_pdep_u32(lanes, 0x5555), group, wanted));
-        }
     }
-    return found == 1;
+    return compact && found == 1;
 }
 
 // Whether a pool's `size` bytes have a string of `length` bytes, at least one: each place after a NUL whose string has the
