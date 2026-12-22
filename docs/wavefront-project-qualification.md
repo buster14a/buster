@@ -339,7 +339,7 @@ date for unresolved failures. Keep raw receipts in [buster-performance][receipts
 
 **Start advisory.** Measure added and total PR time on eligible hosted vector runners against the two-minute
 budget. Move excess work to scheduled runs. Preserve [PR and merge-queue coverage](commands/ci.md#the-merge-queue),
-including `w1`, `m1`, `t1` and independent `fw1` and `fl1` fuzz budgets (10,000 inputs each per merge candidate,
+including `w1`, `w2`, `m1`, `t1` and independent `fw1` and `fl1` fuzz budgets (10,000 inputs each per merge candidate,
 100,000 each scheduled or manual) and replay proofs. Keep qualification out of production. Preserve the static
 driver's glibc allowlist and `WfEngine`'s 64-byte hot header.
 
