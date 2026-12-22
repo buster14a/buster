@@ -1800,6 +1800,23 @@ int t; \\\n /* c */ \\\n #define Q 7\nint q = Q;
 #define ID(x) x\nint x = ID(#) 1;
 #define H #\n#if H\n#endif
 UNITS
+# 60,000 directives behind comments after one token (#5912): each check goes on from the last one, not from the token.
+awk 'BEGIN { print "int hash_first = 1;"; for (i = 0; i < 60000; i++) { print "/* c */ #define HASH_MANY " i % 7 } print "int hash_last = HASH_MANY;" }' > "$out/hash_many.c"
+status=0
+timeout 10 "$cc" -c -w "$out/hash_many.c" -o "$out/hash_many.o" > "$out/hash_many.txt" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+    echo "hash_many: 60,000 directives behind comments did not compile in 10 seconds (exit $status)"
+    stray_bad=$((stray_bad + 1))
+fi
+# A lone CR ends a line to clang, so a '#' behind it starts a directive.
+printf 'int cr_first = 1;\r#define CR_VALUE 2\nint cr_last = CR_VALUE;\n' > "$out/hash_cr.c"
+for cr in "$clang" "$cc"; do
+    if ! "$cr" -c -w "$out/hash_cr.c" -o "$out/hash_cr.o" > "$out/hash_cr.txt" 2>&1; then
+        echo "hash_cr: $cr refuses a directive behind a lone CR"
+        cat "$out/hash_cr.txt"
+        stray_bad=$((stray_bad + 1))
+    fi
+done
 if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
 printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
 status=0
