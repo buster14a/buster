@@ -105,6 +105,7 @@ int sg_case_name(int n)
     int sum = 0;
     for (int i = 0; i < n; i += 1)
     {
+        int noted __attribute__((cleanup(sg_note))) = i;
         sum += sg_id(1) + ({ switch (i % 4) { case 1 ? SG_ONE : SG_TWO: goto SG_TWO; case 1 ? 1 ? 3 : SG_ONE : SG_TWO: goto SG_ONE; } i; });
     SG_ONE:
         sum += 1;

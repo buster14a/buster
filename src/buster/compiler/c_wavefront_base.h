@@ -3052,7 +3052,6 @@ struct WfEngine
     // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the function
     // body's token range (for the labels of gotos), and the frame slot that keeps a return value across the calls.
     uint32_t cleanup_count;
-    uint32_t cleanup_body_s;
     uint32_t cleanup_body_e;
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;

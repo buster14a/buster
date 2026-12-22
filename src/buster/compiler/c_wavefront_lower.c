@@ -27314,7 +27314,7 @@ static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t p, uint32_t label_id)
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
     const uint32_t* const datas = tile->data;
-    WfLabelScan scan = wf_label_scan(eng->cleanup_body_s, eng->cleanup_body_e);
+    WfLabelScan scan = wf_label_scan(eng->fn_body_start, eng->cleanup_body_e);
     uint32_t q = wf_next_label_cold(kinds, &scan);
     while (q < eng->cleanup_body_e && datas[q] != label_id)
     {
@@ -27392,19 +27392,13 @@ static void wf_cleanup_push_cold(WfEngine* eng, int32_t slot_off, uint32_t fn_id
 {
     if (!eng->cleanup_fn_active)
     {
-        // The function body is the token range around pos at brace depth 1 and up.
+        // The function body ends where the brace depth is back at 0.
         const uint8_t* const bdepths = eng->tile->brace_depth;
-        uint32_t s = pos;
-        while (s > 0u && bdepths[s] != 0u)
-        {
-            s -= 1u;
-        }
         uint32_t e = pos;
         while (e < eng->tile->count && bdepths[e] != 0u)
         {
             e += 1u;
         }
-        eng->cleanup_body_s = s;
         eng->cleanup_body_e = e;
         eng->cleanup_fn_active = true;
     }
