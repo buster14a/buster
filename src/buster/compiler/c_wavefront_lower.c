@@ -34787,6 +34787,7 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_unit_resolve_unity_cold(WfEngine* eng)
 {
     eng->unity_checked = true;
+    eng->attr_memo_gen[1] += 1u;
     eng->lazy_static_fns = wf_unit_is_unity(eng->src + eng->unit_text_start, eng->unit_text_len);
     if (eng->lazy_static_fns && eng->inl_data != NULL)
     {
@@ -34817,6 +34818,8 @@ static void wf_fail_unclosed_cold(WfEngine* eng)
 {
     wf_fail_cold(eng, eng->carry_paren != 0u ? "a '(' is never closed (expected ')')" : "a '{' is never closed (expected '}')");
 }
+
+#include <buster/compiler/c_wavefront_decl_phrase.c>
 
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
@@ -34863,9 +34866,26 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         if (!done)
         {
             const WfBind* const binds = eng->binds;
+            // Most declarations of a header are read by their phrase (c_wavefront_decl_phrase.c). The trace census and the
+            // optimizing path note each one below, so they read them all here.
+            bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile;
+#if BUSTER_WF_ENABLE_TRACE
+            by_phrase = by_phrase && eng->census == NULL;
+#endif
+#if BUSTER_WF_OPT
+            by_phrase = by_phrase && eng->opt == NULL;
+#endif
             uint32_t p = 0u;
             while (p < safe_limit)
             {
+                if (by_phrase)
+                {
+                    p = wf_fs_phrase_run(eng, p, safe_limit, count);
+                    if (p >= safe_limit)
+                    {
+                        break;
+                    }
+                }
                 const uint8_t k0 = kinds[p];
                 if (k0 == WF_TOK_SEMI)
                 {

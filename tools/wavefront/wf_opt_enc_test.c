@@ -869,10 +869,17 @@ static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEnc
                    name, s->op_count, ours.insns.count, o.text_used, (unsigned long)llvm.sections[llvm.text_section].sh_size,
                    o.reloc_count, o.branches, o.long_branches, o.max_rounds);
         }
-        // The control: the last byte of an instruction in the middle, a register or a constant.
+        // The control: the last byte of an instruction in the middle, a register or a constant. The linker writes over a
+        // relocated field, so what one holds here doesn't count.
+        const WfObjInsn* const all = (const WfObjInsn*)ours.insns.data;
+        uint32_t middle = ours.insns.count / 2u;
+        while (ok && middle + 1u < ours.insns.count && all[middle].rel_count != 0u)
+        {
+            middle += 1u;
+        }
         if (ok && ours.insns.count > 8u)
         {
-            const WfObjInsn* const in = &((const WfObjInsn*)ours.insns.data)[ours.insns.count / 2u];
+            const WfObjInsn* const in = &all[middle];
             const uint32_t at = (uint32_t)in->addr + in->size - 1u;
             o.text[at] ^= 0x01u;
             WfObj bent;

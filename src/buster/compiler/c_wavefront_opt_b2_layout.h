@@ -153,10 +153,10 @@ enum WfOptMopOp
 
     // Materialization & moves
     WF_MOP2_MOV_RR = 1,      // dst = src0
-    WF_MOP2_MOV_RI32 = 2,    // dst = sext/zext(imm32)
+    WF_MOP2_MOV_RI32 = 2,    // dst = disp, extended with its sign to 64 bits; an __int128's upper 64 are 0, as RI64's are
     WF_MOP2_MOV_RI64 = 3,    // dst = imm64 (disp=lo32, imm32=hi32 in PhysMop; aux_id in VirtMop)
     WF_MOP2_MOV_FCONST = 4,  // xmm dst = fp const
-    WF_MOP2_LEA_RIP = 5,     // dst = [rip + sym + disp]
+    WF_MOP2_LEA_RIP = 5,     // dst = [rip + sym + disp], the symbol in imm32
     WF_MOP2_LEA_FRAME = 6,   // dst = [rbp - disp] (static alloca)
     WF_MOP2_LEA_SIB = 7,     // dst = [src0 + src1*scale + disp] (3-op non-destructive LEA)
     WF_MOP2_MOV_UNDEF = 8,   // undef placeholder (0 bytes emitted; defines value for cert)
@@ -165,9 +165,17 @@ enum WfOptMopOp
     // Spill / reload / frame / ABI moves (emitted by K-RA or K-Match ABI lowering)
     WF_MOP2_SPILL_STORE = 10, // [rbp - disp] = src0
     WF_MOP2_RELOAD_LOAD = 11, // dst = [rbp - disp]
-    WF_MOP2_ARG_MOV = 12,     // move arg into ABI reg (cc = abi_reg)
-    WF_MOP2_STK_ARG = 13,     // store stack arg [rsp + disp] = src0
-    WF_MOP2_PARAM_IN = 14,    // define entry param from ABI reg or [rbp + disp]
+    // A call's register argument: the register in cc_scale's low 5 bits takes the value in src0, a 1- or 2-byte one
+    // extended to 32 bits, with its sign where cc_scale has BUSTER_WF_B2_ARG_SIGNED. With MEM_FRAME it takes the spill slot
+    // [rbp + disp] or, without HAS_MEM, that address; with HAS_IMM the constant disp (low half) : imm32; with MEM_RIP
+    // the address of symbol imm32 or, without HAS_MEM, of block imm32; and nothing (undef) when there is none of these.
+    // With imm32 BUSTER_WF_B2_ARG_AT, src0 is an aggregate's address, or the slot of one, whose width bytes at disp (or,
+    // for a slot, at imm32 >> 8) it takes; with BUSTER_WF_B2_ARG_HALF, src0 is an __int128 in a vector register or slot.
+    // The ones before a call are one parallel copy, and only the call follows them.
+    WF_MOP2_ARG_MOV = 12,
+    WF_MOP2_STK_ARG = 13,     // store stack arg [rsp + disp] = src0; COPY and MEMCPY with OUTGOING store an aggregate's
+    WF_MOP2_PARAM_IN = 14,    // parameter imm32 into dst or, with MEM_FRAME, the slot, or an aggregate's copy, [rbp + disp];
+                              // dst takes the address of an aggregate that was passed in memory
     WF_MOP2_ALL_DYN = 15,     // dynamic alloca: sub rsp, src0; dst = rsp
 
     // Integer ALU (RR, RI, RM folded-load, RMW memory)
@@ -262,10 +270,10 @@ enum WfOptMopOp
     WF_MOP2_LOAD = 94,      // dst = [src0 + src1*scale + disp] (or [rip+sym] / [rbp-off])
     WF_MOP2_STORE = 95,     // [src0 + src1*scale + disp] = src2 (or imm)
     WF_MOP2_STORE_MI = 96,  // [src0 + src1*scale + disp] = imm32
-    WF_MOP2_MEMCPY = 97,
-    WF_MOP2_MEMMOVE = 98,
+    WF_MOP2_MEMCPY = 97,  // [src0] or, with MEM_FRAME, [rbp + disp] = [src1], idx bytes or, with HAS_IMM, imm32; clobbers
+    WF_MOP2_MEMMOVE = 98, // what a call does, as the next two, ATOMIC_RMW, VA_START, VA_ARG, VA_COPY and WIDE do
     WF_MOP2_MEMSET = 99,
-    WF_MOP2_AGG_LOAD = 100,
+    WF_MOP2_AGG_LOAD = 100,  // never selected: an aggregate is the address of a copy, made by COPY or MEMCPY
     WF_MOP2_AGG_STORE = 101,
     WF_MOP2_ATOMIC_LOAD = 102,
     WF_MOP2_ATOMIC_STORE = 103,
@@ -274,23 +282,35 @@ enum WfOptMopOp
     WF_MOP2_FENCE = 106,
 
     // Calls, inline asm, variadics
-    WF_MOP2_CALL_REL = 107,
-    WF_MOP2_CALL_IND = 108,
+    WF_MOP2_CALL_REL = 107, // cc_scale: 0, or 1 + the vector registers used when the callee may be variadic (al); and
+                            // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers
+    WF_MOP2_CALL_IND = 108, // the same; the callee is in src0 or, with MEM_FRAME, in the spill slot [rbp + disp]
     WF_MOP2_INLINE_ASM = 109,
     WF_MOP2_VA_START = 110,
-    WF_MOP2_VA_ARG = 111,
+    WF_MOP2_VA_ARG = 111, // dst from the va_list at src0: a value, or with a class in cc_scale an aggregate's address, which
+                          // may be that of the copy at [rbp + disp]
     WF_MOP2_VA_COPY = 112,
     WF_MOP2_VA_END = 113,
 
     // Control flow
     WF_MOP2_JMP = 114,
     WF_MOP2_JCC = 115,
-    WF_MOP2_JMP_TABLE = 116,
+    WF_MOP2_JMP_TABLE = 116, // a switch on src0, width bytes wide; dst and src1 are scratch registers, or none is free
     WF_MOP2_JMP_IND = 117,
-    WF_MOP2_RET = 118,
+    WF_MOP2_RET = 118, // src0, width bytes and extended like an ARG_MOV's, BUSTER_WF_B2_RESULT_* as for a call; or, with a
+                       // class in disp, the aggregate of imm32 bytes at src0
     WF_MOP2_UD2 = 119,
+    WF_MOP2_LEA_BLOCK = 120, // dst = the address of block imm32
 
-    WF_MOP2_OP_COUNT = 120,
+    WF_MOP2_COPY = 121,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, from [src1] to [src0] or, with MEM_FRAME, to
+                            // [rbp + disp], through the scratch register dst: a vector one for 4 bytes or more
+    WF_MOP2_FILL = 122,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, at [src0] with the byte disp
+    WF_MOP2_WIDE = 123,     // an __int128 or long double operation: dst = src0 op src1 (and idx, for FMA), what in imm32
+                            // (wf_b2_wide_pack)
+
+    WF_MOP2_RESULT = 124,   // the aggregate the call just before returned in registers, of class cc_scale, to [rbp + disp]
+
+    WF_MOP2_OP_COUNT = 125,
 };
 
 // Virtual WfOptMop flags (uint8_t) — low 4 bits match BUSTER_WF_PMOP_F_* 1:1 so pm.flags = (mfl & 0x0Fu)!
@@ -313,6 +333,26 @@ enum WfOptMopOp
 #define BUSTER_WF_PMOP_F_FOLDED_SPILL UINT8_C(0x40)
 #define BUSTER_WF_PMOP_F_EDGE_MOVE UINT8_C(0x80)
 #define BUSTER_WF_PMOP_F_COPY_MASK UINT8_C(0x0F)
+
+#define BUSTER_WF_B2_ARG_SIGNED UINT8_C(0x20)
+#define BUSTER_WF_B2_ARG_AT 1
+#define BUSTER_WF_B2_ARG_HALF 2
+#define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+#define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
+#define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
+
+// Conditions no single x86 condition has: after ucomis, equal and ordered, or not equal or unordered (e and np, ne or p).
+// They take the numbers of o and no, which nothing here tests.
+#define BUSTER_WF_B2_CC_OEQ 0u
+#define BUSTER_WF_B2_CC_UNE 1u
+
+#define BUSTER_WF_B2_SMALL_COPY 64u
+
+// WIDE's imm32: the IR row's opcode, its predicate, and its operands' and result's types.
+static inline uint32_t wf_b2_wide_pack(uint8_t op, uint8_t pred, uint8_t from, uint8_t to)
+{
+    return (uint32_t)op | ((uint32_t)pred << 8) | ((uint32_t)from << 16) | ((uint32_t)to << 24);
+}
 
 // Packed cc_scale byte: low 4 bits = x86 cc (0..15), bits 4..5 = SIB scale (0..3 -> 1,2,4,8), bit 6 = imm8 short form
 static inline uint8_t wf_b2_pack_cc_scale(uint8_t cc, uint8_t scale_shift, bool imm8_short)

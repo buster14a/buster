@@ -674,6 +674,8 @@ static uint32_t wf_b1_get_or_add_ident_sym(WfB1ModuleCtx* mc, uint32_t ident_id,
                 sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
+                    const bool tls = ident_id <= mc->eng->ident_count && wf_bind_sym_kind(mc->eng->binds[ident_id]) == WF_SYM_TLS;
+                    mc->mod->syms[sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
                     mc->ident_to_sym[ident_id] = sym;
                 }
             }
@@ -813,6 +815,8 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
         else
         {
+            const bool tls = sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS || stype == STT_TLS;
+            mod->syms[ir_sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
             mc->objsym_to_sym[si] = ir_sym;
             if (ident_id != 0u && ident_id < mc->ident_cap && eng->ident_sym_idx[ident_id] == si)
             {
@@ -1121,6 +1125,10 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
                                   uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
+    if (BUSTER_UNLIKELY(wf_ty_is_float128(wf_ty)))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
+    }
     if (ident_id != 0u && ident_id < mc->ident_cap)
     {
         if ((mc->loc_flags[ident_id] & 4u) == 0u && fc->loc_dirty_count < fc->loc_dirty_cap)
@@ -1561,6 +1569,105 @@ static uint32_t wf_b1_emit_ptradd_const(WfB1FnCtx* fc, uint32_t base_ptr, int64_
     return out;
 }
 
+// 2^63 and 2^64 as the bits of FP_TY, whose long double form lives in the constant pool.
+static uint32_t wf_b1_emit_pow2_cold(WfB1FnCtx* fc, uint8_t fp_ty, uint32_t power)
+{
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (fp_ty == WF_IR_TY_F80)
+    {
+        id = wf_b1_emit_fconst_bytes(fc, UINT64_C(0x8000000000000000), 16383u + power);
+    }
+    else
+    {
+        const uint64_t bits = fp_ty == WF_IR_TY_F32 ? (uint64_t)(127u + power) << 23 : (uint64_t)(1023u + power) << 52;
+        id = wf_b1_emit_fconst(fc, fp_ty, bits);
+    }
+    return id;
+}
+
+// x86-64 converts from signed 32- and 64-bit integers only, so a narrower or unsigned one is widened first. A 64-bit
+// unsigned one above the signed range is halved, its lost bit kept sticky so that rounding is right, and doubled after.
+// __int128 goes to __floatti*f and __floatunti*f (#5787).
+BUSTER_WF_COLD
+static uint32_t wf_b1_int_to_fp(WfB1FnCtx* fc, uint32_t val, uint8_t from, uint8_t to, bool is_unsigned)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint16_t fl = fc->fp_flags;
+    const uint32_t bits = wf_ir_type_bits(from);
+    uint32_t out = none;
+    if (from == WF_IR_TY_I128)
+    {
+        out = wf_b1_emit_checked(fc, is_unsigned ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, to,
+                                 (uint16_t)(fl | BUSTER_WF_IR_F_IMPLICIT_HELPER), val, none, none, 0u, 0u, 0u);
+    }
+    else if (is_unsigned && bits == 64u)
+    {
+        const uint32_t zero = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+        const uint32_t one = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 1u);
+        const uint32_t high = wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, val, zero);
+        if (to == WF_IR_TY_F80)
+        {
+            // Exact: the signed reading, plus 2^64 where it was negative.
+            const uint32_t f = wf_b1_emit_checked(fc, WF_IR_OP_SITOFP, to, fl, val, none, none, 0u, 0u, 0u);
+            const uint32_t two64 = wf_b1_emit_pow2_cold(fc, to, 64u);
+            const uint32_t sum = wf_b1_emit_checked(fc, WF_IR_OP_FADD, to, fl, f, two64, none, 0u, 0u, 0u);
+            out = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, to, 0u, high, sum, f, 0u, 0u, 0u);
+        }
+        else
+        {
+            const uint32_t half = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I64, val, one);
+            const uint32_t lost = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, val, one);
+            const uint32_t sticky = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, half, lost);
+            const uint32_t in = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, high, sticky, val, 0u, 0u, 0u);
+            const uint32_t f = wf_b1_emit_checked(fc, WF_IR_OP_SITOFP, to, fl, in, none, none, 0u, 0u, 0u);
+            const uint32_t twice = wf_b1_emit_checked(fc, WF_IR_OP_FADD, to, fl, f, f, none, 0u, 0u, 0u);
+            out = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, to, 0u, high, twice, f, 0u, 0u, 0u);
+        }
+    }
+    else
+    {
+        const uint8_t wide = is_unsigned && bits == 32u ? WF_IR_TY_I64 : WF_IR_TY_I32;
+        const uint32_t in = bits < wf_ir_type_bits(wide) ? wf_b1_emit_op1(fc, is_unsigned ? WF_IR_OP_ZEXT : WF_IR_OP_SEXT, wide, val) : val;
+        out = wf_b1_emit_checked(fc, WF_IR_OP_SITOFP, to, fl, in, none, none, 0u, 0u, 0u);
+    }
+    return out;
+}
+
+// The same the other way: a narrower or unsigned result comes from a wider signed one, and one of 2^63 or more is converted
+// 2^63 lower.
+BUSTER_WF_COLD
+static uint32_t wf_b1_fp_to_int(WfB1FnCtx* fc, uint32_t val, uint8_t from, uint8_t to, bool is_unsigned)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint16_t fl = fc->fp_flags;
+    const uint32_t bits = wf_ir_type_bits(to);
+    uint32_t out = none;
+    if (to == WF_IR_TY_I128)
+    {
+        out = wf_b1_emit_checked(fc, is_unsigned ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, to,
+                                 (uint16_t)(fl | BUSTER_WF_IR_F_IMPLICIT_HELPER), val, none, none, 0u, 0u, 0u);
+    }
+    else if (is_unsigned && bits == 64u)
+    {
+        const uint32_t limit = wf_b1_emit_pow2_cold(fc, from, 63u);
+        const uint32_t top = wf_b1_emit_iconst(fc, WF_IR_TY_I64, UINT64_C(1) << 63);
+        const uint32_t zero = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+        const uint32_t high = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fl, val, limit, none, WF_IR_FCMP_OGE, 0u, 0u);
+        const uint32_t less = wf_b1_emit_checked(fc, WF_IR_OP_FSUB, from, fl, val, limit, none, 0u, 0u, 0u);
+        const uint32_t in = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, from, 0u, high, less, val, 0u, 0u, 0u);
+        const uint32_t i = wf_b1_emit_checked(fc, WF_IR_OP_FPTOSI, WF_IR_TY_I64, fl, in, none, none, 0u, 0u, 0u);
+        const uint32_t flip = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, high, top, zero, 0u, 0u, 0u);
+        out = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, i, flip);
+    }
+    else
+    {
+        const uint8_t wide = bits == 64u || (is_unsigned && bits == 32u) ? WF_IR_TY_I64 : WF_IR_TY_I32;
+        out = wf_b1_emit_checked(fc, WF_IR_OP_FPTOSI, wide, fl, val, none, none, 0u, 0u, 0u);
+        out = bits < wf_ir_type_bits(wide) ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, to, out) : out;
+    }
+    return out;
+}
+
 BUSTER_WF_OPT_B1_OS
 static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t src_wty, uint32_t dst_wty)
 {
@@ -1630,18 +1737,11 @@ static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t s
     else if (wf_ir_type_is_int(sty) && wf_ir_type_is_fp(dty))
     {
         const bool s_uns = (sty == WF_IR_TY_I1) || wf_b1_wfty_is_unsigned(src_wty);
-        // x86-64 lowers i128 -> fp to __floatti*f/__floatunti*f (#5787).
-        const uint16_t helper = sty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
-        out = wf_b1_emit_checked(fc, s_uns ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, dty, (uint16_t)(fc->fp_flags | helper),
-                                 val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        out = wf_b1_int_to_fp(fc, val_id, sty, dty, s_uns);
     }
     else if (wf_ir_type_is_fp(sty) && wf_ir_type_is_int(dty))
     {
-        const bool d_uns = wf_b1_wfty_is_unsigned(dst_wty);
-        // x86-64 lowers fp -> i128 to __fix*fti/__fixuns*fti (#5787).
-        const uint16_t helper = dty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
-        out = wf_b1_emit_checked(fc, d_uns ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, dty, (uint16_t)(fc->fp_flags | helper),
-                                 val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        out = wf_b1_fp_to_int(fc, val_id, sty, dty, wf_b1_wfty_is_unsigned(dst_wty));
     }
     else if (sty == WF_IR_TY_PTR && wf_ir_type_is_int(dty))
     {
@@ -1764,6 +1864,10 @@ static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty
     const uint32_t bw = wf_ty_bf_width(wty);
     const uint32_t bo = wf_ty_bf_off(wty);
     uint32_t cur = raw;
+    if (bo + bw > ubits)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a packed bit-field across two storage units");
+    }
     if (wf_b1_wfty_is_unsigned(base_wty))
     {
         if (bo != 0u)
@@ -1805,7 +1909,11 @@ static uint32_t wf_b1_materialize_rval_slow(WfB1FnCtx* fc, WfB1Val v)
     const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(fc->eng, wty);
     const uint16_t mfl = wf_b1_v_mfl(v);
     const uint32_t alias_id = wf_b1_v_alias(fc, v);
-    if (vk == WF_B1_V_IMM_I)
+    if (BUSTER_UNLIKELY(wf_ty_is_float128(wty)))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
+    }
+    else if (vk == WF_B1_V_IMM_I)
     {
         const int64_t imm = wf_b1_v_imm(v);
         if (BUSTER_LIKELY(ir_ty != WF_IR_TY_PTR && ir_ty != WF_IR_TY_F32 && ir_ty != WF_IR_TY_F64 && ir_ty != WF_IR_TY_F80))
@@ -2074,6 +2182,10 @@ static WfB1Val wf_b1_store_bf_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uint
                                               0u, lalias, wf_ir_meta_pack(al, 0u));
     const uint32_t bw = wf_ty_bf_width(lty);
     const uint32_t bo = wf_ty_bf_off(lty);
+    if (bo + bw > ubits)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a packed bit-field across two storage units");
+    }
     const uint64_t fmask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
     const uint64_t clr_mask = ~(fmask << bo);
     const uint32_t cm_v = wf_b1_emit_iconst(fc, unit_ty, clr_mask);
@@ -2097,7 +2209,7 @@ static WfB1Val wf_b1_store_bf_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uint
         ret_v = wf_b1_emit_op2(fc, WF_IR_OP_SHL, unit_ty, ret_v, sh);
         ret_v = wf_b1_emit_op2(fc, WF_IR_OP_ASHR, unit_ty, ret_v, sh);
     }
-    return wf_b1_make_rval(ret_v, base_lty, loty);
+    return wf_b1_make_rval(ret_v, lty, loty);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -2284,10 +2396,36 @@ static WfB1Val wf_b1_emit_binop_fp_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val l
     return res;
 }
 
+// A bit-field's value as an operand: integer promotion goes by its width, not by its declared type (C17 6.3.1.1p2).
+BUSTER_WF_COLD
+static WfB1Val wf_b1_promote_field_cold(WfB1FnCtx* fc, WfB1Val v)
+{
+    const uint32_t ty = wf_ty_promote_bitfield(v.wf_ty);
+    const uint32_t id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, v), wf_ty_strip_bitfield(v.wf_ty), ty);
+    return wf_b1_make_rval(id, ty, wf_b1_v_opt_ty(v));
+}
+
+static inline __attribute__((always_inline)) WfB1Val wf_b1_promote_field(WfB1FnCtx* fc, WfB1Val v)
+{
+    return BUSTER_UNLIKELY(wf_ty_is_bitfield(v.wf_ty)) ? wf_b1_promote_field_cold(fc, v) : v;
+}
+
+// The type of a pointer to the function V names.
+BUSTER_WF_COLD
+static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v)
+{
+    const uint32_t id = wf_b1_v_fn_ident(v);
+    const bool bound = id != 0u && id <= fc->eng->ident_count && wf_bind_sym_kind(fc->eng->binds[id]) == WF_SYM_FUNC;
+    return bound ? wf_ty_fnptr_fn_bind_cold(fc->eng, id, fc->eng->binds[id])
+                 : wf_ty_fnptr_sig_cold(fc->eng, wf_ty_strip_bitfield(v.wf_ty), 0u);
+}
+
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs)
 {
     WfB1Val res = wf_b1_v_none();
+    lhs = wf_b1_promote_field(fc, lhs);
+    rhs = wf_b1_promote_field(fc, rhs);
     if (BUSTER_LIKELY(wf_b1_ok(fc)))
     {
         uint32_t lty = wf_ty_strip_bitfield(lhs.wf_ty);
@@ -2516,10 +2654,13 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 const uint32_t new_v = wf_b1_emit_checked(fc, post_op, l_irty, 0u, old_v, rv, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
                 res = wf_b1_make_rval(new_v, stable_lhs.wf_ty, loty);
             }
+            else if (mo != WF_IR_MO_NONE)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an atomic compound assignment that needs a compare-exchange loop");
+            }
             else
             {
-                const WfB1Val cur_r = wf_b1_make_rval(wf_b1_materialize_rval(fc, stable_lhs),
-                                                      wf_ty_strip_bitfield(stable_lhs.wf_ty), loty);
+                const WfB1Val cur_r = wf_b1_make_rval(wf_b1_materialize_rval(fc, stable_lhs), stable_lhs.wf_ty, loty);
                 const WfB1Val computed = wf_b1_emit_binop(fc, bin_op, cur_r, rhs);
                 res = wf_b1_store_to_lval(fc, stable_lhs, computed);
             }
@@ -2547,13 +2688,26 @@ static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool i
             const uint32_t p = wf_b1_addr_of(fc, lhs);
             stable_lhs = wf_b1_v_make_addr(WF_B1_V_BF_ADDR, p, 0, lhs.wf_ty, loty, lmfl);
         }
-        const uint32_t lty = wf_ty_strip_bitfield(stable_lhs.wf_ty);
-        const uint32_t old_id = wf_b1_materialize_rval(fc, stable_lhs);
-        const WfB1Val old_v = wf_b1_make_rval(old_id, lty, loty);
         const WfB1Val one_v = wf_b1_make_imm_i(1, wf_ty_scalar(2u, false));
-        const WfB1Val next_v = wf_b1_emit_binop(fc, is_inc ? WF_TOK_PLUS : WF_TOK_MINUS, old_v, one_v);
-        const WfB1Val stored = wf_b1_store_to_lval(fc, stable_lhs, next_v);
-        res = is_post ? old_v : stored;
+        if (wf_ir_get_mo(lmfl) != WF_IR_MO_NONE)
+        {
+            // One atomic addition, whose new value gives the old one back.
+            res = wf_b1_emit_assign(fc, is_inc ? WF_TOK_ADD_ASSIGN : WF_TOK_SUB_ASSIGN, stable_lhs, one_v);
+            if (is_post && wf_b1_ok(fc))
+            {
+                const uint32_t ty = stable_lhs.wf_ty;
+                const WfB1Val old_v = wf_b1_emit_binop(fc, is_inc ? WF_TOK_MINUS : WF_TOK_PLUS, res, one_v);
+                res = wf_b1_make_rval(wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, old_v), old_v.wf_ty, ty), ty, loty);
+            }
+        }
+        else
+        {
+            const uint32_t old_id = wf_b1_materialize_rval(fc, stable_lhs);
+            const WfB1Val old_v = wf_b1_make_rval(old_id, stable_lhs.wf_ty, loty);
+            const WfB1Val next_v = wf_b1_emit_binop(fc, is_inc ? WF_TOK_PLUS : WF_TOK_MINUS, old_v, one_v);
+            const WfB1Val stored = wf_b1_store_to_lval(fc, stable_lhs, next_v);
+            res = is_post ? old_v : stored;
+        }
     }
     return res;
 }
@@ -2562,6 +2716,7 @@ BUSTER_WF_OPT_B1_OS
 static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
 {
     WfB1Val res = wf_b1_v_none();
+    rhs = tok_op == WF_TOK_INC || tok_op == WF_TOK_DEC ? rhs : wf_b1_promote_field(fc, rhs);
     if (wf_b1_ok(fc))
     {
         const uint32_t rty = wf_ty_strip_bitfield(rhs.wf_ty);
@@ -2572,7 +2727,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             uint32_t pty = 0u;
             if (rk == WF_B1_V_FN_SYM)
             {
-                pty = wf_ty_fnptr_sig_cold(fc->eng, rty, 0u);
+                pty = wf_b1_fn_ptr_type(fc, rhs);
             }
             else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
             {
@@ -2584,12 +2739,19 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             res = wf_b1_make_rval(ptr, pty, 0u);
         }
+        else if (tok_op == WF_TOK_STAR && rk == WF_B1_V_FN_SYM)
+        {
+            res = rhs; // a function, which its address gives back
+        }
         else if (tok_op == WF_TOK_STAR)
         {
             const uint32_t decayed = (rty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, rty) : rty;
             const uint32_t ptr = wf_b1_materialize_rval(fc, rhs);
             const uint32_t roty = wf_b1_v_opt_ty(rhs);
-            if (wf_ty_is_fnptr(decayed) && (decayed & 3u) == 3u)
+            // Dereferencing a pointer to a function gives the function, which is its address again; a pointer to such a
+            // pointer loads.
+            if (wf_ty_is_fnptr(decayed) && (decayed & 3u) == 3u &&
+                (decayed & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT))
             {
                 uint32_t fn_oty = roty;
                 if (fc->opt != NULL && roty != 0u && roty < fc->opt->type_count &&
@@ -2835,177 +2997,49 @@ static WfB1Val wf_b1_emit_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
 // 9. String Literal Decoder (Concatenated Narrow & Wide C17 Literals)
 // ---------------------------------------------------------------------------
 
+// The string literal whose adjacent pieces start at *POS_IO, decoded by the engine as for -O0, in .rodata with its
+// terminator. *OUT_LEN is its size with that, and *OUT_WIDTH the size of an element.
 BUSTER_WF_COLD
 static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                           uint32_t* pos_io, uint32_t limit, uint32_t* out_len, bool* out_wide)
+                                           uint32_t* pos_io, uint32_t limit, uint32_t* out_len, uint32_t* out_width)
 {
+    WfEngine* const eng = fc->eng;
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
-    uint32_t p = *pos_io;
-    const uint8_t* const src = fc->eng->src;
-    bool is_wide = false;
-    uint32_t wide_ch_sz = 1u;
-    // Detect L"...", u"...", U"..." prefix on any adjacent literal in the concatenation sequence.
-    for (uint32_t q = p; q < limit && kinds[q] == WF_TOK_STR; q += 1u)
-    {
-        const uint32_t off = datas[q];
-        if (off > 0u)
-        {
-            const uint8_t prev = src[off - 1u];
-            if (prev == 'L' || prev == 'U')
-            {
-                is_wide = true;
-                wide_ch_sz = 4u;
-            }
-            else if (prev == 'u' && !(off >= 2u && src[off - 2u] == 'u'))
-            {
-                is_wide = true;
-                wide_ch_sz = 2u;
-            }
-        }
-    }
-
+    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
     const size_t mark = fc->ssa->scratch.used;
-    // Compute safe upper bound on decoded string bytes.
-    uint32_t cap = 64u;
-    for (uint32_t q = p; q < limit && kinds[q] == WF_TOK_STR; q += 1u)
+    // An element takes at least one byte of the source.
+    size_t cap = 64u;
+    for (uint32_t q = *pos_io; q < limit && kinds[q] == WF_TOK_STR; q += 1u)
     {
-        uint32_t s = datas[q] + 1u;
-        while (src[s] != '\0' && src[s] != '"')
-        {
-            if (src[s] == '\\' && src[s + 1u] != '\0')
-            {
-                s += 2u;
-            }
-            else
-            {
-                s += 1u;
-            }
-        }
-        cap += (s - datas[q]) * wide_ch_sz + 8u;
+        cap += (size_t)(wf_scan_string(eng->src, datas[q], eng->src_arena_cap) - datas[q]) * width;
     }
-    uint8_t* const buf = (uint8_t*)wf_opt_ir_arena_alloc(&fc->ssa->scratch, (size_t)cap, 16u);
+    uint8_t* const buf = cap <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(&fc->ssa->scratch, cap, 16u) : NULL;
     if (buf == NULL)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "string literal decode scratch exhausted");
     }
     else
     {
-        uint32_t out_n = 0u;
-        while (p < limit && kinds[p] == WF_TOK_STR)
-        {
-            uint32_t s = datas[p] + 1u;
-            while (src[s] != '\0' && src[s] != '"')
-            {
-                uint32_t ch = (uint32_t)src[s++];
-                if (ch == '\\' && src[s] != '\0')
-                {
-                    const uint8_t ec = src[s++];
-                    switch (ec)
-                    {
-                        case 'n': ch = '\n'; break;
-                        case 'r': ch = '\r'; break;
-                        case 't': ch = '\t'; break;
-                        case 'a': ch = '\a'; break;
-                        case 'b': ch = '\b'; break;
-                        case 'f': ch = '\f'; break;
-                        case 'v': ch = '\v'; break;
-                        case 'e':
-                        case 'E': ch = 27u; break;
-                        case '\\': ch = '\\'; break;
-                        case '\'': ch = '\''; break;
-                        case '"': ch = '"'; break;
-                        case '?': ch = '?'; break;
-                        case 'x':
-                        {
-                            uint32_t v = 0u;
-                            while ((src[s] >= '0' && src[s] <= '9') ||
-                                   (src[s] >= 'a' && src[s] <= 'f') ||
-                                   (src[s] >= 'A' && src[s] <= 'F'))
-                            {
-                                const uint8_t h = src[s++];
-                                const uint32_t d = (h >= '0' && h <= '9') ? (uint32_t)(h - '0')
-                                                   : (h >= 'a' && h <= 'f' ? (uint32_t)(h - 'a' + 10) : (uint32_t)(h - 'A' + 10));
-                                v = (v << 4) | d;
-                            }
-                            ch = v;
-                            break;
-                        }
-                        case '0': case '1': case '2': case '3':
-                        case '4': case '5': case '6': case '7':
-                        {
-                            uint32_t v = (uint32_t)(ec - '0');
-                            for (uint32_t k = 0u; k < 2u && src[s] >= '0' && src[s] <= '7'; k += 1u)
-                            {
-                                v = (v << 3) | (uint32_t)(src[s++] - '0');
-                            }
-                            ch = v;
-                            break;
-                        }
-                        default:
-                            ch = ec;
-                            break;
-                    }
-                }
-                else if (wide_ch_sz > 1u && ch >= 0x80u)
-                {
-                    // Decode UTF-8 multi-byte sequence into Unicode codepoint for L"..." / u"..." / U"..."!
-                    if ((ch & 0xe0u) == 0xc0u && (src[s] & 0xc0u) == 0x80u)
-                    {
-                        ch = ((ch & 0x1fu) << 6) | ((uint32_t)src[s++] & 0x3fu);
-                    }
-                    else if ((ch & 0xf0u) == 0xe0u && (src[s] & 0xc0u) == 0x80u && (src[s + 1u] & 0xc0u) == 0x80u)
-                    {
-                        ch = ((ch & 0x0fu) << 12) | (((uint32_t)src[s] & 0x3fu) << 6) | ((uint32_t)src[s + 1u] & 0x3fu);
-                        s += 2u;
-                    }
-                    else if ((ch & 0xf8u) == 0xf0u && (src[s] & 0xc0u) == 0x80u &&
-                             (src[s + 1u] & 0xc0u) == 0x80u && (src[s + 2u] & 0xc0u) == 0x80u)
-                    {
-                        ch = ((ch & 0x07u) << 18) | (((uint32_t)src[s] & 0x3fu) << 12) |
-                             (((uint32_t)src[s + 1u] & 0x3fu) << 6) | ((uint32_t)src[s + 2u] & 0x3fu);
-                        s += 3u;
-                    }
-                }
-                if (wide_ch_sz == 1u)
-                {
-                    buf[out_n++] = (uint8_t)ch;
-                }
-                else if (wide_ch_sz == 2u)
-                {
-                    const uint16_t u16 = (uint16_t)ch;
-                    memcpy(buf + out_n, &u16, 2u);
-                    out_n += 2u;
-                }
-                else
-                {
-                    memcpy(buf + out_n, &ch, 4u);
-                    out_n += 4u;
-                }
-            }
-            p += 1u;
-        }
-        memset(buf + out_n, 0, wide_ch_sz);
-        out_n += wide_ch_sz;
-
+        const uint32_t used = wf_unescape_adj_str_cold(eng, pos_io, limit, buf, (uint32_t)cap - 8u);
+        memset(buf + used, 0, width);
         char sname[32];
         const int sn = snprintf(sname, sizeof(sname), ".str.%u", fc->mc->anon_str_seq++);
         sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, sn > 0 ? (uint32_t)sn : 5u,
-                                              WF_IR_SYM_GLOBAL_RODATA, wide_ch_sz, buf, out_n);
+                                              WF_IR_SYM_GLOBAL_RODATA, width, buf, used + width);
         if (sym_id == BUSTER_WF_IR_SYM_NONE)
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "module data/sym pool exhausted on string literal");
         }
         if (out_len != NULL)
         {
-            *out_len = out_n;
+            *out_len = used + width;
         }
-        if (out_wide != NULL)
+        if (out_width != NULL)
         {
-            *out_wide = is_wide;
+            *out_width = width;
         }
         fc->ssa->scratch.used = mark;
     }
-    *pos_io = p;
     return sym_id;
 }
 
@@ -3078,6 +3112,54 @@ static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
     return result;
 }
 
+// System V's class of the aggregate WTY, with its size in *SIZE; refuses the ones the IR can't say.
+BUSTER_WF_COLD
+static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t* size)
+{
+    _Static_assert((uint32_t)WF_SYSV_EMPTY == WF_IR_ABI_EMPTY && (uint32_t)WF_SYSV_MEMORY == WF_IR_ABI_MEMORY &&
+                       (uint32_t)WF_SYSV_X87 == WF_IR_ABI_X87 && (uint32_t)WF_SYSV_INT == WF_IR_ABI_INT &&
+                       (uint32_t)WF_SYSV_SSE_INT == WF_IR_ABI_SSE_INT && (uint32_t)WF_SYSV_VEC16 == WF_IR_ABI_VEC16,
+                   "the IR's classes are the engine's");
+    uint32_t cls = wf_sysv_struct_class(fc->eng, wty);
+    *size = wf_type_byte_size(fc->eng, wty);
+    if (cls == WF_SYSV_NONE || cls > WF_SYSV_VEC16)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
+        cls = WF_SYSV_MEMORY;
+    }
+    if ((cls == WF_SYSV_MEMORY || cls == WF_SYSV_X87) && wf_type_align(fc->eng, wty) > 16u)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 16 bytes");
+    }
+    return cls == WF_SYSV_MEMORY && wf_type_align(fc->eng, wty) == 16u ? (uint8_t)WF_IR_ABI_MEMORY16 : (uint8_t)cls;
+}
+
+// Whether a value of type WTY is a char or a short with a sign.
+static bool wf_b1_narrow_signed(const WfB1FnCtx* fc, uint32_t wty)
+{
+    const uint8_t ty = wf_b1_ir_ty_from_wfty(fc->eng, wty);
+    return wf_ir_type_is_narrow(ty) && !wf_b1_wfty_is_unsigned(wty);
+}
+
+// Appends the descriptor of an aggregate that a call passes or returns. *FIRST is 1 + the first one's index.
+BUSTER_WF_COLD
+static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t* first)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    uint32_t size = 0u;
+    const uint8_t cls = wf_b1_abi_class(fc, wty, &size);
+    if (ssa->const_pool_count >= ssa->const_pool_cap || ssa->const_pool_count >= (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many aggregate arguments");
+    }
+    else
+    {
+        ssa->const_pool[ssa->const_pool_count] = (WfOptConst128){ .lo = size, .hi = cls };
+        ssa->const_pool_count += 1u;
+        *first = *first != 0u ? *first : ssa->const_pool_count;
+    }
+}
+
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -3140,6 +3222,14 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             if (wf_ty_is_fnptr(callee.wf_ty))
             {
                 ret_wty = wf_ty_deref_ext(fc->eng, callee.wf_ty);
+                uint32_t desc_ret = 0u;
+                if (wf_ty_fnptr_desc_get(fc->eng, callee.wf_ty, &desc_ret))
+                {
+                    const uint32_t sidx = fc->eng->arr_info[wf_ty_fnptr_desc_id(callee.wf_ty)].elem_stride;
+                    wf_sig = sidx != 0u && sidx <= fc->eng->fn_sig_count ? &fc->eng->fn_sigs[sidx] : NULL;
+                    fixed_params = wf_sig != NULL ? wf_sig->nparams : 0u;
+                    is_variadic = wf_sig != NULL && wf_fn_sig_is_variadic(wf_sig);
+                }
             }
             const uint32_t c_oty = wf_b1_v_opt_ty(callee);
             if (fc->opt != NULL && c_oty != 0u && c_oty < fc->opt->type_count)
@@ -3161,8 +3251,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     {
                         opt_sig = &fc->opt->fn_sigs[osidx];
                         ret_opt_ty = opt_sig->ret_ty;
-                        fixed_params = opt_sig->nparams;
-                        is_variadic = opt_sig->is_variadic != 0u;
+                        if (wf_sig == NULL)
+                        {
+                            fixed_params = opt_sig->nparams;
+                            is_variadic = opt_sig->is_variadic != 0u;
+                        }
                     }
                 }
             }
@@ -3177,8 +3270,15 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             ret_wty = wf_ty_void();
         }
 
+        if (BUSTER_UNLIKELY(wf_ty_is_float128(ret_wty)))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
+        }
+
         // Materialize & coerce arguments (including C17 default argument promotions for variadic / unprototyped args!).
         uint32_t mat_args[64];
+        uint32_t signed_args = 0u; // by narrow argument
+        uint32_t narrow = 0u;
         if (nargs > 64u)
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "call argument count > 64");
@@ -3200,15 +3300,25 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             }
             for (uint32_t i = 0u; i < nargs && wf_b1_ok(fc); i += 1u)
             {
-                const WfB1Val av = args[i];
+                WfB1Val av = wf_b1_promote_field(fc, args[i]);
+                if (wf_b1_v_kind(av) == WF_B1_V_FN_SYM)
+                {
+                    av.wf_ty = wf_b1_fn_ptr_type(fc, av); // a designator has its return type here, which isn't what is passed
+                }
                 uint32_t aid = wf_b1_materialize_rval(fc, av);
                 const uint32_t aty = wf_ty_strip_bitfield(av.wf_ty);
+                uint32_t passed_ty = aty;
+                if (BUSTER_UNLIKELY(wf_ty_is_float128(aty)))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
+                }
                 if (wf_sig != NULL && i < wf_sig->nparams)
                 {
                     const uint32_t pty = wf_fn_sig_param_type(fc->eng, wf_sig, i);
                     if (!wf_b1_wfty_is_agg_val(fc->eng, pty))
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pty);
+                        passed_ty = pty;
                     }
                 }
                 else if ((is_variadic && i >= fixed_params) || (wf_sig == NULL && opt_sig == NULL))
@@ -3228,9 +3338,15 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     if (pwty != UINT32_MAX)
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pwty);
+                        passed_ty = pwty;
                     }
                 }
                 mat_args[i] = aid;
+                if (wf_b1_ok(fc) && narrow < 6u && wf_ir_type_is_narrow(wf_opt_ssa_val_ty(fc->ssa, aid)))
+                {
+                    signed_args |= wf_b1_narrow_signed(fc, passed_ty) ? UINT32_C(1) << narrow : 0u;
+                    narrow += 1u;
+                }
             }
             if (wf_b1_ok(fc))
             {
@@ -3247,14 +3363,30 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     fc->ssa->call_arg_count = arg_off + nargs;
                     const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
+                    const bool prototyped = (wf_sig != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                    // The descriptors are made last: the arguments may have made calls, and so descriptors, of their own.
+                    uint32_t described = 0u;
+                    if (ret_irty == WF_IR_TY_AGG)
+                    {
+                        wf_b1_abi_describe(fc, ret_wty, &described);
+                    }
+                    for (uint32_t i = 0u; i < nargs; i += 1u)
+                    {
+                        if (wf_opt_ssa_val_ty(fc->ssa, mat_args[i]) == WF_IR_TY_AGG)
+                        {
+                            wf_b1_abi_describe(fc, wf_ty_strip_bitfield(args[i].wf_ty), &described);
+                        }
+                    }
+                    const uint32_t call_meta = (described << BUSTER_WF_IR_CALL_ABI_SHIFT) | (is_variadic || !prototyped ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u) |
+                                               (signed_args << BUSTER_WF_IR_CALL_SIGNED_SHIFT);
                     const uint32_t cid = is_direct
                                              ? wf_b1_emit_checked(fc, WF_IR_OP_CALL, ret_irty, 0u,
                                                                   BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                                   BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(arg_off, nargs),
-                                                                  callee_sym, 0u)
+                                                                  callee_sym, call_meta)
                                              : wf_b1_emit_checked(fc, WF_IR_OP_CALL_IND, ret_irty, 0u,
                                                                   fn_ptr_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                                                  wf_ir_aux_pack(arg_off, nargs), 0u, 0u);
+                                                                  wf_ir_aux_pack(arg_off, nargs), 0u, call_meta);
                     if (ret_irty == WF_IR_TY_VOID)
                     {
                         res = wf_b1_make_imm_i(0, wf_ty_void());
@@ -3515,8 +3647,14 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
             {
                 rid = wf_b1_convert_id(fc, rid, rv.wf_ty, fc->ret_wf_ty);
             }
-            (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u,
-                                     rid, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            uint32_t meta = wf_b1_narrow_signed(fc, fc->ret_wf_ty) ? BUSTER_WF_IR_RET_SIGNED : 0u;
+            if (fc->ret_ir_ty == WF_IR_TY_AGG)
+            {
+                uint32_t size = 0u;
+                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, &size) << BUSTER_WF_IR_ABI_SHIFT;
+            }
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, rid, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                     0u, 0u, meta);
         }
         else
         {
@@ -3629,7 +3767,10 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             }
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
+                uint32_t size = 0u;
+                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, &size);
                 fn_flags |= BUSTER_WF_IR_FN_RETURNS_AGG;
+                fn_flags |= cls == WF_IR_ABI_MEMORY || cls == WF_IR_ABI_MEMORY16 ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
             }
             if (!wf_opt_ssa_finalize(fc->ssa, fc->mc->mod, sym_id, fc->ret_ir_ty, fc->ret_agg_size, fn_flags,
                                      param_ir_tys, param_agg_sizes, nparams, out_fn_idx))
