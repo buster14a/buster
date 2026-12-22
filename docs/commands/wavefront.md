@@ -1983,6 +1983,15 @@ clang's object or stop the compile with a diagnostic naming them:
   `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
   (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
   a thread-local object fails.
+- **`alias("target")` on objects** (#5855; global or static target, scalar, array, struct or thread-local): the name
+  is bound with its own declared type and gets a symbol only when something names it, so an alias that nothing uses
+  leaves the symbol order as it was. `wf_build_elf` then defines the symbol at its target
+  (`wf_object_alias_target_cold`), which may be defined later in the unit or be an alias itself. Refused with a
+  message: a target the unit does not define under that assembler name (a target with an `asm` label included, which
+  clang accepts by its label), a cycle, a function as the target, a thread-local mismatch, a name that is also defined
+  or initialized, and one name with two targets. `extern __typeof(f) g __attribute__((alias("f")))` (musl's
+  `weak_alias`) declares a function and takes the function path (`BUSTER_WF_LINK_TYPEOF_FN`). On a block-scope
+  declaration `alias` is ignored, as in clang.
 - **`ifunc("resolver")`** is an alias entry (`WfSymAlias.is_ifunc`) materialized as an `STT_GNU_IFUNC` symbol at the
   resolver's address; the object then says `ELFOSABI_GNU`, as LLVM's does. A resolver not defined in the unit fails.
 - **`cleanup(fn)`** on automatic locals: `fn(&var)` runs, innermost variable first, on every way out of the scope
@@ -2007,8 +2016,9 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
   `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
   with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
-  values; `sections.c` adds clang's sections (name, type, flags); 17 refused units fail naming the attribute and leave
-  no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
+  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and print clang's
+  values linked with `alias_main.c` from either compiler, and a batch of units with and without the same aliases, pooled
+  and not, gives each unit's own object; 29 refused units fail naming the attribute and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
   `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
 

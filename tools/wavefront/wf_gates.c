@@ -2387,7 +2387,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
         { "__opt_corpus__", "self-opt-corpus.log", 120u, "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
-        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572: weak, visibility and ifunc symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
+        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
     };
     char script[13][PATH_MAX];
     char log[13][PATH_MAX];
