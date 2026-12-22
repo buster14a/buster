@@ -3475,7 +3475,8 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
         {
             eng->tag_struct_id[tag_id] = wf_tag_pack_enum(enum_ty);
         }
-        uint32_t q = enum_start;
+        // wf_enum_provisional_bind made every constant an int already when all values fit int.
+        uint32_t q = all_fit_int ? enum_end : enum_start;
         while (q < enum_end)
         {
             if (kinds[q] != WF_TOK_IDENT)
@@ -29845,6 +29846,12 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
             {
                 const uint32_t n32 = (uint32_t)needed;
                 memcpy(eng->text + patch_off, &n32, 4u);
+#if BUSTER_WF_ENABLE_TRACE
+                if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
+                {
+                    eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_FRAME, fn_start_lbl, n32);
+                }
+#endif
             }
         }
     }

@@ -6457,7 +6457,10 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // Request Execution, Server Loop & Lifecycle
 // ---------------------------------------------------------------------------------------------------------------------
 
-static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv)
+// `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
+// carry, so the client runs the line itself, as it does where no daemon answers (#5844). The spelling alone decides, so
+// that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
+static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
     bool prep_valid = true;
@@ -6553,6 +6556,12 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
     const bool done_fast = hit != 0 && done;
+    // No kept link has such a line, so only a miss looks for one, before it takes a slot.
+    for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
+    {
+        *declined = *declined || linker_options_prints_version(key_argv[i].pointer);
+    }
+    done = done || *declined;
 
     if (!done)
     {
@@ -6729,7 +6738,11 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     {
         main_response_release(&main_response_arguments);
     }
-    daemon_entry_budget(daemon, current, !done_fast);
+    // A declined line made and used no link: with no current one to protect, the budget could evict the last kept (#5844).
+    if (!*declined)
+    {
+        daemon_entry_budget(daemon, current, !done_fast);
+    }
 
     scratch_end(req_scratch);
     return exit_code;
@@ -6829,11 +6842,12 @@ static void daemon_serve_loop(DaemonState* daemon)
                     raw_argv[req.argc] = 0;
 
                     int exit_code = 1;
+                    bool declined = false;
                     uint32_t err_len = 0;
                     uint8_t* err_bytes = 0;
                     if (parse_ok)
                     {
-                        exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv);
+                        exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv, &declined);
                         if (daemon->err_fd >= 0)
                         {
                             fflush(stderr);
@@ -6857,7 +6871,8 @@ static void daemon_serve_loop(DaemonState* daemon)
                         .exit_code = exit_code,
                         .stderr_bytes = err_len,
                     };
-                    if (daemon_write_exact(client, &resp, sizeof(resp), true) && err_len != 0)
+                    // A declined request gets no response, so its client runs the line itself.
+                    if (!declined && daemon_write_exact(client, &resp, sizeof(resp), true) && err_len != 0)
                     {
                         daemon_write_exact(client, err_bytes, err_len, true);
                     }

@@ -858,9 +858,11 @@ the policy. In short:
   `tools/ci/nightly.c`); earlier ones predate the worker and are reported as
   out of scope. A state whose branch GitHub refuses to create is skipped for
   the rest of the job and reported ([docs/ci.md](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml), "Refused branches").
-- The coordinator reads each state's immutable `nightly.c` window declarations
+- The coordinator reads each state's immutable `nightly.c` declarations (its
+  window, whether it measures probes and its campaign's blocks)
   with `nightly worker-window`, cached by source blob and rebuilt for every
-  job. Historical 04:00-07:00 workers run only in that interval; later
+  job. A campaign run is judged by its own commit's blocks
+  ([docs/ci.md](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml), "Historical campaign blocks"). Historical 04:00-07:00 workers run only in that interval; later
   02:00-08:00 workers can use the added hours. The planner skips temporarily
   ineligible workers, waits for future openings when needed, and reserves a
   waiting snapshot's own deadline. Unknown declarations are reported and stay

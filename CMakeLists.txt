@@ -420,6 +420,12 @@ target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_fla
 # newer than the CPU this check refuses (#5672).
 if(buster_static)
     target_link_options(buster-ld PRIVATE -Wl,-e,buster_ld_entry)
+    # buster-ld refuses a static link's IFUNCs unless the entry is glibc's own startup or the line says that the
+    # program applies their IRELATIVE relocations: it can't tell that an entry which first calls other code gets to
+    # _start. This one does, or exits before any IFUNC is called (buster_ld.c's buster_ld_entry, #5848).
+    if(buster_own_linker)
+        target_link_options(buster-ld PRIVATE -Wl,--startup-applies-irelative)
+    endif()
 endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 buster_compile_commands(compiler buster-ld)
@@ -532,6 +538,7 @@ buster_capture(tools/wavefront/wf_opt_ir_test.c "${call_graph}/wavefront/wf_opt_
 buster_capture(tools/wavefront/wf_opt_b1_test.c "${call_graph}/wavefront/wf_opt_b1_test.ll" -Wno-unused-function)
 buster_capture(tools/wavefront/wf_opt_b2_test.c "${call_graph}/wavefront/wf_opt_b2_test.ll" -Wno-unused-function)
 buster_capture(tools/wavefront/wf_opt_enc_wide_test.c "${call_graph}/wavefront/wf_opt_enc_wide_test.ll" -Wno-unused-function)
+buster_capture(tools/wavefront/wf_opt_corpus_test.c "${call_graph}/wavefront/wf_opt_corpus_test.ll" -Wno-unused-function)
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
 buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures})

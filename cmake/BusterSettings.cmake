@@ -569,6 +569,7 @@ function(buster_settings_linker)
     # code (test_libm.c): a static executable's dlsym(RTLD_DEFAULT, ...) finds nothing.
     set(wild FALSE)
     set(lld FALSE)
+    set(own FALSE)
     if(NOT path STREQUAL "system default")
         execute_process(COMMAND "${path}" --version OUTPUT_VARIABLE version ERROR_VARIABLE version_errors
             RESULT_VARIABLE status TIMEOUT 30)
@@ -578,6 +579,9 @@ function(buster_settings_linker)
         endif()
         if("${version}\n${version_errors}" MATCHES "(^|\n)LLD ")
             set(lld TRUE)
+        endif()
+        if("${version}\n${version_errors}" MATCHES "(^|\n)buster link-foreign ")
+            set(own TRUE)
         endif()
     endif()
     # lld at -O0 keeps each object's strings where the object has them, rather than merging every object's identical
@@ -592,9 +596,13 @@ function(buster_settings_linker)
     set(buster_linker_flags ${flags} PARENT_SCOPE)
     # Whether the linker is lld, which the start's code order needs (cmake/BusterStartOrder.cmake).
     set(buster_lld ${lld} PARENT_SCOPE)
+    # Whether the linker is buster's own (buster-ld), which needs its word that buster_ld_entry reaches glibc's startup
+    # (CMakeLists.txt, #5848).
+    set(buster_own_linker ${own} PARENT_SCOPE)
     # Whether the link merges identical constants and strings across objects (SHF_MERGE): every linker but lld at
-    # -O0. The parallel parts' join keeps the flags for one that does (BusterCodegenMerge.cmake).
-    if(lld)
+    # -O0 and buster-ld without --merge-strings. The parallel parts' join keeps the flags for one that does
+    # (BusterCodegenMerge.cmake).
+    if(lld OR own)
         set(buster_linker_merges FALSE PARENT_SCOPE)
     else()
         set(buster_linker_merges TRUE PARENT_SCOPE)
