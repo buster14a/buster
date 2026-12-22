@@ -2155,6 +2155,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->sec_obj_count = 0u;
     eng->fn_align_count = 0u;
     eng->cleanup_count = 0u;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->inl_param_used = 0u;
@@ -7252,6 +7254,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->emitting_deferred = false;
     wf_reset_decl_link_attrs(eng);
     eng->cleanup_count = 0u;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->undo_count = 0u;

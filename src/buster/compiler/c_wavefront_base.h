@@ -2398,9 +2398,6 @@ struct WfEngine
     uint32_t fn_body_end;
     uint32_t fn_ret_type;
     uint32_t fn_epilogue_label;
-    uint32_t fn_body_start;
-    uint32_t push_bytes; // what wf_call_save_regs_cold has pushed and not popped yet
-    const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     uint32_t flush_gen;
     uint32_t text_used;
     uint32_t main_ident_id;
@@ -2448,7 +2445,8 @@ struct WfEngine
     uint32_t* qfn_pids;
     uint32_t* qfn_ptys;
     bool fn_is_variadic;
-    bool fn_return_jumps; // a return is followed by other code even at the end of the text being lowered
+    // A return is followed by other code even at the end of the text being lowered: in main, and in a statement expression.
+    bool fn_return_jumps;
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
     uint8_t fn_peak_callee;
@@ -3049,10 +3047,13 @@ struct WfEngine
     uint32_t sec_obj_count;
     WfInitFn init_fns[BUSTER_WF_MAX_INIT_FNS];
     WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
-    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the function
-    // body's token range (for the labels of gotos), and the frame slot that keeps a return value across the calls.
+    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the end of the
+    // function's body (for the labels of gotos), and the frame slot that keeps a return value across the calls.
     uint32_t cleanup_count;
     uint32_t cleanup_body_e;
+    // For the jumps out of a statement expression (#6051): 0 and NULL between functions, so only a unit's start sets them.
+    uint32_t push_bytes; // what wf_call_save_regs_cold has pushed and not popped yet
+    const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];

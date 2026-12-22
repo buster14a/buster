@@ -10305,9 +10305,15 @@ static inline void wf_depth_bit_set(uint64_t* bits, uint32_t depth, bool value)
     *word = value ? *word | bit : *word & ~bit;
 }
 
-// From START, the first token of a function body or its `{`, to END.
-static WfLabelScan wf_label_scan(uint32_t start, uint32_t end)
+// Over the function body that token t is in, up to END. Its `{` is the first token before t after one at brace depth 0.
+static WfLabelScan wf_label_scan(const WfEngine* eng, uint32_t t, uint32_t end)
 {
+    const uint8_t* const bdepths = eng->tile->brace_depth;
+    uint32_t start = t;
+    while (start > 0u && bdepths[start - 1u] != 0u)
+    {
+        start -= 1u;
+    }
     WfLabelScan scan = { .next = start, .end = end, .start = true };
     scan.block[0] = 1u;
     return scan;
@@ -10397,7 +10403,8 @@ static uint32_t wf_push_bytes_at(const WfEngine* eng, uint32_t t)
 }
 
 // Pops what is pushed beyond DEPTH bytes, before a jump to where only those are (#6051). The registers are dead there.
-static inline void wf_emit_pop_to(WfEngine* eng, uint32_t depth)
+BUSTER_WF_COLD
+static void wf_emit_pop_to_cold(WfEngine* eng, uint32_t depth)
 {
     if (eng->push_bytes != depth)
     {
@@ -10405,7 +10412,7 @@ static inline void wf_emit_pop_to(WfEngine* eng, uint32_t depth)
     }
 }
 
-// Before the jump of a goto in a statement expression that has values pushed around it. LABEL_ID is the label's name, or
+// Before the jump of a goto that may be in a statement expression with values pushed around it. LABEL_ID is the label's name, or
 // 0 for a computed goto, whose target may be any label of the function: they must all be under the same bytes.
 BUSTER_WF_COLD
 static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
@@ -10417,10 +10424,10 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
     {
         outermost = outermost->outer;
     }
-    const uint32_t end = outermost != NULL ? outermost->body_end : 0u;
+    const uint32_t end = outermost != NULL && eng->push_bytes != 0u ? outermost->body_end : 0u;
     uint32_t depth = 0u;
     bool found = false;
-    WfLabelScan scan = wf_label_scan(eng->fn_body_start, end);
+    WfLabelScan scan = wf_label_scan(eng, end != 0u ? outermost->start : 0u, end);
     for (uint32_t t = wf_next_label_cold(kinds, &scan); t < end; t = wf_next_label_cold(kinds, &scan))
     {
         if (label_id == 0u || datas[t] == label_id)
@@ -10434,7 +10441,7 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
             found = true;
         }
     }
-    wf_emit_pop_to(eng, depth);
+    wf_emit_pop_to_cold(eng, depth);
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -27314,7 +27321,7 @@ static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t p, uint32_t label_id)
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
     const uint32_t* const datas = tile->data;
-    WfLabelScan scan = wf_label_scan(eng->fn_body_start, eng->cleanup_body_e);
+    WfLabelScan scan = wf_label_scan(eng, p, eng->cleanup_body_e);
     uint32_t q = wf_next_label_cold(kinds, &scan);
     while (q < eng->cleanup_body_e && datas[q] != label_id)
     {
@@ -29185,7 +29192,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                 {
                                                     const WfVal tv = wf_lower_expr_slice(eng, es, semi, WF_REG_RAX);
                                                     wf_emit_load_lval(eng, tv, WF_REG_RAX);
-                                                    if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+                                                    if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                                                     {
                                                         wf_goto_pop_cold(eng, 0u);
                                                     }
@@ -29201,7 +29208,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                 {
                                                     wf_cleanup_goto_cold(eng, p - 1u, datas[p]);
                                                 }
-                                                if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+                                                if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                                                 {
                                                     wf_goto_pop_cold(eng, datas[p]);
                                                 }
@@ -29409,7 +29416,7 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
         {
             wf_cleanup_goto_cold(eng, p, datas[p + 1u]);
         }
-        if (BUSTER_UNLIKELY(eng->push_bytes != 0u))
+        if (BUSTER_UNLIKELY(eng->fn_return_jumps))
         {
             wf_goto_pop_cold(eng, datas[p + 1u]);
         }
@@ -30608,7 +30615,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             }
             if (p < body_end || eng->fn_return_jumps || cleanups)
             {
-                wf_emit_pop_to(eng, 0u);
+                if (BUSTER_UNLIKELY(eng->fn_return_jumps))
+                {
+                    wf_emit_pop_to_cold(eng, 0u);
+                }
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
             }
         }
@@ -31271,10 +31281,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     const uint32_t epilogue_label = eng->label_count++;
     eng->mop_count = mc;
-    eng->fn_body_start = body_start;
     eng->fn_body_end = body_end;
-    eng->push_bytes = 0u;
-    eng->stmt_expr = NULL;
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
