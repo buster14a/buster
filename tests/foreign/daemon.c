@@ -10,8 +10,8 @@
 // a PIE and as a position-dependent executable, plain and --incremental. The daemon used to patch other atoms than the
 // edited ones once the writer had reordered the atoms, and --incremental to pad .init_array with null entries. Then a
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
-// edit after must still match a fresh link. Links whose literals --merge-strings can't merge get the linker's note
-// (#5845) from the daemon as well, also when it keeps an unchanged output, and none once they merge. Last, -v, -V and
+// edit after must still match a fresh link. Links with --merge-strings keep a literal of two objects once through the
+// daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). Last, -v, -V and
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
 // and link or not alike (#5844).
 //
@@ -866,14 +866,13 @@ static uint32_t daemon_test_count(const char* path, const char* needle)
     return count;
 }
 
-// --merge-strings' note (#5845) through the daemon, under --fatal-warnings: two objects that share a literal are linked
-// by one command into one output, first compiled so that a RIP-relative reference refuses the pool, then so that it is
-// applied, then refused again, each twice, the second time unchanged. Every link must report its own outcome, not a kept
-// link's, and leave the literal as often as it says. Without the option the refused objects get no note.
-static void daemon_test_strings_note(DaemonTest* test)
+// --merge-strings through the daemon, under --fatal-warnings: two objects that share a literal are linked by one command
+// into one output, first compiled with PC-relative references to it (#5845), then with absolute ones, each twice, the
+// second time unchanged. Every link must keep the literal once and say nothing. Without the option it is there twice, and
+// not a kept link's output.
+static void daemon_test_strings(DaemonTest* test)
 {
     static const char literal[] = "a literal both objects have";
-    static const char note[] = "note: --merge-strings left the string literals unmerged";
     static const char first[] = "#include <stdio.h>\nvoid other(void);\nint main(void) { puts(\"a literal both objects have\"); other(); return 0; }\n";
     static const char second[] = "#include <stdio.h>\nvoid other(void) { puts(\"a literal both objects have\"); }\n";
     char ld_path[DAEMON_TEST_PATH_BYTES + 16];
@@ -881,28 +880,27 @@ static void daemon_test_strings_note(DaemonTest* test)
     char output[DAEMON_TEST_PATH_BYTES + 64];
     char log[DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
-    snprintf(output, sizeof(output), "%s/strings-note", test->directory);
-    snprintf(log, sizeof(log), "%s/strings-note.link", test->directory);
-    snprintf(path, sizeof(path), "%s/note-first.c", test->directory);
+    snprintf(output, sizeof(output), "%s/strings", test->directory);
+    snprintf(log, sizeof(log), "%s/strings.link", test->directory);
+    snprintf(path, sizeof(path), "%s/strings-first.c", test->directory);
     bool written = daemon_test_write(path, first, sizeof(first) - 1);
-    snprintf(path, sizeof(path), "%s/note-second.c", test->directory);
+    snprintf(path, sizeof(path), "%s/strings-second.c", test->directory);
     written = written && daemon_test_write(path, second, sizeof(second) - 1);
-    daemon_test_expect(test, written, "the note's sources are written", test->directory);
-    char* link[] = { (char*)test->clang, "-no-pie", ld_path, "note-first.o", "note-second.o", "-o", "strings-note", "-Wl,--fatal-warnings", "-Wl,--merge-strings", NULL };
-    for (uint32_t step = 0; written && step < 7; step += 1)
+    daemon_test_expect(test, written, "the literal's sources are written", test->directory);
+    char* link[] = { (char*)test->clang, "-no-pie", ld_path, "strings-first.o", "strings-second.o", "-o", "strings", "-Wl,--fatal-warnings", "-Wl,--merge-strings", NULL };
+    for (uint32_t step = 0; written && step < 5; step += 1)
     {
-        static const char* const whats[] = { "refused", "refused, unchanged", "merged", "merged, unchanged", "refused again", "refused again, unchanged", "without the option" };
-        const bool merged = step / 2 == 1;
-        const bool asked = step < 6;
+        static const char* const whats[] = { "PC-relative", "PC-relative, unchanged", "absolute", "absolute, unchanged", "without the option" };
+        const bool asked = step < 4;
         if (step % 2 == 0 && asked)
         {
-            char* compile[] = { (char*)test->clang, "-O1", merged ? "-fno-pie" : "-fPIE", "-c", "note-first.c", "note-second.c", NULL };
-            daemon_test_expect(test, daemon_test_spawn(test, compile, environ, NULL) == 0, "the note's objects compile", whats[step]);
+            char* compile[] = { (char*)test->clang, "-O1", step == 0 ? "-fPIE" : "-fno-pie", "-c", "strings-first.c", "strings-second.c", NULL };
+            daemon_test_expect(test, daemon_test_spawn(test, compile, environ, NULL) == 0, "the literal's objects compile", whats[step]);
         }
         link[8] = asked ? "-Wl,--merge-strings" : NULL;
-        daemon_test_expect(test, daemon_test_spawn(test, link, test->client_environment, log) == 0, "a link succeeds whatever --merge-strings did", whats[step]);
-        daemon_test_expect(test, daemon_test_count(log, note) == (asked && !merged ? 1 : 0), "the client gets this link's note, or none", whats[step]);
-        daemon_test_expect(test, daemon_test_count(output, literal) == (merged ? 1 : 2), "the output has the literal once merged and twice otherwise", whats[step]);
+        daemon_test_expect(test, daemon_test_spawn(test, link, test->client_environment, log) == 0, "a link of literals succeeds", whats[step]);
+        daemon_test_expect(test, daemon_test_count(log, "link-foreign") == 0 && daemon_test_count(log, "merge-strings") == 0, "a link says nothing of its literals", whats[step]);
+        daemon_test_expect(test, daemon_test_count(output, literal) == (asked ? 1 : 2), "the output has the literal once merged and twice otherwise", whats[step]);
     }
 }
 
@@ -1064,7 +1062,7 @@ int main(int argc, char** argv)
         }
         if (started)
         {
-            daemon_test_strings_note(&test);
+            daemon_test_strings(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);
