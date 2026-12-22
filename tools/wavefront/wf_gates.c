@@ -1725,6 +1725,12 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
         pid[i] = want[i] ? wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u) : -1;
+        if (want[i] && pid[i] < 0)
+        {
+            // Nothing is pending then, so no gate would wait for it.
+            fprintf(stderr, "[build] FAIL: %s build could not start\n", wf_build_names[i]);
+            result = false;
+        }
     }
     for (uint32_t i = 0u; i < 21u; i += 1u)
     {
@@ -1741,7 +1747,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
                 result = false;
             }
         }
-        else if (wf_wait_proc(pid[i]) != 0)
+        else if (pid[i] >= 0 && wf_wait_proc(pid[i]) != 0)
         {
             fprintf(stderr, "[build] FAIL: %s build failed:\n", wf_build_names[i]);
             wf_print_file_tail(log[i], 4096u);
@@ -5180,6 +5186,10 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
             {
                 fprintf(stderr, "[opt] FAIL: %s exited %d:\n", suites[i].what, rc);
                 wf_print_file_tail(log[i], 4096u);
+            }
+            else
+            {
+                fprintf(stderr, "[opt] FAIL: %s did not start\n", suites[i].what);
             }
             ok = false;
         }
