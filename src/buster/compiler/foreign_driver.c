@@ -855,6 +855,40 @@ static bool foreign_driver_threads(const char* text, uint32_t* count)
     return valid && value != 0;
 }
 
+// --defsym's value (#5848), in GNU ld's words: a number (decimal, or 0x), or a symbol and numbers added to it or taken
+// from it. Any other of its expressions is false.
+static bool foreign_driver_defsym_value(const char* text, ForeignDefsym* defsym)
+{
+    const char* at = text;
+    uint64_t length = 0;
+    if (linker_script_ident_start(at[0]))
+    {
+        while (linker_script_ident_part(at[length]) || at[length] == '@')
+        {
+            length += 1;
+        }
+    }
+    // '.' alone is a script's location counter, which a command line has none of.
+    bool valid = !(length == 1 && at[0] == '.');
+    defsym->target = (String8){ .pointer = (char*)text, .length = length };
+    defsym->value = 0;
+    at += length;
+    bool more = length == 0 || at[0] != 0;
+    while (valid && more)
+    {
+        const bool minus = length != 0 && at[0] == '-';
+        valid = length == 0 || minus || at[0] == '+';
+        const char* const digits = at + (length != 0 ? 1 : 0);
+        char* end = NULL;
+        const uint64_t value = valid && digits[0] >= '0' && digits[0] <= '9' ? strtoull(digits, &end, 0) : 0;
+        valid = valid && end != NULL && end != digits && (end[0] == 0 || length != 0);
+        defsym->value += minus ? 0 - value : value;
+        at = valid ? end : at;
+        more = valid && at[0] != 0;
+    }
+    return valid;
+}
+
 // Whether `path` names an LTO plugin whose options GCC's or LLVM's driver passes to the linker: GCC's
 // liblto_plugin.so (or a versioned liblto_plugin.so.N) or LLVM's LLVMgold.so. Any other plugin may transform ordinary
 // inputs, which this command doesn't run, so it is refused rather than ignored.
@@ -1418,15 +1452,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
         {
-            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them);
-            // a symbol expression is refused by name until the conversion can value it.
+            // --defsym=SYMBOL=VALUE (#5034): foreign_driver_defsym_value's forms.
             const char* equals = strchr(argument, '=');
             const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             const char* split = text != 0 ? strchr(text, '=') : 0;
-            char* end = NULL;
-            const uint64_t value = split != 0 ? strtoull(split + 1, &end, 0) : 0;
-            const bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
-            valid = numeric;
+            ForeignDefsym defsym = { 0 };
+            valid = split != 0 && split != text && foreign_driver_defsym_value(split + 1, &defsym);
             if (valid && driver->defsym_count == driver->defsym_capacity)
             {
                 const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
@@ -1444,14 +1475,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             if (valid)
             {
-                driver->defsyms[driver->defsym_count++] = (ForeignDefsym){
-                    .name = { .pointer = (char*)text, .length = (uint32_t)(split - text) },
-                    .value = value,
-                };
+                defsym.name = (String8){ .pointer = (char*)text, .length = (uint64_t)(split - text) };
+                driver->defsyms[driver->defsym_count++] = defsym;
             }
             else
             {
-                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=number is taken\n", text != NULL ? text : "");
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=NUMBER and SYMBOL=OTHER[+NUMBER] are taken\n", text != NULL ? text : "");
             }
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
@@ -1854,10 +1883,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         if (valid && (driver->require_defined_count != 0 || driver->defsym_count != 0))
         {
             // --require-defined's names are command references (they pull archive members, as -u's do), and
-            // so are --defsym's (#5034): an unreferenced defsym still defines its absolute symbol in every
-            // output kind, as GNU ld's does. foreign_arguments reserved only the entry's slot, so the array
-            // grows by the names here.
-            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + driver->defsym_count + 1);
+            // so are --defsym's (#5034): an unreferenced defsym still defines its symbol in every output kind, as
+            // GNU ld's does. A symbol that one takes its place from is one too, as in lld, so that an archive can
+            // define it (#5848). foreign_arguments reserved only the entry's slot, so the array grows by the names here.
+            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 2 * (uint64_t)driver->defsym_count + 1);
             valid = grown != 0;
             if (valid)
             {
@@ -1875,6 +1904,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 }
                 driver->command.undefined = grown;
                 driver->command.undefined_count += driver->require_defined_count + driver->defsym_count;
+                for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+                {
+                    if (driver->defsyms[d].target.length != 0)
+                    {
+                        grown[driver->command.undefined_count] = driver->defsyms[d].target;
+                        driver->command.undefined_count += 1;
+                    }
+                }
             }
         }
         // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
@@ -2079,6 +2116,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             }
         }
     }
+    if (result.error == FOREIGN_LINK_ERROR_DEFSYM && result.name != 0 && result.name <= foreign->names.count)
+    {
+        const uint32_t name = result.name - 1;
+        fprintf(stderr, "link-foreign: --defsym %.*s: symbol %.*s has no place to take: %.*s\n", (int)foreign->names.length[name], (const char*)foreign->names.bytes[name],
+                (int)result.symbol_name.length, result.symbol_name.pointer, (int)result.place_section.length, result.place_section.pointer);
+        reported = true;
+    }
     if (!reported)
     {
         String8 shared_library = { 0 };
@@ -2119,6 +2163,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 "a TLS mismatch",
                 "a relocation against a symbol in a discarded section",
                 "an input that requires an executable stack, but -z execstack is not specified",
+                "a --defsym whose symbol has no place",
             };
             // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
             const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "

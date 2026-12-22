@@ -32,7 +32,8 @@ requirements. [Command index](README.md).
   referencing section and the discarded section; other relocations by section name and offset (#5037) —
   whose `--wrap=SYM` sends undefined references
   to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), whose `--defsym=SYM=number` defines an absolute
-  symbol over an object's own (#5034), and whose `-z now` it emits as
+  symbol over an object's own (#5034) and `--defsym=SYM=OTHER[+N]` one at another symbol's place, which moves with
+  it (`foreign_link_defsyms`, #5848), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose `-z origin` it emits as
   `DF_ORIGIN` with `DF_1_ORIGIN` (#5034), whose `-O<level>` and
   `--sort-common` it takes as the hints they are, whose long options also take
