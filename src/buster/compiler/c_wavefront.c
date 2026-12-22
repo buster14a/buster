@@ -4798,7 +4798,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -4849,7 +4849,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif

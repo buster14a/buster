@@ -3620,8 +3620,6 @@ static int wf_bench_restore_cmd(int argc, char** argv)
         else
         {
             eng.batch_mode = true;
-            eng.hdr_cache_dir = NULL;
-            eng.hdr_cache_enabled = false;
             uint32_t* const order = malloc(file_count * sizeof(uint32_t));
             uint8_t** const ref = calloc(file_count, sizeof(uint8_t*));
             uint32_t* const ref_len = calloc(file_count, sizeof(uint32_t));
@@ -4028,16 +4026,6 @@ int main(int argc, char** argv)
                                                                 eng.cli_includes[eng.cli_include_count++] = argv[++i];
                                                             }
                                                         }
-                                                        else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
-                                                        {
-                                                            eng.hdr_cache_dir = argv[++i];
-                                                            eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
-                                                        }
-                                                        else if (strcmp(a, "--no-hdr-cache") == 0)
-                                                        {
-                                                            eng.hdr_cache_dir = NULL;
-                                                            eng.hdr_cache_enabled = false;
-                                                        }
                                                         else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
                                                         {
                                                             eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -4133,18 +4121,6 @@ int main(int argc, char** argv)
                                                                 if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
                                                                 {
                                                                     eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
-                                                                    continue;
-                                                                }
-                                                                if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
-                                                                {
-                                                                    eng.hdr_cache_dir = argv[++i];
-                                                                    eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
-                                                                    continue;
-                                                                }
-                                                                if (strcmp(a, "--no-hdr-cache") == 0)
-                                                                {
-                                                                    eng.hdr_cache_dir = NULL;
-                                                                    eng.hdr_cache_enabled = false;
                                                                     continue;
                                                                 }
                                                                 if (strcmp(a, "--no-preamble-pool") == 0)
@@ -4422,16 +4398,6 @@ int main(int argc, char** argv)
                                                             {
                                                                 preamble_stats = true;
                                                             }
-                                                            else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
-                                                            {
-                                                                eng.hdr_cache_dir = argv[++i];
-                                                                eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
-                                                            }
-                                                            else if (strcmp(a, "--no-hdr-cache") == 0)
-                                                            {
-                                                                eng.hdr_cache_dir = NULL;
-                                                                eng.hdr_cache_enabled = false;
-                                                            }
                                                             else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
                                                             {
                                                                 i += 1;
@@ -4472,7 +4438,6 @@ int main(int argc, char** argv)
                                                                     if (manifest.any_dep)
                                                                     {
                                                                         eng.dep_track = true;
-                                                                        eng.hdr_cache_enabled = false;
                                                                     }
                                                                     if (!wf_manifest_run(&eng, cli, &manifest))
                                                                     {
