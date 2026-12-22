@@ -1,0 +1,56 @@
+# Temporary (#5827): removed before this pull request merges. Runs the three executables on hosted Intel AVX-512 CPUs, built
+# with the shipped flags and, to show the failure, with -march=znver5.
+name: Intel run for 5827
+on:
+  pull_request:
+    paths:
+      - .github/workflows/intel-5827.yml
+permissions:
+  contents: read
+jobs:
+  intel:
+    name: Intel candidate ${{ matrix.candidate }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - name: Look at the CPU
+        id: cpu
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          if grep -q GenuineIntel /proc/cpuinfo && grep -qw avx512_vbmi2 /proc/cpuinfo; then echo run=yes >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.cpu.outputs.run == 'yes'
+        with:
+          persist-credentials: false
+      - name: Build both ways and run
+        if: steps.cpu.outputs.run == 'yes'
+        run: |
+          set -euo pipefail
+          grep -m1 flags /proc/cpuinfo | tr ' ' '\n' | grep -xE 'avx_vnni|sse4a|mwaitx|avx512_vbmi2|gfni|vaes' | tr '\n' ' '; echo
+          ./build.sh print-host-flags > /dev/null
+          clang=$(ls "$HOME"/.cache/buster/toolchain/*/llvm-*/bin/clang | head -n 1)
+          "$clang" --version | head -n 1
+          "$clang" -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o /tmp/wf_gates
+          bash tools/ci/fetch-c-testsuite.sh /tmp/c-testsuite
+          sudo mkdir -p /usr/lib/clang
+          [ -e /usr/lib/clang/23 ] || sudo ln -s "$("$clang" -print-resource-dir)" /usr/lib/clang/23
+          status=0
+          /tmp/wf_gates --only build,ctest --ctest /tmp/c-testsuite/tests/single-exec --clang "$clang" --tmp /tmp/new --keep-tmp || status=$?
+          echo "shipped flags: wf_gates exit $status"
+          /tmp/wf_gates --only build --host-flags -march=znver5 --clang "$clang" --tmp /tmp/old --keep-tmp || echo "-march=znver5: the build gate refuses it, exit $?"
+          echo 'int main(void) { return 0; }' > /tmp/t.c
+          for b in new old; do
+            s=0; "/tmp/$b/buster-wf-opt" --wf-opt -O2 -c /tmp/t.c -o /tmp/t.o || s=$?; echo "$b buster-wf-opt --wf-opt -O2: exit $s"
+          done
+          "$clang" -c /tmp/t.c -o /tmp/t.o
+          for b in new old; do
+            for l in 1 4; do
+              ok=0; for r in $(seq 12); do "$clang" -static --ld-path="/tmp/$b/buster-ld" "-Wl,--lanes=$l" /tmp/t.o -o /tmp/t 2> /tmp/err && /tmp/t && ok=$((ok + 1)); done
+              echo "$b buster-ld --lanes=$l: $ok of 12 links pass; $(tail -n 1 /tmp/err)"
+            done
+          done
+          exit "$status"
