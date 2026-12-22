@@ -277,6 +277,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "string_value", 2u, "" },
     { "tls_addr", 5u, "" },
     { "tls_label", 3u, "" },
+    { "type_quals", 1u, "" },
     { "vector_arith", 53u, "" },
     { "vector_div", 14u, "" },
     { "vector_divmod", 46u, "" },
