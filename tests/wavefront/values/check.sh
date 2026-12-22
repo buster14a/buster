@@ -213,6 +213,10 @@
 # literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
 # file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
 # included.
+# string_value.c completes arrays of unknown size from a string literal in the later declarators of a list and through
+# typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
+# is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
+# target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -398,6 +402,7 @@ str_prefix
 str_subscript
 stray
 stream_depth
+string_value
 switch_table
 t1l_pp
 tag_scope
@@ -493,6 +498,7 @@ splice_token_crlf
 static_linkage
 static_lit
 stream_depth
+string_value
 switch_table
 t1l_pp
 tag_scope
