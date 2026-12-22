@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Unit & negative test suite for Wavefront optimizing seam (#5520, #5522 Opt-1.1 through Opt-1.4).
+// Unit & negative test suite for Wavefront optimizing seam (#5520, #5522 Opt-1.1 through Opt-1.4), and the program of
+// wf_opt_ir_test.c's suite, so that the engine is compiled once for both (#5966).
+//   wf_opt_test [--opt1 | --ir]    one suite, or both without an argument
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
+// Work counters for the IR suite's complexity guards; the engine's code is otherwise the same.
+#define BUSTER_WF_OPT_TEST_METRICS 1
 #include <buster/compiler/c_wavefront.c>
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
+#include "wf_opt_ir_test.c"
 
 static WfEngine t_eng;
 static WfOptCtx t_opt;
@@ -1313,9 +1318,8 @@ static bool test_opt1_pragma_and_batch_reset(void)
     return ok;
 }
 
-int main(void)
+static bool wf_opt1_test_run(void)
 {
-    int rc = 0;
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
     bool ok = true;
     ok = test_opt1_capture_store() && ok;
@@ -1335,7 +1339,25 @@ int main(void)
     else
     {
         fprintf(stderr, "=== Wavefront Opt-1 (#5522): FAILED ===\n");
-        rc = 1;
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    int rc = 0;
+    const bool opt1 = argc == 1 || (argc == 2 && strcmp(argv[1], "--opt1") == 0);
+    const bool ir = argc == 1 || (argc == 2 && strcmp(argv[1], "--ir") == 0);
+    if (!opt1 && !ir)
+    {
+        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir]\n");
+        rc = 2;
+    }
+    else
+    {
+        const bool opt1_ok = !opt1 || wf_opt1_test_run();
+        const bool ir_ok = !ir || wf_opt_ir_test_run();
+        rc = opt1_ok && ir_ok ? 0 : 1;
     }
     return rc;
 }

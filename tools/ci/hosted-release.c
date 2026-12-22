@@ -3,6 +3,8 @@
 // Shared hosted release acquisition: verified cache, digest-pinned GHCR mirror, then original upstream URLs.
 // Every source is checked against the lock's SHA-256 before use. Only prepare recovers an absent or corrupt
 // handoff; get never falls back when BUSTER_HOSTED_RELEASES is set, even empty.
+// A reduced directory (reduce) holds the same inputs, but for the LLVM archive: in its place is a smaller one of the
+// members an install without LLVM's static libraries extracts, made from the verified official archive (#5967).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -51,6 +53,34 @@ struct ReleaseText
     size_t length;
     size_t capacity;
 };
+
+// The LLVM release's installed members, below its top directory. The first group is every install's and the reduced
+// archive's; the second, LLVM's static libraries, is only in the official archive.
+static const char* const llvm_members[] = {
+    "bin/clang",
+    "bin/clang-23",
+    "bin/clang++",
+    "bin/lld",
+    "bin/ld.lld",
+    "bin/llvm-config",
+    "bin/llvm-dwarfdump",
+    "bin/llvm-objdump",
+    "bin/llvm-readobj",
+    "bin/llvm-symbolizer",
+    "bin/llvm-split",
+    "bin/llvm-nm",
+    "bin/llvm-objcopy",
+    "include/*",
+    "lib/clang/23/*",
+};
+static const char* const llvm_library_members[] = {
+    "lib/libLLVM*.a",
+    "lib/libPolly*.a",
+};
+#define BUSTER_RELEASE_MEMBER_COUNT (sizeof(llvm_members) / sizeof(llvm_members[0]))
+#define BUSTER_RELEASE_LIBRARY_MEMBER_COUNT (sizeof(llvm_library_members) / sizeof(llvm_library_members[0]))
+#define BUSTER_RELEASE_REDUCED_ARCHIVE "llvm-tools"
+#define BUSTER_RELEASE_REDUCED_RECORD "llvm-tools.record"
 
 static char lock_path[PATH_MAX];
 static char scratch_directory[PATH_MAX];
@@ -812,14 +842,69 @@ static bool verify_file(const char* name, const char* path)
     return ok;
 }
 
-static bool verify_directory(const char* directory)
+// Whether DIRECTORY is a reduced one. The official archive, where present, decides alone.
+static bool reduced_directory(const char* directory)
+{
+    char official[PATH_MAX];
+    char reduced[PATH_MAX];
+    format_text(official, sizeof(official), "%s/llvm", directory);
+    format_text(reduced, sizeof(reduced), "%s/" BUSTER_RELEASE_REDUCED_ARCHIVE, directory);
+    struct stat info;
+    return lstat(official, &info) != 0 && errno == ENOENT && regular_not_link(reduced);
+}
+
+// The record a reduced archive needs beside it: the official archive it was made from, the members it holds and its
+// own digest. Another lock or member list makes another record.
+static bool format_reduced_record(const char* archive, char* out, size_t capacity)
+{
+    char archive_digest[65];
+    bool ok = sha256_file(archive, archive_digest);
+    if (ok)
+    {
+        PerfSha256 hash = perf_sha256_start();
+        for (size_t i = 0; i < BUSTER_RELEASE_MEMBER_COUNT; i += 1)
+        {
+            size_t length = strlen(llvm_members[i]) + 1;
+            (void)perf_sha256_add(&hash, (PerfBytes){ .data = (const unsigned char*)llvm_members[i], .size = length });
+        }
+        char members_digest[65];
+        perf_sha256_finish(&hash, members_digest);
+        format_text(out, capacity, "buster-hosted-llvm-tools-v1\nofficial %s\nmembers %s\narchive %s\n",
+                    components[component_index("llvm")].digest, members_digest, archive_digest);
+    }
+    return ok;
+}
+
+static bool verify_reduced_archive(const char* directory)
+{
+    char archive[PATH_MAX];
+    char record_path[PATH_MAX];
+    char expected[512];
+    format_text(archive, sizeof(archive), "%s/" BUSTER_RELEASE_REDUCED_ARCHIVE, directory);
+    format_text(record_path, sizeof(record_path), "%s/" BUSTER_RELEASE_REDUCED_RECORD, directory);
+    bool ok = regular_not_link(archive) && regular_not_link(record_path) &&
+              format_reduced_record(archive, expected, sizeof(expected));
+    if (ok)
+    {
+        size_t length = 0;
+        char* record = read_file_data(record_path, &length);
+        ok = record != NULL && length == strlen(expected) && memcmp(record, expected, length) == 0;
+        free(record);
+    }
+    return ok;
+}
+
+static bool verify_directory(const char* directory, bool allow_reduced)
 {
     bool ok = directory_not_link(directory);
+    bool reduced = ok && allow_reduced && reduced_directory(directory);
     for (size_t i = 0; ok && i < component_count; i += 1)
     {
         char path[PATH_MAX];
         format_text(path, sizeof(path), "%s/%s", directory, components[i].name);
-        if (!verify_file(components[i].name, path))
+        bool valid = reduced && strcmp(components[i].name, "llvm") == 0 ? verify_reduced_archive(directory)
+                                                                        : verify_file(components[i].name, path);
+        if (!valid)
         {
             fprintf(stderr, "hosted-release: invalid/missing %s\n", components[i].name);
             ok = false;
@@ -847,12 +932,19 @@ static char* make_receipt(const char* directory, size_t* length_out)
             text.length = line_length;
         }
     }
-    char paths[BUSTER_RELEASE_MAX_COMPONENTS + 1][PATH_MAX];
+    char paths[BUSTER_RELEASE_MAX_COMPONENTS + 2][PATH_MAX];
     size_t path_count = 0;
     format_text(paths[path_count++], PATH_MAX, "%s", directory);
+    bool reduced = reduced_directory(directory);
     for (size_t i = 0; i < component_count; i += 1)
     {
-        format_text(paths[path_count++], PATH_MAX, "%s/%s", directory, components[i].name);
+        bool replaced = reduced && strcmp(components[i].name, "llvm") == 0;
+        format_text(paths[path_count++], PATH_MAX, "%s/%s", directory,
+                    replaced ? BUSTER_RELEASE_REDUCED_ARCHIVE : components[i].name);
+    }
+    if (reduced)
+    {
+        format_text(paths[path_count++], PATH_MAX, "%s/" BUSTER_RELEASE_REDUCED_RECORD, directory);
     }
     for (size_t i = 0; ok && i < path_count; i += 1)
     {
@@ -935,7 +1027,7 @@ static bool verify_once_command(const char* argument)
     if (!result)
     {
         (void)unlink(verified_path);
-        if (!verify_directory(directory))
+        if (!verify_directory(directory, true))
         {
             exit(1);
         }
@@ -1395,7 +1487,7 @@ static void prepare_command(const char* directory)
             die("acquisition failed for %s", components[i].name);
         }
     }
-    if (!verify_directory(temporary_path))
+    if (!verify_directory(temporary_path, false))
     {
         die("prepared inputs failed verification");
     }
@@ -1591,7 +1683,7 @@ static void publish_command(const char* directory)
     {
         die("publish needs the workflow actor");
     }
-    if (!verify_directory(directory))
+    if (!verify_directory(directory, false))
     {
         die("refusing to publish unverified inputs");
     }
@@ -1797,6 +1889,130 @@ static void publish_command(const char* directory)
     printf("mirror %s/%s sha256:%s\n", mirror_registry, mirror_repository, manifest_digest);
 }
 
+// Extract the installed members of ARCHIVE, the official or the reduced one, into OUTPUT. With STANDARD_OUTPUT, for a
+// reduced archive, keep the official layout and modes and print each extracted member there; otherwise strip the top
+// directory, as an install does.
+static bool extract_members(const char* archive, const char* output, bool libraries, int standard_output)
+{
+    char members[BUSTER_RELEASE_MEMBER_COUNT + BUSTER_RELEASE_LIBRARY_MEMBER_COUNT][256];
+    char* arguments[16 + sizeof(members) / sizeof(members[0])];
+    size_t count = 0;
+    arguments[count++] = "tar";
+    arguments[count++] = "-I";
+    arguments[count++] = "zstd -d --long=30";
+    arguments[count++] = "--extract";
+    arguments[count++] = "--file";
+    arguments[count++] = (char*)archive;
+    arguments[count++] = "--directory";
+    arguments[count++] = (char*)output;
+    arguments[count++] = "--no-same-owner";
+    if (standard_output >= 0)
+    {
+        arguments[count++] = "--preserve-permissions";
+        arguments[count++] = "--verbose";
+        arguments[count++] = "--quoting-style=literal";
+    }
+    else
+    {
+        arguments[count++] = "--strip-components=1";
+    }
+    arguments[count++] = "--wildcards";
+    size_t member_count = BUSTER_RELEASE_MEMBER_COUNT + (libraries ? BUSTER_RELEASE_LIBRARY_MEMBER_COUNT : 0);
+    const char* version = components[component_index("llvm")].version;
+    for (size_t i = 0; i < member_count; i += 1)
+    {
+        const char* member = i < BUSTER_RELEASE_MEMBER_COUNT ? llvm_members[i]
+                                                             : llvm_library_members[i - BUSTER_RELEASE_MEMBER_COUNT];
+        format_text(members[i], sizeof(members[i]), "LLVM-%s-Linux-X64/%s", version, member);
+        arguments[count++] = members[i];
+    }
+    arguments[count] = NULL;
+    return run_command(arguments, -1, standard_output, -1) == 0;
+}
+
+// The caller has verified DIRECTORY (verify-once).
+static void extract_llvm_command(const char* directory, const char* output, bool libraries)
+{
+    bool reduced = reduced_directory(directory);
+    if (reduced && libraries)
+    {
+        die("the reduced LLVM archive has no static libraries; use the full release inputs");
+    }
+    char archive[PATH_MAX];
+    format_text(archive, sizeof(archive), "%s/%s", directory, reduced ? BUSTER_RELEASE_REDUCED_ARCHIVE : "llvm");
+    if (!extract_members(archive, output, libraries, -1))
+    {
+        die("LLVM extraction failed");
+    }
+}
+
+// Make OUTPUT, initially absent, the reduced form of DIRECTORY's verified official inputs.
+static void reduce_command(const char* directory, const char* output)
+{
+    struct stat info;
+    if (lstat(output, &info) == 0 || errno != ENOENT)
+    {
+        die("the reduced directory already exists");
+    }
+    if (!verify_directory(directory, false))
+    {
+        die("refusing to reduce unverified inputs");
+    }
+    char template[PATH_MAX];
+    format_text(template, sizeof(template), "%s.reduce.XXXXXXXX", output);
+    if (mkdtemp(template) == NULL)
+    {
+        die("cannot create the reduced directory");
+    }
+    format_text(temporary_path, sizeof(temporary_path), "%s", template);
+    char official[PATH_MAX];
+    char tree[PATH_MAX];
+    char list[PATH_MAX];
+    char archive[PATH_MAX];
+    char record_path[PATH_MAX];
+    format_text(official, sizeof(official), "%s/llvm", directory);
+    format_text(tree, sizeof(tree), "%s/tree", temporary_path);
+    format_text(list, sizeof(list), "%s/members", scratch_directory);
+    format_text(archive, sizeof(archive), "%s/" BUSTER_RELEASE_REDUCED_ARCHIVE, temporary_path);
+    format_text(record_path, sizeof(record_path), "%s/" BUSTER_RELEASE_REDUCED_RECORD, temporary_path);
+    int list_file = open(list, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = list_file >= 0 && mkdir(tree, 0777) == 0 && extract_members(official, tree, false, list_file);
+    if (list_file >= 0)
+    {
+        ok = close(list_file) == 0 && ok;
+    }
+    // Exactly the members extracted, in the official order: the parent directories the official selection leaves out
+    // (bin, lib) stay out, so an install creates them as it does from the official archive.
+    char* create_arguments[] = {
+        "tar", "-I", "zstd -q -9 -T0", "--create", "--file", archive, "--directory", tree, "--format=posix",
+        "--owner=0", "--group=0", "--numeric-owner", "--no-recursion", "--verbatim-files-from", "--files-from", list, NULL
+    };
+    ok = ok && run_command(create_arguments, -1, -1, -1) == 0 && remove_tree(tree);
+    for (size_t i = 0; ok && i < component_count; i += 1)
+    {
+        if (strcmp(components[i].name, "llvm") != 0)
+        {
+            char source[PATH_MAX];
+            char target[PATH_MAX];
+            format_text(source, sizeof(source), "%s/%s", directory, components[i].name);
+            format_text(target, sizeof(target), "%s/%s", temporary_path, components[i].name);
+            ok = copy_file_preserve(source, target);
+        }
+    }
+    char record[512];
+    ok = ok && format_reduced_record(archive, record, sizeof(record)) &&
+         write_bytes(record_path, record, strlen(record), false) && chmod(temporary_path, 0755) == 0 &&
+         verify_directory(temporary_path, true) && rename(temporary_path, output) == 0;
+    if (!ok)
+    {
+        die("cannot make the reduced inputs");
+    }
+    temporary_path[0] = 0;
+    format_text(archive, sizeof(archive), "%s/" BUSTER_RELEASE_REDUCED_ARCHIVE, output);
+    long long bytes = stat(archive, &info) == 0 ? (long long)info.st_size : 0;
+    log_line("reduced=%s llvm-tools bytes=%lld", output, bytes);
+}
+
 int main(int argc, char** argv)
 {
     parse_lock();
@@ -1826,7 +2042,7 @@ int main(int argc, char** argv)
         {
             die("usage: verify DIRECTORY");
         }
-        if (!verify_directory(argv[2]))
+        if (!verify_directory(argv[2], false))
         {
             exit(1);
         }
@@ -1855,6 +2071,22 @@ int main(int argc, char** argv)
         }
         get_command(argv[2], argv[3]);
     }
+    else if (strcmp(command, "extract-llvm") == 0)
+    {
+        if (argc != 5 || (strcmp(argv[4], "0") != 0 && strcmp(argv[4], "1") != 0))
+        {
+            die("usage: extract-llvm DIRECTORY OUTPUT LIBRARIES(0|1)");
+        }
+        extract_llvm_command(argv[2], argv[3], strcmp(argv[4], "1") == 0);
+    }
+    else if (strcmp(command, "reduce") == 0)
+    {
+        if (argc != 4 || argv[3][0] == 0)
+        {
+            die("usage: reduce DIRECTORY OUTPUT");
+        }
+        reduce_command(argv[2], argv[3]);
+    }
     else if (strcmp(command, "publish") == 0)
     {
         if (argc != 3)
@@ -1865,7 +2097,8 @@ int main(int argc, char** argv)
     }
     else
     {
-        die("usage: hosted-release version|digest COMPONENT | verify|verify-once|prepare|publish DIRECTORY | get COMPONENT OUTPUT");
+        die("usage: hosted-release version|digest COMPONENT | verify|verify-once|prepare|publish DIRECTORY | get COMPONENT OUTPUT | "
+            "reduce DIRECTORY OUTPUT | extract-llvm DIRECTORY OUTPUT LIBRARIES");
     }
     return 0;
 }

@@ -158,6 +158,34 @@ jobs:
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
+      # The reduced inputs (#5967; docs/hosted-toolchain.md, "Reduced inputs"), for items without LLVM's static
+      # libraries: made here from the verified official archive, on this workflow's own runs on main alone, so that no
+      # run's jobs ever wait for them. Until an entry exists for a new lock or member list, those items read the full
+      # inputs.
+      - name: Look up the reduced release inputs
+        id: reduced
+        if: github.ref == 'refs/heads/main' && github.workflow == 'Prepare pinned hosted tools'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/hosted-release-tools
+          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
+          lookup-only: true
+      - name: Set up the reduced release inputs from the verified official archive
+        id: reduce
+        if: github.ref == 'refs/heads/main' && github.workflow == 'Prepare pinned hosted tools' && steps.reduced.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" reduce "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-tools"
+      - name: Seed the reduced release inputs' cache from the trusted default branch only
+        if: steps.reduce.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/hosted-release-tools
+          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
 
   # The wavefront gates' offline bundle (#5466; tools/ci/hosted-offline.c, BUSTER_HOSTED_SET=wavefront): the apt closure
   # of setup-hosted.c's packages and the RAD Debugger's build packages, and fetch-wavefront.sh's corpora (the frozen

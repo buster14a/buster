@@ -674,15 +674,16 @@ static void b2x_gen_crowded_calls(B2xGen* g)
         }
         b2x_def(g, B2X_ANY, "call_crowded_$a", "i8, i16, i1, i64, i64, i32", "i64",
                 "  %6:ptr = symaddr @h_crowd_$a_0\n  %7:ptr = symaddr @h_crowd_$a_1\n  %8:ptr = select %2, %6, %7\n"
-                "  %40:ptr = symaddr @mid\n  %41:i32 = iconst 0x1234\n  %42:i64 = iconst 0x123456789a\n", BUSTER_B2X_ARGS(results[r]));
+                "  %40:ptr = symaddr @mid\n  %41:i32 = iconst 0x1234\n  %42:i64 = iconst 0x123456789a\n  %70:i16 = iconst 0x7531\n", BUSTER_B2X_ARGS(results[r]));
         g->used -= 2u; // reopen the body
         for (uint32_t k = 0u; k < 12u; k += 1u)
         {
             b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 20u + k, k % 3u == 0u ? "mul" : k % 3u == 1u ? "sub" : "xor", k == 0u ? 3u : 19u + k, 3u + k % 2u);
         }
         b2x_put(g, "  %%39:ptr = symaddr @big\n  store %%39, %%40 align 8 alias 0\n  %%38:i32 = mul %%41, %%5\n  %%37:i64 = iconst 8\n  %%36:ptr = ptradd %%39, %%37\n  store %%36, %%38 align 4 alias 0\n  call @h_none()\n");
-        b2x_put(g, r == 2u ? "  call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 2\n  %%43:i64 = iconst 9\n"
-                           : "  %%43:%s = call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 1\n", results[r]);
+        b2x_put(g, r == 2u   ? "  call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 2\n  %%43:i64 = iconst 9\n"
+                   : r == 1u ? "  %%43:%s = call.ind %%8(%%0, %%70, %%41, %%40, %%42, %%20) signed 1\n"
+                             : "  %%43:%s = call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 1\n", results[r]);
         b2x_put(g, r == 1u ? "  %%44:i64 = sext %%43\n" : "  %%44:i64 = add %%43, %%4\n");
         for (uint32_t k = 0u; k < 12u; k += 1u)
         {
