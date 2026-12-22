@@ -2017,7 +2017,7 @@ where a string stops at a newline, it reads the string again with `wf_spl_litera
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
-way keeps its text without the blanks: in code the rewrite moves them past its closing quote, and a directive's copy
+way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
 drops them. Outside a string, a directive's line still ends at such a newline.
 
 ### String literals left open (#5894)

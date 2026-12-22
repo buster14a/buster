@@ -2002,7 +2002,7 @@ static uint64_t wf_skip_dir_line_end_fast(const uint8_t* src, uint64_t p, uint64
 }
 
 // Moves every splice in [ps, pe) to the range's end, or to its front when `front`, keeping the other bytes in order;
-// blanks inside a splice go before the moved splices. Returns whether there was one. The first move of a rewrite makes
+// blanks inside the splices stay in the first one moved, so that they part no tokens. Returns whether there was one. The first move of a rewrite makes
 // a read-only mapped source writable (MAP_PRIVATE: the page is copied).
 static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, bool* io_writable)
 {
@@ -2047,20 +2047,19 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
                 r += k;
             }
         }
-        memset(src + w, ' ', blanks);
-        w += blanks;
-        for (uint32_t i = 0u; i < lf; i += 1u)
+        for (uint32_t i = 0u; i < lf + crlf; i += 1u)
         {
+            const uint32_t gap = i == 0u ? blanks : 0u;
             src[w] = '\\';
-            src[w + 1u] = '\n';
-            w += 2u;
-        }
-        for (uint32_t i = 0u; i < crlf; i += 1u)
-        {
-            src[w] = '\\';
-            src[w + 1u] = '\r';
-            src[w + 2u] = '\n';
-            w += 3u;
+            memset(src + w + 1u, ' ', gap);
+            w += 1u + gap;
+            if (i >= lf)
+            {
+                src[w] = '\r';
+                w += 1u;
+            }
+            src[w] = '\n';
+            w += 1u;
         }
         if (front)
         {

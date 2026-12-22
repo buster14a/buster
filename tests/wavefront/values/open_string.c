@@ -13,6 +13,7 @@
 #define OS_ID(x) x
 #define OS_VA(...)
 #define OS_STR(x) #x
+#define OS_VSTR(...) #__VA_ARGS__
 #define OS_XSTR(x) OS_STR(x)
 #define OS_BODY "body \t end
 #define OS_BODY_WIDE L"wide
@@ -77,6 +78,11 @@ const char os_splice_blank_escape[] = "a\\
 nb";
 const int os_splice_blank_wide[] = L"ab\ 
 cd";
+const char os_str_blank_variadic[] = OS_VSTR("ab\ 
+cd",L"a\\ 	
+nb"+1);
+const char os_str_blank_space[] = OS_VSTR(x"ab\ 
+cd" ,y);
 #define OS_SPLICE_BLANK "ab\ 
 cd"
 const char os_splice_blank_body[] = OS_SPLICE_BLANK;

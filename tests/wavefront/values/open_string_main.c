@@ -10,6 +10,8 @@ extern const char os_str_splice[];
 extern const char os_str_body[];
 extern const char os_str_wide_body[];
 extern const char os_str_quote[];
+extern const char os_str_blank_variadic[];
+extern const char os_str_blank_space[];
 extern const char os_splice[];
 extern const char os_splice_blank[];
 extern const char os_splice_blank_escape[];
@@ -39,6 +41,8 @@ int main(void)
     show("os_str_body", os_str_body);
     show("os_str_wide_body", os_str_wide_body);
     show("os_str_quote", os_str_quote);
+    show("os_str_blank_variadic", os_str_blank_variadic);
+    show("os_str_blank_space", os_str_blank_space);
     show("os_splice", os_splice);
     show("os_splice_blank", os_splice_blank);
     show("os_splice_blank_escape", os_splice_blank_escape);
