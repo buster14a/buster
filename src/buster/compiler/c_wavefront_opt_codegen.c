@@ -4,8 +4,8 @@
 //
 // wf_opt_codegen_fn takes one function through B1 (IR), B2 (selection and allocation), K-Emit and K-Enc, and appends the
 // result to the engine's .text with its relocations and symbol, where -O0's functions of the same unit are too. A refused
-// function leaves a reason and nothing else: only the last step writes to the object, and one that fails there, at a
-// thread-local object or a full section, has what it wrote taken back (wf_opt_codegen_append).
+// function leaves a reason and nothing else: only the last step writes to the object, and one that fails there, at a full
+// section, has what it wrote taken back (wf_opt_codegen_append).
 //
 // B1 reads a function that is known to be valid C. The lowerer checks the constraints (#5564), and its checks are off in the
 // walk that builds the IR, where a function's locals are not in the engine's bindings. So -O0's lowering goes first: an
@@ -13,7 +13,8 @@
 //
 // The IR module numbers symbols on its own. One that the engine knows resolves to its entry in the object's symbol table;
 // strings, static locals and compound literals, which B1 keeps in the module, are placed in .rodata, .data or .bss when a
-// function that is kept first refers to them.
+// function that is kept first refers to them, and a thread-local one in .tdata or .tbss, with a symbol of its own: a linker
+// takes a relocation against such a section's symbol for an error.
 //
 // Compiled only with BUSTER_WF_IR_SINK and BUSTER_WF_OPT_CODEGEN, after c_wavefront.c (tools/wavefront/wf_opt_cc.c).
 #pragma once
@@ -34,7 +35,6 @@ struct WfOptHome
 };
 
 #define BUSTER_WF_OPT_HOME_NONE UINT32_C(0)
-#define BUSTER_WF_OPT_HOME_TLS UINT32_MAX
 
 struct WfOptCodegen
 {
@@ -106,11 +106,9 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         for (uint32_t si = 1u; si < count; si += 1u)
         {
             const uint32_t ir = cg->mc.objsym_to_sym[si];
-            const WfObjSym* const s = &eng->syms[si];
-            const bool tls = s->shndx == BUSTER_WF_SH_TDATA || s->shndx == BUSTER_WF_SH_TBSS || wf_sym_type(s) == STT_TLS;
             if (ir < cg->home_cap)
             {
-                cg->homes[ir] = (WfOptHome){ .sym = tls ? BUSTER_WF_OPT_HOME_TLS : si };
+                cg->homes[ir] = (WfOptHome){ .sym = si };
             }
         }
         const uint32_t whole[3][2] = {
@@ -322,35 +320,79 @@ static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t l
     return known != 0u ? known : wf_intern_undef_sym_cold(eng, id);
 }
 
+// A section of the object that globals go to: its bytes, or NULL where it has only a size, and how far it goes.
+typedef struct WfOptSection WfOptSection;
+struct WfOptSection
+{
+    uint8_t* bytes;
+    uint32_t* used;
+    uint32_t* align;
+    uint32_t cap;
+};
+
+static WfOptSection wf_opt_codegen_section(WfEngine* eng, uint32_t section)
+{
+    WfOptSection s = { eng->rodata, &eng->rodata_used, &eng->rodata_align, eng->rodata_cap };
+    if (section == BUSTER_WF_SH_DATA)
+    {
+        s = (WfOptSection){ eng->data_sec, &eng->data_used, &eng->data_align, eng->data_cap };
+    }
+    else if (section == BUSTER_WF_SH_BSS)
+    {
+        s = (WfOptSection){ NULL, &eng->bss_used, &eng->bss_align, UINT32_MAX - 16u };
+    }
+    else if (section == BUSTER_WF_SH_TDATA)
+    {
+        s = (WfOptSection){ eng->tdata, &eng->tdata_used, &eng->tdata_align, eng->tdata_cap };
+    }
+    else if (section == BUSTER_WF_SH_TBSS)
+    {
+        s = (WfOptSection){ NULL, &eng->tbss_used, &eng->tbss_align, UINT32_MAX - 16u };
+    }
+    return s;
+}
+
 // COUNT bytes at a multiple of ALIGN in SECTION, their offset in *OFF; BYTES, or zeros without them.
 static bool wf_opt_codegen_place(WfEngine* eng, uint32_t section, const uint8_t* bytes, uint32_t count, uint32_t align, uint32_t* off)
 {
-    const bool in_data = section == BUSTER_WF_SH_DATA;
-    uint8_t* const base = in_data ? eng->data_sec : eng->rodata;
-    uint32_t* const used = section == BUSTER_WF_SH_BSS ? &eng->bss_used : in_data ? &eng->data_used : &eng->rodata_used;
-    uint32_t* const most = section == BUSTER_WF_SH_BSS ? &eng->bss_align : in_data ? &eng->data_align : &eng->rodata_align;
-    const uint32_t cap = section == BUSTER_WF_SH_BSS ? UINT32_MAX - 16u : in_data ? eng->data_cap : eng->rodata_cap;
-    const uint64_t at = ((uint64_t)*used + align - 1u) & ~(uint64_t)(align - 1u);
-    const bool ok = at + count + 64u <= cap;
-    if (ok && section != BUSTER_WF_SH_BSS)
+    const WfOptSection s = wf_opt_codegen_section(eng, section);
+    const uint64_t at = ((uint64_t)*s.used + align - 1u) & ~(uint64_t)(align - 1u);
+    const bool ok = at + count + 64u <= s.cap;
+    if (ok && s.bytes != NULL)
     {
-        memset(base + *used, 0, at - *used);
+        memset(s.bytes + *s.used, 0, at - *s.used);
         if (bytes != NULL)
         {
-            memcpy(base + at, bytes, count);
+            memcpy(s.bytes + at, bytes, count);
         }
         else
         {
-            memset(base + at, 0, count);
+            memset(s.bytes + at, 0, count);
         }
     }
     if (ok)
     {
         *off = (uint32_t)at;
-        *used = (uint32_t)at + count;
-        *most = align > *most ? align : *most;
+        *s.used = (uint32_t)at + count;
+        *s.align = align > *s.align ? align : *s.align;
     }
     return ok;
+}
+
+// An address constant in the global that the module has as OWNER, which has its home: at BYTE_OFF, OFF bytes past symbol SYM.
+static void wf_opt_codegen_data_reloc(WfOptCodegen* cg, WfEngine* eng, uint32_t owner, uint32_t byte_off, uint32_t sym, int32_t off)
+{
+    const WfOptHome home = cg->homes[owner];
+    if ((cg->mod.syms[owner].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
+    {
+        wf_tls_init_swap_cold(eng); // to .tdata's relocations
+        (void)wf_add_data_reloc_cold(eng, eng->syms[home.sym].value + byte_off, sym, off, R_X86_64_64);
+        wf_tls_init_swap_cold(eng);
+    }
+    else
+    {
+        (void)wf_add_data_reloc_cold(eng, home.off + byte_off, sym, off, R_X86_64_64);
+    }
 }
 
 // The IR symbol's home, which it gets here when it has none: an object symbol of its name, or a place in a section, for
@@ -368,20 +410,21 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
         {
             const WfOptSymbol* const s = &mod->syms[next];
             const char* const name = mod->str_pool + s->name_off;
+            const bool by_thread = (s->flags & BUSTER_WF_IR_SYM_TLS) != 0u;
             WfOptHome home = { 0 };
-            if ((s->flags & BUSTER_WF_IR_SYM_TLS) != 0u)
-            {
-                home.sym = BUSTER_WF_OPT_HOME_TLS;
-            }
-            else if (s->kind == WF_IR_SYM_FUNC_DEF || s->kind == WF_IR_SYM_FUNC_EXTERN || s->kind == WF_IR_SYM_GLOBAL_EXTERN)
+            if (s->kind == WF_IR_SYM_FUNC_DEF || s->kind == WF_IR_SYM_FUNC_EXTERN || s->kind == WF_IR_SYM_GLOBAL_EXTERN)
             {
                 home.sym = wf_opt_codegen_named(eng, name, s->name_len);
-                home.sym = wf_sym_type(&eng->syms[home.sym]) == STT_TLS ? BUSTER_WF_OPT_HOME_TLS : home.sym;
+                if (by_thread)
+                {
+                    wf_sym_set_type(&eng->syms[home.sym], STT_TLS);
+                }
             }
             else
             {
                 const bool bss = s->kind == WF_IR_SYM_GLOBAL_BSS;
-                const uint32_t section = bss ? BUSTER_WF_SH_BSS
+                const uint32_t section = by_thread ? (bss ? BUSTER_WF_SH_TBSS : BUSTER_WF_SH_TDATA)
+                                         : bss     ? BUSTER_WF_SH_BSS
                                          : s->kind == WF_IR_SYM_GLOBAL_RODATA && s->reloc_count == 0u ? BUSTER_WF_SH_RODATA
                                                                                                           : BUSTER_WF_SH_DATA;
                 const uint8_t* const bytes = bss ? NULL : mod->data_pool + s->data_off;
@@ -389,6 +432,11 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 if (!wf_opt_codegen_place(eng, section, bytes, s->data_size, s->align != 0u ? s->align : 1u, &home.off))
                 {
                     cg->why = "no room for a constant";
+                }
+                else if (by_thread)
+                {
+                    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, s->name_len);
+                    home = (WfOptHome){ .sym = wf_add_sym_id(eng, id, (uint16_t)section, home.off, s->data_size, STB_LOCAL, STT_TLS) };
                 }
                 cg->placing[top] = next;
                 top += s->reloc_count != 0u ? 1u : 0u;
@@ -419,14 +467,13 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                     reloc = 0u;
                     descends = true;
                 }
-                else if (to.sym == BUSTER_WF_OPT_HOME_TLS)
+                else if ((mod->syms[r->target_sym].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
                 {
                     cg->why = "the address of a thread-local object in static data";
                 }
                 else
                 {
-                    (void)wf_add_data_reloc_cold(eng, cg->homes[owner].off + r->byte_off, to.sym,
-                                                 (int32_t)(r->addend + to.off), R_X86_64_64);
+                    wf_opt_codegen_data_reloc(cg, eng, owner, r->byte_off, to.sym, (int32_t)(r->addend + to.off));
                     reloc += 1u;
                 }
             }
@@ -464,12 +511,29 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
     else
     {
         home = wf_opt_codegen_home(cg, eng, sym);
-        if (home.sym == BUSTER_WF_OPT_HOME_TLS)
-        {
-            cg->why = "a thread-local object";
-        }
     }
     return home;
+}
+
+// The object's relocation for R, one of the encoder's. An access by thread and a symbol that isn't thread-local, or the other
+// way round, would read some other object: that a declaration of the symbol was missed is refused here.
+static WfObjReloc wf_opt_codegen_reloc(WfOptCodegen* cg, WfEngine* eng, const WfOptEncReloc* r, uint32_t consts)
+{
+    const bool got = r->sym_idx < BUSTER_WF_EMIT_SYM_CONSTS && (r->sym_idx & BUSTER_WF_EMIT_SYM_GOTTPOFF) != 0u;
+    const WfOptHome home = wf_opt_codegen_operand(cg, eng, got ? r->sym_idx & ~BUSTER_WF_EMIT_SYM_GOTTPOFF : r->sym_idx, consts);
+    const bool in_section = (home.sym & UINT32_C(0x80000000)) != 0u;
+    const bool by_thread = got || r->type == R_X86_64_TPOFF32;
+    if (cg->why == NULL && by_thread != (!in_section && wf_sym_type(&eng->syms[home.sym]) == STT_TLS))
+    {
+        cg->why = "a symbol that is thread-local in one declaration only";
+    }
+    return (WfObjReloc){
+        .offset = r->offset,
+        .sym_idx = home.sym,
+        .addend = r->addend + (int32_t)home.off,
+        // A section symbol needs no procedure linkage.
+        .type = got ? R_X86_64_GOTTPOFF : in_section ? R_X86_64_PC32 : r->type,
+    };
 }
 
 // Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
@@ -489,8 +553,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
     for (uint32_t i = 0u; i < reloc_count && cg->why == NULL; i += 1u)
     {
-        const WfOptEncReloc r = relocs[i];
-        const WfOptHome home = wf_opt_codegen_operand(cg, eng, r.sym_idx, consts);
+        const WfObjReloc r = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
         if (eng->reloc_count >= eng->reloc_cap)
         {
             (void)wf_grow_relocs_cold(eng);
@@ -501,13 +564,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         }
         else
         {
-            eng->relocs[eng->reloc_count] = (WfObjReloc){
-                .offset = r.offset,
-                .sym_idx = home.sym,
-                .addend = r.addend + (int32_t)home.off,
-                // A section symbol needs no procedure linkage.
-                .type = (home.sym & UINT32_C(0x80000000)) != 0u ? R_X86_64_PC32 : r.type,
-            };
+            eng->relocs[eng->reloc_count] = r;
             eng->reloc_count += 1u;
         }
     }
@@ -567,7 +624,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         {
             cg->why = "B2 ran out of memory";
         }
-        else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, &emit))
+        else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, cg->mc.has_thread_locals, &emit))
         {
             cg->why = emit.refused;
         }

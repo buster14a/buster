@@ -22,7 +22,8 @@
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include "wf_opt_objsem.c"
 
-#define BUSTER_WF_ENC_TEST_SYMS 4u
+#define BUSTER_WF_ENC_TEST_PLAIN_SYMS 4u // the others are thread-local
+#define BUSTER_WF_ENC_TEST_SYMS 6u
 #define BUSTER_WF_ENC_TEST_NONE BUSTER_WF_B2_REG_NONE
 
 static const char* const enc_sym_names[BUSTER_WF_ENC_TEST_SYMS] = {
@@ -30,6 +31,8 @@ static const char* const enc_sym_names[BUSTER_WF_ENC_TEST_SYMS] = {
     "sym_b",
     "sym_c",
     "sym_d",
+    "thread_a",
+    "thread_b",
 };
 
 // ---------------------------------------------------------------------------
@@ -177,7 +180,17 @@ static EncText enc_reg(uint8_t r, uint32_t width)
 static EncText enc_mem(const WfOptPhysMop* m, uint8_t base, uint8_t index)
 {
     EncText t;
-    if ((m->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u)
+    if ((m->flags & BUSTER_WF_ENC_F_MEM_TPOFF) == BUSTER_WF_ENC_F_MEM_TPOFF)
+    {
+        const EncText first = base != BUSTER_WF_ENC_TEST_NONE ? enc_reg(base, 8u) : enc_fmt("%s", "");
+        const EncText second = index != BUSTER_WF_ENC_TEST_NONE
+                                   ? enc_fmt(",%s,%u", enc_reg(index, 8u).s, 1u << wf_b2_unpack_scale(m->cc_scale))
+                                   : enc_fmt("%s", "");
+        const bool regs = base != BUSTER_WF_ENC_TEST_NONE || index != BUSTER_WF_ENC_TEST_NONE;
+        t = enc_fmt("%s@TPOFF%+d%s%s%s%s", enc_sym_names[(uint32_t)m->imm32 % BUSTER_WF_ENC_TEST_SYMS], m->disp, regs ? "(" : "",
+                    first.s, second.s, regs ? ")" : "");
+    }
+    else if ((m->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u)
     {
         t = enc_fmt("%s%+d(%%rip)", enc_sym_names[(uint32_t)m->imm32 % BUSTER_WF_ENC_TEST_SYMS], m->disp);
     }
@@ -1155,10 +1168,18 @@ static uint8_t enc_pick_reg(EncRandom* r, bool xmm)
     return (uint8_t)(enc_random(r, 16u) + (xmm ? BUSTER_WF_B2_XMM_BASE : 0u));
 }
 
-// A memory operand: base and maybe an index at the two registers, the frame, or a symbol.
+static uint8_t enc_pick_index(EncRandom* r, WfOptPhysMop* m)
+{
+    const uint8_t x = enc_pick_reg(r, false);
+    m->cc_scale |= wf_b2_pack_cc_scale(0u, (uint8_t)enc_random(r, 4u), false);
+    return x == BUSTER_WF_B2_GPR_RSP ? (uint8_t)BUSTER_WF_B2_GPR_R12 : x;
+}
+
+// A memory operand: base and maybe an index at the two registers, the frame, a symbol, or a thread-local symbol's offset
+// with or without each of the registers.
 static void enc_pick_mem(EncRandom* r, WfOptPhysMop* m, uint8_t* base, uint8_t* index, bool has_imm)
 {
-    const uint32_t kind = enc_random(r, has_imm ? 9u : 10u);
+    const uint32_t kind = enc_random(r, has_imm ? 9u : 14u);
     m->flags |= BUSTER_WF_PMOP_F_HAS_MEM;
     m->disp = enc_edge(r);
     if (kind < 8u)
@@ -1166,21 +1187,26 @@ static void enc_pick_mem(EncRandom* r, WfOptPhysMop* m, uint8_t* base, uint8_t* 
         *base = enc_pick_reg(r, false);
         if (kind < 4u)
         {
-            uint8_t x = enc_pick_reg(r, false);
-            x = x == BUSTER_WF_B2_GPR_RSP ? (uint8_t)BUSTER_WF_B2_GPR_R12 : x;
-            *index = x;
-            m->cc_scale |= wf_b2_pack_cc_scale(0u, (uint8_t)enc_random(r, 4u), false);
+            *index = enc_pick_index(r, m);
         }
     }
     else if (kind == 8u)
     {
         m->flags |= BUSTER_WF_PMOP_F_MEM_FRAME;
     }
-    else
+    else if (kind == 9u)
     {
         m->flags |= BUSTER_WF_PMOP_F_MEM_RIP;
-        m->imm32 = (int32_t)enc_random(r, BUSTER_WF_ENC_TEST_SYMS);
+        m->imm32 = (int32_t)enc_random(r, BUSTER_WF_ENC_TEST_PLAIN_SYMS);
         m->disp = (int32_t)enc_random(r, 1u << 20) - (1 << 19);
+    }
+    else
+    {
+        const uint32_t regs = kind - 10u;
+        m->flags |= BUSTER_WF_ENC_F_MEM_TPOFF;
+        m->imm32 = (int32_t)(BUSTER_WF_ENC_TEST_PLAIN_SYMS + enc_random(r, BUSTER_WF_ENC_TEST_SYMS - BUSTER_WF_ENC_TEST_PLAIN_SYMS));
+        *base = (regs & 1u) != 0u ? enc_pick_reg(r, false) : *base;
+        *index = (regs & 2u) != 0u ? enc_pick_index(r, m) : *index;
     }
 }
 
@@ -1341,7 +1367,7 @@ static void enc_build_ops(EncStream* s, uint32_t draws)
         call.src0_reg = BUSTER_WF_ENC_TEST_NONE;
         call.src1_reg = BUSTER_WF_ENC_TEST_NONE;
         call.idx_reg = BUSTER_WF_ENC_TEST_NONE;
-        call.imm32 = (int32_t)(k % BUSTER_WF_ENC_TEST_SYMS);
+        call.imm32 = (int32_t)(k % BUSTER_WF_ENC_TEST_PLAIN_SYMS);
         enc_push(s, call);
         // endbr64, pause, mfence, lock addl: whole instructions of 4, 2, 3 and 4 bytes.
         static const uint32_t raw[4] = { 0xFA1E0FF3u, 0x000090F3u, 0x00F0AE0Fu, 0x070183F0u };
@@ -1442,6 +1468,7 @@ static bool enc_test_refusals(WfOptEncWork* work, bool quiet)
     const uint8_t mem = BUSTER_WF_PMOP_F_HAS_MEM;
     const uint8_t frame = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME;
     const uint8_t rip = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+    const uint8_t tpoff = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_ENC_F_MEM_TPOFF;
     const uint8_t imm = BUSTER_WF_PMOP_F_HAS_IMM;
     const EncRefusal cases[] = {
         { "a pseudo-op", { WF_MOP2_ARG_MOV, 8u, 0u, 0u, none, 1u, none, none, 0, 7 }, WF_ENC_ERR_OP },
@@ -1458,8 +1485,11 @@ static bool enc_test_refusals(WfOptEncWork* work, bool quiet)
         { "an xmm index", { WF_MOP2_LOAD, 8u, 0u, mem, 1u, 2u, x, none, 8, 0 }, WF_ENC_ERR_OP },
         { "rsp as index", { WF_MOP2_LOAD, 8u, 0u, mem, 1u, 2u, BUSTER_WF_B2_GPR_RSP, none, 8, 0 }, WF_ENC_ERR_OP },
         { "an index beside rip", { WF_MOP2_LOAD, 8u, 0u, rip, 1u, none, 2u, none, 8, 0 }, WF_ENC_ERR_OP },
-        { "rip and the frame", { WF_MOP2_LOAD, 8u, 0u, (uint8_t)(rip | frame), 1u, none, none, none, 8, 0 }, WF_ENC_ERR_OP },
         { "an immediate beside rip", { WF_MOP2_STORE_MI, 4u, 0u, (uint8_t)(rip | imm), none, none, none, none, 0, 5 }, WF_ENC_ERR_OP },
+        { "an immediate beside a thread-local symbol", { WF_MOP2_STORE_MI, 4u, 0u, (uint8_t)(tpoff | imm), none, 1u, none, none, 0, 5 }, WF_ENC_ERR_OP },
+        { "an xmm base beside a thread-local symbol", { WF_MOP2_LOAD, 8u, 0u, tpoff, 1u, x, none, none, 8, 0 }, WF_ENC_ERR_OP },
+        { "rsp as index beside a thread-local symbol", { WF_MOP2_LOAD, 8u, 0u, tpoff, 1u, none, BUSTER_WF_B2_GPR_RSP, none, 8, 0 }, WF_ENC_ERR_OP },
+        { "a label with a thread-local symbol's flags", { WF_MACH_LEA_LABEL, 8u, 0u, tpoff, 1u, none, none, none, 0, 0 }, WF_ENC_ERR_OP },
         { "an untied add", { WF_MOP2_ADD_RR, 8u, 0u, 0u, 1u, 2u, 3u, none, 0, 0 }, WF_ENC_ERR_OP },
         { "an untied addsd", { WF_MOP2_FADD_RR, 8u, 0u, 0u, x, x + 1u, x + 2u, none, 0, 0 }, WF_ENC_ERR_OP },
         { "a load without memory", { WF_MOP2_LOAD, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, WF_ENC_ERR_OP },
