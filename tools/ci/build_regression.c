@@ -1564,6 +1564,28 @@ static void check_ignored_flags(void)
 }
 
 // The fresh build, the unchanged one and the edits.
+// Whether `text`, what a linker's --version printed, starts with lld's banner: BusterSettings.cmake's rule, LLD and its
+// version after at most a vendor's word and its parenthesis (#6030).
+static bool lld_banner(const char* text)
+{
+    const char* at = text;
+    while ((*at >= 'A' && *at <= 'Z') || (*at >= 'a' && *at <= 'z'))
+    {
+        at += 1;
+    }
+    const char* product = text;
+    if (at != text && at[0] == ' ' && strncmp(text, "LLD ", 4) != 0)
+    {
+        product = at + 1;
+        const size_t inside = product[0] == '(' ? strcspn(product + 1, "()\n") : 0;
+        if (product[0] == '(' && product[inside + 1] == ')' && product[inside + 2] == ' ')
+        {
+            product += inside + 3;
+        }
+    }
+    return strncmp(product, "LLD ", 4) == 0 && product[4] >= '0' && product[4] <= '9';
+}
+
 static void check_incremental(void)
 {
     char build_log[PATH_MAX];
@@ -1833,7 +1855,7 @@ static void check_configurations(void)
         }
         char* lld_version[] = { lld, "--version", 0 };
         Text version = lld[0] != 0 ? capture(lld_version) : (Text){ 0 };
-        const bool recognized = version.data != 0 && strstr(version.data, "LLD ") != 0;
+        const bool recognized = version.data != 0 && lld_banner(version.data);
         free(version.data);
         if (recognized)
         {
@@ -3274,15 +3296,23 @@ static void check_linker_versions(void)
     static const struct
     {
         const char* version;
-        const char* expected;
+        // The end of the linker's script after it prints `version`.
+        const char* end;
+        bool lld;
     } cases[] = {
-        { "LLD 23.1.4 (compatible with GNU linkers)", "lld: TRUE" },
-        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "lld: TRUE" },
-        { "Android (1234, based on r5) LLD 21.0.0 (compatible with GNU linkers)", "lld: TRUE" },
-        { "GNU ld (GNU Binutils for Ubuntu) 2.46", "lld: FALSE" },
-        { "mold 2.41.0 (compatible with GNU ld)", "lld: FALSE" },
-        { "Wild 0.10.0 (compatible with GNU linkers)", "lld: FALSE" },
-        { "buster link-foreign (GNU ld-compatible, development build)", "lld: FALSE" },
+        { "LLD 23.1.4 (compatible with GNU linkers)", "exit 0", true },
+        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "exit 0", true },
+        { "Android (1234, based on r5) LLD 21.0.0 (compatible with GNU linkers)", "exit 0", true },
+        { "GNU ld (GNU Binutils for Ubuntu) 2.46", "exit 0", false },
+        { "mold 2.41.0 (compatible with GNU ld)", "exit 0", false },
+        { "Wild 0.10.0 (compatible with GNU linkers)", "exit 0", false },
+        { "buster link-foreign (GNU ld-compatible, development build)", "exit 0", false },
+        // Others that name LLD: in their banner, on a later line, and in the diagnostic of a --version that fails.
+        { "mold 2.41.0 (compatible with GNU ld and LLD 23)", "exit 0", false },
+        { "GNU ld (reads the options of LLD 23.1.8) 2.46", "exit 0", false },
+        { "Other linker 1.0", "echo 'LLD 23.1.8 is compatible'; exit 0", false },
+        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "exit 1", false },
+        { "Other linker 1.0", "echo 'LLD 23.1.8 not found' >&2; exit 0", false },
     };
     char linker[PATH_MAX];
     char script[PATH_MAX];
@@ -3303,13 +3333,19 @@ static void check_linker_versions(void)
     write_file(script, text, 0644);
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        snprintf(text, sizeof(text), "#!/bin/sh\necho '%s'\n", cases[i].version);
+        snprintf(text, sizeof(text), "#!/bin/sh\necho '%s'\n%s\n", cases[i].version, cases[i].end);
         write_file(linker, text, 0755);
         char* argv[] = { "cmake", "-P", script, 0 };
         Text log = capture(argv);
-        if (strncmp(log.data, cases[i].expected, strlen(cases[i].expected)) != 0)
+        if (strcmp(log.data, cases[i].lld ? "lld: TRUE\n" : "lld: FALSE\n") != 0)
         {
-            fail("BusterSettings.cmake on a linker of version \"%s\": expected \"%s\", got \"%s\"", cases[i].version, cases[i].expected, log.data);
+            fail("BusterSettings.cmake on a linker that prints \"%s\" and ends with \"%s\": lld expected %s, got \"%s\"", cases[i].version, cases[i].end,
+                 cases[i].lld ? "TRUE" : "FALSE", log.data);
+        }
+        // The retargeting check above reads the banner of a linker whose --version succeeds by the same rule.
+        if (strcmp(cases[i].end, "exit 0") == 0 && lld_banner(cases[i].version) != cases[i].lld)
+        {
+            fail("lld_banner and BusterSettings.cmake disagree on \"%s\"", cases[i].version);
         }
         free(log.data);
     }
