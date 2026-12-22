@@ -3750,6 +3750,46 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
     }
 }
 
+// Records object name_id, declared with `alias` in the current declaration, as another name for its target (#5855);
+// kind is its BUSTER_WF_ALIAS_* kind, and `defines` says the declaration would also define the object, which fails as
+// in clang. wf_build_elf resolves the target, which may be defined later in the unit.
+BUSTER_WF_COLD
+static void wf_note_object_alias_cold(WfEngine* eng, uint32_t name_id, uint8_t bind, uint8_t kind, bool defines)
+{
+    const uint32_t target_id = eng->decl_alias_target_id;
+    const bool is_object = kind != BUSTER_WF_ALIAS_FUNC;
+    bool known = false;
+    bool other = false;
+    for (uint32_t i = 0u; is_object && i < eng->sym_alias_count; i += 1u)
+    {
+        const bool same_name = eng->sym_aliases[i].alias_id == name_id;
+        known = known || same_name;
+        other = other || (same_name && eng->sym_aliases[i].target_id != target_id);
+    }
+    if (is_object && defines)
+    {
+        wf_fail_ident_cold(eng, name_id, " has the alias attribute but is a definition (declare an alias object extern or static)");
+    }
+    else if (other)
+    {
+        wf_fail_ident_cold(eng, name_id, " is declared an alias of two targets");
+    }
+    else if (!known && eng->sym_alias_count >= BUSTER_WF_MAX_SYM_ALIASES)
+    {
+        wf_fail_cold(eng, "symbol alias table capacity exceeded");
+    }
+    else if (!known)
+    {
+        eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){
+            .alias_id = name_id,
+            .target_id = target_id,
+            .bind = bind,
+            .vis = wf_decl_vis(eng),
+            .kind = kind,
+        };
+    }
+}
+
 // `mode(QI|HI|SI|DI|TI|byte|word|pointer)` on a typedef of an integer type (#5572): the integer type of that many
 // bytes with the same signedness; any other type fails.
 BUSTER_WF_COLD
@@ -7206,7 +7246,12 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                 {
                     const uint32_t bty = wf_val_type(b);
                     const uint32_t bsym = (uint32_t)(b >> 32);
-                    const uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[d];
+                    uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[d];
+                    if (BUSTER_UNLIKELY(sym_idx == 0u))
+                    {
+                        // An `alias` object has no symbol until something names it (#5855).
+                        sym_idx = wf_intern_undef_sym_cold(eng, d);
+                    }
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
                     const uint32_t fl = (bty & BUSTER_WF_TY_ARRAY) != 0u ? 0u : BUSTER_WF_VAL_LVAL;
                     result = wf_val_pack(scratch_reg, fl, bty, 0);
@@ -7218,7 +7263,11 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                     {
                         const uint32_t bty = wf_val_type(b);
                         const uint32_t bsym = (uint32_t)(b >> 32);
-                        const uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[d];
+                        uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[d];
+                        if (BUSTER_UNLIKELY(sym_idx == 0u))
+                        {
+                            sym_idx = wf_intern_undef_sym_cold(eng, d);
+                        }
                         const uint8_t hi = scratch_reg >> 3;
                         const uint8_t lo = scratch_reg & 7u;
                         uint8_t mov_fs[9] = {
@@ -12618,7 +12667,8 @@ static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
         const uint32_t bty = wf_val_type(bv);
         const uint32_t bsym = bk == WF_SYM_FUNC ? 0u : (uint32_t)(bv >> 32);
         uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[id];
-        if (bk == WF_SYM_FUNC && sym_idx == 0u)
+        // A function first named here and an `alias` object (#5855) have no symbol yet.
+        if (sym_idx == 0u)
         {
             sym_idx = wf_intern_undef_sym_cold(eng, id);
         }
@@ -30388,6 +30438,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
     const bool is_tls = (flags & 16u) != 0u;
     const uint8_t spec_ex = eng->last_ty_extra;
     const uint32_t spec_td = eng->spec_td_align;
+    // An `alias` among the specifiers applies to every declarator, one after a declarator to that one (#5855).
+    const uint32_t spec_alias = eng->decl_alias_target_id;
 
     uint32_t cur_name = name_id;
     uint32_t cur_ty = first_ty;
@@ -30442,32 +30494,20 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         const uint32_t prior_sym = eng->ident_sym_idx[cur_name];
         const bool prior_local = is_extern && prior_sym != 0u && eng->syms[prior_sym].bind == STB_LOCAL;
         const uint8_t sbind = (is_static || prior_local) ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
-        if (eng->decl_alias_target_id != 0u)
+        const uint32_t alias_target = eng->decl_alias_target_id;
+        const bool is_alias = alias_target != 0u;
+        bool alias_is_fn = false;
+        if (is_alias)
         {
-            if (eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
-            {
-                eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){
-                    .alias_id = cur_name,
-                    .target_id = eng->decl_alias_target_id,
-                    .bind = sbind,
-                    .vis = wf_decl_vis(eng),
-                };
-            }
-            else
-            {
-                wf_fail_cold(eng, "symbol alias table capacity exceeded");
-            }
-            if (eng->binds[eng->decl_alias_target_id] != 0u)
-            {
-                wf_set_bind(eng, cur_name, eng->binds[eng->decl_alias_target_id]);
-            }
+            // `extern __typeof(f) g __attribute__((alias("f")))` declares a function, though it comes here (#5855).
+            const uint32_t tkind = wf_bind_sym_kind(eng->binds[alias_target]);
+            alias_is_fn = (tkind == WF_SYM_FUNC || tkind == WF_SYM_NONE) && nd == 0u &&
+                          (wf_ty_is_fn_type(cur_ty) ||
+                           (wf_ty_is_fnptr(cur_ty) && (eng->decl_link_attrs & BUSTER_WF_LINK_TYPEOF_FN) != 0u));
+            const uint8_t kind = alias_is_fn ? BUSTER_WF_ALIAS_FUNC : (is_tls ? BUSTER_WF_ALIAS_TLS : BUSTER_WF_ALIAS_OBJECT);
+            wf_note_object_alias_cold(eng, cur_name, sbind, kind,
+                                      !(is_extern || is_static) || (p < count && kinds[p] == WF_TOK_ASSIGN));
             eng->decl_alias_target_id = 0u;
-            if (p < count && kinds[p] == WF_TOK_COMMA)
-            {
-                p += 1u;
-                continue;
-            }
-            break;
         }
 
         const bool pre_unsized = (nd == 0u) && (cur_ty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cur_ty) != 0u &&
@@ -30500,7 +30540,25 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         uint32_t min_sz = wf_type_byte_size(eng, gty);
         const uint32_t obj_req = wf_decl_req_align(eng, gty, spec_td);
 
-        if (p < count && kinds[p] == WF_TOK_ASSIGN)
+        if (alias_is_fn)
+        {
+            if (eng->binds[alias_target] != 0u)
+            {
+                wf_set_bind(eng, cur_name, eng->binds[alias_target]);
+            }
+        }
+        else if (is_alias)
+        {
+            // The name has its own declared type, but no symbol until something names it: wf_build_elf defines it at
+            // its target (#5855). An array of unknown size keeps an earlier declaration's size.
+            const bool unknown_size = (gty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(gty) != 0u &&
+                                      eng->arr_info[wf_ty_arr_id(gty)].elem_count == 0u;
+            if (!unknown_size || eng->binds[cur_name] == 0u)
+            {
+                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
+            }
+        }
+        else if (p < count && kinds[p] == WF_TOK_ASSIGN)
         {
             p += 1u;
             uint32_t sym_sh = BUSTER_WF_SH_DATA;
@@ -30761,6 +30819,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 WfDeclItem item;
                 const uint32_t q0 = p;
+                eng->decl_alias_target_id = spec_alias;
                 p = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, false, &item);
                 if (!item.ok)
                 {
