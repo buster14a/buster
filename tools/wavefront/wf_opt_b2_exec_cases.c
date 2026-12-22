@@ -916,58 +916,89 @@ static void b2x_gen_random(B2xGen* g, uint32_t n)
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 
-// The functions that B2 gets wrong today, by name or by the part before a *: K-Match selects an operation that does
-// something else, or one that x86-64 does not have. Each must still fail, and in this way; one that matches is to be taken
-// off with the issue's fix, so the list only gets shorter.
+// What B2's checker (#5834) says of the operations that ran. Where it rejects them, b2x_cause tells #5946's three faults
+// from everything else.
+enum B2xCause
+{
+    B2X_ACCEPTED,
+    B2X_THIRD_BORROWED, // K-RA took a third register that was in use, had no slot to save it in, and its value is gone
+    B2X_LATE_RESTORE,   // K-RA restores a register that it borrowed after the block's terminator
+    B2X_BUFFER_FULL,    // K-RA ran out of room for operations
+    B2X_REJECTED,       // for another reason
+    B2X_CAUSES,
+};
+
+// The functions that B2 gets wrong today, by name or by the part before a *. Each entry says how many functions it covers,
+// what becomes of them and what the checker says, and all of it must hold: a function that is not listed must match and be
+// accepted, and one that is listed must fail in its own way. So neither a new fault nor a fixed one goes by unseen, and
+// the entry changes with the fix.
+//   - #5832 and #5947: K-Match selects an operation that does something else, or one that x86-64 does not have. The checker
+//     does not know what an operation does, so it accepts most of them.
+//   - #5946: K-RA loses a value where every register is live. Which random functions that hits depends on its choices, so a
+//     change to K-RA can move those entries; the suite prints the ones it finds.
 typedef struct B2xKnown B2xKnown;
 struct B2xKnown
 {
     const char* name;
     uint16_t issue;
     uint8_t verdict;
+    uint8_t cause;
+    uint16_t functions;
 };
 
 static const B2xKnown b2x_known[] = {
-    { "fcmp_oeq_*", 5832u, B2X_MISMATCH },
-    { "fcmp_une_*", 5832u, B2X_MISMATCH },
-    { "fcmp_olt_*", 5832u, B2X_MISMATCH },
-    { "fcmp_ole_*", 5832u, B2X_MISMATCH },
-    { "fcmp_ugt_*", 5832u, B2X_MISMATCH },
-    { "fcmp_uge_*", 5832u, B2X_MISMATCH },
-    { "shl_i128_by_64", 5947u, B2X_MISMATCH },
-    { "shl_i128_by_100", 5947u, B2X_MISMATCH },
-    { "lshr_i128_by_64", 5947u, B2X_MISMATCH },
-    { "lshr_i128_by_100", 5947u, B2X_MISMATCH },
-    { "ashr_i128_by_64", 5947u, B2X_MISMATCH },
-    { "ashr_i128_by_100", 5947u, B2X_MISMATCH },
-    { "add_i128_ones", 5947u, B2X_MISMATCH },
-    { "sub_i128_ones", 5947u, B2X_MISMATCH },
-    { "mul_i128_ones", 5947u, B2X_MISMATCH },
-    { "and_i128_ones", 5947u, B2X_MISMATCH },
-    { "or_i128_ones", 5947u, B2X_MISMATCH },
-    { "xor_i128_ones", 5947u, B2X_MISMATCH },
-    { "sext_i1_*", 5947u, B2X_MISMATCH },
-    { "trunc_i8_i1", 5947u, B2X_MISMATCH },
-    { "trunc_i16_i1", 5947u, B2X_MISMATCH },
-    { "trunc_i32_i1", 5947u, B2X_MISMATCH },
-    { "trunc_i64_i1", 5947u, B2X_MISMATCH },
-    { "ptradd_i32", 5947u, B2X_MISMATCH },
-    { "lshr_i8", 5947u, B2X_REFUSED },
-    { "ashr_i8", 5947u, B2X_REFUSED },
-    { "sdiv_i8*", 5947u, B2X_REFUSED },
-    { "udiv_i8*", 5947u, B2X_REFUSED },
-    { "srem_i8*", 5947u, B2X_REFUSED },
-    { "urem_i8*", 5947u, B2X_REFUSED },
-    { "sitofp_i8_*", 5947u, B2X_REFUSED },
-    { "uitofp_i8_*", 5947u, B2X_REFUSED },
-    { "lshr_i16", 5947u, B2X_REFUSED },
-    { "ashr_i16", 5947u, B2X_REFUSED },
-    { "sdiv_i16*", 5947u, B2X_REFUSED },
-    { "udiv_i16*", 5947u, B2X_REFUSED },
-    { "srem_i16*", 5947u, B2X_REFUSED },
-    { "urem_i16*", 5947u, B2X_REFUSED },
-    { "sitofp_i16_*", 5947u, B2X_REFUSED },
-    { "uitofp_i16_*", 5947u, B2X_REFUSED },
+    { "fcmp_oeq_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "fcmp_une_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "fcmp_olt_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "fcmp_ole_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "fcmp_ugt_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "fcmp_uge_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
+    { "shl_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "shl_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "lshr_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "lshr_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "ashr_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "ashr_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "add_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "sub_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "mul_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "and_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "or_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "xor_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "sext_i1_*", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 4u },
+    { "trunc_i8_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "trunc_i16_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "trunc_i32_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "trunc_i64_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
+    { "ptradd_i32", 5947u, B2X_MISMATCH, B2X_REJECTED, 1u },
+    { "lshr_i8", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
+    { "ashr_i8", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
+    { "sdiv_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "udiv_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "srem_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "urem_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "sitofp_i8_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
+    { "uitofp_i8_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
+    { "lshr_i16", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
+    { "ashr_i16", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
+    { "sdiv_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "udiv_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "srem_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "urem_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
+    { "sitofp_i16_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 4u },
+    { "uitofp_i16_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
+    { "random_7", 5946u, B2X_GIVEN_UP, B2X_BUFFER_FULL, 1u },
+    { "random_20", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
+    { "random_40", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_58", 5946u, B2X_MISMATCH, B2X_LATE_RESTORE, 1u },
+    { "random_67", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_73", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_76", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_91", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_99", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
+    { "random_107", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
+    { "random_163", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
+    { "random_170", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
 };
 
 static void b2x_generate(B2xGen* g)

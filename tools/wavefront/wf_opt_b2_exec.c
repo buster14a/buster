@@ -325,6 +325,7 @@ struct B2xSuite
     B2xPair pair;             // one for all functions
     WfInterpState fresh;      // the module's memory before anything ran
     WfOptInterpResult fresh_res;
+    WfOptIrArena scratch;     // the checker's
     uint32_t globals;
 };
 
@@ -594,23 +595,132 @@ static const B2xKnown* b2x_known_fault(const char* name)
     return found;
 }
 
-// Whether B2 gives up on function FI, or its checker (#5834) rejects what K-RA made of it.
-static bool b2x_checker_rejects(B2xSuite* s, uint32_t fi)
+static const char* const b2x_cause_names[B2X_CAUSES] = {
+    [B2X_ACCEPTED] = "is accepted by B2's checker",
+    [B2X_THIRD_BORROWED] = "loses a register that K-RA borrowed without saving it",
+    [B2X_LATE_RESTORE] = "restores a borrowed register after a terminator",
+    [B2X_BUFFER_FULL] = "fills K-RA's buffer for operations",
+    [B2X_REJECTED] = "is rejected by B2's checker",
+};
+
+static const char* const b2x_verdict_ids[B2X_VERDICTS] = { "B2X_MATCH", "B2X_IR_STOPPED", "B2X_REFUSED", "B2X_MISMATCH", "B2X_GIVEN_UP" };
+
+static const char* const b2x_cause_ids[B2X_CAUSES] = { "B2X_ACCEPTED", "B2X_THIRD_BORROWED", "B2X_LATE_RESTORE", "B2X_BUFFER_FULL", "B2X_REJECTED" };
+
+// The registers whose value is gone at operation END of block B because K-RA borrowed them without saving it: for one
+// operation it saves two registers, each in a slot past the values' own, and takes a third as it is. That one is written
+// by a reload while both are saved, or by the operation itself when the result goes on to a slot.
+static uint64_t b2x_lost_registers(const WfOptB2FuncOut* out, uint32_t b, uint32_t end)
+{
+    const WfOptPhysMop* const ops = out->pmops + out->bb_pmop_off[b];
+    const WfOptPhysCert* const certs = out->pcerts + out->bb_pmop_off[b];
+    uint64_t saved = 0u;
+    uint64_t lost = 0u;
+    for (uint32_t k = 0u; k < end; k += 1u)
+    {
+        const bool saves = certs[k].slot != BUSTER_WF_B2_SLOT_NONE && certs[k].slot >= out->spill_slot_count;
+        const uint64_t bit = ops[k].dst_reg < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << ops[k].dst_reg : 0u;
+        if (ops[k].op == WF_MOP2_SPILL_STORE && saves)
+        {
+            saved |= UINT64_C(1) << ops[k].src0_reg;
+        }
+        else if (ops[k].op == WF_MOP2_RELOAD_LOAD && saves)
+        {
+            saved &= ~bit;
+        }
+        else
+        {
+            const bool spilled = k + 1u < end && ops[k + 1u].op == WF_MOP2_SPILL_STORE && ops[k + 1u].src0_reg == ops[k].dst_reg;
+            const bool borrowed = __builtin_popcountll(saved) == 2 && (saved & bit) == 0u && (certs[k].vmop == BUSTER_WF_B2_VMOP_NONE || spilled);
+            lost = borrowed ? lost | bit : lost & ~bit;
+        }
+    }
+    return lost;
+}
+
+// Which of #5946's faults the rejection ERR of K-RA's output shows, if any.
+static enum B2xCause b2x_rejection(const WfOptB2FuncOut* out, const WfOptB2VerifyErr* err)
+{
+    enum B2xCause cause = B2X_REJECTED;
+    uint32_t from = 0u;
+    uint32_t to = 0u;
+    uint32_t reg = 0u;
+    if (strcmp(err->stage, "K-RA-BB") == 0 && err->item_idx < out->bb_pmop_cnt[err->bb_idx])
+    {
+        const uint32_t at = out->bb_pmop_off[err->bb_idx] + err->item_idx;
+        const WfOptPhysMop* const pm = &out->pmops[at];
+        const uint64_t lost = b2x_lost_registers(out, err->bb_idx, err->item_idx);
+        const bool ended = err->item_idx != 0u && pm[-1].op >= WF_MOP2_JMP && pm[-1].op <= WF_MOP2_UD2;
+        const bool restores = pm->op == WF_MOP2_RELOAD_LOAD && out->pcerts[at].vmop == BUSTER_WF_B2_VMOP_NONE && out->pcerts[at].slot >= out->spill_slot_count;
+        const uint8_t reads[3] = { pm->src0_reg, pm->src1_reg, pm->idx_reg };
+        bool reads_lost = false;
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            reads_lost = reads_lost || (reads[k] < BUSTER_WF_B2_PHYS_REG_COUNT && ((lost >> reads[k]) & 1u) != 0u);
+        }
+        cause = ended && restores ? B2X_LATE_RESTORE : (!ended && reads_lost ? B2X_THIRD_BORROWED : B2X_REJECTED);
+    }
+    else if (strcmp(err->stage, "K-RA-Edge") == 0 && sscanf(err->msg, "edge %u->%u (ord=%*u mcnt=%*u): reg=%u", &from, &to, &reg) == 3 && reg < BUSTER_WF_B2_PHYS_REG_COUNT)
+    {
+        // The value was to stay in its register through the block.
+        cause = ((b2x_lost_registers(out, from, out->bb_pmop_cnt[from]) >> reg) & 1u) != 0u ? B2X_THIRD_BORROWED : B2X_REJECTED;
+    }
+    return cause;
+}
+
+// What B2's checker says of function FI's operations as they are in S, a planted fault included; ERR says it in full.
+static enum B2xCause b2x_cause(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
 {
     const WfOptFunc* const fn = &s->mod.funcs[fi];
+    const WfOptB2FuncOut* const ran = &s->code.outs[fi];
     WfOptB2FuncOut out;
-    WfOptB2VerifyErr err;
-    WfOptIrArena scratch;
+    enum B2xCause cause = B2X_REJECTED;
     memset(&out, 0, sizeof(out));
-    memset(&err, 0, sizeof(err));
-    err.ok = true;
-    bool rejects = !wf_b2_soa_run_func(&s->code.work, &s->code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
-    if (!rejects && wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    memset(err, 0, sizeof(*err));
+    err->ok = true;
+    // The checker reads more than S keeps.
+    if (!wf_b2_soa_run_func(&s->code.work, &s->code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out))
     {
-        rejects = !wf_b2_verify_ra(&scratch, fn, fi, &out, &err);
-        wf_opt_ir_arena_destroy(&scratch);
+        // The room that wf_b2_soa_ra makes, used to the last operation.
+        cause = out.pmops != NULL && out.pmop_count == out.vmop_count * 4u + fn->block_count * 4u + 128u ? B2X_BUFFER_FULL : B2X_REJECTED;
+        wf_b2v_fail(err, fi, 0u, out.pmop_count, "K-RA", "not compiled");
     }
-    return rejects;
+    else if (ran->pmops == NULL || ran->pmop_count != out.pmop_count || ran->edge_mop_count != out.edge_mop_count)
+    {
+        wf_b2v_fail(err, fi, 0u, 0u, "K-RA", "other operations than those that ran");
+    }
+    else
+    {
+        memcpy(out.pmops, ran->pmops, out.pmop_count * sizeof(WfOptPhysMop));
+        memcpy(out.edge_mops, ran->edge_mops, out.edge_mop_count * sizeof(WfOptPhysMop));
+        const bool ok = wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err);
+        cause = ok ? B2X_ACCEPTED : b2x_rejection(&out, err);
+    }
+    return cause;
+}
+
+// What became of a function.
+typedef struct B2xFinding B2xFinding;
+struct B2xFinding
+{
+    enum B2xVerdict verdict;
+    enum B2xCause cause;
+    WfOptB2VerifyErr err;
+};
+
+// Runs case C as b2x_run_case does, and asks the checker.
+static B2xFinding b2x_find(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iShapes* shapes, uint64_t* runs)
+{
+    B2xFinding f;
+    f.verdict = b2x_run_case(s, c, cap, shapes, runs);
+    f.cause = b2x_cause(s, s->mod.syms[b2x_symbol(s, c->name)].func_idx, &f.err);
+    return f;
+}
+
+// Whether F is what KNOWN, the function's entry or NULL, says of it.
+static bool b2x_as_expected(const B2xKnown* known, const B2xFinding* f)
+{
+    return f->verdict == (known != NULL ? (enum B2xVerdict)known->verdict : B2X_MATCH) && f->cause == (known != NULL ? (enum B2xCause)known->cause : B2X_ACCEPTED);
 }
 
 // Generates the module, checks its IR and compiles it. Its memory and both states are ready then.
@@ -648,7 +758,7 @@ static bool b2x_suite_open(B2xSuite* s)
         wf_interp_open(&s->fresh, &s->mod, 0u, &s->fresh_res);
         s->globals = s->fresh.obj_count;
         b2x_open(&s->pair, &s->mod, &s->code, BUSTER_B2X_STEPS);
-        ok = s->fresh_res.ok && s->pair.ir_res.ok && s->pair.machine_res.ok;
+        ok = s->fresh_res.ok && s->pair.ir_res.ok && s->pair.machine_res.ok && wf_opt_ir_arena_init(&s->scratch, UINT64_C(16) << 20);
     }
     return ok;
 }
@@ -658,6 +768,7 @@ static void b2x_suite_close(B2xSuite* s)
     b2x_close(&s->pair);
     wf_interp_close(&s->fresh);
     wf_opt_interp_result_destroy(&s->fresh_res);
+    wf_opt_ir_arena_destroy(&s->scratch);
     b2x_free(&s->code);
     wf_opt_mod_destroy(&s->mod);
     free(s->gen.text);
@@ -939,6 +1050,14 @@ static bool b2x_show(const char* name)
         }
         v = b2x_run_case(s, c, BUSTER_B2X_RUN_CAP, NULL, &runs);
         printf("[exec] %s %s after %llu inputs%s%s\n", name, b2x_verdict_names[v], (unsigned long long)runs, s->pair.why[0] != '\0' ? ": " : "", s->pair.why);
+        WfOptB2VerifyErr err;
+        const enum B2xCause cause = b2x_cause(s, fi, &err);
+        printf("[exec] it %s", b2x_cause_names[cause]);
+        if (cause != B2X_ACCEPTED)
+        {
+            printf(": %s, bb%u, item %u: %s", err.stage, err.bb_idx, err.item_idx, err.msg);
+        }
+        printf("\n");
     }
     if (s != NULL)
     {
@@ -946,6 +1065,114 @@ static bool b2x_show(const char* name)
     }
     free(s);
     return v == B2X_MATCH;
+}
+
+// Reports a finding that the function's entry does not have, and the entry that it would need.
+static void b2x_report(const B2xSuite* s, const B2xCase* c, const B2xKnown* known, const B2xFinding* f)
+{
+    fprintf(stderr, "[exec] FAIL: %s %s and %s%s%s", c->name, b2x_verdict_names[f->verdict], b2x_cause_names[f->cause], s->pair.why[0] != '\0' ? ": " : "", s->pair.why);
+    if (f->cause != B2X_ACCEPTED)
+    {
+        fprintf(stderr, "; %s, bb%u, item %u: %s", f->err.stage, f->err.bb_idx, f->err.item_idx, f->err.msg);
+    }
+    fprintf(stderr, "\n");
+    if (known != NULL)
+    {
+        fprintf(stderr, "[exec]   b2x_known has it under #%u: it %s and %s. If that is fixed, take it off\n", known->issue, b2x_verdict_names[known->verdict], b2x_cause_names[known->cause]);
+    }
+    if (f->cause == B2X_THIRD_BORROWED || f->cause == B2X_LATE_RESTORE || f->cause == B2X_BUFFER_FULL)
+    {
+        fprintf(stderr, "[exec]   if a change to K-RA moved #5946 here, its entry is { \"%s\", 5946u, %s, %s, 1u }\n", c->name, b2x_verdict_ids[f->verdict], b2x_cause_ids[f->cause]);
+    }
+}
+
+// Prints what b2x_known's entries came to, one line an issue, and returns how many cover another number of functions than
+// they say.
+static uint32_t b2x_check_known(const uint32_t* runs)
+{
+    uint32_t wrong = 0u;
+    for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(b2x_known); i += 1u)
+    {
+        const B2xKnown* const known = &b2x_known[i];
+        uint32_t counts[B2X_VERDICTS] = { 0u };
+        bool first = true;
+        if (runs[i] != known->functions)
+        {
+            fprintf(stderr, "[exec] FAIL: %u functions are called %s, and b2x_known says %u\n", runs[i], known->name, known->functions);
+            wrong += 1u;
+        }
+        for (uint32_t j = 0u; j < BUSTER_B2X_COUNT(b2x_known); j += 1u)
+        {
+            const bool same = b2x_known[j].issue == known->issue;
+            counts[b2x_known[j].verdict] += same ? runs[j] : 0u;
+            first = first && (!same || j >= i);
+        }
+        if (first)
+        {
+            printf("[exec]   #%u: %u differ, %u have an operation without a meaning, %u are not compiled, %u match but are rejected by the checker\n", known->issue, counts[B2X_MISMATCH], counts[B2X_REFUSED],
+                   counts[B2X_GIVEN_UP], counts[B2X_MATCH]);
+        }
+    }
+    return wrong;
+}
+
+// What the suite must not take for a fault it knows.
+enum B2xControl
+{
+    B2X_CONTROL_REGISTER, // an operand from another register
+    B2X_CONTROL_MEANING,  // an operation without a meaning
+    B2X_CONTROL_OUTPUT,   // no operations
+    B2X_CONTROLS,
+};
+
+// Plants each control in random function C, whether or not b2x_known lists it: the finding must not be the expected one.
+// The first two are in the entry block's first operation that reads a register, which comes before anything that K-RA
+// borrows, so a listed function then fails as its entry says but for another reason.
+static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uint64_t* runs)
+{
+    const B2xKnown* const known = b2x_known_fault(c->name);
+    const uint32_t fi = s->mod.syms[b2x_symbol(s, c->name)].func_idx;
+    WfOptB2FuncOut* const out = &s->code.outs[fi];
+    if (out->pmops != NULL)
+    {
+        const WfOptB2FuncOut kept = *out;
+        uint32_t at = out->bb_pmop_off[0];
+        while (at + 1u < out->pmop_count && (out->pcerts[at].vmop == BUSTER_WF_B2_VMOP_NONE || out->pmops[at].src0_reg >= 16u))
+        {
+            at += 1u;
+        }
+        WfOptPhysMop* const pm = &out->pmops[at];
+        const WfOptPhysMop was = *pm;
+        for (uint32_t k = 0u; k < B2X_CONTROLS; k += 1u)
+        {
+            WfOptB2VerifyErr err;
+            bool planted = k != B2X_CONTROL_REGISTER;
+            for (uint32_t r = 0u; r < 16u && !planted; r += 1u)
+            {
+                // Another register can hold the same value.
+                pm->src0_reg = (uint8_t)r;
+                planted = wf_b2v_allocatable((uint8_t)r) && r != was.src0_reg && b2x_cause(s, fi, &err) == B2X_REJECTED;
+            }
+            if (k == B2X_CONTROL_MEANING)
+            {
+                pm->op = WF_MOP2_OP_COUNT;
+            }
+            else if (k == B2X_CONTROL_OUTPUT)
+            {
+                memset(out, 0, sizeof(*out));
+            }
+            const B2xFinding f = b2x_find(s, c, BUSTER_B2X_RUN_CAP, NULL, runs);
+            const bool refused = planted && !b2x_as_expected(known, &f);
+            tally[k].seeded += 1u;
+            tally[k].rejected += refused ? 1u : 0u;
+            if (!refused)
+            {
+                fprintf(stderr, "[exec] FAIL: %s with %s is taken for what it was: it %s and %s\n", c->name, tally[k].name, b2x_verdict_names[f.verdict], b2x_cause_names[f.cause]);
+            }
+            *out = kept;
+            *pm = was;
+        }
+    }
 }
 
 // Runs every generated function as machine operations and as IR over INPUTS inputs at most, then, with FAULTS, the seeded
@@ -967,54 +1194,38 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
             [B2X_FAULT_EDGE_MOVE] = { .name = "dropped edge move" },
         },
     };
+    B2xFaultTally controls[B2X_CONTROLS] = {
+        [B2X_CONTROL_REGISTER] = { .name = "another operand register" },
+        [B2X_CONTROL_MEANING] = { .name = "an unknown operation" },
+        [B2X_CONTROL_OUTPUT] = { .name = "no operations" },
+    };
     const uint64_t t0 = b2x_now_ns();
     bool ok = s != NULL && shapes != NULL && b2x_suite_open(s);
     uint32_t counts[B2X_VERDICTS] = { 0u };
     uint32_t wrong = 0u;
-    uint32_t crowded = 0u;
     uint64_t runs = 0u;
     for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
     {
         const B2xCase* const c = &s->gen.cases[i];
         const B2xKnown* const known = b2x_known_fault(c->name);
-        const enum B2xVerdict want = known != NULL ? (enum B2xVerdict)known->verdict : B2X_MATCH;
         memset(&shapes[1], 0, sizeof(shapes[1]));
-        const enum B2xVerdict got = b2x_run_case(s, c, known == NULL ? inputs : BUSTER_B2X_RUN_CAP, &shapes[1], &runs);
-        counts[got] += 1u;
+        const B2xFinding f = b2x_find(s, c, known == NULL ? inputs : BUSTER_B2X_RUN_CAP, &shapes[1], &runs);
+        counts[f.verdict] += 1u;
         if (known != NULL)
         {
             known_runs[known - b2x_known] += 1u;
         }
-        if (got == B2X_MATCH)
+        if (f.verdict == B2X_MATCH)
         {
             b2x_add_shapes(shapes, &shapes[1]);
         }
-        // K-RA loses a value where every register is live (#5946), and which functions that hits depends on its choices.
-        // So a function with that many values may go wrong, but only where the checker rejects it.
-        if (got != want && c->inputs == B2X_RANDOM && b2x_checker_rejects(s, s->mod.syms[b2x_symbol(s, c->name)].func_idx))
-        {
-            crowded += 1u;
-        }
-        else if (got != want)
+        if (!b2x_as_expected(known, &f))
         {
             wrong += 1u;
-            if (wrong <= 40u && known != NULL)
+            if (wrong <= 40u)
             {
-                fprintf(stderr, "[exec] FAIL: %s %s, not as expected by its entry for #%u in b2x_known: if that is fixed, take it off\n", c->name, b2x_verdict_names[got],
-                        known->issue);
+                b2x_report(s, c, known, &f);
             }
-            else if (wrong <= 40u)
-            {
-                fprintf(stderr, "[exec] FAIL: %s %s: %s\n", c->name, b2x_verdict_names[got], s->pair.why);
-            }
-        }
-    }
-    for (uint32_t i = 0u; ok && i < BUSTER_B2X_COUNT(b2x_known); i += 1u)
-    {
-        if (known_runs[i] == 0u)
-        {
-            fprintf(stderr, "[exec] FAIL: no function is called %s, which b2x_known lists\n", b2x_known[i].name);
-            wrong += 1u;
         }
     }
     const uint64_t t1 = b2x_now_ns();
@@ -1022,10 +1233,7 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
     {
         printf("[exec] run: %u functions over %llu inputs: %u match the IR, %u differ, %u have an operation without a meaning, %u are not compiled; %u not as expected (%.0f ms)\n",
                s->gen.count, (unsigned long long)runs, counts[B2X_MATCH], counts[B2X_MISMATCH], counts[B2X_REFUSED], counts[B2X_GIVEN_UP], wrong, (double)(t1 - t0) / 1e6);
-        if (crowded == 0u)
-        {
-            fprintf(stderr, "[exec] FAIL: every function with more values than registers matches: if #5946 is fixed, take its allowance out of b2x_run_suite\n");
-        }
+        wrong += b2x_check_known(known_runs);
     }
     for (uint32_t i = 0u; ok && faults && i < s->gen.count; i += 1u)
     {
@@ -1035,12 +1243,21 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         {
             b2x_fault_func(&f);
         }
+        if (f.c->inputs == B2X_RANDOM)
+        {
+            b2x_control(s, f.c, controls, &f.runs);
+        }
     }
     bool seen = true;
     for (uint32_t k = 0u; ok && faults && k < B2X_FAULT_COUNT; k += 1u)
     {
         printf("[exec]   seeded %-26s %6u, seen %6u\n", f.tally[k].name, f.tally[k].seeded, f.tally[k].rejected);
         seen = seen && f.tally[k].seeded != 0u && f.tally[k].seeded == f.tally[k].rejected;
+    }
+    for (uint32_t k = 0u; ok && faults && k < B2X_CONTROLS; k += 1u)
+    {
+        printf("[exec]   control %-25s %6u, caught %4u\n", controls[k].name, controls[k].seeded, controls[k].rejected);
+        seen = seen && controls[k].seeded != 0u && controls[k].seeded == controls[k].rejected;
     }
     if (ok && faults)
     {
@@ -1053,5 +1270,5 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
     }
     free(s);
     free(shapes);
-    return ok && wrong == 0u && crowded != 0u && seen && covers;
+    return ok && wrong == 0u && seen && covers;
 }

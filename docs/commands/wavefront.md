@@ -1388,9 +1388,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     pattern by type and address form, all 14 floating predicates with NaN and both zeros, 200 random functions with more
     live values than registers. Each runs over up to 1,000 combinations of boundary values. Seven kinds of fault are then
     seeded one at a time, and some input must show each.
-  - **Known faults** are listed in `b2x_known` with their issue (#5832, #5947). A function on the list must still fail in
-    the way it says, so a fix takes its entries off. A function with more live values than registers may go wrong where
-    `--verify`'s checker rejects it as well (#5946); once none does, the allowance has to go.
+  - **Known faults** are listed in `b2x_known`, each with its issue, how many functions it covers, whether they differ, have
+    an operation without a meaning or are not compiled, and what `--verify`'s checker says of them. All of that must hold,
+    and every other function must match and be accepted, so a fix takes its entries off. #5832 and #5947 are wrong
+    selections. #5946 is K-RA with every register live: 12 random functions, each under the one of its three faults that
+    the operations show. A change to K-RA can move those 12; the gate prints the entries that it finds.
+  - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
+    may be taken for what `b2x_known` says of it.
   - **Refused programs** (`b1_b2_refusals`): `00204.c` passes `long double`, and two op-families pass `__int128`, which
     B2 does not pass as the ABI does (#5829). With `00144.c`, which the IR interpreter stops, 218 of c-testsuite's 220 match.
   - `wf_gates` runs all of these; its `sqlite` gate has the `--dump` form, and `san` runs `--exec --inputs 40` under
