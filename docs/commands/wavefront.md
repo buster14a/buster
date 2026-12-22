@@ -550,6 +550,26 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
 
+## Type extras: qualifiers, `signed char` and `long long` (#5959)
+
+A type word (24 bits) says neither how a type is qualified nor whether `char` was written `signed char` or `long`
+`long long`. `WfTyEx` (`BUSTER_WF_TYEX_*`, 13 bits) does, for `_Generic`, `__typeof__`, `__auto_type` and the few places
+that ask whether an object is `const` or `volatile`.
+
+- **Levels:** level 0 is the type itself, level 1 what it points to, and so on, with a bit each for `const` (six levels)
+  and `volatile` (five). A deeper qualifier is dropped, and `restrict` isn't recorded. An array is on its elements'
+  level, and a pointer to a function on its return type's. So a declarator's `*` and the operator `&` shift the levels up
+  (`wf_tyex_ptr`), `*` and `[]` shift them down (`wf_tyex_deref`), a qualifier's token sets level 0's bit
+  (`wf_tyex_qual`), and two types match when their words and extras are equal (`wf_generic_types_match_cold`).
+- **Where they are:** `ident_ty_extra` for a name, `last_ty_extra` for the type just parsed, `WfStructField.bf_meta` for
+  a member, and the top 13 bits of a parameter's identifier word (`wf_param_pack`). A new way to declare something has
+  to set them. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the
+  outer name's back.
+- **Not covered:** the signatures of functions (`wf_fnptr_types_compatible_cold`) compare type words alone, and
+  redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 145 types from every kind of declaration, call and
+  expression, against clang, at every tile target.
+
 ## M0 instrumentation and verification commands
 
 The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
@@ -1333,8 +1353,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     nested-block locals and `for`-loop counters in both `wf_stmt_local_decl_warm` and
     `wf_lower_local_decl_loop_cold`, with block-exit register reuse (`WfUndo.prev_next_callee`, suppressed once
     any `goto`, named label, `&&label`, or computed `goto *` sets `fn_pad0` bit 1), high-water
-    `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking (bit 4 of
-    `ident_ty_extra`/`last_ty_extra`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
+    `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking
+    (`BUSTER_WF_TYEX_TOP_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
     narrowing (`wf_emit_narrow_warm`) on register-homed initializers, `({ ... })` reentrancy, and braced scalar
     initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
     across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
@@ -1440,7 +1460,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 2 since #5959, which gave a symbol's type extras 16 bits. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
 - **Optimizing-path M0 runtime/legality suite (`wf_opt_bench`, `tests/wavefront/opt_bench/`):**
   ```sh
   clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_bench.c -o build/wf_opt_bench -lm
@@ -2547,7 +2567,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
   `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
   `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
-  first non-default visibility a declaration gives an identifier sticks in bits 5-6 of `ident_ty_extra` (a later
+  first non-default visibility a declaration gives an identifier sticks in bits 13-14 of `ident_ty_extra` (a later
   default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
   explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
   `wf_ident_vis_get`). `WfObjSym.type` keeps
@@ -2579,7 +2599,7 @@ clang's object or stop the compile with a diagnostic naming them:
 
 - **`weak` and `visibility` on any declaration.** A file-scope declarator's attributes reach a hook once its name and
   trailing attributes are known (`wf_note_decl_link`, one predicted test of `decl_link_attrs` for every other
-  declaration). `weak` sets bit 7 of `ident_ty_extra` (`BUSTER_WF_IDENT_WEAK_BIT`); `wf_build_elf` then binds every
+  declaration). `weak` sets bit 15 of `ident_ty_extra` (`BUSTER_WF_IDENT_WEAK_BIT`); `wf_build_elf` then binds every
   global symbol of the name `STB_WEAK`, defined or undefined, as clang does when any declaration is weak
   (`wf_apply_attr_weak_cold`, run only when a unit had one); a weak static fails, as in clang. `visibility("hidden"
   | "internal" | "protected" | "default")` goes through #5303's per-identifier visibility bits, the attribute taking

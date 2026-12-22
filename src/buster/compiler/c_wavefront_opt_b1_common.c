@@ -1137,13 +1137,14 @@ static bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
     return binary128 || complex;
 }
 
-// Declares a local. The engine's own evaluators and parsers, which constant expressions, typeof and local types go through,
-// find it in binds, where only its type counts; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
-static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
-                                  uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
+// Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
+// have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
+// go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
+#define BUSTER_WF_B1_LOC_TYPEDEF 8u
+static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx ex, uint32_t var_id, uint32_t sym_id,
+                           uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
-    (void)wf_b1_refuse_type(fc, wf_ty);
     if (ident_id != 0u && ident_id < mc->ident_cap)
     {
         if ((mc->loc_flags[ident_id] & 4u) == 0u && fc->loc_dirty_count < fc->loc_dirty_cap)
@@ -1165,13 +1166,21 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
-        wf_bind_push(mc->eng, ident_id, wf_bind_local_stack(0, wf_ty));
+        wf_bind_push(mc->eng, ident_id, bind, ex);
         mc->loc_var[ident_id] = var_id;
         mc->loc_wf_ty[ident_id] = wf_ty;
         mc->loc_opt_ty[ident_id] = opt_ty;
         mc->loc_sym[ident_id] = sym_id;
         mc->loc_flags[ident_id] = (uint8_t)((flags & ~4u) | 4u);
     }
+}
+
+// Declares a local variable, of which only the type counts in binds.
+static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
+                                  uint32_t wf_ty, WfTyEx ex, uint32_t opt_ty, uint8_t flags)
+{
+    (void)wf_b1_refuse_type(fc, wf_ty);
+    wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), ex, var_id, sym_id, wf_ty, opt_ty, flags);
 }
 
 static inline void wf_b1_loc_pop_to(WfB1FnCtx* fc, uint32_t mark)
