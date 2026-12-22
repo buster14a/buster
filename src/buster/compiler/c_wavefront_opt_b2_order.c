@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront optimizing path B2 block order (#5520, #5523 Opt-2.3): the reverse post-order that the producer's kernels run
+// in (wf_b2_compute_rpo) and the natural-loop depth its weights use (wf_b2_compute_exact_loop_depth). The checker does not
+// include this file: it finds the reachable blocks itself and checks the order it is given (#5834).
+// Zero recursion, single return per function, zero goto.
+#pragma once
+
+#include <buster/compiler/c_wavefront_opt_b2.h>
+
+#if defined(__clang__)
+#define BUSTER_B2_ORDER_NOVEC _Pragma("clang loop vectorize(disable) unroll(disable)")
+#else
+#define BUSTER_B2_ORDER_NOVEC
+#endif
+
+static inline size_t wf_b2_order_align64(size_t n)
+{
+    return (n + 63u) & ~(size_t)63u;
+}
+
+// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer).
+static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn,
+                                                                     const uint32_t* restrict rpo_order,
+                                                                     const uint32_t* restrict rpo_num,
+                                                                     uint32_t rpo_count, uint32_t* restrict out_depth,
+                                                                     uint8_t* restrict out_is_hdr)
+{
+    bool ok = true;
+    const uint32_t nb = fn->block_count;
+    const size_t saved = scratch->used;
+    memset(out_depth, 0, (size_t)nb * sizeof(uint32_t));
+    if (out_is_hdr != NULL)
+    {
+        memset(out_is_hdr, 0, (size_t)nb);
+    }
+    if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 0u)
+    {
+        const WfOptBlock* const restrict blocks = fn->blocks;
+        const uint32_t* const restrict succs = fn->succs;
+        const uint32_t* const restrict preds = fn->preds;
+        const uint32_t max_be = fn->succ_count + 1u;
+        const size_t sz_nb = wf_b2_order_align64((size_t)nb * sizeof(uint32_t));
+        const size_t sz_be = wf_b2_order_align64((size_t)max_be * sizeof(uint32_t));
+        uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 4u + sz_be * 2u, 64u);
+        if (slab == NULL)
+        {
+            ok = false;
+        }
+        else
+        {
+            uint32_t* const restrict hdr_head = (uint32_t*)(slab + 0u);
+            uint32_t* const restrict hdrs = (uint32_t*)(slab + sz_nb);
+            uint32_t* const restrict mark = (uint32_t*)(slab + sz_nb * 2u);
+            uint32_t* const restrict wl = (uint32_t*)(slab + sz_nb * 3u);
+            uint32_t* const restrict be_src = (uint32_t*)(slab + sz_nb * 4u);
+            uint32_t* const restrict be_next = (uint32_t*)(slab + sz_nb * 4u + sz_be);
+            memset(hdr_head, 0xFF, (size_t)nb * sizeof(uint32_t));
+            uint32_t be_cnt = 0u;
+            uint32_t nhdr = 0u;
+            for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
+            {
+                const uint32_t u = rpo_order[ri];
+                const WfOptBlock* const blk = &blocks[u];
+                const uint32_t so = blk->succ_off;
+                const uint32_t sc = blk->succ_count;
+                BUSTER_B2_ORDER_NOVEC
+                for (uint32_t s = 0u; s < sc; s += 1u)
+                {
+                    const uint32_t h = succs[so + s];
+                    if (h < nb && rpo_num[h] <= ri)
+                    {
+                        // Check if h dominates u via stored dom_parent chain; also record back-edge for irreducible headers.
+                        uint32_t cur = u;
+                        uint32_t steps = 0u;
+                        bool doms = (cur == h);
+                        BUSTER_B2_ORDER_NOVEC
+                        while (!doms && cur != 0u && cur < nb && steps < nb)
+                        {
+                            cur = blocks[cur].dom_parent;
+                            if (cur == h)
+                            {
+                                doms = true;
+                            }
+                            steps += 1u;
+                        }
+                        if (doms || (blocks[h].flags & BUSTER_WF_BB_IRREDUCIBLE) != 0u)
+                        {
+                            if (hdr_head[h] == UINT32_MAX)
+                            {
+                                hdrs[nhdr] = h;
+                                nhdr += 1u;
+                                if (out_is_hdr != NULL)
+                                {
+                                    out_is_hdr[h] = 1u;
+                                }
+                            }
+                            be_src[be_cnt] = u;
+                            be_next[be_cnt] = hdr_head[h];
+                            hdr_head[h] = be_cnt;
+                            be_cnt += 1u;
+                        }
+                    }
+                }
+            }
+            if (nhdr > 0u)
+            {
+                memset(mark, 0, (size_t)nb * sizeof(uint32_t));
+                uint32_t stamp = 1u;
+                for (uint32_t hi = 0u; hi < nhdr; hi += 1u)
+                {
+                    const uint32_t h = hdrs[hi];
+                    stamp += 1u;
+                    mark[h] = stamp;
+                    out_depth[h] += 1u;
+                    uint32_t top = 0u;
+                    BUSTER_B2_ORDER_NOVEC
+                    for (uint32_t ei = hdr_head[h]; ei != UINT32_MAX; ei = be_next[ei])
+                    {
+                        const uint32_t tail = be_src[ei];
+                        if (mark[tail] != stamp)
+                        {
+                            mark[tail] = stamp;
+                            out_depth[tail] += 1u;
+                            wl[top] = tail;
+                            top += 1u;
+                        }
+                    }
+                    BUSTER_B2_ORDER_NOVEC
+                    while (top > 0u)
+                    {
+                        top -= 1u;
+                        const uint32_t cur = wl[top];
+                        const WfOptBlock* const cb = &blocks[cur];
+                        const uint32_t po = cb->pred_off;
+                        const uint32_t pc = cb->pred_count;
+                        BUSTER_B2_ORDER_NOVEC
+                        for (uint32_t p = 0u; p < pc; p += 1u)
+                        {
+                            const uint32_t pr = preds[po + p];
+                            if (pr < nb && rpo_num[pr] != UINT32_MAX && mark[pr] != stamp)
+                            {
+                                // For irreducible cycles without dominance, stop at entry block 0.
+                                if (pr == 0u && h != 0u)
+                                {
+                                    continue;
+                                }
+                                mark[pr] = stamp;
+                                out_depth[pr] += 1u;
+                                wl[top] = pr;
+                                top += 1u;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+// Iterative DFS RPO for >64-block functions (41% of SQLite IR rows -> hot, NOT cold!).
+static __attribute__((noinline)) bool wf_b2_compute_rpo_wide(WfOptIrArena* scratch, const WfOptFunc* fn,
+                                                             uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
+                                                             uint32_t* out_rpo_count)
+{
+    bool ok = false;
+    const uint32_t nb = fn->block_count;
+    const size_t saved = scratch->used;
+    const uint32_t vwords = (nb + 63u) >> 6;
+    const size_t sz_nb = wf_b2_order_align64((size_t)nb * sizeof(uint32_t));
+    const size_t sz_vis = wf_b2_order_align64((size_t)vwords * sizeof(uint64_t));
+    uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 2u + sz_vis, 64u);
+    if (slab != NULL)
+    {
+        uint32_t* const restrict stk_b = (uint32_t*)(slab + 0u);
+        uint32_t* const restrict stk_s = (uint32_t*)(slab + sz_nb);
+        uint64_t* const restrict vis = (uint64_t*)(slab + sz_nb * 2u);
+        memset(vis, 0, (size_t)vwords * sizeof(uint64_t));
+        const WfOptBlock* const restrict blocks = fn->blocks;
+        const uint32_t* const restrict succs = fn->succs;
+        uint32_t cur_b = 0u;
+        uint32_t cur_s = 0u;
+        uint32_t top = 0u;
+        uint32_t out_pos = nb;
+        vis[0] = UINT64_C(1);
+        for (;;)
+        {
+            const WfOptBlock* const blk = &blocks[cur_b];
+            const uint32_t sc = blk->succ_count;
+            const uint32_t so = blk->succ_off;
+            bool pushed = false;
+            BUSTER_B2_ORDER_NOVEC
+            while (cur_s < sc)
+            {
+                const uint32_t nxt = succs[so + cur_s];
+                cur_s += 1u;
+                const uint64_t bit = UINT64_C(1) << (nxt & 63u);
+                if (nxt < nb && (vis[nxt >> 6] & bit) == 0u)
+                {
+                    vis[nxt >> 6] |= bit;
+                    stk_b[top] = cur_b;
+                    stk_s[top] = cur_s;
+                    top += 1u;
+                    cur_b = nxt;
+                    cur_s = 0u;
+                    pushed = true;
+                    break;
+                }
+            }
+            if (!pushed)
+            {
+                out_pos -= 1u;
+                rpo_order[out_pos] = cur_b;
+                rpo_num[cur_b] = out_pos;
+                if (top == 0u)
+                {
+                    break;
+                }
+                top -= 1u;
+                cur_b = stk_b[top];
+                cur_s = stk_s[top];
+            }
+        }
+        const uint32_t po_cnt = nb - out_pos;
+        if (__builtin_expect(out_pos > 0u, 0))
+        {
+            memset(rpo_num, 0xFF, (size_t)nb * sizeof(uint32_t));
+            memmove(rpo_order, rpo_order + out_pos, (size_t)po_cnt * sizeof(uint32_t));
+            BUSTER_B2_ORDER_NOVEC
+            for (uint32_t i = 0u; i < po_cnt; i += 1u)
+            {
+                rpo_num[rpo_order[i]] = i;
+            }
+        }
+        *out_rpo_count = po_cnt;
+        ok = true;
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+// Branchless forward-acyclic fast tier + iterative DFS RPO from bb0 (zero recursion; <= 64-block register bitset).
+static __attribute__((noinline)) bool wf_b2_compute_rpo(WfOptIrArena* scratch, const WfOptFunc* fn,
+                                                        uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
+                                                        uint32_t* out_rpo_count)
+{
+    bool ok = false;
+    const uint32_t nb = fn->block_count;
+    *out_rpo_count = 0u;
+    if (nb == 1u)
+    {
+        rpo_order[0] = 0u;
+        rpo_num[0] = 0u;
+        *out_rpo_count = 1u;
+        ok = true;
+    }
+    else if (nb > 1u && nb <= 64u)
+    {
+        const WfOptBlock* const restrict blocks = fn->blocks;
+        const uint32_t* const restrict succs = fn->succs;
+        // Fast branchless forward-order check for acyclic functions (skips DFS & branch mispredicts completely!).
+        if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u)
+        {
+            uint64_t reach = UINT64_C(1);
+            bool all_fwd = true;
+            const bool has_succs = (fn->succ_count > 0u);
+            BUSTER_B2_ORDER_NOVEC
+            for (uint32_t b = 0u; b < nb; b += 1u)
+            {
+                const uint64_t rbit = (reach >> b) & UINT64_C(1);
+                const WfOptBlock* const blk = &blocks[b];
+                const uint32_t sc = blk->succ_count;
+                const uint32_t so = blk->succ_off;
+                if (has_succs)
+                {
+                    const uint32_t s0 = sc >= 1u ? succs[so] : nb;
+                    const uint32_t s1 = sc >= 2u ? succs[so + 1u] : nb;
+                    reach |= ((s0 < nb ? rbit : UINT64_C(0)) << (s0 & 63u)) |
+                             ((s1 < nb ? rbit : UINT64_C(0)) << (s1 & 63u));
+                    all_fwd = all_fwd && ((rbit == UINT64_C(0)) || (s0 > b && s1 > b));
+                    if (__builtin_expect(sc > 2u && rbit != UINT64_C(0), 0))
+                    {
+                        BUSTER_B2_ORDER_NOVEC
+                        for (uint32_t s = 2u; s < sc; s += 1u)
+                        {
+                            const uint32_t nxt = succs[so + s];
+                            all_fwd = all_fwd && (nxt > b && nxt < nb);
+                            reach |= ((nxt < nb ? UINT64_C(1) : UINT64_C(0)) << (nxt & 63u));
+                        }
+                    }
+                }
+            }
+            if (__builtin_expect(all_fwd, 1))
+            {
+                const uint64_t all_m = nb == 64u ? UINT64_MAX : ((UINT64_C(1) << nb) - UINT64_C(1));
+                if (__builtin_expect(reach == all_m, 1))
+                {
+                    BUSTER_B2_ORDER_NOVEC
+                    for (uint32_t b = 0u; b < nb; b += 1u)
+                    {
+                        rpo_order[b] = b;
+                        rpo_num[b] = b;
+                    }
+                    *out_rpo_count = nb;
+                    ok = true;
+                }
+                else
+                {
+                    memset(rpo_num, 0xFF, (size_t)nb * sizeof(uint32_t));
+                    uint32_t cnt = 0u;
+                    uint64_t m = reach;
+                    BUSTER_B2_ORDER_NOVEC
+                    while (m != 0u)
+                    {
+                        const uint32_t b = (uint32_t)__builtin_ctzll(m);
+                        m &= m - 1u;
+                        rpo_order[cnt] = b;
+                        rpo_num[b] = cnt;
+                        cnt += 1u;
+                    }
+                    *out_rpo_count = cnt;
+                    ok = true;
+                }
+            }
+        }
+        if (!ok)
+        {
+            memset(rpo_num, 0xFF, (size_t)nb * sizeof(uint32_t));
+            uint64_t vis = UINT64_C(1);
+            uint32_t stk_b[64];
+            uint32_t stk_s[64];
+            uint32_t cur_b = 0u;
+            uint32_t cur_s = 0u;
+            uint32_t top = 0u;
+            uint32_t out_pos = nb;
+            for (;;)
+            {
+                const WfOptBlock* const blk = &blocks[cur_b];
+                const uint32_t sc = blk->succ_count;
+                const uint32_t so = blk->succ_off;
+                bool pushed = false;
+                BUSTER_B2_ORDER_NOVEC
+                while (cur_s < sc)
+                {
+                    const uint32_t nxt = succs[so + cur_s];
+                    cur_s += 1u;
+                    const uint64_t nbit = UINT64_C(1) << (nxt & 63u);
+                    if (nxt < nb && (vis & nbit) == 0u)
+                    {
+                        vis |= nbit;
+                        stk_b[top] = cur_b;
+                        stk_s[top] = cur_s;
+                        top += 1u;
+                        cur_b = nxt;
+                        cur_s = 0u;
+                        pushed = true;
+                        break;
+                    }
+                }
+                if (!pushed)
+                {
+                    out_pos -= 1u;
+                    rpo_order[out_pos] = cur_b;
+                    rpo_num[cur_b] = out_pos;
+                    if (top == 0u)
+                    {
+                        break;
+                    }
+                    top -= 1u;
+                    cur_b = stk_b[top];
+                    cur_s = stk_s[top];
+                }
+            }
+            const uint32_t po_cnt = nb - out_pos;
+            if (__builtin_expect(out_pos > 0u, 0))
+            {
+                memmove(rpo_order, rpo_order + out_pos, (size_t)po_cnt * sizeof(uint32_t));
+                BUSTER_B2_ORDER_NOVEC
+                for (uint32_t i = 0u; i < po_cnt; i += 1u)
+                {
+                    rpo_num[rpo_order[i]] = i;
+                }
+            }
+            *out_rpo_count = po_cnt;
+            ok = true;
+        }
+    }
+    else if (nb > 64u)
+    {
+        ok = wf_b2_compute_rpo_wide(scratch, fn, rpo_order, rpo_num, out_rpo_count);
+    }
+    return ok;
+}
