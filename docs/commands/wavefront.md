@@ -2406,8 +2406,10 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
 A `#` or `%:` starts a directive only as the first token of its logical line, with splices and comments before it as
 white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #define Q 7` is an error.
 
-- **The test** is `wf_hash_starts_line`, asked wherever the lexer reaches a `#`: from the vector loop, from the rare path
-  and for a `%:`. Nearly every directive follows an unescaped newline, which two byte compares settle. The directive
+- **The test** is `wf_hash_starts_line`, asked wherever the lexer reaches a `#`: in `wf_lex_hash_warm`, which the vector
+  loop and the rare path call, and for a `%:`. It is there and not in the vector loop so that `wf_lex_tile_core` and the
+  hot functions behind it keep their size and places. Nearly every directive follows an unescaped newline, which two
+  byte compares settle. The directive
   after a directive (`wf_handle_directive`'s own loop) and the one after a comment's newline are at a line's start by
   construction. A skipped group asks its own scan (#5293), which shares `wf_lex_to_hash_cold`.
 - **`wf_hash_starts_line_cold`** takes the rest. White space back to an unescaped newline is a line start, and a token's

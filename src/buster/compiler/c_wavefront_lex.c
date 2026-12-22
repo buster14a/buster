@@ -5674,6 +5674,14 @@ static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
     return next;
 }
 
+// Whether an unescaped newline is right before the '#' at pos, as it is for nearly every directive. One test of the two
+// bytes before it: a `\` or CR before the newline (a splice, or a CR LF line end) and the six rare bytes that the mask
+// takes with them, as in wf_skip_hash_class, say no and leave it to wf_hash_starts_line_cold.
+static inline __attribute__((always_inline)) bool wf_hash_after_newline(const uint8_t* src, uint64_t pos)
+{
+    return pos > 1u && src[pos - 1u] == '\n' && (src[pos - 2u] & 0xaeu) != 0x0cu;
+}
+
 // wf_hash_starts_line for a '#' (or '%:') that has more than an unescaped newline before it: white space, a comment, a
 // splice or a token. After the end of a comment or of a spliced line the text from the last place known to be outside
 // comments decides: the last tokens of this round name one, and so does the last '#' checked here, without which many
@@ -5714,11 +5722,10 @@ static bool wf_hash_starts_line_cold(WfEngine* eng, uint64_t pos)
 
 // Whether the '#' (or '%:') at pos, which the lexer meets outside comments and literals, is the first token of its
 // logical line, so that it starts a directive (C17 6.10p2, #5912). Any other '#' is a punctuator that no C syntax takes:
-// a WF_TOK_STRAY, which a macro's argument may spell or drop. Nearly every directive follows an unescaped newline.
+// a WF_TOK_STRAY, which a macro's argument may spell or drop.
 static inline __attribute__((always_inline)) bool wf_hash_starts_line(WfEngine* eng, uint64_t pos)
 {
-    const uint8_t* const src = eng->src;
-    return BUSTER_LIKELY(pos > 1u && src[pos - 1u] == '\n' && src[pos - 2u] != '\\' && src[pos - 2u] != '\r') || wf_hash_starts_line_cold(eng, pos);
+    return BUSTER_LIKELY(wf_hash_after_newline(eng->src, pos)) || wf_hash_starts_line_cold(eng, pos);
 }
 
 // '%' takes the rare path (#5303), so its digraphs cost the vector loop nothing: '%:' is '#' and starts a directive
@@ -5793,6 +5800,23 @@ static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
     }
 }
 
+// The '#' at pos, which the vector loop or the rare path met: a directive, or a stray token. Returns where to go on. The
+// test is here, not in its callers, so that wf_lex_tile_core's code and its neighbours' places stay as they were (#5912).
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
+{
+    uint64_t next = pos + 1u;
+    if (BUSTER_LIKELY(wf_hash_starts_line(eng, pos)))
+    {
+        next = wf_handle_directive(eng, pos);
+    }
+    else
+    {
+        wf_lex_stray_cold(eng, pos);
+    }
+    return next;
+}
+
 // Single preserve_most full-O3 warm handler for #, multi-chunk ", escaped ', \, // (outside hot .text!).
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
@@ -5802,9 +5826,9 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     WfTile* const tile = eng->tile;
     const uint8_t c0 = src[pos];
     uint64_t next = pos + 1u;
-    if (BUSTER_LIKELY(c0 == '#' && wf_hash_starts_line(eng, pos)))
+    if (BUSTER_LIKELY(c0 == '#'))
     {
-        next = wf_handle_directive(eng, pos);
+        next = wf_lex_hash_warm(eng, pos);
     }
     else if (c0 == '"')
     {
@@ -6700,10 +6724,10 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     sp_next_pos = bc_pos;
                     post_special = 2u;
                 }
-                else if (sc == '#' && pre_empty && BUSTER_LIKELY(wf_hash_starts_line(eng, pos + sp)))
+                else if (sc == '#' && pre_empty)
                 {
                     tile->count = count;
-                    pos = wf_handle_directive(eng, pos + sp);
+                    pos = wf_lex_hash_warm(eng, pos + sp);
                     count = tile->count;
                     len = (uint64_t)eng->cur_src_end;
                     if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
