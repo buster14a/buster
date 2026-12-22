@@ -51,6 +51,12 @@ enum WfOptIrType
     WF_IR_TY_COUNT = 19,
 };
 
+// Whether an fconst of type TY has its 16 bytes in the function's constant pool, at the index in its low aux word.
+static inline bool wf_ir_fconst_is_pooled(uint8_t ty)
+{
+    return ty == WF_IR_TY_F80 || ty == WF_IR_TY_V128;
+}
+
 // One definition per opcode (#5679): name, text spelling, fixed SSA operand count (op0..op2; 0 for
 // special ops), result-type rule, packed operand-type rules (op0/op1/op2 bytes), and trait bits.
 // Every table below is expanded from BUSTER_WF_IR_OP_LIST so the enum, name/remap/special/operand
@@ -73,6 +79,7 @@ enum WfOptIrResultRule
     WF_IR_RT_LOAD = 13,
     WF_IR_RT_ATOMIC = 14,
     WF_IR_RT_BITS = 15,
+    WF_IR_RT_FCONST = 16,
 };
 
 enum WfOptIrOperandRule
@@ -146,7 +153,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(NOP, "nop", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(PARAM, "param", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL) \
     BUSTER_WF_IR_OP(ICONST, "iconst", 0u, WF_IR_RT_ICONST, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS) \
-    BUSTER_WF_IR_OP(FCONST, "fconst", 0u, WF_IR_RT_FP, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS) \
+    BUSTER_WF_IR_OP(FCONST, "fconst", 0u, WF_IR_RT_FCONST, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS) \
     BUSTER_WF_IR_OP(SYMADDR, "symaddr", 0u, WF_IR_RT_PTR, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS) \
     BUSTER_WF_IR_OP(BLOCKADDR, "blockaddr", 0u, WF_IR_RT_PTR, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_BLOCKADDR | WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS) \
     BUSTER_WF_IR_OP(ALLOCA, "alloca", 0u, WF_IR_RT_PTR, BUSTER_WF_IR_OT0, WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ALLOCA | WF_IR_TR_B2_USE0_EXTRA | WF_IR_TR_REMAT_ALLOCA) \
@@ -226,9 +233,11 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(SSA_READ, "ssa.read", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_NONE) \
     BUSTER_WF_IR_OP(X86_UN, "x86.un", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(X86_BIN, "x86.bin", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT)
+    BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
+    BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_VEC, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..84 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..86 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -236,8 +245,9 @@ enum WfOptIrOp
 #undef BUSTER_WF_IR_OP
     WF_IR_OP_COUNT,
 };
-_Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_COUNT == 85,
-               "WFIRBIN1 opcode numbering is append-only; keep the 85 row values (#5679)");
+_Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
+                   WF_IR_OP_COUNT == 87,
+               "WFIRBIN1 opcode numbering is append-only; keep the 87 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys. An instruction outside baseline x86-64 is there only when
@@ -270,6 +280,98 @@ enum WfOptX86
     WF_X86_LAST_BIN = WF_X86_BZHI,
     WF_X86_LAST_FIXED = WF_X86_CMPXCHG16B, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
 };
+
+// The operations of vec.un and vec.bin on v128 (#5994): the low byte of the low aux word, whose second byte is the
+// instruction's immediate. Each is one instruction of baseline x86-64 or, for the first four, a move. A row is its name, its
+// text, its shape and the bytes of a lane, which is what an undefined bit of an operand spreads to.
+//   FROM     v128 from the integer or floating point value op0 in the low lane
+//   TO       the low lane, of the result's type
+//   SHUFFLE  op0's 32-bit lanes that the immediate names, two bits each
+//   BITS     bit by bit
+//   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes
+//   UNPACK   the low halves' lanes in turn, op0's first
+//   SHIFT    each lane by the count in op1's low 64 bits; one that is too large leaves zeros or, for psra, signs
+#define BUSTER_WF_VEC_LIST(X) \
+    X(FROM_INT, "from.int", FROM, 0u) /* an i32 or i64, with zeros above it */ \
+    X(FROM_FP, "from.fp", FROM, 0u) /* an f32 or f64; what is above it is undefined */ \
+    X(TO_INT, "to.int", TO, 0u) \
+    X(TO_FP, "to.fp", TO, 0u) \
+    X(PSHUFD, "pshufd", SHUFFLE, 4u) \
+    X(PAND, "pand", BITS, 1u) \
+    X(POR, "por", BITS, 1u) \
+    X(PXOR, "pxor", BITS, 1u) \
+    X(PADDB, "paddb", LANES, 1u) \
+    X(PADDW, "paddw", LANES, 2u) \
+    X(PADDD, "paddd", LANES, 4u) \
+    X(PADDQ, "paddq", LANES, 8u) \
+    X(PSUBB, "psubb", LANES, 1u) \
+    X(PSUBW, "psubw", LANES, 2u) \
+    X(PSUBD, "psubd", LANES, 4u) \
+    X(PSUBQ, "psubq", LANES, 8u) \
+    X(PMULLW, "pmullw", LANES, 2u) \
+    X(PMULUDQ, "pmuludq", LANES, 8u) \
+    X(PCMPEQB, "pcmpeqb", LANES, 1u) \
+    X(PCMPEQW, "pcmpeqw", LANES, 2u) \
+    X(PCMPEQD, "pcmpeqd", LANES, 4u) \
+    X(PCMPGTB, "pcmpgtb", LANES, 1u) /* signed, as the next two */ \
+    X(PCMPGTW, "pcmpgtw", LANES, 2u) \
+    X(PCMPGTD, "pcmpgtd", LANES, 4u) \
+    X(ADDPS, "addps", LANES, 4u) \
+    X(ADDPD, "addpd", LANES, 8u) \
+    X(SUBPS, "subps", LANES, 4u) \
+    X(SUBPD, "subpd", LANES, 8u) \
+    X(MULPS, "mulps", LANES, 4u) \
+    X(MULPD, "mulpd", LANES, 8u) \
+    X(DIVPS, "divps", LANES, 4u) \
+    X(DIVPD, "divpd", LANES, 8u) \
+    X(CMPPS, "cmpps", LANES, 4u) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
+    X(CMPPD, "cmppd", LANES, 8u) \
+    X(PUNPCKLDQ, "punpckldq", UNPACK, 4u) \
+    X(PUNPCKLQDQ, "punpcklqdq", UNPACK, 8u) \
+    X(PSLLW, "psllw", SHIFT, 2u) \
+    X(PSLLD, "pslld", SHIFT, 4u) \
+    X(PSLLQ, "psllq", SHIFT, 8u) \
+    X(PSRLW, "psrlw", SHIFT, 2u) \
+    X(PSRLD, "psrld", SHIFT, 4u) \
+    X(PSRLQ, "psrlq", SHIFT, 8u) \
+    X(PSRAW, "psraw", SHIFT, 2u) \
+    X(PSRAD, "psrad", SHIFT, 4u)
+
+enum WfOptVec
+{
+#define BUSTER_WF_VEC(name, text, shape, lane) WF_VEC_##name,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+    WF_VEC_COUNT,
+    WF_VEC_LAST_UN = WF_VEC_PSHUFD,
+};
+
+enum WfOptVecShape
+{
+    WF_VEC_SHAPE_FROM = 0,
+    WF_VEC_SHAPE_TO = 1,
+    WF_VEC_SHAPE_SHUFFLE = 2,
+    WF_VEC_SHAPE_BITS = 3,
+    WF_VEC_SHAPE_LANES = 4,
+    WF_VEC_SHAPE_UNPACK = 5,
+    WF_VEC_SHAPE_SHIFT = 6,
+};
+
+// The low aux word of operation WHAT with the immediate IMM, and its two parts.
+static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)
+{
+    return what | (imm << 8);
+}
+
+static inline uint32_t wf_ir_vec_what(uint32_t word)
+{
+    return word & 0xFFu;
+}
+
+static inline uint32_t wf_ir_vec_imm(uint32_t word)
+{
+    return word >> 8;
+}
 
 enum WfOptIcmpPred
 {
@@ -422,21 +524,60 @@ enum WfOptAbiClass
     WF_IR_ABI_PAD_SSE = 11,
     WF_IR_ABI_VEC16 = 12, // one vector register
     WF_IR_ABI_MEMORY16 = 13, // memory, at a multiple of 16
-    WF_IR_ABI_COUNT = 14,
+    WF_IR_ABI_MEMORY32 = 14,
+    WF_IR_ABI_MEMORY64 = 15,
+    WF_IR_ABI_VEC32 = 16, // one ymm register, with an AVX target (#5849)
+    WF_IR_ABI_VEC64 = 17, // one zmm register, with an AVX-512 target
+    WF_IR_ABI_COUNT = 18,
 };
 #define BUSTER_WF_IR_ABI_SHIFT 8u
 #define BUSTER_WF_IR_CALL_ABI_SHIFT 14u
 
 // The class of each eightbyte of a class that takes registers: 0 none, 1 a general register, 2 a vector register, and 3 the
-// whole 16 bytes in one vector register.
+// whole 16, 32 or 64 bytes in one vector register.
 static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
 {
     static const uint8_t parts[WF_IR_ABI_COUNT][2] = {
         [WF_IR_ABI_INT] = { 1u, 0u },     [WF_IR_ABI_INT_INT] = { 1u, 1u }, [WF_IR_ABI_SSE] = { 2u, 0u },
         [WF_IR_ABI_SSE_SSE] = { 2u, 2u }, [WF_IR_ABI_INT_SSE] = { 1u, 2u }, [WF_IR_ABI_SSE_INT] = { 2u, 1u },
         [WF_IR_ABI_PAD_INT] = { 0u, 1u }, [WF_IR_ABI_PAD_SSE] = { 0u, 2u }, [WF_IR_ABI_VEC16] = { 3u, 0u },
+        [WF_IR_ABI_VEC32] = { 3u, 0u },   [WF_IR_ABI_VEC64] = { 3u, 0u },
     };
     return cls < WF_IR_ABI_COUNT && part < 2u ? parts[cls][part] : 0u;
+}
+
+// The bytes that each register of an aggregate of class CLS holds.
+static inline uint8_t wf_ir_abi_part_bytes(uint8_t cls)
+{
+    return cls == WF_IR_ABI_VEC64 ? 64u : cls == WF_IR_ABI_VEC32 ? 32u : cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+}
+
+// The bytes of the copy that an aggregate of class CLS is put together in from its registers.
+static inline uint32_t wf_ir_abi_copy_bytes(uint8_t cls)
+{
+    const uint32_t part = wf_ir_abi_part_bytes(cls);
+    return part > 16u ? part : 16u;
+}
+
+// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
+static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
+{
+    return cls != WF_IR_ABI_NONE && cls < WF_IR_ABI_COUNT && (cls != WF_IR_ABI_VEC32 || size == 32u) && (cls != WF_IR_ABI_VEC64 || size == 64u);
+}
+
+// Whether an aggregate of class CLS is returned in the object whose address the caller passes.
+static inline bool wf_ir_abi_in_memory(uint32_t cls)
+{
+    return cls == WF_IR_ABI_MEMORY || (cls >= WF_IR_ABI_MEMORY16 && cls <= WF_IR_ABI_MEMORY64);
+}
+
+// What the offset of an argument of class CLS among those on the stack is a multiple of.
+static inline uint32_t wf_ir_abi_align(uint32_t cls)
+{
+    return cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
+           : cls == WF_IR_ABI_MEMORY32 || cls == WF_IR_ABI_VEC32 ? 32u
+           : cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 ? 16u
+                                                                                           : 8u;
 }
 
 // Whether an argument of class CLS fits the registers left after GPRS and XMMS are taken, in part or not at all; then

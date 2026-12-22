@@ -71,7 +71,7 @@ runs:
         name: ${{ inputs.artifact-name }}-offline
         path: ${{ runner.temp }}/hosted-offline
     # The wavefront gates' item: its own bundle (BUSTER_HOSTED_SET=wavefront), whose apt closure adds the RAD Debugger's
-    # build packages and whose ci directory holds the corpora, which fetch-wavefront.sh then reads from it alone
+    # build packages and whose ci directory holds the corpora, which fetch-pinned.c then reads from it alone
     # (BUSTER_CI_CACHE, BUSTER_CI_OFFLINE): a missing or altered input fails, and is never fetched again.
     - name: Restore this run's wavefront inputs
       if: inputs.wavefront-inputs != ''

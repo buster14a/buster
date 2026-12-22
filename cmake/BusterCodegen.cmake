@@ -178,6 +178,22 @@ function(buster_codegen_tools available missing)
     set(${missing} "${absent}" PARENT_SCOPE)
 endfunction()
 
+# The build's own steps (tools/codegen/build_step.c), built once for every configuration: the splits and joins below,
+# and CMakeLists.txt's post-link check, stand-ins, shift padding, compile database and call-graph check. Its path is
+# BUSTER_BUILD_STEP, which each step's command names and depends on.
+function(buster_build_step)
+    set(directory "${CMAKE_BINARY_DIR}/codegen-tools")
+    get_filename_component(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/codegen/build_step.c" ABSOLUTE)
+    add_custom_command(OUTPUT "${directory}/build_step"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
+        COMMAND "${CMAKE_C_COMPILER}" -std=c17 -O2 -Wall -Wextra -Werror "${source}" -o "${directory}/build_step"
+        DEPENDS "${source}"
+        COMMENT "Building the build's own steps"
+        VERBATIM)
+    add_custom_target(buster_build_step DEPENDS "${directory}/build_step")
+    set(BUSTER_BUILD_STEP "${directory}/build_step" PARENT_SCOPE)
+endfunction()
+
 # The splitters, built once for every configuration with the LLVM they read, at configure-time flags llvm-config gives:
 # split (a sanitizer build's Release, after the optimizer) and presplit (the units in parts, before it), which share
 # split_bitcode.cpp; and comdat and unreferenced, which the join runs and which read ELF alone.
@@ -259,7 +275,7 @@ function(buster_parts_configurations output)
 endfunction()
 
 # Whether the final link merges the objects' identical constants and strings (buster_linker_merges, from
-# BusterSettings.cmake), into `output`: 1 or 0, which the join (BusterCodegenMerge.cmake) reads. Without the setting
+# BusterSettings.cmake), into `output`: 1 or 0, which the join (build_step merge) reads. Without the setting
 # (the build regression's fixture), 0.
 function(buster_codegen_merges output)
     if(buster_linker_merges)
@@ -288,7 +304,6 @@ endfunction()
 # The split, the parts' native generation and the join of unit `name`, whose Release object is bitcode. `options` are
 # the parts' code-generation options (the unit's -march and debug information).
 function(buster_codegen_unit name)
-    set(scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     buster_codegen_merges(merges)
     # The link uses every unit's object, and CMake makes a command whose output the link uses wait for all of them as
     # well (implicit order-only dependencies): the backend's parts, ready at 43.7 s on the 9700X, waited for the
@@ -314,11 +329,10 @@ function(buster_codegen_unit name)
     endif()
     add_custom_command(OUTPUT "${stamp}"
         BYPRODUCTS ${parts} "${exports}" "${locals}"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_OBJECTS:buster_${name}>" "-DDIRECTORY=${directory}"
-            "-DSPLIT=${BUSTER_CODEGEN_SPLIT}" "-DNM=${BUSTER_CODEGEN_NM}" "-DPARTITIONS=${BUSTER_CODEGEN_PARTITIONS}"
-            "-DOPTIONS=${options}" -P "${scripts}/BusterCodegenSplit.cmake"
-        DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_SPLIT}" "${BUSTER_CODEGEN_NM}"
-            "${scripts}/BusterCodegenSplit.cmake"
+        COMMAND "${BUSTER_BUILD_STEP}" split "INPUT=$<TARGET_OBJECTS:buster_${name}>" "DIRECTORY=${directory}"
+            "SPLIT=${BUSTER_CODEGEN_SPLIT}" "NM=${BUSTER_CODEGEN_NM}" "PARTITIONS=${BUSTER_CODEGEN_PARTITIONS}"
+            "OPTIONS=${options}"
+        DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_SPLIT}" "${BUSTER_CODEGEN_NM}" "${BUSTER_BUILD_STEP}"
         COMMENT "Partitioning ${name}'s optimized IR"
         ${explicit}
         VERBATIM)
@@ -354,12 +368,11 @@ function(buster_codegen_unit name)
     endforeach()
     set(native "${directory}/native.o")
     add_custom_command(OUTPUT "${native}"
-        COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${native}" "-DEXPORTS=${exports}" "-DLOCALS=${locals}" "-DOBJECTS=${objects}"
-            "-DLLD=${BUSTER_CODEGEN_LLD}" "-DOBJCOPY=${BUSTER_CODEGEN_OBJCOPY}" "-DNM=${BUSTER_CODEGEN_NM}"
-            "-DREADELF=${BUSTER_CODEGEN_READELF}" "-DCOMDAT=${BUSTER_CODEGEN_COMDAT}" "-DMERGES=${merges}"
-            -P "${scripts}/BusterCodegenMerge.cmake"
+        COMMAND "${BUSTER_BUILD_STEP}" merge "OUTPUT=${native}" "EXPORTS=${exports}" "LOCALS=${locals}" "OBJECTS=${objects}"
+            "LLD=${BUSTER_CODEGEN_LLD}" "OBJCOPY=${BUSTER_CODEGEN_OBJCOPY}" "NM=${BUSTER_CODEGEN_NM}"
+            "READELF=${BUSTER_CODEGEN_READELF}" "COMDAT=${BUSTER_CODEGEN_COMDAT}" "MERGES=${merges}"
         DEPENDS ${objects} "${exports}" "${locals}" "${BUSTER_CODEGEN_LLD}" "${BUSTER_CODEGEN_OBJCOPY}" "${BUSTER_CODEGEN_NM}"
-            "${BUSTER_CODEGEN_READELF}" "${BUSTER_CODEGEN_COMDAT}" "${scripts}/BusterCodegenMerge.cmake"
+            "${BUSTER_CODEGEN_READELF}" "${BUSTER_CODEGEN_COMDAT}" "${BUSTER_BUILD_STEP}"
         COMMENT "Combining ${name}'s native parts"
         ${explicit}
         VERBATIM)
@@ -373,7 +386,6 @@ endfunction()
 # compiles the unit with line tables, which name each function's file for the plan, and presplit writes the parts
 # without them (--strip-debug).
 function(buster_parts_unit name)
-    set(scripts "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     buster_codegen_merges(merges)
     # As in buster_codegen_unit: the commands name every input they read, so that they wait for those alone.
     set(explicit "")
@@ -400,12 +412,10 @@ function(buster_parts_unit name)
     set(develop_options ${BUSTER_DEVELOP_SPLIT_OPTIONS})
     add_custom_command(OUTPUT "${stamp}"
         BYPRODUCTS ${parts} "${exports}" "${locals}" "${sections}"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_OBJECTS:buster_${name}>" "-DDIRECTORY=${directory}"
-            "-DSPLIT=${BUSTER_CODEGEN_PRESPLIT}" "-DNM=${BUSTER_CODEGEN_NM}" "-DPARTITIONS=${partitions}"
-            "-DOPTIONS=$<IF:$<CONFIG:Develop>,${develop_options},${release_options}>"
-            -P "${scripts}/BusterCodegenSplit.cmake"
-        DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_PRESPLIT}" "${BUSTER_CODEGEN_NM}"
-            "${scripts}/BusterCodegenSplit.cmake"
+        COMMAND "${BUSTER_BUILD_STEP}" split "INPUT=$<TARGET_OBJECTS:buster_${name}>" "DIRECTORY=${directory}"
+            "SPLIT=${BUSTER_CODEGEN_PRESPLIT}" "NM=${BUSTER_CODEGEN_NM}" "PARTITIONS=${partitions}"
+            "OPTIONS=$<IF:$<CONFIG:Develop>,${develop_options},${release_options}>"
+        DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_PRESPLIT}" "${BUSTER_CODEGEN_NM}" "${BUSTER_BUILD_STEP}"
         COMMENT "Partitioning ${name}'s IR before the optimizer"
         ${explicit}
         VERBATIM)
@@ -433,13 +443,13 @@ function(buster_parts_unit name)
     # every part inlined or folded away, as the whole unit's optimizer drops it.
     set(native "${directory}/native.o")
     add_custom_command(OUTPUT "${native}"
-        COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${native}" "-DEXPORTS=${exports}" "-DLOCALS=${locals}" "-DOBJECTS=${objects}"
-            "-DLLD=${BUSTER_CODEGEN_LLD}" "-DOBJCOPY=${BUSTER_CODEGEN_OBJCOPY}" "-DNM=${BUSTER_CODEGEN_NM}"
-            "-DREADELF=${BUSTER_CODEGEN_READELF}" "-DCOMDAT=${BUSTER_CODEGEN_COMDAT}" "-DMERGES=${merges}"
-            "-DSECTIONS=${sections}" "-DUNREFERENCED=${BUSTER_CODEGEN_UNREFERENCED}" -P "${scripts}/BusterCodegenMerge.cmake"
+        COMMAND "${BUSTER_BUILD_STEP}" merge "OUTPUT=${native}" "EXPORTS=${exports}" "LOCALS=${locals}" "OBJECTS=${objects}"
+            "LLD=${BUSTER_CODEGEN_LLD}" "OBJCOPY=${BUSTER_CODEGEN_OBJCOPY}" "NM=${BUSTER_CODEGEN_NM}"
+            "READELF=${BUSTER_CODEGEN_READELF}" "COMDAT=${BUSTER_CODEGEN_COMDAT}" "MERGES=${merges}"
+            "SECTIONS=${sections}" "UNREFERENCED=${BUSTER_CODEGEN_UNREFERENCED}"
         DEPENDS ${objects} "${exports}" "${locals}" "${sections}" "${BUSTER_CODEGEN_LLD}" "${BUSTER_CODEGEN_OBJCOPY}"
             "${BUSTER_CODEGEN_NM}" "${BUSTER_CODEGEN_READELF}" "${BUSTER_CODEGEN_COMDAT}" "${BUSTER_CODEGEN_UNREFERENCED}"
-            "${scripts}/BusterCodegenMerge.cmake"
+            "${BUSTER_BUILD_STEP}"
         COMMENT "Combining ${name}'s parts"
         ${explicit}
         VERBATIM)

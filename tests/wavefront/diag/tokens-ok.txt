@@ -34,6 +34,8 @@ tern|int f(int a, int b) { return a ? b ? 1 : 2 : b ? 3 : 4; }
 tern2|int f(int a, int b) { return a ?: b ?: (a ? b : a, b); }
 tern_paren|int f(int a) { return (a ? (1) : (2)) + (a ? a = 1, a : 0); }
 casts|int f(void *p) { return (int)(long)p + (int)*(char *)p + (int)+1 + (int)-1 + (int)~1 + (int)!1 + (int)&*(char *)0 != 0 ; }
+fnptr_nest|int (*(*(*d)(int))(char))(long), (*(*e[2])(int))[3]; int (**f(int a))[2] { return 0; } int (*(*g(int a))(int))(long) { return 0; }
+typeof_fn|int f(int); extern __typeof__(f) g, *h; int k(void) { __typeof__(f) *a[2] = { f, g }, m; F: return (*h)(1) + m(2) + (*a[0])(3) + (int)sizeof(__typeof__(f)); }
 sizeofs|int f(int *p) { return sizeof p + sizeof *p + sizeof(p)[0] + sizeof(int) * 2 + sizeof(int[3]) + sizeof(int *) + sizeof(int (*)(int)) + sizeof (int){ 1 } + _Alignof(int) + sizeof -1 + sizeof !p + sizeof "a" + sizeof("ab"); }
 offs|struct S { int a; struct { int b[3]; } c; }; int x = __builtin_offsetof(struct S, c.b[1]); int f(void) { return __builtin_offsetof(struct S, a) + __builtin_offsetof(struct S, c.b); }
 gen|int f(int a, long *b) { return _Generic(a, int: 1, default: 2) + _Generic((b), long *: 1, const long *: 2, default: 3) + _Generic(a + 1, unsigned long: 1, int: _Generic(b, default: 1)); }

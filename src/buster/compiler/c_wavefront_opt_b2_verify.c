@@ -513,6 +513,8 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_X86_UN] = { WF_MOP2_X86, 1u, 1u, 0u },
     [WF_IR_OP_X86_BIN] = { WF_MOP2_X86, 2u, 1u, 0u },
     [WF_IR_OP_X86_SYS] = { WF_MOP2_X86_SYS, 1u, 1u, 0u },
+    [WF_IR_OP_VEC_UN] = { WF_MOP2_VEC, 1u, 1u, 1u },
+    [WF_IR_OP_VEC_BIN] = { WF_MOP2_VEC, 2u, 1u, 0u },
 };
 
 // A two-operand arithmetic row's forms: both operands in registers, the second an immediate, one of them a folded load,
@@ -596,7 +598,9 @@ static bool wf_b2v_is_wide_row(const WfOptFunc* fn, uint32_t i)
     const bool halves = op == WF_IR_OP_I128_MAKE || op == WF_IR_OP_I128_LO || op == WF_IR_OP_I128_HI;
     const bool computes = !halves && ((op >= WF_IR_OP_ADD && op <= WF_IR_OP_FCMP) || (op >= WF_IR_OP_TRUNC && op <= WF_IR_OP_BITCAST));
     const uint8_t from = computes ? fn->insts[ins->op0].ty : 0u;
-    return computes && (ins->ty == WF_IR_TY_I128 || ins->ty == WF_IR_TY_F80 || from == WF_IR_TY_I128 || from == WF_IR_TY_F80);
+    const bool moves = op == WF_IR_OP_BITCAST && (ins->ty == WF_IR_TY_V128 || from == WF_IR_TY_V128);
+    return computes && !moves &&
+           (ins->ty == WF_IR_TY_I128 || ins->ty == WF_IR_TY_F80 || from == WF_IR_TY_I128 || from == WF_IR_TY_F80);
 }
 
 // The registers left for a call's arguments (System V x86-64 psABI 3.2.3): rdi, rsi, rdx, rcx, r8 and r9, and xmm0..7.
@@ -609,9 +613,9 @@ struct WfB2vAbi
 };
 
 // Where the parts of a value of class CLS and SIZE bytes go: registers REG[0] and REG[1], REG_NONE for a part without one,
-// or, all of it, *STACK bytes into the arguments on the stack. ALIGNED: at a multiple of 16 there. An aggregate goes to
+// or, all of it, *STACK bytes into the arguments on the stack, at a multiple of ALIGN there. An aggregate goes to
 // registers whole or not at all.
-static bool wf_b2v_abi_place(WfB2vAbi* abi, uint8_t cls, uint32_t size, bool aligned, uint8_t reg[2], uint32_t* stack)
+static bool wf_b2v_abi_place(WfB2vAbi* abi, uint8_t cls, uint32_t size, uint32_t align, uint8_t reg[2], uint32_t* stack)
 {
     static const uint8_t gpr[6] = { BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
                                     BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
@@ -641,19 +645,20 @@ static bool wf_b2v_abi_place(WfB2vAbi* abi, uint8_t cls, uint32_t size, bool ali
     }
     else
     {
-        abi->stack = aligned ? (abi->stack + 15u) & ~15u : abi->stack;
+        abi->stack = (abi->stack + align - 1u) & ~(align - 1u);
         *stack = abi->stack;
         abi->stack += (size + 7u) & ~7u;
     }
     return in_regs;
 }
 
-// The class of a value that is no aggregate: INTEGER for integers and pointers, SSE for float, double and vectors, two
-// INTEGERs for __int128, and memory for long double.
+// The class of a value that is no aggregate: INTEGER for integers and pointers, SSE for float and double, SSE and SSEUP for a
+// vector of 16 bytes, two INTEGERs for __int128, and memory for long double.
 static uint8_t wf_b2v_scalar_class(uint8_t ty)
 {
     return ty == WF_IR_TY_I128                                ? (uint8_t)WF_IR_ABI_INT_INT
            : ty == WF_IR_TY_F80                               ? (uint8_t)WF_IR_ABI_X87
+           : ty == WF_IR_TY_V128                              ? (uint8_t)WF_IR_ABI_VEC16
            : wf_b2_type_rclass(ty) == WF_B2_RC_XMM           ? (uint8_t)WF_IR_ABI_SSE
                                                                : (uint8_t)WF_IR_ABI_INT;
 }
@@ -1155,7 +1160,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
     bool ok = !agg_result || (described != 0u && next < fn->const_pool_count);
     const WfOptConst128 result = agg_result && ok ? fn->const_pool[next] : (WfOptConst128){ 0 };
     const uint8_t result_cls = (uint8_t)result.hi;
-    const bool in_memory = result_cls == WF_IR_ABI_MEMORY || result_cls == WF_IR_ABI_MEMORY16;
+    const bool in_memory = wf_ir_abi_in_memory(result_cls);
     const int32_t object = m[n - 1u].disp;
     WfB2vAbi abi = { 0 };
     uint32_t nth_narrow = 0u;
@@ -1204,7 +1209,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
         const uint8_t cls = agg ? (uint8_t)d.hi : wf_b2v_scalar_class(ty);
         const uint8_t w = wf_b2_type_width(ty);
         const uint32_t size = agg ? (uint32_t)d.lo : w;
-        const bool aligned = cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 || ty == WF_IR_TY_I128;
+        const uint32_t align = ty == WF_IR_TY_I128 ? 16u : wf_ir_abi_align(cls);
         const bool narrow = ty == WF_IR_TY_I1 || ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16;
         const bool with_sign = narrow && nth_narrow < 6u && ((meta >> (BUSTER_WF_IR_CALL_SIGNED_SHIFT + nth_narrow)) & 1u) != 0u;
         uint8_t reg[2] = { BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE };
@@ -1215,14 +1220,14 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
         {
             // Takes no room.
         }
-        else if (wf_b2v_abi_place(&abi, cls, size, aligned, reg, &at))
+        else if (wf_b2v_abi_place(&abi, cls, size, align, reg, &at))
         {
             const bool half = ty == WF_IR_TY_I128;
             for (uint32_t part = 0u; part < 2u && ok; part += 1u)
             {
                 if (reg[part] != BUSTER_WF_B2_REG_NONE)
                 {
-                    WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, cls == WF_IR_ABI_VEC16 ? 16u : agg || half ? 8u : w, none, v, none, none);
+                    WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, agg ? wf_ir_abi_part_bytes(cls) : half ? 8u : w, none, v, none, none);
                     want.cc_scale = (uint8_t)(reg[part] | (with_sign ? BUSTER_WF_B2_ARG_SIGNED : 0u));
                     want.flags = agg ? BUSTER_WF_VMOP_F_HAS_MEM : 0u;
                     want.disp = agg || half ? (int32_t)(8u * part) : 0;
@@ -1335,7 +1340,7 @@ static bool wf_b2v_param_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, u
     want.flags = copied ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
     want.disp = object;
     return n == (copied ? 2u : 1u) && wf_b2v_same(c, m, want) && (ins->ty != WF_IR_TY_AGG || cls != WF_IR_ABI_NONE) &&
-           (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, 16u)));
+           (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, wf_ir_abi_copy_bytes(cls))));
 }
 
 // A return: a scalar, with its width and sign, or an aggregate, whose address the operation has, by its class.
@@ -1349,7 +1354,7 @@ static WfOptMop wf_b2v_return(const WfB2vCtx* c, uint32_t i)
     {
         const uint8_t ty = fn->insts[v].ty;
         const bool agg = ty == WF_IR_TY_AGG;
-        const bool wide = ty == WF_IR_TY_F80 || ty == WF_IR_TY_I128;
+        const bool wide = ty == WF_IR_TY_F80 || ty == WF_IR_TY_I128 || ty == WF_IR_TY_V128;
         want.width = wf_b2_type_width(ty);
         want.cc_scale = ty == WF_IR_TY_F80                                        ? BUSTER_WF_B2_RESULT_X87
                         : ty == WF_IR_TY_I128                                     ? BUSTER_WF_B2_RESULT_PAIR
@@ -1720,13 +1725,14 @@ static void wf_b2v_write(WfB2vState* st, uint8_t r, uint32_t v)
 }
 
 // An operation that destroys its first operand: its result's register is src0's.
-static bool wf_b2v_two_address(uint8_t op)
+static bool wf_b2v_two_address(const WfOptMop* m)
 {
+    const uint8_t op = m->op;
     return (op >= WF_MOP2_ADD_RR && op <= WF_MOP2_XOR_RM && op != WF_MOP2_MUL_RI) ||
            (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) || op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
            op == WF_MOP2_CMOVCC || op == WF_MOP2_FNEG || op == WF_MOP2_FMA || op == WF_MOP2_FADD_RR || op == WF_MOP2_FADD_RM ||
            op == WF_MOP2_FSUB_RR || op == WF_MOP2_FSUB_RM || op == WF_MOP2_FMUL_RR || op == WF_MOP2_FMUL_RM ||
-           op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM;
+           op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM || (op == WF_MOP2_VEC && wf_ir_vec_what(m->aux) > WF_VEC_LAST_UN);
 }
 
 // An operation that K-Emit makes several instructions or a library call of, which may write every register a call may.
@@ -1886,7 +1892,7 @@ static const char* wf_b2v_fixed_regs(const WfB2vCtx* c, const WfOptMop* m, const
     {
         bad = pm->src0_reg == rax || pm->idx_reg == rax ? "compare-exchange operand in rax" : NULL;
     }
-    else if (wf_b2v_two_address(m->op))
+    else if (wf_b2v_two_address(m))
     {
         bad = pm->dst_reg == pm->src0_reg ? NULL : "two-address operation does not write over its first operand";
     }

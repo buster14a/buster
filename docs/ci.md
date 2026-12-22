@@ -325,6 +325,11 @@ merge-queue candidates. Other events keep the longer limits, since a dispatched
 fuzz item took 12 minutes. From 15 to 22 December 2026 the longest passing glue
 job took 5.4 minutes and the longest passing drawn job 6.3; one candidate of
 21,000 waited 5 minutes for its runner, and those of its draw may wait for it.
+On a runner that lives, a glue fixture that hangs is killed after 6 minutes, or
+when the step is 8 minutes old, and one that hasn't started by then isn't run,
+so each fails by name and the step has about 90 s left to print every fixture's
+log (#5963). A slow checkout takes from that margin: it is no guarantee.
+`tests/ci/glue-deadline.c` runs the step's own text with short limits.
 The collectors (`collect-1` to `collect-4`) keep their 30 minutes: they wait up
 to 25 for candidates.
 Within a shard, a pull request's or a candidate's runner stops at its first
@@ -873,7 +878,7 @@ racer and the run), the collector assigns the 4 items of its one configuration
 (`race`: `r1` to `r4`), and the judge requires
 each assigned item taken by exactly the racer its assignment names, only by a
 qualifying racer, no racer taking two, and min(4, qualifying racers) items
-assigned. Its control round uploads one name from every racer at once and
+assigned (`tools/ci/claim-race.c`, which checks itself on made-up races first). Its control round uploads one name from every racer at once and
 reports how many succeeded. The C fixture `tests/ci/vector-draw.c` tests the tool's
 collector, candidates (reruns among them), a pool's order, the product waits
 (an earlier attempt's product, a rerun builder's, a builder that ended without
@@ -2230,7 +2235,7 @@ before the queue's last job on 22 December 2026). Together with the linker pool'
 apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
 
 ```sh
-bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+"$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
 # w1; w2 has --only build,opt,san
 wf_gates --except opt,san --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
@@ -2257,7 +2262,7 @@ Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s 
 main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
-directory the corpora `fetch-wavefront.sh` reads through their pins (the
+directory the corpora `fetch-pinned wavefront` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
@@ -2271,7 +2276,7 @@ are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's 
 `Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
 candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
 
-On the 9700X, `benchmark-prepare` stages `fetch-wavefront.sh`'s input layout into the immutable campaign directory
+On the 9700X, `benchmark-prepare` stages `fetch-pinned wavefront`'s input layout into the immutable campaign directory
 from the runner's verified cache (reusing `/var/lib/buster-9700x/corpora/preprocessor-391e729af658` as the corpus
 when present) and runs `./build/wf_gates --inputs <campaign>/wavefront-inputs` with the default `znver5` target before
 any benchmark can start. Those native jobs run the Zen 5 version and don't need `qemu-user`; they don't pass
@@ -2298,7 +2303,7 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
-| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. Each arm runs from a fresh copy of its executable (`--copies 1`, #5789) and is built with its own tree's `tools/wavefront/drivers.flags`; the row says when a tree has none and got the fixed copy (#5964). |
+| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. Each arm runs from a fresh copy of its executable (`--copies 1`, #5789) and is built with its own tree's `tools/wavefront/drivers.flags`; the row says when a tree has none and got the fixed copy (#5964). The harness is the controller's `wf_bench`, whatever the head's is (#5992). |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. Their base control (`main-again`) runs from a copy of its own, so it also measures how far the same bytes in another file read ([`wf_bench`](commands/wavefront.md#timing-and-code-placement-wf_bench-wf_padc)). One copy an arm exposes that noise without averaging it out, so these numbers alone do not clear a borderline 1% difference. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 

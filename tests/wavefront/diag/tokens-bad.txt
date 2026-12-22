@@ -195,6 +195,19 @@ fnptr_ab3|int (*p)(void) q;
 fnptr_l|int f(void) { int (*p q)(void) = 0; return p != 0; }
 fnptr_l2|int f(void) { int (*p)(void) q = 0; return p != 0; }
 td_fnptr|typedef int (*F)(int) G;
+fnptr_twice|int (*p)(int)(int);
+fnptr_twice2|int (*(*p)(int))(int)(int);
+fnptr_twice_l|int f(void) { int (*p)(int)(int) = 0; return p != 0; }
+fnptr_twice_m|struct S { int (*p)(int)(int); }; struct S s; int f(void) { return s.p != 0; }
+fn_ret_twice|int (*f(int))(int)(int);
+fn_ret_arr|int (*(f)(int))(int)[2];
+fn_arr|int (*p[2](int))(int);
+fn_arr_l|int g(void) { int (*(f[2])(int))(int); return 0; }
+fn_member|struct S { int (*(*f(int))(int))(int); }; struct S s; int g(void) { return s.f != 0; }
+typeof_fn_arr|int f(int); __typeof__(f) h[3];
+typeof_fn_arr_l|int f(int); int g(void) { __typeof__(f) h[3]; return 0; }
+typeof_fn_init|int f(int); __typeof__(f) h = f;
+typeof_fn_init_l|int f(int); int g(void) { __typeof__(f) h = f; return 0; }
 td_arr|typedef int A[3] B;
 td_lit|typedef int A 3;
 td_eq|typedef int A = 3;

@@ -306,9 +306,9 @@ static void foreign_literals_map(ForeignLiterals* literals)
     }
 }
 
-// Where the pool has place `at` of section `s`, below its size: a compiler's reference is to a string's start, which is
-// found by a compare of its bucket's first 16. `started` says whether it is one.
-static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, uint32_t at, bool* started)
+// Where the pool has place `at` of section `s`, whose bytes are `bytes`, below its size: a compiler's reference is to a
+// string's start, which is found by a compare of its bucket's first 16. `started` says whether it is one.
+static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint32_t at, bool* started)
 {
     const ExecutableDebugStrings* map = &literals->maps[s];
     uint64_t place = 0;
@@ -327,7 +327,7 @@ static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t
     {
         executable_debug_string_place(map, at, &place);
     }
-    *started = same != 0 || at == 0 || literals->sections[s].bytes[at - 1] == 0;
+    *started = same != 0 || at == 0 || bytes[at - 1] == 0;
     return (uint32_t)place;
 }
 
@@ -366,7 +366,7 @@ static void foreign_literals_symbols(ForeignLiterals* literals, ForeignLiteralLa
                 else
                 {
                     bool started = false;
-                    symbols->value[symbol] = foreign_literals_place(literals, s, (uint32_t)value, &started);
+                    symbols->value[symbol] = foreign_literals_place(literals, s, section->bytes, (uint32_t)value, &started);
                     symbols->atom[symbol] = literals->homes[s];
                 }
             }
@@ -383,6 +383,22 @@ static bool foreign_literals_linear(uint8_t kind)
                             1u << BUSTER_LINK_FIXUP_ABS32 | 1u << BUSTER_LINK_FIXUP_ABS32S | 1u << BUSTER_LINK_FIXUP_GOTOFF64 | 1u << BUSTER_LINK_FIXUP_ABS8 |
                             1u << BUSTER_LINK_FIXUP_ABS16 | 1u << BUSTER_LINK_FIXUP_PC8 | 1u << BUSTER_LINK_FIXUP_PC16 | 1u << BUSTER_LINK_FIXUP_GOTOFF32;
     return (linear >> kind & 1) != 0;
+}
+
+// The addend of a reference through the own symbol of merged section `s`, whose bytes are `bytes`, once the symbol is at the
+// section's first string: `at`, its place in the section before, becomes its string's distance from that one, which fits
+// a field that a place in the section does. False, and nothing in `addend`, for a place that a map can't say.
+static inline bool foreign_literals_addend(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint64_t at, int32_t* addend)
+{
+    const uint64_t size = literals->sections[s].size;
+    bool started = false;
+    const uint32_t place = at < size ? foreign_literals_place(literals, s, bytes, (uint32_t)at, &started) : 0;
+    const bool result = started || (at < size && !(size - at > 4 && bytes[at + 3] == 0));
+    if (result)
+    {
+        *addend = (int32_t)(place - literals->firsts[s]);
+    }
+    return result;
 }
 
 // This lane's references through merged sections' own symbols, 16 targets a gather of their bits: each one's addend
@@ -405,16 +421,8 @@ static void foreign_literals_fixups(ForeignLiterals* literals, ForeignLiteralLan
             if (foreign_literals_linear(kind))
             {
                 const uint32_t s = literals->sections_of[link->symbols.atom[fixups->target[fixup]]] - 1;
-                const ForeignDebugStringSection* section = &literals->sections[s];
-                const uint64_t at = (uint64_t)link_fixup_addend(link, fixup);
-                bool started = false;
-                const uint32_t place = at < section->size ? foreign_literals_place(literals, s, (uint32_t)at, &started) : 0;
-                if (started || (at < section->size && !(section->size - at > 4 && section->bytes[at + 3] == 0)))
-                {
-                    // A place below the section's size fits the field: the addend isn't a wide one.
-                    fixups->addend[fixup] = (int32_t)(place - literals->firsts[s]);
-                }
-                else
+                // A place below the section's size fits the field: the addend isn't a wide one.
+                if (!foreign_literals_addend(literals, s, literals->sections[s].bytes, (uint64_t)link_fixup_addend(link, fixup), &fixups->addend[fixup]))
                 {
                     mine->failed = !foreign_literals_note(odd, &mine->odd_fixups, &mine->odd_fixup_count, fixup) || mine->failed;
                 }
@@ -655,5 +663,21 @@ static void foreign_literals_lane(ForeignLiterals* literals)
         lane_sync();
         scratch_end(odd);
         scratch_end(sections);
+    }
+}
+
+// After a write that moved the link's atoms (ExecutableOptions.atom_places): the merged sections by their atoms' new ids,
+// for the daemon, which keeps the merge with the link (#5900).
+static void foreign_literals_follow(ForeignLiterals* literals, const AtomId* places)
+{
+    for (uint32_t s = 0; s < literals->section_count; s += 1)
+    {
+        literals->sections_of[literals->atoms[s]] = 0;
+    }
+    for (uint32_t s = 0; s < literals->section_count; s += 1)
+    {
+        literals->atoms[s] = places[literals->atoms[s]];
+        literals->homes[s] = places[literals->homes[s]];
+        literals->sections_of[literals->atoms[s]] = s + 1;
     }
 }

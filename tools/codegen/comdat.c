@@ -6,7 +6,7 @@
 //   comdat OBJECT PART...
 //
 // sets GRP_COMDAT again on each section group of OBJECT whose signature names a comdat group of one of the PARTs, the
-// code generator's objects. BusterCodegenMerge.cmake rewrites the parts and their join with llvm-objcopy, which clears
+// code generator's objects. build_step.c rewrites the parts and their join with llvm-objcopy, which clears
 // GRP_COMDAT on every group whose signature symbol is local, deliberately (a localized group is meant to stay apart).
 // The code generator's groups with a local signature are a sanitizer's: AddressSanitizer's module constructor and
 // destructor, internal functions in comdats of their own names, which every unit has and the linker keeps once. As

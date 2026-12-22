@@ -259,6 +259,11 @@ struct WfB1FnCtx
     uint32_t loc_dirty_count;
     uint32_t loc_dirty_cap;
 
+    // The names whose subscript the function assigns to or takes the address of (wf_b1_vec_ident_is_written), once looked for.
+    uint32_t vec_written[16];
+    uint32_t vec_written_count;
+    bool vec_scanned;
+
     uint32_t decl_align; // the largest alignment that the attributes of the declaration being read ask for, or 0
 
     // Current block terminator tracking (prevents emitting instructions after terminator in a block)
@@ -293,8 +298,7 @@ static inline uint8_t wf_b1_ir_ty_from_wfty(const WfEngine* eng, uint32_t wty)
         const uint32_t sid = (base & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         if (sid != 0u && sid <= eng->struct_count && eng->structs[sid].is_vector)
         {
-            const uint32_t sz = eng->structs[sid].size;
-            out = sz == 16u ? WF_IR_TY_V128 : (sz == 32u ? WF_IR_TY_V256 : (sz == 64u ? WF_IR_TY_V512 : WF_IR_TY_AGG));
+            out = eng->structs[sid].size == 16u ? WF_IR_TY_V128 : WF_IR_TY_AGG; // c_wavefront_opt_b1_vec.c
         }
         else
         {
@@ -2675,6 +2679,12 @@ static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v)
                  : wf_ty_fnptr_sig_cold(fc->eng, wf_ty_strip_bitfield(v.wf_ty), 0u);
 }
 
+// c_wavefront_opt_b1_vec.c
+static WfB1Val wf_b1_vec_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs);
+static WfB1Val wf_b1_vec_unary(WfB1FnCtx* fc, uint8_t tok, WfB1Val v);
+static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint32_t dst_opt_ty);
+static WfB1Val wf_b1_vec_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx);
+
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs)
 {
@@ -2700,6 +2710,10 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
         if (wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rty))
         {
             // -O0's lowering calls libgcc for these.
+        }
+        else if (BUSTER_UNLIKELY(((lty | rty) & BUSTER_WF_TY_STRUCT) != 0u) && (wf_ty_is_vector(fc->eng, lty) || wf_ty_is_vector(fc->eng, rty)))
+        {
+            res = wf_b1_vec_binop(fc, tok_op, lhs, rhs);
         }
         // 1. Pointer +/- integer or Pointer - Pointer
         else if ((tok_op == WF_TOK_PLUS && (l_is_ptr != r_is_ptr)) || (tok_op == WF_TOK_MINUS && (l_is_ptr || r_is_ptr)))
@@ -2771,13 +2785,7 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
         {
             res = wf_b1_emit_binop_fp_cold(fc, tok_op, lhs, rhs, lty, rty);
         }
-        // 5. Vector arithmetic -> explicit refusal in scalar M1b B1 (never silently miscompiled!)
-        else if (BUSTER_UNLIKELY(wf_ir_type_is_vec(wf_b1_ir_ty_from_wfty(fc->eng, lty)) ||
-                                 wf_ir_type_is_vec(wf_b1_ir_ty_from_wfty(fc->eng, rty))))
-        {
-            wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "GNU vector binary op refused in B1");
-        }
-        // 6. Standard integer arithmetic & bitwise ops
+        // 5. Standard integer arithmetic & bitwise ops
         else
         {
             const uint32_t cty = wf_ty_common(lty, rty);
@@ -2913,7 +2921,9 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
             }
             else
             {
-                const WfB1Val cur_r = wf_b1_make_rval(wf_b1_materialize_rval(fc, stable_lhs), stable_lhs.wf_ty, loty);
+                // A vector in memory is read there, piece by piece.
+                const bool in_memory = l_irty == WF_IR_TY_AGG && wf_ty_is_vector(fc->eng, stable_lhs.wf_ty);
+                const WfB1Val cur_r = in_memory ? stable_lhs : wf_b1_make_rval(wf_b1_materialize_rval(fc, stable_lhs), stable_lhs.wf_ty, loty);
                 const WfB1Val computed = wf_b1_emit_binop(fc, bin_op, cur_r, rhs);
                 res = wf_b1_store_to_lval(fc, stable_lhs, computed);
             }
@@ -3026,6 +3036,10 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         {
             res = wf_b1_emit_incdec(fc, rhs, tok_op == WF_TOK_INC, false);
         }
+        else if (BUSTER_UNLIKELY((rty & BUSTER_WF_TY_STRUCT) != 0u) && wf_ty_is_vector(fc->eng, rty))
+        {
+            res = wf_b1_vec_unary(fc, tok_op, rhs);
+        }
         else if (tok_op == WF_TOK_LNOT)
         {
             const uint8_t rk = wf_b1_v_kind(rhs);
@@ -3118,6 +3132,11 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
                 (void)wf_b1_materialize_rval(fc, src);
             }
             res = wf_b1_make_imm_i(0, wf_ty_void());
+        }
+        else if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
+                 (wf_ty_is_vector(fc->eng, dst_wty) || wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(src.wf_ty))))
+        {
+            res = wf_b1_vec_cast(fc, src, dst_wty, dst_opt_ty);
         }
         else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty))
         {
@@ -3236,10 +3255,17 @@ static WfB1Val wf_b1_emit_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
     if (wf_b1_ok(fc))
     {
         const bool b_is_ptr = ((base.wf_ty & BUSTER_WF_TY_PTR_MASK) != 0u || (base.wf_ty & BUSTER_WF_TY_ARRAY) != 0u);
-        WfB1Val pv = b_is_ptr ? base : idx;
-        WfB1Val iv = b_is_ptr ? idx : base;
-        const WfB1Val sum = wf_b1_emit_binop(fc, WF_TOK_PLUS, pv, iv);
-        res = wf_b1_emit_unary(fc, WF_TOK_STAR, sum);
+        if (BUSTER_UNLIKELY(!b_is_ptr && wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(base.wf_ty))))
+        {
+            res = wf_b1_vec_index(fc, base, idx);
+        }
+        else
+        {
+            WfB1Val pv = b_is_ptr ? base : idx;
+            WfB1Val iv = b_is_ptr ? idx : base;
+            const WfB1Val sum = wf_b1_emit_binop(fc, WF_TOK_PLUS, pv, iv);
+            res = wf_b1_emit_unary(fc, WF_TOK_STAR, sum);
+        }
     }
     return res;
 }
@@ -3363,26 +3389,50 @@ static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
     return result;
 }
 
-// System V's class of the aggregate WTY, with its size in *SIZE; refuses the ones the IR can't say.
+// Where an aggregate is passed: some have another class for each (#5849, #6048).
+enum WfB1AbiPlace
+{
+    WF_B1_ABI_ARGUMENT,
+    WF_B1_ABI_UNNAMED, // an argument of a variadic function past its parameters: never in a ymm or zmm register
+    WF_B1_ABI_RESULT,
+};
+
+// System V's class of the aggregate WTY at PLACE, with its size in *SIZE; refuses the ones the IR can't say.
 BUSTER_WF_COLD
-static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t* size)
+static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint32_t* size)
 {
     _Static_assert((uint32_t)WF_SYSV_EMPTY == WF_IR_ABI_EMPTY && (uint32_t)WF_SYSV_MEMORY == WF_IR_ABI_MEMORY &&
                        (uint32_t)WF_SYSV_X87 == WF_IR_ABI_X87 && (uint32_t)WF_SYSV_INT == WF_IR_ABI_INT &&
                        (uint32_t)WF_SYSV_SSE_INT == WF_IR_ABI_SSE_INT && (uint32_t)WF_SYSV_VEC16 == WF_IR_ABI_VEC16,
                    "the IR's classes are the engine's");
     uint32_t cls = wf_sysv_struct_class(fc->eng, wty);
+    const uint32_t align = wf_sysv_stack_align(fc->eng, wty, cls);
     *size = wf_type_byte_size(fc->eng, wty);
-    if (cls == WF_SYSV_NONE || cls > WF_SYSV_VEC16)
+    if (cls == WF_SYSV_DOUBLE1)
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
+        cls = place == WF_B1_ABI_RESULT ? WF_SYSV_SSE : WF_SYSV_MEMORY;
+    }
+    else if (cls == WF_SYSV_WIDE && place == WF_B1_ABI_UNNAMED)
+    {
         cls = WF_SYSV_MEMORY;
     }
-    if ((cls == WF_SYSV_MEMORY || cls == WF_SYSV_X87) && wf_type_align(fc->eng, wty) > 16u)
+    // The IR's classes of a ymm and a zmm register have the vector's own alignment on the stack; a packed structure has not.
+    const bool wide = cls == WF_SYSV_WIDE && (place == WF_B1_ABI_RESULT || align == *size);
+    if (cls == WF_SYSV_NONE || (cls > WF_SYSV_VEC16 && !wide))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 16 bytes");
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, cls == WF_SYSV_WIDE ? "a packed aggregate argument that is a vector wider than 16 bytes"
+                                                                            : "an aggregate that System V passes in no way the IR has");
+        cls = WF_SYSV_MEMORY;
     }
-    return cls == WF_SYSV_MEMORY && wf_type_align(fc->eng, wty) == 16u ? (uint8_t)WF_IR_ABI_MEMORY16 : (uint8_t)cls;
+    if ((cls == WF_SYSV_MEMORY && align > 64u) || (cls == WF_SYSV_X87 && align > 16u))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 64 bytes");
+    }
+    return wide                                        ? (uint8_t)(*size == 64u ? WF_IR_ABI_VEC64 : WF_IR_ABI_VEC32)
+           : cls != WF_SYSV_MEMORY || align < 16u ? (uint8_t)cls
+           : align < 32u                        ? (uint8_t)WF_IR_ABI_MEMORY16
+           : align < 64u                        ? (uint8_t)WF_IR_ABI_MEMORY32
+                                                : (uint8_t)WF_IR_ABI_MEMORY64;
 }
 
 // Whether a value of type WTY is a char or a short with a sign.
@@ -3392,13 +3442,13 @@ static bool wf_b1_narrow_signed(const WfB1FnCtx* fc, uint32_t wty)
     return wf_ir_type_is_narrow(ty) && !wf_b1_wfty_is_unsigned(wty);
 }
 
-// Appends the descriptor of an aggregate that a call passes or returns. *FIRST is 1 + the first one's index.
+// Appends the descriptor of an aggregate that a call passes or returns, by PLACE. *FIRST is 1 + the first one's index.
 BUSTER_WF_COLD
-static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t* first)
+static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint32_t* first)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     uint32_t size = 0u;
-    const uint8_t cls = wf_b1_abi_class(fc, wty, &size);
+    const uint8_t cls = wf_b1_abi_class(fc, wty, place, &size);
     if (ssa->const_pool_count >= ssa->const_pool_cap || ssa->const_pool_count >= (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many aggregate arguments");
@@ -3422,7 +3472,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         uint32_t ret_wty = wf_ty_scalar(2u, false);
         uint32_t ret_opt_ty = 0u;
         const WfFnSig* wf_sig = NULL;
-        const uint32_t* plain_types = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
+        const uint32_t* plain_words = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
         bool fnptr_void_opt = false;
@@ -3449,7 +3499,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else if (wf_bind_fn_has_plain_sig(fb))
                     {
-                        plain_types = fc->eng->fn_sig_ext_types + wf_bind_fn_plain_off(fb);
+                        plain_words = fc->eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
                         fixed_params = wf_bind_fn_plain_nparams(fb);
                     }
                 }
@@ -3463,7 +3513,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         {
                             opt_sig = &fc->opt->fn_sigs[osidx];
                             ret_opt_ty = opt_sig->ret_ty;
-                            if (wf_sig == NULL && plain_types == NULL)
+                            if (wf_sig == NULL && plain_words == NULL)
                             {
                                 fixed_params = opt_sig->nparams;
                                 is_variadic = opt_sig->is_variadic != 0u;
@@ -3532,6 +3582,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
 
         // Materialize & coerce arguments (including C17 default argument promotions for variadic / unprototyped args!).
         uint32_t mat_args[64];
+        uint32_t passed[64]; // the type that says how an aggregate is passed: a vector parameter's own, whatever the argument's
         uint32_t signed_args = 0u; // by narrow argument
         uint32_t narrow = 0u;
         if (nargs > 64u)
@@ -3564,14 +3615,15 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 const uint32_t aty = wf_ty_strip_bitfield(av.wf_ty);
                 uint32_t passed_ty = aty;
                 (void)wf_b1_refuse_type(fc, aty);
-                if (i < fixed_params && (wf_sig != NULL || plain_types != NULL))
+                if (i < fixed_params && (wf_sig != NULL || plain_words != NULL))
                 {
-                    const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i) : plain_types[i];
+                    const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i) : wf_param_word_type(plain_words[i]);
                     if (!wf_b1_wfty_is_agg_val(fc->eng, pty))
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pty);
                         passed_ty = pty;
                     }
+                    passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                 }
                 else if (i >= fixed_params)
                 {
@@ -3588,13 +3640,19 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pwty = (poty != 0u && poty < fc->opt->type_count)
                                               ? wf_b1_opt_param_wfty(fc->opt->types[poty].kind)
                                               : UINT32_MAX;
+                    const WfOptType* const vector = wf_ty_is_vector(fc->eng, aty) && poty != 0u && poty < fc->opt->type_count &&
+                                                            fc->opt->types[poty].kind == WF_OPT_TY_VECTOR
+                                                        ? &fc->opt->types[poty]
+                                                        : NULL;
                     if (pwty != UINT32_MAX)
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pwty);
                         passed_ty = pwty;
                     }
+                    passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), vector->aux, vector->align) : passed_ty;
                 }
                 mat_args[i] = aid;
+                passed[i] = passed_ty;
                 if (wf_b1_ok(fc) && narrow < 6u && wf_ir_type_is_narrow(wf_opt_ssa_val_ty(fc->ssa, aid)))
                 {
                     signed_args |= wf_b1_narrow_signed(fc, passed_ty) ? UINT32_C(1) << narrow : 0u;
@@ -3616,18 +3674,25 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     fc->ssa->call_arg_count = arg_off + nargs;
                     const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
-                    const bool prototyped = (wf_sig != NULL || plain_types != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                    const bool prototyped = (wf_sig != NULL || plain_words != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
                     // The descriptors are made last: the arguments may have made calls, and so descriptors, of their own.
                     uint32_t described = 0u;
                     if (ret_irty == WF_IR_TY_AGG)
                     {
-                        wf_b1_abi_describe(fc, ret_wty, &described);
+                        wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, &described);
+                        if (wf_type_align(fc->eng, ret_wty) > 16u && !wf_ty_is_vector(fc->eng, ret_wty) && wf_sysv_struct_class(fc->eng, ret_wty) != WF_SYSV_WIDE)
+                        {
+                            // The room for it has the frame's alignment, which is what a vector's moves need.
+                            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate result aligned to more than 16 bytes");
+                        }
                     }
                     for (uint32_t i = 0u; i < nargs; i += 1u)
                     {
                         if (wf_opt_ssa_val_ty(fc->ssa, mat_args[i]) == WF_IR_TY_AGG)
                         {
-                            wf_b1_abi_describe(fc, wf_ty_strip_bitfield(args[i].wf_ty), &described);
+                            // An old-style function counts as variadic, but has no fixed parameters.
+                            const bool unnamed = is_variadic && fixed_params != 0u && i >= fixed_params;
+                            wf_b1_abi_describe(fc, passed[i], unnamed ? WF_B1_ABI_UNNAMED : WF_B1_ABI_ARGUMENT, &described);
                         }
                     }
                     const uint32_t call_meta = (described << BUSTER_WF_IR_CALL_ABI_SHIFT) | (is_variadic || !prototyped ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u) |
@@ -3972,7 +4037,7 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
                 uint32_t size = 0u;
-                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, &size) << BUSTER_WF_IR_ABI_SHIFT;
+                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, &size) << BUSTER_WF_IR_ABI_SHIFT;
             }
             (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, rid, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                      0u, 0u, meta);
@@ -4089,9 +4154,9 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
                 uint32_t size = 0u;
-                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, &size);
+                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, &size);
                 fn_flags |= BUSTER_WF_IR_FN_RETURNS_AGG;
-                fn_flags |= cls == WF_IR_ABI_MEMORY || cls == WF_IR_ABI_MEMORY16 ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
+                fn_flags |= wf_ir_abi_in_memory(cls) ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
             }
             if (!wf_opt_ssa_finalize(fc->ssa, fc->mc->mod, sym_id, fc->ret_ir_ty, fc->ret_agg_size, fn_flags,
                                      param_ir_tys, param_agg_sizes, nparams, out_fn_idx))
@@ -4108,3 +4173,4 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
 }
 
 #include <buster/compiler/c_wavefront_opt_b1_c17.c>
+#include <buster/compiler/c_wavefront_opt_b1_vec.c>

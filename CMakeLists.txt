@@ -195,6 +195,7 @@ function(buster_unit_options target definitions)
 endfunction()
 
 include(cmake/BusterCodegen.cmake)
+buster_build_step()
 if(buster_parallel_codegen)
     buster_codegen_tools(codegen_available codegen_missing)
     if(NOT codegen_available AND buster_parallel_codegen_required)
@@ -236,7 +237,7 @@ if(buster_parallel_codegen AND NOT buster_release_parts)
 endif()
 message(STATUS "buster: Develop configuration: ${buster_develop}, units in parts: ${buster_unit_parts}, Release in parts: ${buster_release_parts}")
 
-# The benchmark units a tree leaves out, which stand-ins replace (cmake/BusterDevelopAbsent.cmake): a sanitizer tree's
+# The benchmark units a tree leaves out, which stand-ins replace (build_step absent): a sanitizer tree's
 # BUSTER_SANITIZER_ON_DEMAND in every configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's the same (#4617),
 # else Develop's BUSTER_DEVELOP_ON_DEMAND in Develop alone. absent_tree: the tree leaves them out of every configuration.
 set(absent_reason "")
@@ -345,15 +346,15 @@ function(buster_link target)
     endif()
 endfunction()
 
-# The post-link step (cmake/BusterPostLink.cmake) of `target`'s linked file into `output`: a copy, with the stack
+# The post-link step (build_step post-link) of `target`'s linked file into `output`: a copy, with the stack
 # canary's absence checked in OBJECTS, the objects it links of the compiler's own code. ARGUMENTS go
 # to the step, which also depends on DEPENDS.
 function(buster_post_link target output)
     cmake_parse_arguments(PARSE_ARGV 2 post "" "" "ARGUMENTS;DEPENDS;OBJECTS")
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${target}>" "-DOUTPUT=${output}"
-            "-DNM=${BUSTER_NM}" "-DOBJECTS=${post_OBJECTS}" ${post_ARGUMENTS} -P "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake"
-        DEPENDS ${target} "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake" ${post_DEPENDS}
+        COMMAND "${BUSTER_BUILD_STEP}" post-link "INPUT=$<TARGET_FILE:${target}>" "OUTPUT=${output}"
+            "NM=${BUSTER_NM}" "OBJECTS=${post_OBJECTS}" ${post_ARGUMENTS}
+        DEPENDS ${target} "${BUSTER_BUILD_STEP}" ${post_DEPENDS}
         COMMENT "Checking ${target}'s executable"
         VERBATIM)
 endfunction()
@@ -363,15 +364,15 @@ foreach(name IN LISTS linked_names)
     buster_native_object(object "${name}")
     list(APPEND objects "${object}")
 endforeach()
-# The stand-ins for the benchmark units the tree leaves out (cmake/BusterDevelopAbsent.cmake): each of their run_*
+# The stand-ins for the benchmark units the tree leaves out (build_step absent): each of their run_*
 # entry points says which builds have its command. Develop's in Develop alone; a sanitizer or BUSTER_OMIT_BENCHMARKS
 # tree's in every configuration (#2639, #4617).
 if(develop_absent_sources)
     set(absent "${CMAKE_BINARY_DIR}/$<CONFIG>/develop/absent.o")
     add_custom_command(OUTPUT "${absent}"
-        COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${absent}" "-DSOURCES=${develop_absent_sources}" "-DCLANG=${CMAKE_C_COMPILER}"
-            "-DFLAGS=${flags};${buster_optimization}" "-DREASON=${absent_reason}" -P "${CMAKE_SOURCE_DIR}/cmake/BusterDevelopAbsent.cmake"
-        DEPENDS ${develop_absent_sources} "${CMAKE_SOURCE_DIR}/cmake/BusterDevelopAbsent.cmake"
+        COMMAND "${BUSTER_BUILD_STEP}" absent "OUTPUT=${absent}" "SOURCES=${develop_absent_sources}" "CLANG=${CMAKE_C_COMPILER}"
+            "FLAGS=${flags};${buster_optimization}" "REASON=${absent_reason}"
+        DEPENDS ${develop_absent_sources} "${BUSTER_BUILD_STEP}"
         COMMENT "Writing the stand-ins for the benchmark units the build leaves out"
         VERBATIM)
     # Joined to the last object, so that Release's and Debug's lists, the post-link step's argument among them, stay
@@ -399,9 +400,9 @@ function(buster_compile_commands target)
     if(CMAKE_EXPORT_COMPILE_COMMANDS)
         set(commands "${CMAKE_BINARY_DIR}/$<CONFIG>/compile_commands.json")
         add_custom_command(OUTPUT "${commands}"
-            COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_BINARY_DIR}/compile_commands.json" "-DOUTPUT=${commands}"
-                "-DCONFIG=$<CONFIG>" -P "${CMAKE_SOURCE_DIR}/cmake/BusterCompileCommands.cmake"
-            DEPENDS "${CMAKE_BINARY_DIR}/compile_commands.json" "${CMAKE_SOURCE_DIR}/cmake/BusterCompileCommands.cmake"
+            COMMAND "${BUSTER_BUILD_STEP}" compile-commands "INPUT=${CMAKE_BINARY_DIR}/compile_commands.json" "OUTPUT=${commands}"
+                "CONFIG=$<CONFIG>"
+            DEPENDS "${CMAKE_BINARY_DIR}/compile_commands.json" "${BUSTER_BUILD_STEP}"
             COMMENT "Selecting $<CONFIG> compile commands"
             VERBATIM)
         add_custom_target(${target}_compile_commands DEPENDS "${commands}")
@@ -484,7 +485,7 @@ if(buster_static)
 endif()
 
 # build.sh shifts: the same objects linked again with BUSTER_SHIFTS' bytes of padding in .text before
-# BUSTER_SHIFT_SOURCE's (cmake/BusterShiftPadding.cmake), into CONFIG/shifts/compiler-SHIFT, for time-runs to compare
+# BUSTER_SHIFT_SOURCE's (build_step shift-padding), into CONFIG/shifts/compiler-SHIFT, for time-runs to compare
 # builds over their code's placements: the same code ran up to 2% faster or slower so on the 9700X (#509).
 set(shifted "")
 if(NOT BUSTER_SHIFTS STREQUAL "")
@@ -516,16 +517,15 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
             set(text_padding 1)
         endif()
         add_custom_command(OUTPUT "${padding}"
-            COMMAND "${CMAKE_COMMAND}" "-DOBJECT=${shift_object}" "-DSOURCE=${BUSTER_SHIFT_SOURCE}" "-DSHIFT=${bytes}"
-                "-DOUTPUT=${padding}" "-DCLANG=${CMAKE_C_COMPILER}" "-DCLANG_FLAGS=${buster_sysroot_flags}"
-                "-DREADELF=${BUSTER_READELF}" "-DTEXT=${text_padding}"
-                -P "${CMAKE_SOURCE_DIR}/cmake/BusterShiftPadding.cmake"
-            DEPENDS "${shift_object}" "${CMAKE_SOURCE_DIR}/cmake/BusterShiftPadding.cmake"
+            COMMAND "${BUSTER_BUILD_STEP}" shift-padding "OBJECT=${shift_object}" "SOURCE=${BUSTER_SHIFT_SOURCE}" "SHIFT=${bytes}"
+                "OUTPUT=${padding}" "CLANG=${CMAKE_C_COMPILER}" "CLANG_FLAGS=${buster_sysroot_flags}"
+                "READELF=${BUSTER_READELF}" "TEXT=${text_padding}"
+            DEPENDS "${shift_object}" "${BUSTER_BUILD_STEP}"
             VERBATIM)
         list(INSERT shift_objects ${shift_index} "${padding}")
-        set(post_link_args -DPADDING=1)
+        set(post_link_args PADDING=1)
         if(NOT bytes EQUAL 0)
-            list(APPEND post_link_args "-DUNSHIFTED=${compiler}" "-DMOVED=${text_padding}" "-DSHIFT=${bytes}")
+            list(APPEND post_link_args "UNSHIFTED=${compiler}" "MOVED=${text_padding}" "SHIFT=${bytes}")
             set(post_link_depends "${compiler}")
         endif()
         add_executable(compiler_shift_${bytes} EXCLUDE_FROM_ALL ${shift_objects})
@@ -542,7 +542,7 @@ endif()
 
 # check-call-graph: each unit's LLVM IR, before any LLVM pass, at the Release configuration's optimization, with the
 # flags but debug information and BUSTER_BUILD_DEFINES, and without sanitizer instrumentation, whose generated globals
-# and runtime calls are not compiler state or source recursion (cmake/BusterCallGraph.cmake). The IR is the same for
+# and runtime calls are not compiler state or source recursion (build_step call-graph). The IR is the same for
 # both configurations; the check runs the configuration's executable on it.
 set(call_graph "${CMAKE_BINARY_DIR}/call-graph")
 set(captures "")
@@ -558,6 +558,12 @@ function(buster_capture source output)
 endfunction()
 buster_capture(src/buster/compiler/call_graph_capture/inline.c "${call_graph}/capture/inline.ll")
 buster_capture(src/buster/compiler/call_graph_capture/strong.c "${call_graph}/capture/strong.ll")
+# The units' captures in the sources' order, which the check reads them in.
+set(call_graph_units "")
+foreach(name IN LISTS unit_names)
+    string(APPEND call_graph_units "${name}.ll\n")
+endforeach()
+file(CONFIGURE OUTPUT "${call_graph}/units.txt" CONTENT "${call_graph_units}" @ONLY)
 foreach(index IN LISTS order)
     list(GET BUSTER_SOURCES ${index} source)
     get_filename_component(name "${source}" NAME_WE)
@@ -581,11 +587,10 @@ buster_capture(tools/wavefront/wf_opt_enc_test.c "${call_graph}/wavefront/wf_opt
 buster_capture(tools/wavefront/wf_objcheck.c "${call_graph}/wavefront/wf_objcheck.ll" -Wno-unused-function)
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
 buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
-add_custom_target(call-graph-ir DEPENDS ${captures})
+add_custom_target(call-graph-ir DEPENDS ${captures} "${BUSTER_BUILD_STEP}")
 add_custom_target(check-call-graph
-    COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${compiler}" "-DIR=${call_graph}"
-        -P "${CMAKE_SOURCE_DIR}/cmake/BusterCallGraph.cmake"
-    DEPENDS ${captures} "${compiler}"
+    COMMAND "${BUSTER_BUILD_STEP}" call-graph "COMPILER=${compiler}" "IR=${call_graph}"
+    DEPENDS ${captures} "${compiler}" "${BUSTER_BUILD_STEP}"
     COMMENT "Checking the no-recursion rule on the call graph"
     VERBATIM USES_TERMINAL)
 add_dependencies(check-call-graph compiler)

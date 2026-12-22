@@ -66,6 +66,7 @@ struct WfEmit
     bool hidden;            // the return value goes through hidden_at
     bool variadic;          // the function reads its variable arguments
     uint32_t outgoing;      // bytes of stack arguments at rsp
+    uint32_t arg_align;     // what rsp is a multiple of: 16, or more for a stack argument that asks for it
     uint32_t callee_mask;
     uint32_t pushes;        // the callee-saved registers the prologue pushes
     uint32_t isa;
@@ -117,6 +118,15 @@ static void wf_ke_ri(WfEmit* e, uint8_t op, uint8_t width, uint8_t reg, int32_t 
     wf_ke_push(e, m);
 }
 
+// rsp just moved down by a multiple of 16: on to the next address that the stack arguments can start at.
+static void wf_ke_align_stack(WfEmit* e)
+{
+    if (e->arg_align > 16u)
+    {
+        wf_ke_ri(e, WF_MOP2_AND_RI, 8u, BUSTER_WF_EMIT_RSP, -(int32_t)e->arg_align);
+    }
+}
+
 static void wf_ke_cmp_imm(WfEmit* e, uint8_t width, uint8_t reg, int32_t imm)
 {
     WfOptPhysMop m = wf_ke_mop(WF_MOP2_CMP_RI, width, BUSTER_WF_EMIT_NONE, reg, BUSTER_WF_EMIT_NONE);
@@ -142,24 +152,67 @@ static void wf_ke_extend(WfEmit* e, uint8_t dst, uint8_t src, uint8_t width, boo
     wf_ke_push(e, m);
 }
 
+// COUNT bytes, the first in VALUE's low byte.
+static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
+{
+    WfOptPhysMop m = wf_ke_mop(WF_MACH_RAW, count, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+    m.disp = (int32_t)(uint32_t)value;
+    m.imm32 = (int32_t)(uint32_t)(value >> 32);
+    wf_ke_push(e, m);
+}
+
+// vmovdqu between ymm REG, or vmovdqu64 between zmm REG, one of the first 16, and [BASE + DISP] (#5849).
+static void wf_ke_ymm_zmm(WfEmit* e, uint8_t width, bool store, uint8_t reg, uint8_t base, int32_t disp)
+{
+    const uint32_t r = reg - BUSTER_WF_B2_XMM_BASE;
+    const uint32_t map = 0x41u | ((~r >> 3u & 1u) << 7u) | ((~(uint32_t)base >> 3u & 1u) << 5u);
+    const bool sib = (base & 7u) == 4u;
+    const uint64_t op = store ? 0x7Fu : 0x6Fu;
+    const uint64_t modrm = 0x80u | ((r & 7u) << 3u) | (base & 7u);
+    if (width == 32u)
+    {
+        wf_ke_raw(e, 0xC4u | ((uint64_t)map << 8u) | (UINT64_C(0x7E) << 16u) | (op << 24u), 4u);
+    }
+    else
+    {
+        wf_ke_raw(e, 0x62u | ((uint64_t)(map | 0x10u) << 8u) | (UINT64_C(0x48FE) << 16u) | (op << 32u), 5u);
+    }
+    wf_ke_raw(e, modrm | (sib ? 0x2400u : 0u) | ((uint64_t)(uint32_t)disp << (sib ? 16u : 8u)), sib ? 6u : 5u);
+    e->raw_regs |= UINT32_C(1) << base;
+}
+
 // A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here.
 static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
-    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-    m.disp = disp;
-    wf_ke_push(e, m);
+    if (width > 16u)
+    {
+        wf_ke_ymm_zmm(e, width, false, dst, base, disp);
+    }
+    else
+    {
+        WfOptPhysMop m = wf_ke_mop(WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
+        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+        m.disp = disp;
+        wf_ke_push(e, m);
+    }
 }
 
 static void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
-    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-    m.idx_reg = src;
-    m.disp = disp;
-    wf_ke_push(e, m);
+    if (width > 16u)
+    {
+        wf_ke_ymm_zmm(e, width, true, src, base, disp);
+    }
+    else
+    {
+        WfOptPhysMop m = wf_ke_mop(WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
+        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+        m.idx_reg = src;
+        m.disp = disp;
+        wf_ke_push(e, m);
+    }
 }
 
 static void wf_ke_store_imm(WfEmit* e, uint8_t width, int32_t imm, uint8_t base, int32_t disp)
@@ -209,15 +262,6 @@ static void wf_ke_const(WfEmit* e, uint8_t reg, uint64_t value, uint8_t width)
     wf_ke_push(e, m);
 }
 
-// COUNT bytes, the first in VALUE's low byte.
-static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
-{
-    WfOptPhysMop m = wf_ke_mop(WF_MACH_RAW, count, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
-    m.disp = (int32_t)(uint32_t)value;
-    m.imm32 = (int32_t)(uint32_t)(value >> 32);
-    wf_ke_push(e, m);
-}
-
 static void wf_ke_call(WfEmit* e, uint32_t sym)
 {
     WfOptPhysMop m = wf_ke_mop(WF_MOP2_CALL_REL, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
@@ -250,11 +294,41 @@ static int32_t wf_ke_pool(WfEmit* e, uint64_t lo, uint64_t hi)
     return (int32_t)(k * 16u);
 }
 
+// PREFIX, or none when that is 0, then 0F OPCODE REG, RM and, when it isn't negative, IMM, an immediate byte. W is REX's.
+static void wf_ke_sse_imm(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t reg, uint8_t rm, bool w, int32_t imm)
+{
+    const uint32_t rex = 0x40u | (w ? 8u : 0u) | (((uint32_t)reg >> 1) & 4u) | (((uint32_t)rm >> 3) & 1u);
+    const uint64_t modrm = 0xC0u | ((uint32_t)(reg & 7u) << 3) | (uint32_t)(rm & 7u);
+    uint64_t bytes = 0x0Fu | ((uint32_t)opcode << 8) | (modrm << 16) | ((uint64_t)(imm & 0xFF) << 24);
+    uint8_t n = imm >= 0 ? 4u : 3u;
+    if (rex != 0x40u)
+    {
+        bytes = rex | (bytes << 8);
+        n += 1u;
+    }
+    if (prefix != 0u)
+    {
+        bytes = prefix | (bytes << 8);
+        n += 1u;
+    }
+    e->raw_regs |= (reg < BUSTER_WF_B2_XMM_BASE ? UINT32_C(1) << reg : 0u) | (rm < BUSTER_WF_B2_XMM_BASE ? UINT32_C(1) << rm : 0u);
+    wf_ke_raw(e, bytes, n);
+}
+
+static void wf_ke_sse(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t reg, uint8_t rm)
+{
+    wf_ke_sse_imm(e, prefix, opcode, reg, rm, false, -1);
+}
+
 static void wf_ke_fconst(WfEmit* e, uint8_t reg, uint64_t lo, uint64_t hi, uint8_t width)
 {
     if (lo == 0u && hi == 0u)
     {
         wf_ke_rr(e, WF_MACH_XORPS_ZERO, 16u, reg, reg, BUSTER_WF_EMIT_NONE);
+    }
+    else if (lo == UINT64_MAX && hi == UINT64_MAX)
+    {
+        wf_ke_sse(e, 0x66u, 0x76u, reg, reg); // pcmpeqd
     }
     else
     {
@@ -583,7 +657,12 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
         else if ((a.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
         {
             const uint64_t value = wf_ir_aux_pack((uint32_t)a.disp, (uint32_t)a.imm32);
-            if (xmm)
+            if (xmm && a.width == 16u)
+            {
+                const WfOptConst128 v = e->fn->const_pool[(uint32_t)a.disp];
+                wf_ke_fconst(e, reg, v.lo, v.hi, 16u);
+            }
+            else if (xmm)
             {
                 wf_ke_fconst(e, reg, value, 0u, a.width);
             }
@@ -670,7 +749,7 @@ static void wf_ke_result(WfEmit* e, WfOptPhysMop m)
         const uint8_t reg = wf_ke_result_reg(m.cc_scale, part);
         if (reg != BUSTER_WF_EMIT_NONE)
         {
-            wf_ke_store(e, m.cc_scale == WF_IR_ABI_VEC16 ? 16u : 8u, reg, BUSTER_WF_EMIT_RBP, at + 8 * (int32_t)part);
+            wf_ke_store(e, wf_ir_abi_part_bytes(m.cc_scale), reg, BUSTER_WF_EMIT_RBP, at + 8 * (int32_t)part);
         }
     }
 }
@@ -691,6 +770,7 @@ static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
         const uint8_t cls = agg && row->op == WF_IR_OP_PARAM ? (uint8_t)(aux->meta >> BUSTER_WF_IR_ABI_SHIFT)
                             : ty == WF_IR_TY_I128            ? (uint8_t)WF_IR_ABI_INT_INT
                             : ty == WF_IR_TY_F80             ? (uint8_t)WF_IR_ABI_X87
+                            : ty == WF_IR_TY_V128            ? (uint8_t)WF_IR_ABI_VEC16
                             : wf_b2_type_rclass(ty) == WF_B2_RC_XMM ? (uint8_t)WF_IR_ABI_SSE
                                                                     : (uint8_t)WF_IR_ABI_INT;
         const uint32_t size = agg ? wf_ir_aux_hi(aux->imm_u64) : wf_b2_type_width(ty);
@@ -715,8 +795,9 @@ static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
         }
         else if (cls != WF_IR_ABI_EMPTY)
         {
-            const bool aligned = cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 || ty == WF_IR_TY_I128;
-            p->end = aligned ? (p->end + 15) & ~15 : p->end;
+            // The arguments start 16 bytes above rbp, and that is what has their largest alignment.
+            const int32_t align = ty == WF_IR_TY_I128 ? 16 : (int32_t)wf_ir_abi_align(cls);
+            p->end = ((p->end - 16 + align - 1) & -align) + 16;
             p->stack[k] = p->end;
             p->end += (int32_t)((size + 7u) & ~7u);
         }
@@ -767,7 +848,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
             {
                 if (p->reg[k][part] != BUSTER_WF_EMIT_NONE)
                 {
-                    const uint8_t width = p->cls[k] == WF_IR_ABI_VEC16 ? 16u : agg ? 8u : m[i].width;
+                    const uint8_t width = agg ? wf_ir_abi_part_bytes(p->cls[k]) : m[i].width;
                     wf_ke_store(e, width, p->reg[k][part], BUSTER_WF_EMIT_RBP, slot + 8 * (int32_t)part);
                 }
             }
@@ -782,7 +863,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
                 wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
                 continue;
             }
-            const uint32_t words = agg || m[i].width == 16u ? 2u : 1u;
+            const uint32_t words = agg ? wf_ir_abi_copy_bytes(p->cls[k]) / 8u : m[i].width == 16u ? 2u : 1u;
             const uint32_t size = agg ? wf_ir_aux_hi(e->fn->aux[e->fn->blocks[0].inst_off + k].imm_u64) : 8u * words;
             for (uint32_t w = 0u; w < words && 8u * w < size; w += 1u)
             {
@@ -848,6 +929,7 @@ static void wf_ke_prologue(WfEmit* e)
     }
     const uint32_t frame = ((e->frame + e->outgoing + 15u) & ~15u) - 8u * e->pushes;
     wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, BUSTER_WF_EMIT_RSP, (int32_t)frame);
+    wf_ke_align_stack(e);
     if (e->hidden)
     {
         wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, -(int32_t)e->hidden_at);
@@ -922,7 +1004,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
                 {
                     c.from[reg] = value;
                     c.kind[reg] = WF_KE_COPY_LOAD;
-                    c.width[reg] = cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+                    c.width[reg] = wf_ir_abi_part_bytes(cls);
                     c.at[reg] = 8 * (int32_t)part;
                 }
             }
@@ -1156,6 +1238,58 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
         case WF_X86_COUNT:
             wf_ke_refuse(e, "an instruction that the scalar path doesn't have");
             break;
+    }
+}
+
+// A vector operation: one instruction, or a move between registers for a floating point value that stays in one.
+static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
+{
+    // The instructions of vec.bin and pshufd: the prefix and the opcode after 0F.
+    static const uint8_t code[WF_VEC_COUNT][2] = {
+        [WF_VEC_PSHUFD] = { 0x66u, 0x70u },    [WF_VEC_PAND] = { 0x66u, 0xDBu },      [WF_VEC_POR] = { 0x66u, 0xEBu },
+        [WF_VEC_PXOR] = { 0x66u, 0xEFu },      [WF_VEC_PADDB] = { 0x66u, 0xFCu },     [WF_VEC_PADDW] = { 0x66u, 0xFDu },
+        [WF_VEC_PADDD] = { 0x66u, 0xFEu },     [WF_VEC_PADDQ] = { 0x66u, 0xD4u },     [WF_VEC_PSUBB] = { 0x66u, 0xF8u },
+        [WF_VEC_PSUBW] = { 0x66u, 0xF9u },     [WF_VEC_PSUBD] = { 0x66u, 0xFAu },     [WF_VEC_PSUBQ] = { 0x66u, 0xFBu },
+        [WF_VEC_PMULLW] = { 0x66u, 0xD5u },    [WF_VEC_PMULUDQ] = { 0x66u, 0xF4u },   [WF_VEC_PCMPEQB] = { 0x66u, 0x74u },
+        [WF_VEC_PCMPEQW] = { 0x66u, 0x75u },   [WF_VEC_PCMPEQD] = { 0x66u, 0x76u },   [WF_VEC_PCMPGTB] = { 0x66u, 0x64u },
+        [WF_VEC_PCMPGTW] = { 0x66u, 0x65u },   [WF_VEC_PCMPGTD] = { 0x66u, 0x66u },   [WF_VEC_ADDPS] = { 0u, 0x58u },
+        [WF_VEC_ADDPD] = { 0x66u, 0x58u },     [WF_VEC_SUBPS] = { 0u, 0x5Cu },        [WF_VEC_SUBPD] = { 0x66u, 0x5Cu },
+        [WF_VEC_MULPS] = { 0u, 0x59u },        [WF_VEC_MULPD] = { 0x66u, 0x59u },     [WF_VEC_DIVPS] = { 0u, 0x5Eu },
+        [WF_VEC_DIVPD] = { 0x66u, 0x5Eu },     [WF_VEC_CMPPS] = { 0u, 0xC2u },        [WF_VEC_CMPPD] = { 0x66u, 0xC2u },
+        [WF_VEC_PUNPCKLDQ] = { 0x66u, 0x62u }, [WF_VEC_PUNPCKLQDQ] = { 0x66u, 0x6Cu }, [WF_VEC_PSLLW] = { 0x66u, 0xF1u },
+        [WF_VEC_PSLLD] = { 0x66u, 0xF2u },     [WF_VEC_PSLLQ] = { 0x66u, 0xF3u },     [WF_VEC_PSRLW] = { 0x66u, 0xD1u },
+        [WF_VEC_PSRLD] = { 0x66u, 0xD2u },     [WF_VEC_PSRLQ] = { 0x66u, 0xD3u },     [WF_VEC_PSRAW] = { 0x66u, 0xE1u },
+        [WF_VEC_PSRAD] = { 0x66u, 0xE2u },
+    };
+    const uint32_t what = wf_ir_vec_what((uint32_t)m.imm32);
+    const int32_t imm = (int32_t)wf_ir_vec_imm((uint32_t)m.imm32);
+    if (what >= WF_VEC_COUNT)
+    {
+        wf_ke_refuse(e, "an unknown vector operation");
+    }
+    else if (what == WF_VEC_FROM_INT)
+    {
+        wf_ke_sse_imm(e, 0x66u, 0x6Eu, m.dst_reg, m.src0_reg, m.cc_scale == 8u, -1); // movd or movq
+    }
+    else if (what == WF_VEC_TO_INT)
+    {
+        wf_ke_sse_imm(e, 0x66u, 0x7Eu, m.src0_reg, m.dst_reg, m.width == 8u, -1);
+    }
+    else if (what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP)
+    {
+        wf_ke_move(e, m.dst_reg, m.src0_reg, 16u);
+    }
+    else if (what == WF_VEC_PSHUFD)
+    {
+        wf_ke_sse_imm(e, code[what][0], code[what][1], m.dst_reg, m.src0_reg, false, imm);
+    }
+    else if (m.dst_reg != m.src0_reg)
+    {
+        wf_ke_refuse(e, "a vector operation that does not write over its first operand");
+    }
+    else
+    {
+        wf_ke_sse_imm(e, code[what][0], code[what][1], m.dst_reg, m.src1_reg, false, what == WF_VEC_CMPPS || what == WF_VEC_CMPPD ? imm : -1);
     }
 }
 
@@ -1394,6 +1528,7 @@ static void wf_ke_alloca(WfEmit* e, WfOptPhysMop m)
     wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, m.dst_reg, 15);
     wf_ke_ri(e, WF_MOP2_AND_RI, 8u, m.dst_reg, -16);
     wf_ke_rr(e, WF_MOP2_SUB_RR, 8u, BUSTER_WF_EMIT_RSP, BUSTER_WF_EMIT_RSP, m.dst_reg);
+    wf_ke_align_stack(e);
     wf_ke_lea(e, m.dst_reg, BUSTER_WF_EMIT_RSP, (int32_t)e->outgoing);
 }
 
@@ -1886,10 +2021,11 @@ static void wf_ke_va_arg(WfEmit* e, WfOptPhysMop m)
     }
     wf_ke_place(e, stack);
     wf_ke_load(e, 8u, at, ap, BUSTER_WF_EMIT_VA_OVERFLOW);
-    if (cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 || (!agg && m.width == 16u))
+    const int32_t align = !agg && m.width == 16u ? 16 : (int32_t)wf_ir_abi_align(cls);
+    if (align > 8)
     {
-        wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, at, 15);
-        wf_ke_ri(e, WF_MOP2_AND_RI, 8u, at, -16);
+        wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, at, align - 1);
+        wf_ke_ri(e, WF_MOP2_AND_RI, 8u, at, -align);
     }
     if (cls != WF_IR_ABI_EMPTY)
     {
@@ -2214,6 +2350,7 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_COPY] = BUSTER_WF_EMIT_X,         [WF_MOP2_FILL] = BUSTER_WF_EMIT_X,
     [WF_MOP2_WIDE] = BUSTER_WF_EMIT_X,         [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,
     [WF_MOP2_X86] = BUSTER_WF_EMIT_X,          [WF_MOP2_X86_SYS] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_VEC] = BUSTER_WF_EMIT_X,
 };
 
 // Expands op I of the COUNT at M. Returns the op after what it took.
@@ -2340,6 +2477,9 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             break;
         case WF_MOP2_X86_SYS:
             wf_ke_x86_sys(e, m);
+            break;
+        case WF_MOP2_VEC:
+            wf_ke_vec(e, m);
             break;
         case WF_MOP2_I128_MAKE:
             wf_ke_join(e, m.dst_reg, m.src0_reg, m.src1_reg, -(int32_t)e->scratch);
@@ -2707,6 +2847,25 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
 }
 
 // What the scalar path has no code for yet, by the IR's types and opcodes.
+// The largest alignment that call row I's descriptors ask for among its arguments on the stack.
+static uint32_t wf_ke_call_align(const WfOptFunc* fn, uint32_t i)
+{
+    const uint32_t first = fn->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
+    const uint32_t* const args = fn->call_args + wf_ir_aux_lo(fn->aux[i].imm_u64);
+    uint32_t next = first - 1u + (fn->insts[i].ty == WF_IR_TY_AGG ? 1u : 0u);
+    uint32_t align = 16u;
+    for (uint32_t k = 0u; k < wf_ir_aux_hi(fn->aux[i].imm_u64) && first != 0u; k += 1u)
+    {
+        if (fn->insts[args[k]].ty == WF_IR_TY_AGG)
+        {
+            const uint32_t own = wf_ir_abi_align((uint32_t)fn->const_pool[next].hi);
+            align = own > align ? own : align;
+            next += 1u;
+        }
+    }
+    return align;
+}
+
 static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
 {
     const char* why = fn->param_count > 64u ? "more than 64 parameters" : NULL;
@@ -2714,9 +2873,9 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
     for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
     {
         const WfOptInst* const ins = &fn->insts[i];
-        if (ins->ty >= WF_IR_TY_V128 && ins->ty <= WF_IR_TY_K64)
+        if (ins->ty > WF_IR_TY_V128 && ins->ty <= WF_IR_TY_K64)
         {
-            why = "a vector value";
+            why = "a vector of more than 16 bytes in a register, or a mask";
         }
         else if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
         {
@@ -2811,6 +2970,14 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         e.pairs = e.save + (pairs ? 16u * fn->param_count : 0u);
         e.frame = e.pairs;
         e.outgoing = (outgoing + 15u) & ~15u;
+        e.arg_align = 16u;
+        // A call's descriptors are in the function's pool of constants, which few functions have.
+        for (uint32_t i = 0u; i < fn->inst_count && fn->const_pool_count != 0u; i += 1u)
+        {
+            const bool calls = fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND;
+            const uint32_t own = calls ? wf_ke_call_align(fn, i) : 16u;
+            e.arg_align = own > e.arg_align ? own : e.arg_align;
+        }
         for (uint32_t b = 0u; b < fn->block_count; b += 1u)
         {
             e.block_label[b] = b;

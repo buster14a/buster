@@ -171,7 +171,7 @@ int main(void)
          run("BUSTER_CI_CACHE='' '%s' 'file://%s' '%s' '%s'", cached_tool, source, hosted_digest != NULL ? hosted_digest : "", hosted) == 0 &&
          run("cmp '%s' '%s'", source, hosted) == 0;
     free(hosted_digest);
-    // fetch-raddebugger.sh (#3880): the pinned tree, its mirror, corruption recovery and required units.
+    // fetch-pinned.c's raddebugger (#3880): the pinned tree, its mirror, corruption recovery and required units.
     char rad_upstream[4096];
     char rad_dest[4096];
     char rad_moved[4096];
@@ -214,22 +214,25 @@ int main(void)
             pinned = ok ? cap("git -C '%s' rev-parse HEAD", rad_upstream) : NULL;
             ok = ok && pinned != NULL;
         }
+        char fetch_tool[4096];
+        snprintf(fetch_tool, sizeof(fetch_tool), "%s/fetch-pinned", work);
+        ok = ok && run("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o '%s'", fetch_tool) == 0;
         if (ok)
         {
             char url[4096];
             snprintf(url, sizeof(url), "file://%s", rad_upstream);
             setenv("BUSTER_RADDEBUGGER_URL", url, 1);
             setenv("BUSTER_RADDEBUGGER_COMMIT", pinned, 1);
-            ok = run("bash tools/ci/fetch-raddebugger.sh '%s'", rad_dest) == 0 &&
+            ok = run("'%s' raddebugger '%s'", fetch_tool, rad_dest) == 0 &&
                  run("test \"$(git -C '%s' rev-parse HEAD)\" = '%s'", rad_dest, pinned) == 0 &&
                  run("git -C '%s/raddebugger.git' cat-file -e 'refs/pinned/%s^{commit}'", cache, pinned) == 0 &&
                  run("mv '%s' '%s'", rad_upstream, rad_moved) == 0 &&
-                 run("bash tools/ci/fetch-raddebugger.sh '%s'", rad_dest2) == 0 &&
+                 run("'%s' raddebugger '%s'", fetch_tool, rad_dest2) == 0 &&
                  run("cmp '%s/src/linker/lnk.c' '%s/src/linker/lnk.c'", rad_dest2, rad_moved) == 0 &&
                  run("mv '%s' '%s'", rad_moved, rad_upstream) == 0 &&
                  run("find '%s/raddebugger.git/objects' -type f -name '*.pack' -exec sh -c 'chmod u+w \"$1\" && printf garbage > \"$1\"' _ {} \\;", cache) == 0 &&
                  run("find '%s/raddebugger.git/objects' -type f ! -name '*.pack' ! -name '*.idx' ! -path '*/info/*' -exec sh -c 'chmod u+w \"$1\" && printf garbage > \"$1\"' _ {} \\;", cache) == 0 &&
-                 run("bash tools/ci/fetch-raddebugger.sh '%s' 2> '%s'", rad_dest3, log) == 0 &&
+                 run("'%s' raddebugger '%s' 2> '%s'", fetch_tool, rad_dest3, log) == 0 &&
                  run("test \"$(git -C '%s' rev-parse HEAD)\" = '%s'", rad_dest3, pinned) == 0 &&
                  run("git -C '%s' fsck --no-progress > /dev/null 2>&1", rad_dest3) == 0 &&
                  run("git -C '%s' rm -q src/linker/lnk.c && git -C '%s' -c user.name=t -c user.email=t@example.com commit -q -m other", rad_upstream, rad_upstream) == 0;
@@ -238,7 +241,7 @@ int main(void)
             if (ok)
             {
                 setenv("BUSTER_RADDEBUGGER_COMMIT", other, 1);
-                if (run("bash tools/ci/fetch-raddebugger.sh '%s' 2>/dev/null", rad_dest4) == 0)
+                if (run("'%s' raddebugger '%s' 2>/dev/null", fetch_tool, rad_dest4) == 0)
                 {
                     fprintf(stderr, "tests/ci/caches-fixtures.c: a RAD Debugger tree without one of its units was accepted\n");
                     ok = false;

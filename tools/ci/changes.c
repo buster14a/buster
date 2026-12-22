@@ -2259,7 +2259,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
     {
         closedir(directory);
     }
-    changes_expect(test, files.count > 10, "the repository's CMake files", (Text){ 0 });
+    changes_expect(test, files.count > 5, "the repository's CMake files", (Text){ 0 });
     for (uint32_t i = 0; i < files.count; i += 1)
     {
         Text source = { 0 };
@@ -4108,7 +4108,7 @@ static void changes_test_driver_flags_policy(ChangesTest* test, Text workflow, c
         { 0, NULL, "\nbuster-wf-cc link ", "\nbuster-wf-ld link ", "a driver without its link's list" },
         { 1, "\nclang -g ", " -enable-ipra", " -enable-ipra -funroll-loops", "a buster-wf flag only the guide has" },
         { 1, "\nclang \"${zen5[@]}\"", " -fno-pie", "", "a buster-wf-cc flag the guide dropped" },
-        { 2, NULL, "driver_flags wf_compile 'buster-wf compile'", "wf_compile=(-O3 -mllvm -enable-ipra)", "a workflow with flags of its own" },
+        { 2, NULL, "./build.sh print-host-flags | ", "wf_compile=(-O3 -mllvm -enable-ipra); ./build.sh print-host-flags | ", "a workflow with flags of its own" },
     };
     for (uint32_t i = 0; readable && i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
     {
@@ -4313,7 +4313,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     }
     static const char* const wavefront_read[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
-        "\n        run: bash tools/ci/fetch-wavefront.sh \"$RUNNER_TEMP/wavefront-inputs\"\n",
+        "\n          \"$RUNNER_TEMP/fetch-pinned\" wavefront \"$RUNNER_TEMP/wavefront-inputs\"\n",
         NULL,
     };
     static const char* const wavefront_run[] = {

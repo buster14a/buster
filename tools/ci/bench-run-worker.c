@@ -1340,6 +1340,15 @@ static bool bench_inner_sources(const char* control, const char* work, const Ben
     return result;
 }
 
+// Builds the wavefront recipe's harness, wf_bench, into `tool` from the controller, whose recipe it runs: a head's own
+// can be from before a mode the recipe asks for (--corpora, #5992), and doesn't supply its own measurements either way.
+static bool bench_wavefront_harness(const char* control, const char* compiler, const char* tool)
+{
+    char source[BUSTER_BENCH_WORKER_PATH];
+    return glue_format_path(source, sizeof(source), "%s/tools/wavefront/wf_bench.c", control) &&
+           glue_command((char*[]) { (char*)compiler, "-O2", "-Wall", "-Wextra", "-Werror", source, "-o", (char*)tool, "-lm", NULL }, NULL, NULL);
+}
+
 static bool bench_inner_checks(const char* control, const char* work, const char* output, const BenchRequest* request, const char* common, const char* head_root, const char* base_root, const char* head_real, const char* base_real)
 {
     (void)work;
@@ -1572,17 +1581,17 @@ static bool bench_inner_measure(const char* control, const char* work, const cha
             {
                 const char* head_root = getenv("BENCH_HEAD_ROOT");
                 const char* base_root = getenv("BENCH_BASE_ROOT");
-                char head_bench[BUSTER_BENCH_WORKER_PATH];
+                char harness[BUSTER_BENCH_WORKER_PATH];
                 char head_cc[BUSTER_BENCH_WORKER_PATH];
                 char base_cc[BUSTER_BENCH_WORKER_PATH];
                 char link_path[BUSTER_BENCH_WORKER_PATH];
                 result = head_root != NULL && base_root != NULL &&
-                         glue_format_path(head_bench, sizeof(head_bench), "%s/build/wf_bench", head_root) &&
+                         glue_format_path(harness, sizeof(harness), "%s/wf_bench", work) && bench_wavefront_harness(control, compiler, harness) &&
                          glue_format_path(head_cc, sizeof(head_cc), "%s/build/buster-wf-cc", head_root) &&
                          glue_format_path(base_cc, sizeof(base_cc), "%s/build/buster-wf-cc", base_root) &&
                          glue_format_path(link_path, sizeof(link_path), "%s/build/wf_bench", common) &&
-                         access(head_bench, X_OK) == 0 && access(head_cc, X_OK) == 0 && access(base_cc, X_OK) == 0 &&
-                         (unlink(link_path) == 0 || errno == ENOENT) && symlink(head_bench, link_path) == 0;
+                         access(head_cc, X_OK) == 0 && access(base_cc, X_OK) == 0 &&
+                         (unlink(link_path) == 0 || errno == ENOENT) && symlink(harness, link_path) == 0;
                 if (result)
                 {
                     setenv("BENCH_WAVEFRONT_MODE", strcmp(request->mode, "compare") == 0 ? "compare" : "pair", 1);

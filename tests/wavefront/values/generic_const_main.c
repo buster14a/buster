@@ -10,6 +10,7 @@ extern double gc_double[5];
 extern float gc_float;
 extern int* gc_ptr[4];
 extern int gc_deep_size[3];
+extern int gc_qualified[5];
 extern int* gc_deep_ptr;
 extern int (*gc_call)(int);
 extern const char* gc_str;
@@ -43,6 +44,7 @@ int main(void)
     {
         printf("pointer %d: %d\n", i, *gc_ptr[i]);
     }
+    print_ints("qualified", gc_qualified, 5);
     print_ints("deep", gc_deep_size, 3);
     printf("deep pointer: %d\n", *gc_deep_ptr);
     printf("call: %d, string: %s\n", gc_call(9), gc_str);

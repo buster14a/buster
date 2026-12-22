@@ -501,7 +501,7 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 
 # The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
 # by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
-# runs, which BusterDevelopAbsent.cmake's stand-ins replace in Develop. test-executable runs benchmark-executable
+# runs, which the stand-ins of build_step absent replace in Develop. test-executable runs benchmark-executable
 # --only references (executable_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
 # Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
@@ -577,7 +577,9 @@ function(buster_settings_linker)
         if(linker_name STREQUAL "wild" OR "${version}\n${version_errors}" MATCHES "(^|\n)Wild ")
             set(wild TRUE)
         endif()
-        if("${version}\n${version_errors}" MATCHES "(^|\n)LLD ")
+        # lld's own banner, first in what a --version that succeeds prints: LLD and its version, after at most a vendor's
+        # word and its parenthesis ("Ubuntu LLD 23.1.8 ...", #6030). Another linker's may name LLD later, which isn't it.
+        if(status EQUAL 0 AND "${version}" MATCHES "^([A-Za-z]+ (\\([^()\n]*\\) )?)?LLD [0-9]")
             set(lld TRUE)
         endif()
         if("${version}\n${version_errors}" MATCHES "(^|\n)buster link-foreign ")
@@ -601,7 +603,7 @@ function(buster_settings_linker)
     set(buster_own_linker ${own} PARENT_SCOPE)
     # Whether the link merges identical constants and strings across objects (SHF_MERGE): every linker but lld at
     # -O0 and buster-ld without --merge-strings. The parallel parts' join keeps the flags for one that does
-    # (BusterCodegenMerge.cmake).
+    # (build_step merge).
     if(lld OR own)
         set(buster_linker_merges FALSE PARENT_SCOPE)
     else()

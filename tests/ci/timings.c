@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static unsigned checks;
@@ -54,6 +55,261 @@ static bool write_text(const char *path, const char *text)
     {
         ok = fputs(text, file) >= 0;
         ok = fclose(file) == 0 && ok;
+    }
+    return ok;
+}
+
+// Synthetic API responses, which fake_gh serves: fixture data, not a statistics oracle. Times are seconds after
+// 2026-11-03T01:00:00Z, or API_NONE for null.
+#define API_BASE 1793667600L
+#define API_NONE (-1000000L)
+
+static const char* api_time(long seconds, char text[32])
+{
+    const time_t moment = API_BASE + seconds;
+    struct tm fields;
+    const bool known = seconds != API_NONE && gmtime_r(&moment, &fields) != NULL;
+    snprintf(text, 32, "null");
+    if (known)
+    {
+        strftime(text, 32, "\"%Y-%m-%dT%H:%M:%SZ\"", &fields);
+    }
+    return text;
+}
+
+typedef struct ApiRun ApiRun;
+struct ApiRun
+{
+    int id;
+    const char* event;
+    const char* workflow;
+    long created;
+    long started;
+    long end;
+    // Null, for a run that hasn't ended, with an `end` of API_NONE.
+    const char* outcome;
+    int attempt;
+    // The branch, or null for the event's own.
+    const char* branch;
+};
+
+static void api_quoted(FILE* file, const char* name, const char* value)
+{
+    fprintf(file, value != NULL ? "\"%s\":\"%s\"," : "\"%s\":null,", name, value);
+}
+
+static void api_run(FILE* file, const ApiRun* run)
+{
+    char branch[64];
+    char created[32];
+    char started[32];
+    char updated[32];
+    const bool request = strcmp(run->event, "pull_request") == 0;
+    snprintf(branch, sizeof(branch), strcmp(run->event, "merge_group") == 0 ? "gh-readonly-queue/main/pr-%d-base" : request ? "fixture-pr" : "main", run->id);
+    fprintf(file, "{\"id\":%d,", run->id);
+    api_quoted(file, "event", run->event);
+    api_quoted(file, "workflow", run->workflow);
+    api_quoted(file, "status", run->end == API_NONE ? "in_progress" : "completed");
+    api_quoted(file, "conclusion", run->outcome);
+    fprintf(file, "\"run_attempt\":%d,\"head_sha\":\"%040d\",", run->attempt, run->id);
+    api_quoted(file, "head_branch", run->branch != NULL ? run->branch : branch);
+    if (request)
+    {
+        fprintf(file, "\"pull_requests\":[{\"number\":%d}],", run->id == 1 ? 41 : 42);
+    }
+    else
+    {
+        fputs("\"pull_requests\":[],", file);
+    }
+    fprintf(file, "\"created_at\":%s,\"run_started_at\":%s,\"updated_at\":%s,\"display_title\":\"fixture\"}", api_time(run->created, created),
+            api_time(run->started, started), api_time(run->end, updated));
+}
+
+typedef struct ApiStep ApiStep;
+struct ApiStep
+{
+    const char* name;
+    long start;
+    long end;
+    const char* outcome;
+};
+
+// What a job lacks: its start or its runner, null; its steps, null; or a machine, where it was cancelled before it was
+// given one.
+#define API_NO_START 1u
+#define API_NO_RUNNER 2u
+#define API_NO_STEPS 4u
+#define API_NO_MACHINE 8u
+
+typedef struct ApiJob ApiJob;
+struct ApiJob
+{
+    // The run and its attempt, as .jobs' keys name them.
+    const char* key;
+    int id;
+    const char* name;
+    long start;
+    long end;
+    const char* outcome;
+    int runner;
+    // The labels' elements.
+    const char* labels;
+    unsigned lacks;
+    ApiStep steps[8];
+};
+
+#define API_HOSTED "\"ubuntu-26.04\""
+
+static void api_job(FILE* file, const ApiJob* job)
+{
+    char created[32];
+    char started[32];
+    char completed[32];
+    fprintf(file, "{\"id\":%d,", job->id);
+    api_quoted(file, "name", job->name);
+    api_quoted(file, "status", job->end == API_NONE ? "in_progress" : "completed");
+    api_quoted(file, "conclusion", job->outcome);
+    if ((job->lacks & API_NO_RUNNER) != 0)
+    {
+        fputs("\"runner_id\":null,", file);
+    }
+    else
+    {
+        fprintf(file, "\"runner_id\":%d,", job->runner);
+    }
+    if ((job->lacks & API_NO_MACHINE) != 0)
+    {
+        fputs("\"runner_name\":null,\"runner_group_id\":null,", file);
+    }
+    fprintf(file, "\"labels\":[%s],\"created_at\":%s,\"started_at\":%s,\"completed_at\":%s,\"steps\":", job->labels, api_time(job->start - 10, created),
+            api_time((job->lacks & API_NO_START) != 0 ? API_NONE : job->start, started), api_time(job->end, completed));
+    if ((job->lacks & API_NO_STEPS) != 0)
+    {
+        fputs("null", file);
+    }
+    else
+    {
+        fputc('[', file);
+        for (int i = 0; i < 8 && job->steps[i].name != NULL; i += 1)
+        {
+            const ApiStep* step = &job->steps[i];
+            fprintf(file, "%s{\"number\":%d,", i != 0 ? "," : "", i + 1);
+            api_quoted(file, "name", step->name);
+            api_quoted(file, "status", step->end == API_NONE ? "in_progress" : "completed");
+            api_quoted(file, "conclusion", step->outcome);
+            fprintf(file, "\"started_at\":%s,\"completed_at\":%s}", api_time(step->start, started), api_time(step->end, completed));
+        }
+        fputc(']', file);
+    }
+    fputc('}', file);
+}
+
+static bool write_api(const char* path)
+{
+    static const ApiRun runs[] = {
+        { 1, "pull_request", "9700x.yml", 0, 30, 65, "success", 2, NULL },
+        { 2, "pull_request", "9700x.yml", 60, 61, 115, "cancelled", 1, NULL },
+        { 3, "schedule", "9700x.yml", 120, 121, 190, "timed_out", 1, NULL },
+        { 4, "merge_group", "9700x.yml", 300, 301, 350, "success", 1, NULL },
+        { 5, "merge_group", "9700x.yml", 400, 401, 450, "success", 1, NULL },
+        { 6, "merge_group", "9700x.yml", 500, 501, 550, "cancelled", 1, NULL },
+        { 7, "pull_request", "9700x.yml", 240, 241, 250, "success", 1, NULL },
+        { 8, "merge_group", "9700x.yml", 600, 601, 650, "success", 1, NULL },
+        { 9, "workflow_dispatch", "publish-hosted-inputs.yml", 700, 701, 750, "failure", 1, NULL },
+        { 10, "workflow_dispatch", "ci-timings.yml", 800, 801, API_NONE, NULL, 1, NULL },
+        { 11, "pull_request", "build.yml", 900, 901, 950, "failure", 1, NULL },
+        { 12, "merge_group", "9700x.yml", 950, 951, 951, "skipped", 1, NULL },
+        { 13, "merge_group", "9700x.yml", 960, 961, 990, "success", 1, "gh-readonly-queue/merge-queue-drill/pr-13-base" },
+    };
+    static const ApiRun first_attempt = { 1, "pull_request", "9700x.yml", 0, 1, 20, "failure", 1, NULL };
+    // Jobs of one attempt follow each other. Run 3's come after its 100 skipped ones, which fill a page.
+    static const ApiJob jobs[] = {
+        { "1-1", 11, "Build failed", 10, 20, "failure", 1, API_HOSTED, 0, { { "Build the compiler", 10, 20, "failure" } } },
+        { "1-2", 12, "Hosted correctness", 30, 65, "success", 2, API_HOSTED, 0,
+          {
+              { "Report host CPU and selected compiler path", 30, 30, "success" },
+              { "Build the compiler", 30, 40, "success" },
+              { "Run correctness tests within the hosted CPU budget", 40, 60, "success" },
+              { "Upload artifact", 60, 65, "success" },
+          } },
+        { "2-1", 21, "Cancelled work", 70, 115, "cancelled", 3, API_HOSTED, 0,
+          {
+              { "Build the compiler", 70, 90, "success" },
+              { "Run correctness tests", 90, API_NONE, "cancelled" },
+          } },
+        { "2-1", 22, "Missing job start", 70, 100, "failure", 22, API_HOSTED, API_NO_START, { { "Compare missing timestamp", API_NONE, 90, "failure" } } },
+        { "3-1", 31, "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)", 130, 190, "timed_out", 31, "\"self-hosted\",\"buster-9700x\"", 0,
+          {
+              { "Set up runner", 130, 140, "success" },
+              { "Compare compiler throughput", 140, 160, "success" },
+              { "Time source corpus", 150, 170, "failure" },
+              { "Attribute compiler phases", 165, 175, "timed_out" },
+              { "Benchmark skipped", 175, 185, "skipped" },
+          } },
+        { "4-1", 41, "Queue correctness", 310, 350, "success", 41, API_HOSTED, 0, { { "Check queue correctness", 310, 350, "success" } } },
+        { "5-1", 51, "Queue correctness", 410, 450, "success", 51, API_HOSTED, 0, { { "Check queue correctness", 410, 450, "success" } } },
+        // The policy job's checks are run 5's first useful feedback, at 8 s; a "Keep the ..." step stays an upload (#5151).
+        { "5-1", 52, "Measurement storage policy", 403, 415, "success", 52, API_HOSTED, 0,
+          {
+              { "Check out triggering commit", 403, 404, "success" },
+              { "Keep the ledger and the report", 404, 406, "success" },
+              { "Keep measurement evidence in buster-performance", 406, 408, "success" },
+              { "Qualify pinned build scenarios and receipt controls", 408, 410, "success" },
+              { "Qualify the pinned compiler portfolio and native pilot", 410, 411, "success" },
+              { "Keep automatically loaded instructions bounded", 411, 412, "success" },
+              { "Audit the head's commits that the base doesn't reach", 412, 413, "success" },
+              { "Exercise Git hooks, tailnet hook and all-core gauge fixtures", 413, 415, "success" },
+          } },
+        { "6-1", 61, "Integration qualification", 510, 550, "failure", 61, API_HOSTED, 0, { { "Require qualification", 510, 550, "failure" } } },
+        { "7-1", 71, "Skipped", 251, 250, "skipped", 0, API_HOSTED, 0, { { NULL, 0, 0, NULL } } },
+        { "8-1", 81, "Queue correctness", 610, 650, "success", 81, API_HOSTED, 0, { { "Check queue correctness", 610, 650, "success" } } },
+        { "9-1", 91, "Prepare", 710, 750, "failure", 91, API_HOSTED, 0, { { "Acquire toolchain inputs", 710, 750, "failure" } } },
+        { "10-1", 101, "Partial reporter", 810, API_NONE, NULL, 101, API_HOSTED, 0,
+          {
+              { "Build report tool", 810, 820, "success" },
+              { "Collect report", 820, API_NONE, NULL },
+          } },
+        { "11-1", 111, "Missing timestamps", 910, 950, "failure", 0, "", API_NO_START | API_NO_RUNNER | API_NO_STEPS, { { NULL, 0, 0, NULL } } },
+        { "12-1", 121, "Cancelled before allocation", 952, 951, "cancelled", 0, "\"self-hosted\"", API_NO_RUNNER | API_NO_MACHINE, { { NULL, 0, 0, NULL } } },
+        { "13-1", 131, "Disposable queue drill", 970, 990, "success", 131, API_HOSTED, 0, { { "Check queue drill", 970, 990, "success" } } },
+    };
+    FILE* file = fopen(path, "wb");
+    bool ok = file != NULL;
+    if (ok)
+    {
+        fputs("{\"runs\":[", file);
+        for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i += 1)
+        {
+            fputs(i != 0 ? "," : "", file);
+            api_run(file, &runs[i]);
+        }
+        fputs("],\"attempts\":{\"1-1\":", file);
+        api_run(file, &first_attempt);
+        fputs("},\"jobs\":{", file);
+        for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); i += 1)
+        {
+            const bool same = i != 0 && strcmp(jobs[i].key, jobs[i - 1].key) == 0;
+            if (!same)
+            {
+                fprintf(file, "%s\"%s\":[", i != 0 ? "]," : "", jobs[i].key);
+            }
+            for (int skipped = 0; strcmp(jobs[i].key, "3-1") == 0 && skipped < 100; skipped += 1)
+            {
+                const ApiJob job = { "3-1", 3000 + skipped, "Skipped hardware", 151, 150, "skipped", 0, "\"self-hosted\"", 0, { { NULL, 0, 0, NULL } } };
+                api_job(file, &job);
+                fputc(',', file);
+            }
+            fputs(same ? "," : "", file);
+            api_job(file, &jobs[i]);
+        }
+        fputs("]},\"compares\":{\"4\":\"diverged\",\"5\":\"diverged\",\"8\":\"ahead\",\"12\":\"behind\"},"
+              "\"branches\":{\"4\":\"same\",\"5\":\"missing\",\"12\":\"moved\"},"
+              "\"nightly\":\"## Nightly main measurements: cycle 2026-11-03\\n"
+              "Carried over: 3 states; the oldest is `fixture`, committed 12.5 hours ago.\\n"
+              "Outstanding code coverage: 8 unmeasured states (3 retryable, 5 blocked or failed); the oldest is `blocked-fixture`, committed 192.5 hours ago.\\n"
+              "Capacity: 4 code states a day arrived; 2 completed per cycle.\\n\"}\n",
+              file);
+        ok = fclose(file) == 0;
     }
     return ok;
 }
@@ -170,7 +426,8 @@ int main(void)
             "grep -qxF '      - name: Reject every unexpected sanitizer diagnostic of the wavefront gates' .github/workflows/drawn.yml") == 0,
           "drawn workflow holds the wavefront sanitizer steps");
     check(sh("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o '%s'", worker_tool) == 0, "compile timings-worker");
-    check(sh("jq -n -f tests/ci/timings-fixtures.jq > '%s'", api) == 0, "generate API fixture");
+    check(sh("'%s' --self-test", worker_tool) == 0, "timings-worker --self-test");
+    check(write_api(api), "generate API fixture");
     check(sh("mkdir -p '%s'", bin) == 0, "create bin directory");
     check(write_text(gh_path, fake_gh), "write fake gh");
     check(chmod(gh_path, 0755) == 0, "chmod fake gh");

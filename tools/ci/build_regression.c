@@ -1564,6 +1564,28 @@ static void check_ignored_flags(void)
 }
 
 // The fresh build, the unchanged one and the edits.
+// Whether `text`, what a linker's --version printed, starts with lld's banner: BusterSettings.cmake's rule, LLD and its
+// version after at most a vendor's word and its parenthesis (#6030).
+static bool lld_banner(const char* text)
+{
+    const char* at = text;
+    while ((*at >= 'A' && *at <= 'Z') || (*at >= 'a' && *at <= 'z'))
+    {
+        at += 1;
+    }
+    const char* product = text;
+    if (at != text && at[0] == ' ' && strncmp(text, "LLD ", 4) != 0)
+    {
+        product = at + 1;
+        const size_t inside = product[0] == '(' ? strcspn(product + 1, "()\n") : 0;
+        if (product[0] == '(' && product[inside + 1] == ')' && product[inside + 2] == ' ')
+        {
+            product += inside + 3;
+        }
+    }
+    return strncmp(product, "LLD ", 4) == 0 && product[4] >= '0' && product[4] <= '9';
+}
+
 static void check_incremental(void)
 {
     char build_log[PATH_MAX];
@@ -1799,19 +1821,19 @@ static void check_configurations(void)
     if (run("/dev/null", 0, bfd) == 0)
     {
         // The parts' joins keep the merge flags for a link that merges constants itself, every linker but lld at -O0
-        // (BusterCodegenMerge.cmake's MERGES, #2639): they run again where the switch changes that, and only there.
+        // (build_step merge's MERGES, #2639): they run again where the switch changes that, and only there.
         char graph[PATH_MAX];
         snprintf(graph, sizeof(graph), "%s/CMakeFiles/impl-Release.ninja", tree);
         Text graph_before = read_file(graph);
-        const bool merged_before = strstr(graph_before.data, "-DMERGES=1") != 0;
-        const bool joined = strstr(graph_before.data, "-DMERGES=") != 0;
+        const bool merged_before = strstr(graph_before.data, " MERGES=1") != 0;
+        const bool joined = strstr(graph_before.data, " MERGES=") != 0;
         free(graph_before.data);
         const char* const linker[] = { "BUSTER_LINKER=bfd", 0 };
         snapshot(&before);
         BUSTER_BUILD_ENV(linker, "build", "--config", "Release");
         ran_since(&before, names, sizeof(names));
         Text graph_after = read_file(graph);
-        const bool rejoined = joined && merged_before != (strstr(graph_after.data, "-DMERGES=1") != 0);
+        const bool rejoined = joined && merged_before != (strstr(graph_after.data, " MERGES=1") != 0);
         free(graph_after.data);
         if (strcmp(compiler_outputs(without_linker(names)), rejoined ? "compiler compiler.link native.o " : "compiler compiler.link ") != 0 ||
             strstr(names, "buster-ld ") == 0)
@@ -1833,7 +1855,7 @@ static void check_configurations(void)
         }
         char* lld_version[] = { lld, "--version", 0 };
         Text version = lld[0] != 0 ? capture(lld_version) : (Text){ 0 };
-        const bool recognized = version.data != 0 && strncmp(version.data, "LLD ", 4) == 0;
+        const bool recognized = version.data != 0 && lld_banner(version.data);
         free(version.data);
         if (recognized)
         {
@@ -2821,14 +2843,19 @@ static void check_compile_commands(void)
 {
     char directory[PATH_MAX];
     snprintf(directory, sizeof(directory), "%s/compile-commands", work);
-    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0 || mkdir("cmake", 0755) != 0)
+    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0 || mkdir("cmake", 0755) != 0 || mkdir("tools", 0755) != 0 ||
+        mkdir("tools/codegen", 0755) != 0)
     {
         fail("can't make the compile commands fixture");
     }
     char filter_path[PATH_MAX];
-    snprintf(filter_path, sizeof(filter_path), "%s/cmake/BusterCompileCommands.cmake", root);
+    snprintf(filter_path, sizeof(filter_path), "%s/tools/codegen/build_step.c", root);
     Text filter = read_file(filter_path);
-    write_file("cmake/BusterCompileCommands.cmake", filter.data, 0644);
+    write_file("tools/codegen/build_step.c", filter.data, 0644);
+    snprintf(filter_path, sizeof(filter_path), "%s/cmake/BusterCodegen.cmake", root);
+    Text module = read_file(filter_path);
+    write_file("cmake/BusterCodegen.cmake", module.data, 0644);
+    free(module.data);
     free(filter.data);
     write_file("main.c", "int main(void) { return 0; }\n", 0644);
     // The fixture evaluates the repository's buster_compile_commands, its text from a line that starts with its
@@ -2849,6 +2876,8 @@ static void check_compile_commands(void)
         "math(EXPR length \"${end} + ${marker_length}\")\n"
         "string(SUBSTRING \"${tail}\" 0 ${length} function_text)\n"
         "cmake_language(EVAL CODE \"${function_text}\")\n"
+        "include(cmake/BusterCodegen.cmake)\n"
+        "buster_build_step()\n"
         "add_executable(compiler main.c)\n"
         "target_compile_definitions(compiler PRIVATE FIXTURE_VALUE=${FIXTURE_VALUE})\n"
         "add_executable(linker EXCLUDE_FROM_ALL main.c)\n"
@@ -2917,7 +2946,7 @@ static void check_compile_commands(void)
     // The fixture is small enough for the output and the touch to share a filesystem timestamp tick.
     const struct timespec tick = { 0, 20000000 };
     nanosleep(&tick, 0);
-    if (utimensat(AT_FDCWD, "cmake/BusterCompileCommands.cmake", 0, 0) != 0)
+    if (utimensat(AT_FDCWD, "tools/codegen/build_step.c", 0, 0) != 0)
     {
         fail("can't update the fixture filter");
     }
@@ -2938,6 +2967,39 @@ static void check_compile_commands(void)
         strstr(changed.data, "-DFIXTURE_VALUE=2") == 0 || strstr(changed.data, "-DFIXTURE_VALUE=1") != 0)
     {
         fail("changed compile arguments weren't refreshed in the cached database");
+    }
+    // An input that isn't a whole database is refused, even after an entry it could select, and leaves the output alone.
+    static const char entry[] = "{\"directory\": \"/d\", \"command\": \"cc -o a.dir/Debug/a.o\", \"file\": \"a.c\", \"output\": \"a.dir/Debug/a.o\"}";
+    static const struct
+    {
+        const char* before;
+        const char* after;
+        bool whole;
+    } databases[] = {
+        { "[\n", "\n]\n", true },
+        { "[", ", {\"command\": \"cc -o b.o\"}]", true },
+        { "[\n", ",\n{\"directory\": \"/d\", \"comm", false },
+        { "[\n", ",\n{\"directory\": \"/d\"\n]\n", false },
+        { "[\n", "\n", false },
+        { "[\n", ",\n]\n", false },
+        { "[\n", "\n]\ntrailing", false },
+        { "", "", false },
+    };
+    for (uint32_t i = 0; i < sizeof(databases) / sizeof(databases[0]); i += 1)
+    {
+        char database[1024];
+        snprintf(database, sizeof(database), "%s%s%s", databases[i].before, entry, databases[i].after);
+        write_file("database.json", database, 0644);
+        write_file("selected.json", "kept\n", 0644);
+        char* select[] = { "out/codegen-tools/build_step", "compile-commands", "INPUT=database.json", "OUTPUT=selected.json", "CONFIG=Debug", 0 };
+        const int refused = run("select.log", 0, select);
+        Text chosen = read_file("selected.json");
+        const bool right = databases[i].whole ? refused == 0 && strstr(chosen.data, entry) != 0 : refused != 0 && strcmp(chosen.data, "kept\n") == 0;
+        if (!right)
+        {
+            fail("the compile database filter %s \"%s\" and left \"%s\"", refused == 0 ? "took" : "refused", database, chosen.data);
+        }
+        free(chosen.data);
     }
     const struct stat changed_compiler = status_of("out/Debug/compiler");
     log = capture(configure);
@@ -3265,6 +3327,69 @@ static void check_codegen_system_libraries(void)
     }
     free(log.data);
     pass("llvm-config's system libraries at paths the host lacks link by name, or by their runtime file's path where the host has no development file, the others as given");
+}
+
+// BusterSettings.cmake takes a linker for lld by its --version, with or without a distribution's name before LLD (#6030):
+// it links with -O0 (#652) and the start's code order (#1444). No other linker's version reads as lld's.
+static void check_linker_versions(void)
+{
+    static const struct
+    {
+        const char* version;
+        // The end of the linker's script after it prints `version`.
+        const char* end;
+        bool lld;
+    } cases[] = {
+        { "LLD 23.1.4 (compatible with GNU linkers)", "exit 0", true },
+        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "exit 0", true },
+        { "Android (1234, based on r5) LLD 21.0.0 (compatible with GNU linkers)", "exit 0", true },
+        { "GNU ld (GNU Binutils for Ubuntu) 2.46", "exit 0", false },
+        { "mold 2.41.0 (compatible with GNU ld)", "exit 0", false },
+        { "Wild 0.10.0 (compatible with GNU linkers)", "exit 0", false },
+        { "buster link-foreign (GNU ld-compatible, development build)", "exit 0", false },
+        // Others that name LLD: in their banner, on a later line, and in the diagnostic of a --version that fails.
+        { "mold 2.41.0 (compatible with GNU ld and LLD 23)", "exit 0", false },
+        { "GNU ld (reads the options of LLD 23.1.8) 2.46", "exit 0", false },
+        { "Other linker 1.0", "echo 'LLD 23.1.8 is compatible'; exit 0", false },
+        { "Ubuntu LLD 23.1.8 (compatible with GNU linkers)", "exit 1", false },
+        { "Other linker 1.0", "echo 'LLD 23.1.8 not found' >&2; exit 0", false },
+    };
+    char linker[PATH_MAX];
+    char script[PATH_MAX];
+    char text[4 * PATH_MAX];
+    snprintf(linker, sizeof(linker), "%s/versioned-linker", work);
+    snprintf(script, sizeof(script), "%s/linker-versions.cmake", work);
+    snprintf(text, sizeof(text),
+        "cmake_minimum_required(VERSION 3.25)\n"
+        "include(\"%s/cmake/BusterSettings.cmake\")\n"
+        "set(BUSTER_LINKER \"%s\")\n"
+        "buster_settings_linker()\n"
+        "string(FIND \"${buster_linker_flags}\" \"-Wl,-O0\" option)\n"
+        "if((buster_lld AND option EQUAL -1) OR (NOT buster_lld AND NOT option EQUAL -1))\n"
+        "    message(FATAL_ERROR \"lld ${buster_lld} with the flags ${buster_linker_flags}\")\n"
+        "endif()\n"
+        "message(\"lld: ${buster_lld}\")\n",
+        root, linker);
+    write_file(script, text, 0644);
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        snprintf(text, sizeof(text), "#!/bin/sh\necho '%s'\n%s\n", cases[i].version, cases[i].end);
+        write_file(linker, text, 0755);
+        char* argv[] = { "cmake", "-P", script, 0 };
+        Text log = capture(argv);
+        if (strcmp(log.data, cases[i].lld ? "lld: TRUE\n" : "lld: FALSE\n") != 0)
+        {
+            fail("BusterSettings.cmake on a linker that prints \"%s\" and ends with \"%s\": lld expected %s, got \"%s\"", cases[i].version, cases[i].end,
+                 cases[i].lld ? "TRUE" : "FALSE", log.data);
+        }
+        // The retargeting check above reads the banner of a linker whose --version succeeds by the same rule.
+        if (strcmp(cases[i].end, "exit 0") == 0 && lld_banner(cases[i].version) != cases[i].lld)
+        {
+            fail("lld_banner and BusterSettings.cmake disagree on \"%s\"", cases[i].version);
+        }
+        free(log.data);
+    }
+    pass("a linker is lld by its --version, with or without a distribution's name before it, and no other linker is");
 }
 
 // Exercise the real CMake split/merge helpers on two independent translation units with colliding private names.
@@ -4085,6 +4210,7 @@ static void check_fixtures(void)
     check_driver();
     check_toolchain();
     check_codegen_system_libraries();
+    check_linker_versions();
     check_parallel_codegen();
     check_parallel_codegen_sanitizers();
     check_compile_commands();
@@ -4235,6 +4361,7 @@ int main(int argc, char** argv)
     if (codegen_only)
     {
         check_codegen_system_libraries();
+        check_linker_versions();
         check_parallel_codegen();
         check_parallel_codegen_sanitizers();
     }

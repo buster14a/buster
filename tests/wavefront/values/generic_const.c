@@ -41,6 +41,17 @@ _Static_assert(_Generic(gc_arr, int*: 1, default: 0), "an array");
 _Static_assert(_Generic(gc_x, int[_Generic(gc_y, long: 1, default: 2)]: 0, int: 1), "in an association's type");
 _Static_assert(__builtin_offsetof(struct GcO, b[_Generic(gc_x, int: 2, default: 1)]) == 12, "in offsetof");
 
+// Function types that only the qualifiers of a parameter or of the result tell apart (#6008).
+int gc_take_const(const int*);
+int gc_take(int*);
+const int* gc_give_const(void);
+int* gc_give(void);
+_Static_assert(_Generic(gc_take_const, int (*)(int*): 0, int (*)(const int*): 1, default: 0), "a parameter's qualifier");
+_Static_assert(_Generic(&gc_take, int (*)(const int*): 0, int (*)(int*): 1, default: 0), "a parameter without one");
+_Static_assert(_Generic(gc_give_const, int* (*)(void): 0, const int* (*)(void): 1), "a result's qualifier");
+enum { GC_GIVE = _Generic(gc_give, const int* (*)(void): 3, int* (*)(void): 4) };
+int gc_qualified[_Generic(gc_take_const, int (*)(int*): 2, int (*)(const int*): 5)] = { GC_GIVE, sizeof gc_qualified };
+
 enum
 {
     GC_A = _Generic(gc_x, int: 7, default: 0),
