@@ -551,24 +551,30 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `opt`, `san` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
-  and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the ten gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
+  The default (`all`) runs the eleven gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
   their own drivers (plus `buster-wf-cc` for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `tests/wavefront/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
     `fetch-wavefront.sh` does not pin its system/GUI headers, so its counts are a record observation instead.
+  - `opt` ([#5966](https://github.com/buster14a/buster/issues/5966)) runs the optimizing compiler's `wf_opt_*` suites, which
+    the `self`, `ctest`, `sqlite`, `lua` and `rad` gates ran before: each suite's own tests, B1 and B2 over c-testsuite,
+    `sqlite3.c`, `lvm.c` and `raddbg_main.c`, and the encoders against LLVM. It needs none of the programs the other
+    gates run. A check that runs `buster-wf-opt` itself belongs in those gates, not here.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
@@ -593,9 +599,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
   c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
   build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
-  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
-  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and waits
-  for `buster-wf` and `buster-wf-cc` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's items do, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles at once what the selected gates use (all but the MSan and TSan
+  drivers when it runs alone) and waits for `buster-wf`, `buster-wf-cc` and `buster-wf-opt` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
   `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
@@ -1053,6 +1059,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
     from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
     and the strings that must be refused (`"p\\⏎\"q"`).
+  - `splice_stringize.c` ([#5893](https://github.com/buster14a/buster/issues/5893)): splices in the operand of `#`:
+    inside plain and prefixed strings (0 to 70 bytes before the splice, both sides of a 64-byte block edge), and beside
+    punctuators, identifiers, numbers, character constants, comments and stray bytes, with and without white space,
+    through nested and variadic macros, and brackets and digraphs of a spliced macro body. `check.sh` runs it as LF and
+    as CRLF, and at every tile target from 16 to 80.
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -1507,7 +1518,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **Refused programs** (`b1_b2_refusals`): two op-families name a thread-local object, whose address B2 makes as if it
     were an ordinary one (#5829). The other 25 of the 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is
     stopped by the IR interpreter.
-  - `wf_gates` runs all of these; its `sqlite` gate has the `--dump` form, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
   #4967 T1.1):**
@@ -1525,7 +1536,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   the inner loop), `bound` (the inner trip count may move with the outer index), `stride` (an operand or the result is
   not affine with unit stride across the outer index, as in matrix times vector) or `unit` (a T1 candidate; overlap
   stays a run-time check). `--t1-list` prints one `t1-sum` line a sum (unit, function, shape, `reg`/`mem`, type).
-  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' self step runs `--t1-self-test`'s 15 shape
+  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' `opt` gate runs `--t1-self-test`'s 15 shape
   fixtures with `--op-families`. The census over the corpora, its clang 23 remark cross-check and the scripts that
   rerun both are in
   [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).
@@ -2157,6 +2168,16 @@ that never closes, which the lexer refuses when it reaches it (#5894, below). A 
 for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
 where a string stops at a newline, it reads the string again with `wf_spl_literal`. The
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
+
+`#` spells its operand after phase 2 (#5893), so the stringizers delete the splices themselves; the source isn't
+written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `wf_pp_copy_spliced_cold`.
+`wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
+(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. It knows where a
+punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
+two tokens without a known place always have one, since they can't touch. A `#define` body with
+splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
+the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
+(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy

@@ -12,9 +12,9 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
-| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the Wavefront `w1` gates; Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers and the CI glue fixtures where it changes their inputs |
-| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The Wavefront gates `w1`, `m1` (MSan) and `t1` (TSan); Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
-| Plain-scope nightly runs | `vector`, plain, with the constrained arenas | The Wavefront `w1` gates where the hosted rows run |
+| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the Wavefront `w1` and `w2` gates; Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers and the CI glue fixtures where it changes their inputs |
+| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The Wavefront gates `w1`, `w2`, `m1` (MSan) and `t1` (TSan); Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
+| Plain-scope nightly runs | `vector`, plain, with the constrained arenas | The Wavefront `w1` and `w2` gates where the hosted rows run |
 
 Each vector configuration runs as one item since #5464 (4 before), and the
 `native` plain row, which ran beside the vector row outside pull requests and
@@ -52,17 +52,18 @@ compiler whose `test-link` passes, then reports a difference and fails,
 then crashes. Only the passing run may record the item's kernels and pass the
 verdict.
 
-The wavefront gates' item, `w1` (#5466; [CI guide](ci.md#wavefront-gates-on-hosted-runners)), is drawn the
-same way and has its own evidence: its `buster-wf`, built for the vector target, runs `--test` on that CPU (the
+The wavefront gates' items, `w1` and `w2` (#5466, #5966; [CI guide](ci.md#wavefront-gates-on-hosted-runners)), are drawn the
+same way and have their own evidence. In `w1`, `buster-wf`, built for the vector target, runs `--test` on that CPU (the
 `self` gate: the engine's own oracle checks, the `>32,768` floating-point cap and the `__LINE__` tile straddle), and
-then the other eight gates, which compare its objects across tile sizes and drivers, and its programs' outputs with
-clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger, the ASan+UBSan+LSan driver included. Where the
+then the other gates, which compare its objects across tile sizes and drivers, and its programs' outputs with
+clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger. `w2` runs the optimizing compiler's suites and the
+ASan+UBSan+LSan driver over the same corpora. Where the
 test job runs the sanitizer configurations (merge-queue candidates and the full scope), the `wavefront` row adds
 `m1` (MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1`
 (ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking
 bit-identical objects against `buster-wf-cc`), each with `sanitizers.c` probe and report audit (#5467). As with
 `test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
-The 9700X's native `znver5` preparation runs the same nine `wf_gates` gates before any benchmark block, and its
+The 9700X's native `znver5` preparation runs all of `wf_gates`' gates before any benchmark block, and its
 `wavefront` measurement block tracks `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite
 220-unit and RAD corpora (#5469).
 
@@ -75,7 +76,7 @@ claim about every kernel or input:
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
 | Linkers and executable writer (`link.c`, `link_program.c`, `foreign*.c`, `executable*.c`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
-| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (`w1`, #5466); `--only msan` (`m1`) and `--only tsan` (`t1`) on merge-queue and full runs (#5467); `tools/wavefront/wf_fuzz.c` (`fw1`, #5468) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit; `fw1` compiles arbitrary inputs in-process under ASan+UBSan+libFuzzer with the label check, seeded by the `tests/wavefront/` corpus, with crash preservation and exact replay. |
+| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector`, shared by `w1` and `w2` (#5466, #5966); `--only msan` (`m1`) and `--only tsan` (`t1`) on merge-queue and full runs (#5467); `tools/wavefront/wf_fuzz.c` (`fw1`, #5468) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit; `fw1` compiles arbitrary inputs in-process under ASan+UBSan+libFuzzer with the label check, seeded by the `tests/wavefront/` corpus, with crash preservation and exact replay. |
 
 There is no scalar host build to fall back to: a host without the predicate
 can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector
@@ -91,7 +92,7 @@ compiler. Those options alone do not establish host-vector execution.
   A passing row therefore does not qualify every vector implementation or
   every tail, alignment and fallback boundary.
 - Pull requests have no sanitizer rows or hosted libFuzzer campaigns in their
-  own run; they do run the Wavefront `w1` gate item and Clang Static Analyzer.
+  own run; they do run the Wavefront `w1` and `w2` gate items and Clang Static Analyzer.
   The merge-queue candidate runs the full contract on its own revision,
   including the Wavefront MSan/TSan `m1`/`t1` items and both fuzz items. The
   drawn `fuzz` row (#2924, #5468) runs two parallel items, both
