@@ -1015,6 +1015,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
     the declarations of a statement expression, which it binds until the last statement's type is known. An expression
     that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
+  - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
+    its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
+    the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
+    `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
   - `sizeof_operand.c` ([#5989](https://github.com/buster14a/buster/issues/5989)): the operand of `sizeof` and
     `_Alignof` is a whole unary expression, so `sizeof (a)[i]` is an element's size. One scan finds its end for the
     lowering, constant expressions and B1 (`wf_unary_expr_end_cold`): prefix operators, the casts after them, and a

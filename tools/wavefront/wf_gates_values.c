@@ -262,6 +262,8 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
+// every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
 // functions and constant expressions; at every tile target too.
 // index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
@@ -466,6 +468,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token_crlf", true },
     { "static_linkage", true },
     { "static_lit", true },
+    { "stmt_expr_value", true },
     { "str_char", false },
     { "str_int", false },
     { "str_lit", false },

@@ -8349,6 +8349,37 @@ static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end)
     return q;
 }
 
+// The end of the statement at p in a statement expression's block, which ends at end: past its `;`, or past the `}` of a
+// compound statement. The `}` of an initializer, a compound literal or a struct body is inside its statement: after a
+// `)`, only the one of an if, while, for or switch, a `{` opens a compound statement.
+static uint32_t wf_stmt_end_cold(const uint8_t* kinds, uint32_t p, uint32_t end)
+{
+    uint32_t q = p;
+    bool header = false; // whether q is just past the parentheses of such a statement
+    bool done = false;
+    while (q < end && !done)
+    {
+        const uint8_t k = kinds[q];
+        const uint8_t prev = q > p ? kinds[q - 1u] : WF_TOK_SEMI;
+        if (k == WF_TOK_LBRACE)
+        {
+            done = header || prev == WF_TOK_SEMI || prev == WF_TOK_COLON || prev == WF_TOK_KW_ELSE || prev == WF_TOK_KW_DO;
+            q = wf_group_end(kinds, q, end);
+        }
+        else if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
+        {
+            q = wf_group_end(kinds, q, end);
+        }
+        else
+        {
+            done = k == WF_TOK_SEMI;
+            q += 1u;
+        }
+        header = k == WF_TOK_LPAREN && (prev == WF_TOK_KW_IF || prev == WF_TOK_KW_WHILE || prev == WF_TOK_KW_FOR || prev == WF_TOK_KW_SWITCH);
+    }
+    return q;
+}
+
 // The end of the postfix operators at token q, which follow a primary expression.
 static uint32_t wf_postfix_end(const uint8_t* kinds, uint32_t q, uint32_t end)
 {
@@ -12314,13 +12345,11 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
-    const uint8_t* const pdepths = tile->paren_depth;
     const uint32_t* const datas = tile->data;
 
     // p points to `(`, p + 1 points to `{`
     const uint32_t lbrace = p + 1u;
     const uint8_t blk_bd = bdepths[lbrace];
-    const uint8_t blk_pd = pdepths[lbrace];
     uint32_t blk_end = lbrace + 1u;
     while (blk_end < end && !(kinds[blk_end] == WF_TOK_RBRACE && bdepths[blk_end] < blk_bd))
     {
@@ -12349,19 +12378,12 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     {
         last_semi = blk_end - 1u;
     }
-    uint32_t last_s = last_semi;
-    if (last_semi < blk_end)
+    uint32_t last_s = blk_s;
+    uint32_t next_s = wf_stmt_end_cold(kinds, blk_s, blk_end);
+    while (next_s < blk_end)
     {
-        while (last_s > blk_s)
-        {
-            const uint32_t prev = last_s - 1u;
-            if (bdepths[prev] == blk_bd && pdepths[prev] == blk_pd &&
-                (kinds[prev] == WF_TOK_SEMI || kinds[prev] == WF_TOK_RBRACE))
-            {
-                break;
-            }
-            last_s = prev;
-        }
+        last_s = next_s;
+        next_s = wf_stmt_end_cold(kinds, last_s, blk_end);
     }
 
     bool has_val_expr = false;
@@ -12372,15 +12394,21 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         {
             last_s += 2u;
         }
-        if (last_s < last_semi)
+        // `__extension__` starts a declaration or an expression.
+        uint32_t first = last_s;
+        while (first < last_semi && kinds[first] == WF_TOK_KW_EXTENSION)
         {
-            const uint8_t lk = kinds[last_s];
+            first += 1u;
+        }
+        if (first < last_semi)
+        {
+            const uint8_t lk = kinds[first];
             const bool is_ctrl = (lk == WF_TOK_KW_IF || lk == WF_TOK_KW_ELSE || lk == WF_TOK_KW_WHILE ||
                                   lk == WF_TOK_KW_FOR || lk == WF_TOK_KW_DO || lk == WF_TOK_KW_SWITCH ||
                                   lk == WF_TOK_KW_CASE || lk == WF_TOK_KW_DEFAULT || lk == WF_TOK_KW_GOTO ||
                                   lk == WF_TOK_KW_RETURN || lk == WF_TOK_KW_BREAK || lk == WF_TOK_KW_CONTINUE ||
                                   lk == WF_TOK_LBRACE);
-            if (!is_ctrl && !wf_can_start_type(eng, lk, datas[last_s]))
+            if (!is_ctrl && !wf_can_start_type(eng, lk, datas[first]))
             {
                 has_val_expr = true;
             }
@@ -12400,8 +12428,9 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         if ((res & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK)) != 0u)
         {
             const uint32_t rty = wf_val_type(res);
-            const bool is_st = ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(rty);
-            if (!is_st && (rty & BUSTER_WF_TY_ARRAY) == 0u)
+            // These values stay in memory.
+            const bool in_mem = ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty);
+            if (!in_mem && (rty & BUSTER_WF_TY_ARRAY) == 0u)
             {
                 wf_emit_load_lval(eng, res, dst_reg);
                 res = wf_val_pack(dst_reg, 0u, wf_ty_strip_bitfield(rty), 0);
@@ -12414,6 +12443,14 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         wf_lower_function_body_fast(eng, tile, blk_s, blk_end);
     }
 
+    // A value or an address in one of the saved registers moves out of the way of its restore.
+    const uint8_t res_reg = wf_val_reg(res);
+    if (!wf_val_is_imm(res) && ((save_mask >> res_reg) & 1u) != 0u)
+    {
+        const bool address = wf_val_is_lval(res);
+        wf_emit_mop_fast(eng, wf_mop_pack(address ? WF_MOP_LEA_DISP : WF_MOP_MOV_RR, 3u, dst_reg, res_reg, 0u, 0u, address ? wf_val_disp(res) : 0));
+        res = wf_val_pack(dst_reg, (uint32_t)res & 0xf0u, wf_val_type(res), 0);
+    }
     if (save_mask != 0u)
     {
         wf_call_restore_regs_cold(eng, save_mask);
@@ -16556,36 +16593,6 @@ static uint32_t wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t 
     return ty;
 }
 
-// The end of the statement at p in a statement expression's block, which ends at end: past its `;`, or past the `}` of a
-// compound statement. The `}` of an initializer, a compound literal or a struct body is inside its statement.
-static uint32_t wf_stmt_end_cold(WfEngine* eng, uint32_t p, uint32_t end)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    uint32_t q = p;
-    bool done = false;
-    while (q < end && !done)
-    {
-        const uint8_t k = kinds[q];
-        if (k == WF_TOK_LBRACE)
-        {
-            const uint8_t prev = q > p ? kinds[q - 1u] : WF_TOK_SEMI;
-            done = prev == WF_TOK_SEMI || prev == WF_TOK_COLON || prev == WF_TOK_KW_ELSE || prev == WF_TOK_KW_DO ||
-                   (prev == WF_TOK_RPAREN && !wf_expr_is_cast_close(eng, p, q - 1u, kinds) && !wf_can_start_type(eng, kinds[p], eng->tile->data[p]));
-            q = wf_group_end(kinds, q, end);
-        }
-        else if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
-        {
-            q = wf_group_end(kinds, q, end);
-        }
-        else
-        {
-            done = k == WF_TOK_SEMI;
-            q += 1u;
-        }
-    }
-    return q;
-}
-
 // Binds what the declaration [p, end) of a statement expression's block declares, for its last statement's type.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
@@ -16698,7 +16705,7 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         {
             p += 2u;
         }
-        const uint32_t next = wf_stmt_end_cold(eng, p, end);
+        const uint32_t next = wf_stmt_end_cold(kinds, p, end);
         const uint8_t k = p < end ? kinds[p] : WF_TOK_SEMI;
         const bool declares = p < end && (k == WF_TOK_KW_EXTENSION ? wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]) : wf_can_start_type(eng, k, datas[p]));
         const bool control = k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_FOR ||
