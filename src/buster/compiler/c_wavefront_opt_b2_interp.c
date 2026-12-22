@@ -624,13 +624,9 @@ static uint64_t wf_b2i_symbol_address(WfB2iMachine* m, uint32_t sym)
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "RIP-relative operand without a symbol");
     }
-    else if ((m->st.mod->syms[sym].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
-    {
-        // What it finds there is the initial bytes that each thread copies.
-        wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "RIP-relative address of a thread-local object");
-    }
     else
     {
+        // A thread-local object's is this thread's, and there is one thread.
         addr = m->st.sym_addr[sym];
     }
     return addr;

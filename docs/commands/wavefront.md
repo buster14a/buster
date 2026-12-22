@@ -1572,9 +1572,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     seeded one at a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match.
-  - **Refused programs** (`b1_b2_refusals`): two op-families name a thread-local object, whose address B2 makes as if it
-    were an ordinary one (#5829). The other 25 of the 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is
-    stopped by the IR interpreter.
+  - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
+    operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
@@ -1785,12 +1784,12 @@ code. The driver says so only when asked:
   searches with it.
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
-thread-local object say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
+full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
-**What falls back:** thread-local objects, inline assembly, vector, complex and binary128 values, atomic updates that need
-a compare-exchange loop, `sizeof` of a variable length array, tables of label differences, and builtins that B1 doesn't
-know. B1 reserves room for a function's IR by its tokens, and builds one that needs more again with eight times as much.
-c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
+**What falls back:** inline assembly, vector, complex and binary128 values, atomic updates that need a compare-exchange
+loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and builtins that B1
+doesn't know. B1 reserves room for a function's IR by its tokens, and builds one that needs more again with eight times as
+much. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
 
 **Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
 function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
@@ -1810,6 +1809,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - **Calls and parameters** are parallel copies by the System V classes that the IR has for each aggregate.
 - **`switch` (#5828):** `-O0`'s rule. From 48 cases, over a span of at most 10 times the values they cover and 4,096 entries,
   a table of 32-bit offsets follows the `jmp`; smaller and sparser ones are compared case by case.
+- **Thread-local objects (#5994):** B2 names one as `[symbol + offset]`, like any other, and a pass over the finished stream
+  makes the operand this thread's (`wf_ke_thread_locals`). One that the unit defines is `%fs:symbol@tpoff+offset`
+  (local-exec). Another's distance from the thread pointer is read from the global offset table (`@gottpoff`, initial-exec)
+  into the register that the operation fills, one that the function doesn't use, or one that is pushed and popped around it.
+  Nothing it adds changes a flag. A unit without thread-local objects skips the pass.
 - **Target:** K-Match has the driver's `isa_mask`. For baseline x86-64 a variable shift takes its count in `%cl`, and there is
   no BMI instruction.
 
@@ -1830,6 +1834,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
+  and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
+  beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
+  clang's linker with `-no-pie` and `-pie`.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.

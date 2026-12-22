@@ -218,26 +218,11 @@ static bool b1_find_func_by_name(const WfOptModule* mod, const char* name, uint3
     return found;
 }
 
-// Programs that B2's machine operations cannot run, and why (#5833): each must be refused with this message, and every
-// other program must do in them what it does in the IR.
-typedef struct B1B2Refusal B1B2Refusal;
-struct B1B2Refusal
-{
-    const char* name;
-    const char* why;
-};
-
-#define BUSTER_B1_TLS_REFUSAL "RIP-relative address of a thread-local object"
-static const B1B2Refusal b1_b2_refusals[] = {
-    { "static_tls_initializers", BUSTER_B1_TLS_REFUSAL },         // #5829
-    { "tls_addr", BUSTER_B1_TLS_REFUSAL },                        // #5829
-};
-
+// Every program must do in B2's machine operations what it does in the IR (#5833).
 typedef struct B1B2Tally B1B2Tally;
 struct B1B2Tally
 {
     uint32_t matched;
-    uint32_t refused;
     uint32_t stopped; // refused by the IR interpreter first
     uint64_t steps;
     uint64_t ir_ns;
@@ -251,11 +236,6 @@ static B1B2Tally b1_b2_tally;
 // the operations do something else.
 static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterpVal* args, uint32_t argc, WfOptInterpResult* out_res)
 {
-    const char* why = NULL;
-    for (size_t i = 0u; i < sizeof(b1_b2_refusals) / sizeof(b1_b2_refusals[0]); i += 1u)
-    {
-        why = strcmp(name, b1_b2_refusals[i].name) == 0 ? b1_b2_refusals[i].why : why;
-    }
     B2xPair* const pair = (B2xPair*)malloc(sizeof(B2xPair));
     B2xCode code;
     const bool compiled = b2x_compile(&code, mod);
@@ -264,14 +244,12 @@ static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterp
     {
         b2x_open(pair, mod, &code, UINT64_C(1000000000));
         const enum B2xVerdict v = b2x_run_program(pair, wf_opt_mod_find_sym(mod, "main", 4u), args, argc);
-        const bool refused = why != NULL && v == B2X_REFUSED && strstr(pair->why, why) != NULL;
-        ok = v == B2X_IR_STOPPED || (compiled && (why != NULL ? refused : v == B2X_MATCH));
+        ok = v == B2X_IR_STOPPED || (compiled && v == B2X_MATCH);
         if (!ok)
         {
             fprintf(stderr, "  FAIL [%s]: as B2's machine operations it %s%s: %s\n", name, compiled ? "" : "has a function that is not compiled, and ", b2x_verdict_names[v], pair->why);
         }
         b1_b2_tally.matched += v == B2X_MATCH ? 1u : 0u;
-        b1_b2_tally.refused += refused ? 1u : 0u;
         b1_b2_tally.stopped += v == B2X_IR_STOPPED ? 1u : 0u;
         b1_b2_tally.steps += pair->machine_res.steps;
         b1_b2_tally.ir_ns += pair->ir_ns;
@@ -293,8 +271,8 @@ static void b1_print_b2(const char* what)
 {
     if (b1_run_b2)
     {
-        printf("%s as B2's machine operations: %u match the IR, %u refused as expected, %u stopped in the IR (%llu operations, %.0f ms beside the IR's %.0f ms)\n", what,
-               b1_b2_tally.matched, b1_b2_tally.refused, b1_b2_tally.stopped, (unsigned long long)b1_b2_tally.steps, (double)b1_b2_tally.machine_ns / 1e6, (double)b1_b2_tally.ir_ns / 1e6);
+        printf("%s as B2's machine operations: %u match the IR, %u stopped in the IR (%llu operations, %.0f ms beside the IR's %.0f ms)\n", what,
+               b1_b2_tally.matched, b1_b2_tally.stopped, (unsigned long long)b1_b2_tally.steps, (double)b1_b2_tally.machine_ns / 1e6, (double)b1_b2_tally.ir_ns / 1e6);
         memset(&b1_b2_tally, 0, sizeof(b1_b2_tally));
     }
 }
