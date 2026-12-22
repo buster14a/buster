@@ -2460,9 +2460,6 @@ typedef enum ForeignDriverStage
 // one per core, and slower on the cores' SMT siblings (docs/linker-scaling.md, "Complete foreign links").
 #define BUSTER_FOREIGN_DRIVER_LANES 8
 
-// The largest section --incremental gives a slot (foreign_driver_slot_sizes): a larger one's edits relink in full.
-#define BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES (1ull << 28)
-
 // The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's): one, and one more per
 // BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its thread's start and stop, its stack's and arenas'
 // first pages and the waits of every sync, which its share of the link must pay for (#594).
@@ -2880,6 +2877,9 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
         }
     }
 }
+
+// The largest section --incremental gives a slot (foreign_driver_slot_sizes): a larger one's edits relink in full.
+#define BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES (1ull << 28)
 
 // Whether --incremental gives a section of `class` a slot (#5843): a plain one, whose class alone doesn't tell. The
 // import keeps no name that starts with a dot, so a custom section (.mytab, a table its begin and end markers bracket)

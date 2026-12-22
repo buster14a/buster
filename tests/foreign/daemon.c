@@ -19,7 +19,8 @@
 // and --dedup-unwind. --incremental must reserve slack in .text, .rodata, .data and .bss, and the daemon must patch the
 // edits that fit it: the C unit after stays where it was, while a fresh link of the grown unit moves it, since the
 // slack grows with the section. So a patched output's bytes are its own, and its runs, its symbols, its line tables and
-// llvm-dwarfdump --verify's verdict must be the fresh link's. Every other output must be the fresh link's bytes. A link
+// llvm-dwarfdump --verify's verdict must be the fresh link's. Every other output must be the fresh link's bytes, with
+// --incremental beside --gc-sections, --dedup-unwind, --merge-strings and -Map too, whose map must match as well. A link
 // that reserves nothing, or a daemon that relinks for each growth, writes correct outputs and fails here.
 //
 // daemon BUSTER_LD [CLANG]
@@ -636,7 +637,7 @@ static bool daemon_test_same_debug(const DaemonTest* test, const char* a, const 
 static bool daemon_test_resize_link(DaemonTest* test, const char* kind, const char* option, bool daemon, const char* output)
 {
     char ld_path[PATH_MAX + 16];
-    char linker_option[64];
+    char linker_option[128];
     char log[DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(linker_option, sizeof(linker_option), "-Wl,%s", option != NULL ? option : "");
@@ -680,6 +681,8 @@ static void daemon_test_resize_run(const DaemonTest* test, const char* name, boo
 }
 
 // The edits of a size of their own as one kind of output with one option: `flavor` names the edited unit's objects.
+// --incremental with another option (after a comma) still reserves slack, but the daemon relinks a new size, and writes
+// the map again where the link has one (resize.map).
 static void daemon_test_resize_case(DaemonTest* test, const char* kind, const char* option, const char* flavor)
 {
     // The first growth follows an edit of the seed that kept its size: a relink would hide that a slot has no room.
@@ -688,13 +691,17 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
         DAEMON_TEST_EDIT_GROWN, DAEMON_TEST_EDIT_OUTGROWN, DAEMON_TEST_EDIT_SHRUNK,
     };
     static const char* const names[DAEMON_TEST_EDITS] = { "base", "equal", "grown", "shrunk", "outgrown" };
-    const bool incremental = option != NULL && strcmp(option, "--incremental") == 0;
+    const bool incremental = option != NULL && strncmp(option, "--incremental", 13) == 0;
+    const bool patches = incremental && option[13] == 0;
+    const bool mapped = option != NULL && strstr(option, "-Map=") != NULL;
     const bool shared = strcmp(kind, "-shared") == 0;
-    const uint32_t steps = incremental ? sizeof(incremental_steps) / sizeof(incremental_steps[0]) : 4;
+    const uint32_t steps = patches ? sizeof(incremental_steps) / sizeof(incremental_steps[0]) : 4;
     char object[DAEMON_TEST_PATH_BYTES + 64];
     char patched_path[DAEMON_TEST_PATH_BYTES + 64];
     char fresh_path[DAEMON_TEST_PATH_BYTES + 64];
-    char patched[64];
+    char map_path[DAEMON_TEST_PATH_BYTES + 64];
+    char patched[128];
+    snprintf(map_path, sizeof(map_path), "%s/resize.map", test->directory);
     snprintf(object, sizeof(object), "%s/edited.o", test->directory);
     snprintf(patched, sizeof(patched), "resize%s%s", kind, option != NULL ? option : "");
     snprintf(patched_path, sizeof(patched_path), "%s/%s", test->directory, patched);
@@ -712,8 +719,17 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
         snprintf(source, sizeof(source), "%s/edited-%s-%d.o", test->directory, flavor, (int)edit);
         uint64_t length = 0;
         char* bytes = daemon_test_read(source, &length);
-        linked = bytes != NULL && daemon_test_write(object, bytes, length) && daemon_test_resize_link(test, kind, option, true, patched) &&
-                 daemon_test_resize_link(test, kind, option, false, "resize-fresh");
+        linked = bytes != NULL && daemon_test_write(object, bytes, length) && daemon_test_resize_link(test, kind, option, true, patched);
+        uint64_t patched_map_length = 0;
+        char* patched_map = linked && mapped ? daemon_test_read(map_path, &patched_map_length) : NULL;
+        linked = linked && daemon_test_resize_link(test, kind, option, false, "resize-fresh");
+        uint64_t fresh_map_length = 0;
+        char* fresh_map = linked && mapped ? daemon_test_read(map_path, &fresh_map_length) : NULL;
+        const bool same_map = !mapped || (patched_map != NULL && fresh_map != NULL && fresh_map_length != 0 && patched_map_length == fresh_map_length &&
+                                          memcmp(patched_map, fresh_map, fresh_map_length) == 0);
+        daemon_test_expect(test, same_map, "the daemon's map is the fresh link's", what);
+        free(patched_map);
+        free(fresh_map);
         free(bytes);
         daemon_test_expect(test, linked, "the edited unit links through the daemon and without it", what);
         if (linked)
@@ -724,7 +740,7 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
             char* fresh_bytes = daemon_test_read(fresh_path, &fresh_length);
             // A seed and an edit past the slack are linked in full, and an edit of the same size keeps their bytes.
             const bool full = step == 0 || edit == DAEMON_TEST_EDIT_OUTGROWN;
-            const bool resized = incremental && step > 1 && !full;
+            const bool resized = patches && step > 1 && !full;
             bool slack = true;
             bool kept = true;
             bool moved = true;
@@ -960,6 +976,15 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; resizing && i < 12; i += 1)
         {
             daemon_test_resize_case(&test, resize_kinds[i % 3], resize_options[i / 3], i % 3 == 1 ? "sections" : "whole");
+        }
+        // --incremental beside the options the daemon doesn't patch: each on one kind of output, then all on another.
+        static const char* const resize_combined[] = {
+            "--incremental,--dedup-unwind", "--incremental,--merge-strings", "--incremental,-Map=resize.map",
+            "--incremental,--gc-sections,--dedup-unwind,--merge-strings,-Map=resize.map",
+        };
+        for (uint32_t i = 0; resizing && i < 4; i += 1)
+        {
+            daemon_test_resize_case(&test, resize_kinds[i % 3], resize_combined[i], i % 3 == 1 ? "sections" : "whole");
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or
