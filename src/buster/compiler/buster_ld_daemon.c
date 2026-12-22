@@ -1159,8 +1159,10 @@ struct DaemonLinkEntry
     bool valid;
     uint64_t key_hash;
     uint64_t lru_stamp;
-    // The bytes its arenas have written (daemon_entry_measure), counted in DaemonState.entry_bytes.
+    // The bytes its arenas have written (daemon_entry_measure), counted in DaemonState.entry_bytes, and those of them that
+    // went back since (daemon_drop_tables).
     uint64_t bytes;
+    uint64_t dropped;
     String8 cwd;
     uint32_t argc;
     String8* argv;
@@ -1452,7 +1454,8 @@ static uint32_t daemon_pick_lru_slot(DaemonState* daemon)
 }
 
 // The bytes an entry's arenas have written, their pages' high-water marks: its link, names, capture, key and patch
-// overrides, and its resolution's. The inputs' mappings are the file cache's, which evicting the entry leaves.
+// overrides, and its resolution's, less what it has given back. The inputs' mappings are the file cache's, which evicting
+// the entry leaves.
 static uint64_t daemon_entry_measure(const DaemonLinkEntry* entry)
 {
     uint64_t bytes = entry->arena.peak + entry->names.peak + entry->capture_arena.peak + entry->key_arena.peak + entry->override_arena.peak +
@@ -1461,7 +1464,7 @@ static uint64_t daemon_entry_measure(const DaemonLinkEntry* entry)
     {
         bytes += entry->foreign.lane_states[i].arena.peak;
     }
-    return bytes;
+    return bytes - entry->dropped;
 }
 
 // The process's address space in bytes, /proc/self/statm's first field, or 0 where it can't be read.
@@ -6844,6 +6847,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                         .out_mtime_nsec = (int64_t)out_st.st_mtim.tv_nsec,
                     };
                     daemon_build_entry_indices(daemon, slot_entry);
+                    slot_entry->dropped = daemon_drop_tables(&slot_entry->literals);
                 }
                 else
                 {

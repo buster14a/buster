@@ -302,3 +302,33 @@ static bool daemon_strings_stay(const ForeignLiterals* literals, const DaemonStr
     }
     return result;
 }
+
+// Gives back the pages of [from, from + size) that are whole, for memory that is only read again after a write. Returns
+// their bytes.
+static uint64_t daemon_drop_pages(void* from, uint64_t size)
+{
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const uintptr_t begin = ((uintptr_t)from + page - 1) & ~(page - 1);
+    const uintptr_t end = ((uintptr_t)from + size) & ~(page - 1);
+    const uint64_t whole = end > begin ? end - begin : 0;
+    return whole != 0 && madvise((void*)begin, whole, MADV_DONTNEED) == 0 ? whole : 0;
+}
+
+// Gives back the memory of a kept link's merge that no patch reads, the tables that several lanes found equal strings by,
+// which are in the link's arena: 12 bytes a slot, more than the pools and the maps. Returns its bytes.
+static uint64_t daemon_drop_tables(ForeignLiterals* literals)
+{
+    uint64_t result = 0;
+    for (uint32_t p = 0; p < BUSTER_FOREIGN_LITERAL_POOLS; p += 1)
+    {
+        ForeignDebugStringPool* pool = literals->pools[p];
+        if (pool != 0 && pool->table != 0)
+        {
+            result += daemon_drop_pages(pool->table, (pool->mask + 1) * sizeof(*pool->table)) + daemon_drop_pages(pool->hashes, (pool->mask + 1) * sizeof(*pool->hashes));
+            pool->table = 0;
+            pool->hashes = 0;
+            pool->slot_places = 0;
+        }
+    }
+    return result;
+}
