@@ -873,7 +873,7 @@ racer and the run), the collector assigns the 4 items of its one configuration
 (`race`: `r1` to `r4`), and the judge requires
 each assigned item taken by exactly the racer its assignment names, only by a
 qualifying racer, no racer taking two, and min(4, qualifying racers) items
-assigned. Its control round uploads one name from every racer at once and
+assigned (`tools/ci/claim-race.c`, which checks itself on made-up races first). Its control round uploads one name from every racer at once and
 reports how many succeeded. The C fixture `tests/ci/vector-draw.c` tests the tool's
 collector, candidates (reruns among them), a pool's order, the product waits
 (an earlier attempt's product, a rerun builder's, a builder that ended without

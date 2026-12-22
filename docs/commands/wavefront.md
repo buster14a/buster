@@ -239,7 +239,7 @@ pass the check and then die with SIGILL.
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+it runs none of them (`tools/ci/wavefront-build.c`). It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with their lists' compile flags (#5465). The engine builds with
 `-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
@@ -2199,6 +2199,8 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
+- **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
+  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
   fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
   - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`

@@ -477,6 +477,8 @@ static void test_wavefront_recipe(Test *test, const char *plan)
     const char *fake_bench =
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        // The recipe's own mode is the real tool's, which runs this stand-in for each corpus.
+        "if [ \"$1\" = --corpora ]; then exec -a ./build/wf_bench ./build/wf_bench-tool --corpora; fi\n"
         "cwd=$PWD\n"
         "cmd=\n"
         "expect_cwd=0\n"
@@ -499,6 +501,10 @@ static void test_wavefront_recipe(Test *test, const char *plan)
     path_join(bench, sizeof(bench), path, "wf_bench");
     path_join(compiler, sizeof(compiler), path, "buster-wf-cc");
     check(test, write_file(bench, fake_bench, strlen(fake_bench)) && chmod(bench, 0755) == 0, "write fake wavefront harness");
+    char tool[TEST_PATH];
+    path_join(tool, sizeof(tool), path, "wf_bench-tool");
+    char *compile_harness[] = { "clang", "-O2", "-Wall", "-Wextra", "-Werror", "tools/wavefront/wf_bench.c", "-o", tool, "-lm", NULL };
+    check(test, proc(NULL, compile_harness, false, NULL, NULL) == 0, "compile wavefront harness");
     const char *fake_cc = "#!/usr/bin/env bash\nexit 0\n";
     check(test, write_file(compiler, fake_cc, strlen(fake_cc)) && chmod(compiler, 0755) == 0, "write fake wavefront compiler");
     snprintf(path, sizeof(path), "%s/lua", workspace);
@@ -625,7 +631,7 @@ static void test_plan(Test *test)
     snprintf(path, sizeof(path), "%s/blocks.tsv", wavefront);
     check(test, same_text(path, "block-0\twavefront\n"), "wavefront group");
     check(test, dir_contains(wavefront, "./build/wf_bench"), "wavefront plan runs wf_bench");
-    check(test, dir_contains(wavefront, "wavefront-corpus"), "wavefront plan reports corpus markers");
+    check(test, dir_contains(wavefront, "./build/wf_bench --corpora"), "wavefront plan runs the pinned corpora");
     test_wavefront_recipe(test, wavefront);
 
     snprintf(full, sizeof(full), "%s/full", test->work);
