@@ -877,6 +877,8 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
         d.ok = true;
     }
 
+    // A typedef of an array without a size gives this object its initializer's, as in typedef char T[]; T t = "abc";.
+    d.is_unsized_arr = (wty & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, wty) == 0u;
     if (p < limit && kinds[p] == WF_TOK_LBRACKET)
     {
         uint32_t dims[8];
@@ -1328,6 +1330,9 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         };
         st.first_ro = (eng->rodata_used + st.ro_align - 1u) & ~(st.ro_align - 1u);
         const uint32_t data_used = eng->data_used;
+        const uint32_t rodata_used = eng->rodata_used;
+        const uint32_t data_align = eng->data_align;
+        const uint32_t rodata_align = eng->rodata_align;
         const uint32_t first_reloc = eng->data_reloc_count;
         const uint32_t reloc_max_off = eng->data_reloc_max_off;
         if ((uint64_t)st.off + sz + 64u > eng->data_cap || st.first_ro > eng->rodata_cap)
@@ -1364,7 +1369,11 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
+            memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
             eng->data_used = data_used;
+            eng->rodata_used = rodata_used;
+            eng->data_align = data_align;
+            eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
             eng->data_reloc_max_off = reloc_max_off;
         }

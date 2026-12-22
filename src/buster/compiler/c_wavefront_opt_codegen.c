@@ -3,9 +3,9 @@
 // Wavefront optimizing path: a captured function to code in the engine's object (#5829, #5520 M2).
 //
 // wf_opt_codegen_fn takes one function through B1 (IR), B2 (selection and allocation), K-Emit and K-Enc, and appends the
-// result to the engine's .text with its relocations and symbol, where -O0's functions of the same unit are too. Nothing
-// reaches the object before every stage has accepted the function, so a refused one leaves only undefined-symbol entries
-// that its -O0 code needs as well, and a reason.
+// result to the engine's .text with its relocations and symbol, where -O0's functions of the same unit are too. A refused
+// function leaves a reason and nothing else: only the last step writes to the object, and one that fails there, at a
+// thread-local object or a full section, has what it wrote taken back (wf_opt_codegen_append).
 //
 // B1 reads a function that is known to be valid C. The lowerer checks the constraints (#5564), and its checks are off in the
 // walk that builds the IR, where a function's locals are not in the engine's bindings. So -O0's lowering goes first: an
@@ -46,6 +46,8 @@ struct WfOptCodegen
     WfOptEncWork enc;
     WfOptHome* homes;       // by IR symbol
     uint32_t* placing;      // globals whose relocations are still to be written
+    uint32_t* homed;        // the symbols that got a home for the function being appended
+    uint32_t homed_count;
     uint32_t home_cap;
     uint32_t helpers[WF_EMIT_FN_COUNT];
     uint8_t* referred;      // by identifier: enum WfOptReferred
@@ -93,9 +95,10 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         cg->home_cap = cg->mod.sym_cap;
         cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
         cg->placing = (uint32_t*)wf_opt_ir_arena_alloc(&cg->arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
+        cg->homed = (uint32_t*)wf_opt_ir_arena_alloc(&cg->arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
         cg->referred_cap = eng->ident_count + 1u;
         cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->arena, cg->referred_cap, 64u);
-        ok = cg->homes != NULL && cg->placing != NULL && cg->referred != NULL;
+        ok = cg->homes != NULL && cg->placing != NULL && cg->homed != NULL && cg->referred != NULL;
     }
     if (ok)
     {
@@ -391,6 +394,8 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 top += s->reloc_count != 0u ? 1u : 0u;
             }
             cg->homes[next] = home;
+            cg->homed[cg->homed_count] = next;
+            cg->homed_count += 1u;
         }
         // Then the next relocation of the last global placed: its target first, when that has no home yet.
         bool descends = false;
@@ -467,17 +472,21 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
     return home;
 }
 
-// Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol.
+// Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
+// it or nothing: a refusal takes back the data placed, its relocations, the symbols added, and what is known of their homes.
 static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const WfOptEmitOut* emit,
                                   const WfOptEncReloc* relocs, uint32_t reloc_count, uint32_t start, uint32_t bytes)
 {
+    const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    uint32_t helpers[WF_EMIT_FN_COUNT];
+    memcpy(helpers, cg->helpers, sizeof(helpers));
+    cg->homed_count = 0u;
     uint32_t consts = 0u;
     if (emit->const_count != 0u &&
         !wf_opt_codegen_place(eng, BUSTER_WF_SH_RODATA, (const uint8_t*)emit->consts, emit->const_count * 16u, 16u, &consts))
     {
         cg->why = "no room for its constants";
     }
-    const uint32_t first = eng->reloc_count;
     for (uint32_t i = 0u; i < reloc_count && cg->why == NULL; i += 1u)
     {
         const WfOptEncReloc r = relocs[i];
@@ -504,7 +513,12 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
     if (cg->why != NULL)
     {
-        eng->reloc_count = first;
+        wf_opt_codegen_rewind(cg, eng, &mark);
+        memcpy(cg->helpers, helpers, sizeof(helpers));
+        for (uint32_t i = 0u; i < cg->homed_count; i += 1u)
+        {
+            cg->homes[cg->homed[i]] = (WfOptHome){ 0 };
+        }
     }
     else
     {

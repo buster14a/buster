@@ -1624,6 +1624,9 @@ code. The driver says so only when asked:
   leaves no object.
 - **`--opt-report`** prints the same for each such function, and the unit compiles.
 
+A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
+thread-local object say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
+
 **What falls back:** thread-local objects, inline assembly, vector, complex and binary128 values, atomic updates that need
 a compare-exchange loop, `sizeof` of a variable length array, tables of label differences, and builtins that B1 doesn't
 know. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
@@ -1651,11 +1654,15 @@ called is checked at the end.
 - RAD's five programs on the eight official tests, whose files must be those of clang's build.
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
+- `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
+  give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
+  Objects with functions that fall back are checked too; `-O0`'s lowering has some instructions outside it
+  ([#5981](https://github.com/buster14a/buster/issues/5981)), which `wf_opt_fallbacks` counts for each fixture.
 
 ## Switch dispatch: jump tables (#5744)
 
