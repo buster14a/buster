@@ -48,6 +48,8 @@ on:
       # The test classifies the policy job's step names (#5151).
       - '.github/workflows/9700x.yml'
       - 'tools/ci/timings*'
+      - 'tools/performance/core.c'
+      - 'tools/performance/json.c'
       - 'tests/ci/timings*'
       - 'tests/ci/timings/**'
 
