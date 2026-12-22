@@ -498,18 +498,20 @@ static inline const char* wf_stray_reason(uint8_t c)
 
 // Type extras: what a type has and its type word doesn't say (#5959). A level is a pointer's depth: level 0 is the type
 // itself, level 1 what it points to and so on; an array is on its elements' level, as C qualifies them, and a pointer to
-// a function on its return type's. `*p` and `&x` shift the levels. A qualifier below the last level is dropped: `const`
-// has six levels and `volatile` five.
+// a function on its return type's. `*p` and `&x` shift the levels. A qualifier below the last level is dropped: `volatile`
+// has four levels, `const` five and `restrict`, which only a pointer takes, three (#6008), so a type of up to three
+// pointers keeps every one. wf_param_word relies on the order of the bits.
 typedef uint16_t WfTyEx;
-#define BUSTER_WF_TYEX_SIGNED_CHAR 0x0001u // `signed char` rather than `char`, at the end of the pointers
-#define BUSTER_WF_TYEX_LONG_LONG 0x0002u   // `long long` rather than `long`, likewise
-#define BUSTER_WF_TYEX_TOP_CONST 0x0004u
-#define BUSTER_WF_TYEX_CONSTS 0x00fcu
-#define BUSTER_WF_TYEX_TOP_VOLATILE 0x0100u
-#define BUSTER_WF_TYEX_VOLATILES 0x1f00u
-#define BUSTER_WF_TYEX_BASE (BUSTER_WF_TYEX_SIGNED_CHAR | BUSTER_WF_TYEX_LONG_LONG)
-#define BUSTER_WF_TYEX_TOP (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE)
-#define BUSTER_WF_TYEX_BELOW ((BUSTER_WF_TYEX_CONSTS | BUSTER_WF_TYEX_VOLATILES) & ~BUSTER_WF_TYEX_TOP)
+#define BUSTER_WF_TYEX_TOP_VOLATILE 0x0001u
+#define BUSTER_WF_TYEX_VOLATILES 0x000fu
+#define BUSTER_WF_TYEX_TOP_CONST 0x0010u
+#define BUSTER_WF_TYEX_CONSTS 0x01f0u
+#define BUSTER_WF_TYEX_TOP_RESTRICT 0x0200u
+#define BUSTER_WF_TYEX_RESTRICTS 0x0e00u
+// `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the type word says which.
+#define BUSTER_WF_TYEX_BASE 0x1000u
+#define BUSTER_WF_TYEX_TOP (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE | BUSTER_WF_TYEX_TOP_RESTRICT)
+#define BUSTER_WF_TYEX_BELOW ((BUSTER_WF_TYEX_CONSTS | BUSTER_WF_TYEX_VOLATILES | BUSTER_WF_TYEX_RESTRICTS) & ~BUSTER_WF_TYEX_TOP)
 // Expression-local only (never stored in ident_ty_extra): a function designator still awaiting decay or address-of.
 #define BUSTER_WF_TYEX_FUNC_DESIGNATOR 0x2000u
 // ident_ty_extra has the type extras in its low 13 bits; bits 13-14 keep the first non-default `#pragma GCC visibility`
@@ -748,6 +750,54 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
 {
     return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_ATOMIC) != 0u &&
            (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+}
+
+// A signature's word for a parameter: its type word with its extras from level 1 on, since a parameter's own qualifiers
+// aren't part of the function's type (C17 6.7.6.3p15). They take the eight bits above a type word and its array bit, which
+// no parameter's type has once it is adjusted: `const` and `volatile` three levels down, `restrict` two, and the base bit.
+// Two parameters have one type when their words are equal (#6008).
+#define BUSTER_WF_PARAM_WORD_TY_MASK (BUSTER_WF_TY_MASK & ~BUSTER_WF_TY_ARRAY)
+#define BUSTER_WF_PARAM_WORD_KEPT 0xe7400000u  // `volatile` level 3, `const` 1 to 3, `restrict` 1 and 2, base: as in the identifier word
+#define BUSTER_WF_PARAM_WORD_MOVED 0x18000000u // `volatile` levels 1 and 2, from seven bits below
+#define BUSTER_WF_PARAM_WORD_SHIFT 7u
+_Static_assert((BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED) == ~BUSTER_WF_PARAM_WORD_TY_MASK &&
+                   ((BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_BELOW) & ~0x0100u) << BUSTER_WF_PARAM_EX_SHIFT ==
+                       (BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED >> BUSTER_WF_PARAM_WORD_SHIFT),
+               "a parameter's word has its extras below level 0, but for the fifth level of const");
+
+// The word of a parameter of type ty whose identifier word (wf_param_pack) is ident.
+static inline __attribute__((always_inline)) uint32_t wf_param_word(uint32_t ty, uint32_t ident)
+{
+    return (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
+           ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_param_word_type(uint32_t word)
+{
+    return word & BUSTER_WF_PARAM_WORD_TY_MASK;
+}
+
+// The identifier word, with no identifier, of the parameter that word stands for.
+static inline uint32_t wf_param_word_ident(uint32_t word)
+{
+    return (word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT);
+}
+
+// Writes the words of the n parameters with types tys and identifier words idents.
+static inline void wf_param_words(uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
+{
+    const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
+    const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
+    const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
+    for (uint32_t i = 0u; i < n; i += 16u)
+    {
+        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
+        const __m512i ty = _mm512_maskz_loadu_epi32(in, tys + i);
+        const __m512i ident = _mm512_maskz_loadu_epi32(in, idents + i);
+        const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
+        const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
+        _mm512_mask_storeu_epi32(words + i, in, word);
+    }
 }
 
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
@@ -1365,7 +1415,7 @@ static inline uint32_t wf_bind_fn_sig(WfBind b)
     return (uint32_t)((b >> 33) & 0xffffu);
 }
 
-// Plain function designator signatures live in eng->fn_sig_ext_types and keep the binding's call signature
+// Plain function designator signatures live in eng->fn_sig_ext_words and keep the binding's call signature
 // empty: bits [33:48] hold 0x8000 | word offset, and bits [58:63] hold nparams - 1 (1..64).
 // Call paths test any signature index against eng->fn_sig_count, so the marked value always reads as none.
 #define BUSTER_WF_FUNC_PLAIN_SIG_BIT (UINT64_C(0x8000) << 33)
@@ -2115,7 +2165,7 @@ _Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
-    uint32_t param_types[BUSTER_WF_SIG_INLINE_PARAMS];
+    uint32_t param_words[BUSTER_WF_SIG_INLINE_PARAMS]; // wf_param_word's
     uint16_t plan_arg[BUSTER_WF_SIG_PLAN_MAX_PARAMS];
     uint16_t ret_plan;
     uint16_t ext_off;
@@ -2698,7 +2748,7 @@ struct WfEngine
     struct WfCensus* census;
     struct WfRecorder* rec;
     struct WfPerfStages* perf_stages;
-    uint32_t* fn_sig_ext_types;
+    uint32_t* fn_sig_ext_words; // of parameters, as WfFnSig.param_words
     uint32_t fn_sig_ext_used;
     uint32_t fn_sig_ext_cap;
     WfSlab work_slab;
@@ -5020,25 +5070,31 @@ static void wf_fail_adopt_cold(WfEngine* eng, const WfEngine* from, const char* 
     }
 }
 
-static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
+// Parameter idx's word (wf_param_word).
+static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_word(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
 {
     uint32_t result;
     if (BUSTER_LIKELY(idx < BUSTER_WF_SIG_INLINE_PARAMS))
     {
-        result = sig->param_types[idx];
+        result = sig->param_words[idx];
     }
     else
     {
         const uint32_t eidx = (uint32_t)sig->ext_off + (idx - BUSTER_WF_SIG_INLINE_PARAMS);
-        result = (eng->fn_sig_ext_types != NULL && eidx < eng->fn_sig_ext_used) ? eng->fn_sig_ext_types[eidx] : 2u;
+        result = (eng->fn_sig_ext_words != NULL && eidx < eng->fn_sig_ext_used) ? eng->fn_sig_ext_words[eidx] : 2u;
     }
     return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
+{
+    return wf_param_word_type(wf_fn_sig_param_word(eng, sig, idx));
 }
 
 BUSTER_WF_PRESERVE_COLD
 static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
 {
-    bool ok = (eng->fn_sig_ext_types != NULL);
+    bool ok = (eng->fn_sig_ext_words != NULL);
     if (!ok)
     {
         // Every entry a signature's 16-bit ext_off can reach, reserved once and paged in as it fills. The kernel
@@ -5048,7 +5104,7 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (map != MAP_FAILED)
         {
-            eng->fn_sig_ext_types = (uint32_t*)map;
+            eng->fn_sig_ext_words = (uint32_t*)map;
             eng->fn_sig_ext_cap = BUSTER_WF_FN_SIG_EXT_CAP;
             ok = true;
         }
@@ -5057,7 +5113,7 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
 }
 
 BUSTER_WF_PRESERVE_COLD
-static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_t* param_types, uint32_t nparams, bool is_variadic)
+static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_t* param_words, uint32_t nparams, bool is_variadic)
 {
     bool done = false;
     if (BUSTER_UNLIKELY(nparams > BUSTER_WF_MAX_PARAMS))
@@ -5072,7 +5128,7 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
     const uint32_t n_in = nparams < BUSTER_WF_SIG_INLINE_PARAMS ? nparams : BUSTER_WF_SIG_INLINE_PARAMS;
     for (uint32_t i = 0u; i < n_in; i += 1u)
     {
-        sig->param_types[i] = param_types[i];
+        sig->param_words[i] = param_words[i];
     }
     if (BUSTER_UNLIKELY(nparams > BUSTER_WF_SIG_INLINE_PARAMS))
     {
@@ -5085,7 +5141,7 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
         if (!done)
         {
             sig->ext_off = (uint16_t)eng->fn_sig_ext_used;
-            memcpy(eng->fn_sig_ext_types + eng->fn_sig_ext_used, param_types + BUSTER_WF_SIG_INLINE_PARAMS, (size_t)extra * sizeof(uint32_t));
+            memcpy(eng->fn_sig_ext_words + eng->fn_sig_ext_used, param_words + BUSTER_WF_SIG_INLINE_PARAMS, (size_t)extra * sizeof(uint32_t));
             eng->fn_sig_ext_used += extra;
         }
     }
@@ -5564,7 +5620,7 @@ struct WfCensus
 // A reader takes the version it was written for and refuses any other: the records are the structures below as they stand.
 // Change it with any of them. Version 2 (#5959) has a symbol's type extras in 16 bits, BUSTER_WF_TYEX_*, where version 1
 // had them in 8 bits of another meaning.
-#define BUSTER_WF_REC_VERSION 2u
+#define BUSTER_WF_REC_VERSION 3u
 
 typedef struct WfRecFileHeader WfRecFileHeader;
 struct WfRecFileHeader

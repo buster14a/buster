@@ -4239,7 +4239,8 @@ static inline bool wf_ret_struct_needs_full(WfEngine* eng, uint32_t ret_type)
 }
 
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_types, uint32_t nparams, bool is_variadic, uint32_t ret_type, bool* out_needs_full)
+static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_types, const uint32_t* param_words, uint32_t nparams, bool is_variadic,
+                                        uint32_t ret_type, bool* out_needs_full)
 {
     uint32_t result;
     if (BUSTER_UNLIKELY(nparams > BUSTER_WF_MAX_PARAMS))
@@ -4292,7 +4293,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
             {
                 const uint32_t idx = ++eng->fn_sig_count;
                 WfFnSig* const sig = &eng->fn_sigs[idx];
-                wf_fn_sig_set_params_cold(eng, sig, param_types, nparams, is_variadic);
+                wf_fn_sig_set_params_cold(eng, sig, param_words, nparams, is_variadic);
                 result = idx;
             }
         }
@@ -4327,7 +4328,7 @@ static bool wf_fn_sig_same(const WfEngine* eng, const WfFnSig* a, const WfFnSig*
         same = a->nparams == b->nparams && wf_fn_sig_is_variadic(a) == wf_fn_sig_is_variadic(b);
         for (uint32_t i = 0u; same && i < a->nparams; i += 1u)
         {
-            same = wf_fn_sig_param_type(eng, a, i) == wf_fn_sig_param_type(eng, b, i);
+            same = wf_fn_sig_param_word(eng, a, i) == wf_fn_sig_param_word(eng, b, i);
         }
     }
     return same;
@@ -4348,7 +4349,7 @@ static bool wf_fnptr_desc_match_sig(const WfEngine* eng, uint32_t aid, uint32_t 
 }
 
 static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
-    const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic)
+    const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic)
 {
     const WfArrayInfo* const ai = &eng->arr_info[aid];
     bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty;
@@ -4367,14 +4368,14 @@ static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
             {
                 for (uint32_t i = 0u; match && i < nparams; i += 1u)
                 {
-                    match = sig->param_types[i] == ptys[i];
+                    match = sig->param_words[i] == pwords[i];
                 }
             }
             else
             {
                 for (uint32_t i = 0u; match && i < nparams; i += 1u)
                 {
-                    match = wf_fn_sig_param_type(eng, sig, i) == ptys[i];
+                    match = wf_fn_sig_param_word(eng, sig, i) == pwords[i];
                 }
             }
         }
@@ -4388,7 +4389,7 @@ static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
 
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fnptr_from_params_cold(
-    WfEngine* eng, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic)
+    WfEngine* eng, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic)
 {
     uint32_t result = 0u;
     bool done = false;
@@ -4402,7 +4403,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
         uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
         for (uint32_t i = 0u; i < nparams; i += 1u)
         {
-            h = wf_fnptr_sig_hash_add(h, ptys[i]);
+            h = wf_fnptr_sig_hash_add(h, pwords[i]);
         }
         uint32_t slot = wf_fnptr_sig_slot(h);
         uint16_t* const ht = eng->arr_ht;
@@ -4413,7 +4414,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             {
                 break;
             }
-            if (cur <= eng->arr_count && wf_fnptr_desc_match_params(eng, cur, ret_ty, ptys, nparams, is_variadic))
+            if (cur <= eng->arr_count && wf_fnptr_desc_match_params(eng, cur, ret_ty, pwords, nparams, is_variadic))
             {
                 result = wf_ty_fnptr_word(cur);
                 done = true;
@@ -4437,7 +4438,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
                 else
                 {
                     sig_idx = ++eng->fn_sig_count;
-                    wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], ptys, nparams, is_variadic);
+                    wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], pwords, nparams, is_variadic);
                 }
             }
             if (BUSTER_LIKELY(!eng->failed))
@@ -4499,7 +4500,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
         {
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
-                h = wf_fnptr_sig_hash_add(h, wf_fn_sig_param_type(eng, sig, i));
+                h = wf_fnptr_sig_hash_add(h, wf_fn_sig_param_word(eng, sig, i));
             }
         }
         uint32_t slot = wf_fnptr_sig_slot(h);
@@ -4555,7 +4556,7 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
     {
         const uint32_t np = wf_bind_fn_plain_nparams(b);
         const uint32_t off = wf_bind_fn_plain_off(b);
-        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_types + off, np, false);
+        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_words + off, np, false);
     }
     else
     {
@@ -4626,8 +4627,8 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
 }
 
 // Whether two function pointer types have the same return type and, when their descriptors carry signatures, the same
-// parameter list and variadic state. Fully prototyped function pointers with different parameter types are
-// incompatible even when their return types match.
+// parameter list, the qualifiers behind its pointers included, and variadic state. Fully prototyped function pointers with
+// different parameter types are incompatible even when their return types match.
 static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint32_t b)
 {
     bool result = false;
@@ -4652,7 +4653,7 @@ static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint
             result = na == nb && va == vb;
             for (uint32_t i = 0u; result && i < na; i += 1u)
             {
-                result = wf_fn_sig_param_type(eng, fa, i) == wf_fn_sig_param_type(eng, fb, i);
+                result = wf_fn_sig_param_word(eng, fa, i) == wf_fn_sig_param_word(eng, fb, i);
             }
         }
     }
@@ -4675,13 +4676,14 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
 }
 
 // Whether a _Generic association's type matches the converted controlling expression's. Top-level qualifiers never do,
-// since the conversions leave none, and the types of functions are compared by their signatures alone.
+// since the conversions leave none. A function pointer's extras are its return type's, whose own qualifiers aren't part of
+// the function's type (C17 6.7.6.3p5) and aren't in them; its parameters' are in its signature (#6008).
 static bool wf_generic_types_match_cold(const WfEngine* eng, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t assoc_ty, WfTyEx assoc_ex)
 {
     bool match = (assoc_ex & BUSTER_WF_TYEX_TOP) == 0u && (assoc_ty & BUSTER_WF_TY_ARRAY) == 0u;
     if (match && (wf_ty_is_fnptr(ctrl_ty) || wf_ty_is_fnptr(assoc_ty)))
     {
-        match = wf_fnptr_types_compatible_cold(eng, ctrl_ty, assoc_ty);
+        match = ctrl_ex == assoc_ex && wf_fnptr_types_compatible_cold(eng, ctrl_ty, assoc_ty);
     }
     else if (match)
     {

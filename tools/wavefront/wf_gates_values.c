@@ -275,8 +275,8 @@ struct WfVlUnit
 // qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
 // their calls; also checked at every tile target.
 // type_quals.c covers #5959: `const` and `volatile` at every level of a pointer, and `signed char` and `long long` behind
-// one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions; also
-// checked at every tile target.
+// one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions, and
+// #6008: `restrict` there, and the qualifiers of a function type's parameters and result; also checked at every tile target.
 // func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
 // (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
 // conditional address initializers, using defined non-crashing checks only.

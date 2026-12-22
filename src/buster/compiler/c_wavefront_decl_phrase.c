@@ -183,12 +183,12 @@ static const uint8_t wf_fs_type_of[2048] = {
     [WF_FS_TB] = 20u,
 };
 
-// The types, with the type extras of `signed char` and `long long` in the top byte. 0 is no type.
-#define BUSTER_WF_FS_EXTRA(ex) ((uint32_t)(ex) << 24)
+// The types, with a bit above the type word for BUSTER_WF_TYEX_BASE, `signed char`'s and `long long`'s. 0 is no type.
+#define BUSTER_WF_FS_BASE_EX (UINT32_C(1) << 24)
 static const uint32_t wf_fs_type[21] = {
     [1] = BUSTER_WF_TY_VOID,
     [2] = 0u,
-    [3] = 0u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_SIGNED_CHAR),
+    [3] = 0u | BUSTER_WF_FS_BASE_EX,
     [4] = 0u | BUSTER_WF_TY_UNSIGNED,
     [5] = 1u,
     [6] = 1u,
@@ -199,9 +199,9 @@ static const uint32_t wf_fs_type[21] = {
     [11] = 3u,
     [12] = 3u,
     [13] = 3u | BUSTER_WF_TY_UNSIGNED,
-    [14] = 3u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
-    [15] = 3u | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
-    [16] = 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_FS_EXTRA(BUSTER_WF_TYEX_LONG_LONG),
+    [14] = 3u | BUSTER_WF_FS_BASE_EX,
+    [15] = 3u | BUSTER_WF_FS_BASE_EX,
+    [16] = 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_FS_BASE_EX,
     [17] = 2u | BUSTER_WF_TY_FLOAT,
     [18] = 3u | BUSTER_WF_TY_FLOAT,
     [19] = 1u | BUSTER_WF_TY_FLOAT,
@@ -306,16 +306,19 @@ static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind name
     const bool plain_name = wf_bind_sym_kind(named_bind) == WF_SYM_TYPEDEF && wf_bind_td_align(named_bind) == 0u && !wf_ty_is_fn_type(named_ty) &&
                             named_ty != BUSTER_WF_TY_AUTO_MARK;
     uint32_t ty = r.named ? named_ty : (wf_fs_type[kind] & BUSTER_WF_TY_MASK);
-    WfTyEx ex = (WfTyEx)(r.named ? (named_ex & BUSTER_WF_IDENT_TY_MASK) : (wf_fs_type[kind] >> 24));
+    const WfTyEx type_ex = (wf_fs_type[kind] & BUSTER_WF_FS_BASE_EX) != 0u ? BUSTER_WF_TYEX_BASE : 0u;
+    WfTyEx ex = r.named ? (WfTyEx)(named_ex & BUSTER_WF_IDENT_TY_MASK) : type_ex;
     // Behind the first star only stars and qualifiers may follow. Each star makes a pointer, and a qualifier belongs to
     // what stands in front of it.
     const uint32_t declarator = in & (0u - (stars & (0u - stars)));
-    for (uint32_t left = stars | consts | volatiles; left != 0u; left &= left - 1u)
+    for (uint32_t left = stars | consts | volatiles | restricts; left != 0u; left &= left - 1u)
     {
         const uint32_t at = left & (0u - left);
         const bool star = (stars & at) != 0u;
         ty = star ? wf_ty_ptr(ty, 0u) : ty;
-        ex = star ? wf_tyex_ptr(ex) : (WfTyEx)(ex | ((consts & at) != 0u ? BUSTER_WF_TYEX_TOP_CONST : BUSTER_WF_TYEX_TOP_VOLATILE));
+        ex = star ? wf_tyex_ptr(ex) : (WfTyEx)(ex | ((consts & at) != 0u      ? BUSTER_WF_TYEX_TOP_CONST
+                                                       : (volatiles & at) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE
+                                                                                : BUSTER_WF_TYEX_TOP_RESTRICT));
     }
     r.ty = ty;
     r.ex = ex;

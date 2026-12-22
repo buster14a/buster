@@ -229,6 +229,14 @@ static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured)
     }
 }
 
+// The type extras of qualifiers BUSTER_WF_OPT_Q_*.
+static inline WfTyEx wf_b1d_quals_ex(uint8_t quals)
+{
+    return (WfTyEx)(((quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u) |
+                    ((quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u) |
+                    ((quals & BUSTER_WF_OPT_Q_RESTRICT) != 0u ? BUSTER_WF_TYEX_TOP_RESTRICT : 0u));
+}
+
 typedef struct WfB1dDeclSpec WfB1dDeclSpec;
 struct WfB1dDeclSpec
 {
@@ -553,8 +561,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
     }
-    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, (ds.quals & BUSTER_WF_OPT_Q_CONST) != 0u,
-                        (ds.quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u);
+    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, wf_b1d_quals_ex(ds.quals));
     // long long and signed char have the engine types of long and char.
     const bool shares = !has_explicit_ty && ((long_cnt >= 2u && !saw_double) || (saw_char && saw_signed));
     if (ds.seen && opt != NULL && shares)
@@ -883,7 +890,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
         }
         wty = wf_ty_ptr(wty, 0u);
         oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
-        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_spec_ex(0u, 2u, false, 0u, (pq & BUSTER_WF_OPT_Q_CONST) != 0u, (pq & BUSTER_WF_OPT_Q_VOLATILE) != 0u));
+        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_b1d_quals_ex(pq));
     }
 
     if (p < limit && kinds[p] == WF_TOK_IDENT)

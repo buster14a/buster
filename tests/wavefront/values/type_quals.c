@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-// The qualifiers at every level of a pointer, and `char` against `signed char` and `long` against `long long` behind one
-// (#5959), wherever a type comes from: declarations at every scope, parameters, members, typedefs and expressions.
+// The qualifiers at every level of a pointer and in a function's type, and `char` against `signed char` and `long` against
+// `long long` behind one (#5959, #6008), wherever a type comes from: declarations at every scope, parameters, members,
+// typedefs and expressions.
 
 #define TQ_NAME(e) \
     _Generic((e), \
@@ -343,4 +344,222 @@ const char** tq_deduced(const char** out)
     TQ(b);
     TQ(p);
     return out;
+}
+
+// `restrict` behind a pointer (#6008), from every reader of a declaration.
+#define TR_NAME(e) \
+    _Generic((e), \
+        int**: "int**", \
+        int* restrict*: "int* restrict*", \
+        const int* restrict*: "const int* restrict*", \
+        int* const restrict*: "int* const restrict*", \
+        int* restrict volatile*: "int* restrict volatile*", \
+        int***: "int***", \
+        int* restrict**: "int* restrict**", \
+        int** restrict*: "int** restrict*", \
+        int* restrict* restrict*: "int* restrict* restrict*", \
+        int (**)[3]: "int (**)[3]", \
+        int (*restrict*)[3]: "int (*restrict*)[3]", \
+        const volatile int* const volatile restrict* const volatile restrict*: "all but the pointer's", \
+        default: "other")
+#define TR(e) *out++ = TR_NAME(e)
+
+typedef int* tr_p;
+typedef int* restrict tr_r;
+typedef tr_p restrict* tr_rp;
+extern int* restrict* tr_extern;
+extern tr_p restrict tr_named;
+int* restrict tr_plain;
+static int* restrict tr_array[2];
+static int *restrict tr_first, *tr_second, *restrict* tr_third;
+static int (*restrict tr_pa)[3];
+static const volatile int* const volatile restrict* const volatile restrict* tr_all;
+static struct
+{
+    int* restrict a;
+    int* restrict* restrict b;
+    int (*restrict c)[3];
+} tr_member;
+
+static const char** tr_params(const char** out, int* restrict a, int* restrict b[2], tr_r c, tr_rp d, int (*restrict e)[3], int* restrict* restrict f)
+{
+    TR(&a);
+    TR(b);
+    TR(&c);
+    TR(d);
+    TR(&e);
+    TR(f);
+    TR(&f);
+    return out;
+}
+
+const char** tq_restricts(const char** out)
+{
+    int* restrict a = 0;
+    int* restrict b[2] = { 0 };
+    int** c = 0;
+    int(*restrict d)[3] = 0;
+    TR(tr_extern);
+    TR(&tr_named);
+    TR(&tr_plain);
+    TR(tr_array);
+    TR(&tr_first);
+    TR(&tr_second);
+    TR(tr_third);
+    TR(&tr_pa);
+    TR(tr_all);
+    TR(&tr_member.a);
+    TR(tr_member.b);
+    TR(&tr_member.b);
+    TR(&tr_member.c);
+    out = tr_params(out, 0, b, 0, b, 0, b);
+    TR(&a);
+    TR(b);
+    TR(&b[1]);
+    TR(&d);
+    TR(1 ? b : c);
+    TR((int* restrict*)0);
+    TR((int (*restrict*)[3])0);
+    TR(&(tr_r){ 0 });
+    __typeof__(a)* e = 0;
+    __typeof__(int* restrict)* f = 0;
+    TR(e);
+    TR(f);
+    return out;
+}
+
+// The qualifiers of a function type's parameters and result, `signed char` and `long long` among them (#6008).
+#define TF_NAME(e) \
+    _Generic((e), \
+        void (*)(char*): "void (char*)", \
+        void (*)(const char*): "void (const char*)", \
+        void (*)(volatile char*): "void (volatile char*)", \
+        void (*)(signed char*): "void (signed char*)", \
+        void (*)(long): "void (long)", \
+        void (*)(long long): "void (long long)", \
+        void (*)(char**): "void (char**)", \
+        void (*)(char* const*): "void (char* const*)", \
+        void (*)(char* restrict*): "void (char* restrict*)", \
+        void (*)(const char**): "void (const char**)", \
+        void (*)(volatile char***): "void (volatile char***)", \
+        void (*)(const char* volatile restrict* const volatile restrict*): "void (const char* volatile restrict* const volatile restrict*)", \
+        void (*)(const int (*)[3], double): "void (const int (*)[3], double)", \
+        void (*)(int (*)[3], double): "void (int (*)[3], double)", \
+        void (*)(int, int, int, int, int, int, int, int, char*, const char*): "ten: char*, const char*", \
+        void (*)(int, int, int, int, int, int, int, int, const char*, char*): "ten: const char*, char*", \
+        void (*)(void (*)(char*)): "void (void (char*))", \
+        void (*)(void (*)(const char*)): "void (void (const char*))", \
+        int (*)(const char*, ...): "int (const char*, ...)", \
+        int (*)(char*, ...): "int (char*, ...)", \
+        int* (*)(void): "int* (void)", \
+        const int* (*)(void): "const int* (void)", \
+        int* restrict* (*)(void): "int* restrict* (void)", \
+        const int* (*(*)(char*))(void): "(char*) to const int* (void)", \
+        const int* (*(*)(const char*))(void): "(const char*) to const int* (void)", \
+        default: "other")
+#define TF(e) *out++ = TF_NAME(e)
+
+typedef const char* tf_text;
+typedef void tf_function(const char*);
+typedef void (*tf_pointer)(const char* volatile restrict* const volatile restrict*);
+typedef const int* tf_result(void);
+
+void tf_a(const char*);
+void tf_b(char* x);
+void tf_c(volatile char* const restrict x);
+void tf_d(signed char x[4]);
+void tf_e(const long long x);
+void tf_f(tf_text*);
+void tf_g(char* const x[]);
+void tf_h(char* restrict*);
+void tf_i(volatile char***);
+void tf_j(const int x[2][3], double y);
+void tf_k(int, int, int, int, int, int, int, int, char*, const char*);
+void tf_l(void x(const char*));
+void tf_m(tf_function);
+void tf_n(tf_function* x);
+int tf_o(const char*, ...);
+extern tf_function tf_p;
+extern tf_pointer tf_q;
+tf_result tf_r;
+int* restrict* tf_s(void);
+const int* (*tf_t(const char*))(void);
+void(tf_u)(const char*);
+static tf_function* tf_v[2];
+static void (*const tf_w)(const char*) = 0;
+static struct
+{
+    void (*a)(const char*);
+    tf_function* b;
+    void (*c)(volatile char***);
+} tf_member;
+
+static void tf_static(const char* x)
+{
+    (void)x;
+}
+
+static inline void tf_inline(char* const* x)
+{
+    (void)x;
+}
+
+static const char** tf_params(const char** out, void (*a)(const char*), void b(const char*), tf_function c, const int* (*d)(void))
+{
+    TF(a);
+    TF(b);
+    TF(c);
+    TF(d);
+    return out;
+}
+
+const char** tq_functions(const char** out)
+{
+    int tf_block(char*, ...);
+    void tf_block2(const char*);
+    void (*a)(const char*) = tf_static;
+    static void (*b)(char* restrict*);
+    typedef void tf_local(volatile char*);
+    tf_local* c = 0;
+    __typeof__(&tf_a) d = 0;
+    TF(tf_a);
+    TF(tf_b);
+    TF(tf_c);
+    TF(tf_d);
+    TF(tf_e);
+    TF(tf_f);
+    TF(tf_g);
+    TF(tf_h);
+    TF(tf_i);
+    TF(tf_j);
+    TF(tf_k);
+    TF(tf_l);
+    TF(tf_m);
+    TF(tf_n);
+    TF(tf_o);
+    TF(tf_p);
+    TF(tf_q);
+    TF(tf_r);
+    TF(tf_s);
+    TF(tf_t);
+    TF(tf_t(0));
+    TF(tf_u);
+    TF(tf_v[1]);
+    TF(tf_w);
+    TF(tf_member.a);
+    TF(tf_member.b);
+    TF(tf_member.c);
+    TF(tf_static);
+    TF(tf_inline);
+    TF(tf_block);
+    TF(tf_block2);
+    TF(&tf_a);
+    TF(*tf_a);
+    TF(a);
+    TF(b);
+    TF(c);
+    TF(d);
+    TF(1 ? tf_a : 0);
+    TF((void (*)(const char*))0);
+    return tf_params(out, tf_static, tf_static, tf_static, 0);
 }

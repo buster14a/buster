@@ -133,7 +133,8 @@ static inline void wf_undo_swap_ex(WfEngine* eng, WfUndo* u)
 // The type extras a qualifier's token adds to the type it stands behind; 0 for any other token.
 static inline __attribute__((always_inline)) WfTyEx wf_tyex_qual(uint8_t kind)
 {
-    return (WfTyEx)((kind == WF_TOK_KW_CONST ? BUSTER_WF_TYEX_TOP_CONST : 0u) | (kind == WF_TOK_KW_VOLATILE ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u));
+    return (WfTyEx)((kind == WF_TOK_KW_CONST ? BUSTER_WF_TYEX_TOP_CONST : 0u) | (kind == WF_TOK_KW_VOLATILE ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u) |
+                    (kind == WF_TOK_KW_RESTRICT ? BUSTER_WF_TYEX_TOP_RESTRICT : 0u));
 }
 
 // Reads the stars and qualifiers behind a declarator's `(*`, and those of the declarators nested in it, from p. Counts
@@ -5296,11 +5297,11 @@ static bool wf_int_spec_before_cold(const uint8_t* kinds, uint32_t start, uint32
     return found;
 }
 
-// The type extras of a specifier list: td_ex from its typedef's name or __typeof__, or else its keywords'.
-static inline WfTyEx wf_spec_ex(WfTyEx td_ex, uint32_t size_log2, bool is_signed, uint32_t long_count, bool is_const, bool is_volatile)
+// The type extras of a specifier list: td_ex from its typedef's name or __typeof__, or else its keywords', and quals, its
+// qualifiers'.
+static inline WfTyEx wf_spec_ex(WfTyEx td_ex, uint32_t size_log2, bool is_signed, uint32_t long_count, WfTyEx quals)
 {
-    return (WfTyEx)(td_ex | (is_signed && size_log2 == 0u ? BUSTER_WF_TYEX_SIGNED_CHAR : 0u) | (long_count >= 2u ? BUSTER_WF_TYEX_LONG_LONG : 0u) |
-                    (is_const ? BUSTER_WF_TYEX_TOP_CONST : 0u) | (is_volatile ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u));
+    return (WfTyEx)(td_ex | ((is_signed && size_log2 == 0u) || long_count >= 2u ? BUSTER_WF_TYEX_BASE : 0u) | quals);
 }
 
 BUSTER_WF_COLD_OZ
@@ -5311,7 +5312,8 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
     uint32_t p = *pos_io;
 
     bool seen = false, is_unsigned = false, is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false;
-    bool is_explicit_signed = false, base_const = false, base_vol = false;
+    bool is_explicit_signed = false;
+    WfTyEx base_quals = 0u;
     uint32_t long_count = 0u;
     uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
     WfTyEx td_ex = 0u;
@@ -5352,20 +5354,13 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
 #endif
             p += 1u;
         }
-        else if (k == WF_TOK_KW_CONST)
+        else if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT)
         {
-            base_const = true;
+            base_quals |= wf_tyex_qual(k);
             seen = true;
             p += 1u;
         }
-        else if (k == WF_TOK_KW_VOLATILE)
-        {
-            base_vol = true;
-            seen = true;
-            p += 1u;
-        }
-        else if (k == WF_TOK_KW_RESTRICT ||
-                 k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER ||
+        else if (k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER ||
                  k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
             seen = true;
@@ -5577,7 +5572,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         {
             ty = wf_atomic_adjust_type_cold(eng, ty);
         }
-        WfTyEx ex = wf_spec_ex(td_ex, size_log2, is_explicit_signed, long_count, base_const, base_vol);
+        WfTyEx ex = wf_spec_ex(td_ex, size_log2, is_explicit_signed, long_count, base_quals);
         if (consume_stars)
         {
             while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
@@ -5927,7 +5922,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
     {
         bool seen = false, is_unsigned = false, is_explicit_signed = false, is_static = false, is_extern = false, is_typedef = false;
         bool is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false, is_complex = false;
-        bool base_const = false, base_vol = false;
+        WfTyEx base_quals = 0u;
         bool atomic_qual = false;
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
@@ -5976,12 +5971,9 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     p += 1u;
                     continue;
                 case WF_TOK_KW_CONST:
-                    base_const = true;
-                    seen = true;
-                    p += 1u;
-                    continue;
                 case WF_TOK_KW_VOLATILE:
-                    base_vol = true;
+                case WF_TOK_KW_RESTRICT:
+                    base_quals |= wf_tyex_qual(kinds[p]);
                     seen = true;
                     p += 1u;
                     continue;
@@ -6001,7 +5993,6 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
 #endif
                     p += 1u;
                     continue;
-                case WF_TOK_KW_RESTRICT:
                 case WF_TOK_KW_AUTO:
                 case WF_TOK_KW_REGISTER:
                 case WF_TOK_KW_NORETURN:
@@ -6196,7 +6187,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
             {
                 ty = wf_complex_spec_type_cold(eng, ty);
             }
-            WfTyEx ex = wf_spec_ex(td_ex, size_log2, is_explicit_signed, long_count, base_const, base_vol);
+            WfTyEx ex = wf_spec_ex(td_ex, size_log2, is_explicit_signed, long_count, base_quals);
             if (atomic_qual)
             {
                 ty = wf_atomic_adjust_type_cold(eng, ty);
@@ -6622,12 +6613,12 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
             const uint32_t uf = (tk == WF_TOK_KW_UNSIGNED) ? BUSTER_WF_TY_UNSIGNED : 0u;
             q += 1u;
             const uint32_t k2 = (q < end) ? (uint32_t)(kinds[q] - WF_TOK_KW_CHAR) : 99u;
-            ex |= (k2 | uf) == 0u ? BUSTER_WF_TYEX_SIGNED_CHAR : 0u;
+            ex |= (k2 | uf) == 0u ? BUSTER_WF_TYEX_BASE : 0u;
             ty = (k2 < 4u) ? (k2 | uf) : (2u | uf);
             q += (uint32_t)(k2 < 4u);
             if (k2 == 3u && q < end && kinds[q] == WF_TOK_KW_LONG)
             {
-                ex |= BUSTER_WF_TYEX_LONG_LONG;
+                ex |= BUSTER_WF_TYEX_BASE;
                 q += 1u;
             }
             if (q < end && kinds[q] == WF_TOK_KW_INT)
@@ -6641,7 +6632,7 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
             ty = 3u;
             if (q < end && kinds[q] == WF_TOK_KW_LONG)
             {
-                ex |= BUSTER_WF_TYEX_LONG_LONG;
+                ex |= BUSTER_WF_TYEX_BASE;
                 q += 1u;
             }
             if (q < end && kinds[q] == WF_TOK_KW_INT)
@@ -16149,7 +16140,7 @@ static inline uint32_t wf_expr_int_rank(uint32_t t, WfTyEx ex)
         }
         else
         {
-            rank = (ex & BUSTER_WF_TYEX_LONG_LONG) != 0u ? 5u : 4u;
+            rank = (ex & BUSTER_WF_TYEX_BASE) != 0u ? 5u : 4u;
         }
     }
     return rank;
@@ -16181,7 +16172,7 @@ static inline void wf_expr_int_from_rank(uint32_t rank, bool is_unsigned, uint32
 {
     const uint32_t size = wf_expr_rank_size(rank);
     *out_ty = wf_ty_scalar(size, is_unsigned);
-    *out_ex = (WfTyEx)(rank >= 5u ? BUSTER_WF_TYEX_LONG_LONG : 0u);
+    *out_ex = (WfTyEx)(rank >= 5u ? BUSTER_WF_TYEX_BASE : 0u);
 }
 
 static inline void wf_expr_promote_int(uint32_t* ty_io, WfTyEx* ex_io)
@@ -16622,7 +16613,8 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
             if (dp < end && kinds[dp] == WF_TOK_LPAREN)
             {
                 name += 1u;
-                while (name < end && (kinds[name] == WF_TOK_STAR || kinds[name] == WF_TOK_KW_CONST || kinds[name] == WF_TOK_KW_VOLATILE))
+                while (name < end && (kinds[name] == WF_TOK_STAR || kinds[name] == WF_TOK_KW_CONST || kinds[name] == WF_TOK_KW_VOLATILE ||
+                                      kinds[name] == WF_TOK_KW_RESTRICT))
                 {
                     stars += kinds[name] == WF_TOK_STAR ? 1u : 0u;
                     group_ex = kinds[name] == WF_TOK_STAR ? wf_tyex_ptr(group_ex) : (WfTyEx)(group_ex | wf_tyex_qual(kinds[name]));
@@ -16785,7 +16777,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             {
                 const uint32_t iid = datas[fs];
                 ty = iid < eng->i64_count ? eng->i64_type[iid] : wf_ty_scalar(3u, false);
-                ex = (iid < eng->i64_count && eng->i64_is_ll[iid] != 0u) ? BUSTER_WF_TYEX_LONG_LONG : 0u;
+                ex = (iid < eng->i64_count && eng->i64_is_ll[iid] != 0u) ? BUSTER_WF_TYEX_BASE : 0u;
                 npc = (iid < eng->i64_count && eng->i64_pool[iid] == 0u) ? 1u : 0u;
                 fast_done = true;
             }
@@ -17545,7 +17537,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             {
                 const uint32_t iid = datas[cur_s];
                 ty = iid < eng->i64_count ? eng->i64_type[iid] : wf_ty_scalar(3u, false);
-                ex = (iid < eng->i64_count && eng->i64_is_ll[iid] != 0u) ? BUSTER_WF_TYEX_LONG_LONG : 0u;
+                ex = (iid < eng->i64_count && eng->i64_is_ll[iid] != 0u) ? BUSTER_WF_TYEX_BASE : 0u;
                 npc = (iid < eng->i64_count && eng->i64_pool[iid] == 0u) ? 1u : 0u;
                 post_start = cur_s + 1u;
             }
@@ -32362,7 +32354,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
 
 BUSTER_WF_COLD
 static void wf_bind_func_plain_slow_cold(
-    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams,
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
     uint32_t p64_mask, uint64_t linkage_bits)
 {
     const WfBind prev = eng->binds[name_id];
@@ -32377,7 +32369,7 @@ static void wf_bind_func_plain_slow_cold(
         {
             if (nparams != 0u)
             {
-                memcpy(eng->fn_sig_ext_types + used, param_types, (size_t)nparams * sizeof(uint32_t));
+                wf_param_words(eng->fn_sig_ext_words + used, param_types, param_idents, nparams);
             }
             eng->fn_sig_ext_used = used + nparams;
             wf_set_bind(eng, name_id, wf_bind_func_plain_sig(ret_type, used, nparams, p64_mask) | kept_linkage);
@@ -32388,6 +32380,8 @@ static void wf_bind_func_plain_slow_cold(
     {
         const uint32_t prev_sig = prev_is_fn && !wf_bind_fn_has_plain_sig(prev) ? wf_bind_fn_sig(prev) : 0u;
         uint32_t sig_idx = 0u;
+        uint32_t words[BUSTER_WF_MAX_PARAMS];
+        wf_param_words(words, param_types, param_idents, nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS);
         if (BUSTER_LIKELY(nparams <= BUSTER_WF_SIG_INLINE_PARAMS))
         {
             if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
@@ -32421,10 +32415,7 @@ static void wf_bind_func_plain_slow_cold(
                 sig->abi_meta = 0u;
                 sig->ret_plan = 0u;
                 sig->ext_off = 0u;
-                for (uint32_t i = 0u; i < nparams; i += 1u)
-                {
-                    sig->param_types[i] = param_types[i];
-                }
+                wf_param_words(sig->param_words, param_types, param_idents, nparams);
             }
         }
         else
@@ -32436,7 +32427,7 @@ static void wf_bind_func_plain_slow_cold(
                     wf_pre_undo_fn_sig_cold(eng, prev_sig);
                 }
                 sig_idx = prev_sig;
-                wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], param_types, nparams, false);
+                wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], words, nparams, false);
             }
             else if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
@@ -32451,7 +32442,7 @@ static void wf_bind_func_plain_slow_cold(
                 else
                 {
                     sig_idx = ++eng->fn_sig_count;
-                    wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], param_types, nparams, false);
+                    wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], words, nparams, false);
                 }
             }
         }
@@ -32461,21 +32452,18 @@ static void wf_bind_func_plain_slow_cold(
 
 BUSTER_WF_COLD
 static bool wf_bind_func_plain_fast_cold(
-    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams,
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
     uint32_t p64_mask, uint64_t linkage_bits)
 {
     bool done = false;
     const WfBind prev = eng->binds[name_id];
     const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
     const uint32_t used = eng->fn_sig_ext_used;
-    uint32_t* const ext = eng->fn_sig_ext_types;
+    uint32_t* const ext = eng->fn_sig_ext_words;
     if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && used < 0x8000u &&
                       nparams <= 0x8000u - used && (prev == 0u || eng->last_pre_ent == NULL)))
     {
-        for (uint32_t i = 0u; i < nparams; i += 1u)
-        {
-            ext[used + i] = param_types[i];
-        }
+        wf_param_words(ext + used, param_types, param_idents, nparams);
         eng->fn_sig_ext_used = used + nparams;
         const uint64_t kept_linkage =
             (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
@@ -32504,8 +32492,8 @@ static bool wf_bind_func_plain_fast_cold(
 
 BUSTER_WF_COLD
 static void wf_bind_func_sig_cold(
-    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams, bool is_variadic,
-    uint64_t linkage_bits)
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
+    bool is_variadic, uint64_t linkage_bits)
 {
     bool needs_full = false;
     const WfBind prev = eng->binds[name_id];
@@ -32513,6 +32501,8 @@ static void wf_bind_func_sig_cold(
     const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;
     const uint64_t kept_linkage = (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
     uint32_t sig_idx = 0u;
+    uint32_t words[BUSTER_WF_MAX_PARAMS];
+    wf_param_words(words, param_types, param_idents, nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS);
     if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
     {
         // Reuse existing fn_sig slot when definition follows prototype!
@@ -32521,7 +32511,7 @@ static void wf_bind_func_sig_cold(
             wf_pre_undo_fn_sig_cold(eng, prev_sig);
         }
         WfFnSig* const sig = &eng->fn_sigs[prev_sig];
-        wf_fn_sig_set_params_cold(eng, sig, param_types, nparams, is_variadic);
+        wf_fn_sig_set_params_cold(eng, sig, words, nparams, is_variadic);
         needs_full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                      wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                      wf_ret_struct_needs_full(eng, ret_type);
@@ -32547,7 +32537,7 @@ static void wf_bind_func_sig_cold(
     }
     else
     {
-        sig_idx = wf_register_fn_sig_cold(eng, param_types, nparams, is_variadic, ret_type, &needs_full);
+        sig_idx = wf_register_fn_sig_cold(eng, param_types, words, nparams, is_variadic, ret_type, &needs_full);
     }
     bool gp_var = is_variadic && !wf_ty_is_float(ret_type) && !wf_ty_is_narrow_int(ret_type) &&
                   !wf_ty_is_i128(ret_type) && !wf_ty_is_ldouble(ret_type) &&
@@ -33024,7 +33014,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     }
                     if (ret_special || prev_sig != 0u)
                     {
-                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
+                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, false, kept_linkage);
                     }
                     else
                     {
@@ -33084,7 +33074,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 }
                 if (ret_special || prev_sig != 0u)
                 {
-                    wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
+                    wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, false, kept_linkage);
                 }
                 else
                 {
@@ -33868,7 +33858,7 @@ static uint32_t wf_parse_fn_params_cold(
                 }
                 if (BUSTER_LIKELY(nparams < BUSTER_WF_MAX_PARAMS))
                 {
-                    dst_pids[nparams] = named ? wf_param_pack(datas[q], pex) : 0u;
+                    dst_pids[nparams] = wf_param_pack(named ? datas[q] : 0u, pex);
                     dst_ptys[nparams] = pty;
                     if (nparams < 6u && wf_ty_size_log2(pty) == 3u)
                     {
@@ -33924,7 +33914,9 @@ static uint32_t wf_parse_fnptr_fallback_cold(
         .dst_ptys = ptys,
     };
     (void)wf_parse_fn_params_cold(eng, first, count, ret_ty, &pr);
-    return wf_ty_fnptr_from_params_cold(eng, ret_ty, ptys, pr.nparams, pr.is_variadic);
+    uint32_t words[BUSTER_WF_MAX_PARAMS];
+    wf_param_words(words, ptys, ids, pr.nparams);
+    return wf_ty_fnptr_from_params_cold(eng, ret_ty, words, pr.nparams, pr.is_variadic);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -33941,7 +33933,7 @@ static uint32_t wf_parse_fnptr_type_cold(
         const uint32_t* const datas = tile->data;
         const uint32_t first = lp + 1u;
         const uint32_t count = rp + 1u;
-        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+        uint32_t words[BUSTER_WF_MAX_PARAMS];
         uint32_t nparams = 0u;
         bool is_variadic = false;
         bool ok = true;
@@ -33979,6 +33971,7 @@ static uint32_t wf_parse_fnptr_type_cold(
             uint32_t q = (pk0 == WF_TOK_KW_CONST) ? (p + 1u) : p;
             const uint8_t bk = kinds[q];
             uint32_t pty = 0u;
+            WfTyEx pex = (WfTyEx)(q != p ? BUSTER_WF_TYEX_TOP_CONST : 0u);
             bool f_ok = false;
             if (bk == WF_TOK_IDENT)
             {
@@ -33986,6 +33979,7 @@ static uint32_t wf_parse_fnptr_type_cold(
                 if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF))
                 {
                     pty = wf_val_type(tb);
+                    pex |= (WfTyEx)(eng->ident_ty_extra[datas[q]] & BUSTER_WF_IDENT_TY_MASK);
                     q += 1u;
                     f_ok = true;
                 }
@@ -34043,7 +34037,12 @@ static uint32_t wf_parse_fnptr_type_cold(
                 if (kinds[q] == WF_TOK_STAR)
                 {
                     pty = wf_ty_ptr(pty, 0u);
+                    pex = wf_tyex_ptr(pex);
                     stars += 1u;
+                }
+                else
+                {
+                    pex |= wf_tyex_qual(kinds[q]);
                 }
                 q += 1u;
             }
@@ -34059,13 +34058,14 @@ static uint32_t wf_parse_fnptr_type_cold(
             if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
             {
                 pty = wf_ty_adjust_param(eng, pty);
+                pex = wf_tyex_ptr(pex);
             }
             if (BUSTER_UNLIKELY(nparams >= BUSTER_WF_MAX_PARAMS))
             {
                 ok = false;
                 break;
             }
-            ptys[nparams++] = pty;
+            words[nparams++] = wf_param_word(pty, wf_param_pack(0u, pex));
             p = end + 1u;
             if (sep == WF_TOK_COMMA)
             {
@@ -34079,7 +34079,7 @@ static uint32_t wf_parse_fnptr_type_cold(
         }
         else
         {
-            result = wf_ty_fnptr_from_params_cold(eng, ret_ty, ptys, nparams, is_variadic);
+            result = wf_ty_fnptr_from_params_cold(eng, ret_ty, words, nparams, is_variadic);
         }
         *out_next = rp + 1u;
     }
@@ -34100,14 +34100,14 @@ static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32
     const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
     if (BUSTER_UNLIKELY(pr->has_special || pr->record_sig || pr->is_variadic))
     {
-        wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams, pr->is_variadic, kept_linkage);
+        wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->is_variadic, kept_linkage);
     }
     else if (pr->nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
     {
-        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams,
+        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams,
                                                           pr->p64_mask, kept_linkage)))
         {
-            wf_bind_func_plain_slow_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams, pr->p64_mask,
+            wf_bind_func_plain_slow_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->p64_mask,
                                          kept_linkage);
         }
     }
@@ -34212,9 +34212,11 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
 
 // The signature a function typedef's type fn_ty names (#5598): its return type, and the parameter types and
 // variadic mark resolved where the typedef was declared (#5740), so a later declaration through it does not read
-// the names in its list again in another scope. Returns false when fn_ty carries no function descriptor.
+// the names in its list again in another scope. idents gets the parameters' identifier words, without names. Returns
+// false when fn_ty carries no function descriptor.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys, uint32_t* out_n, bool* out_var)
+static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys, uint32_t* idents,
+                                   uint32_t* out_n, bool* out_var)
 {
     const uint32_t desc = (fn_ty & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     const bool ok = wf_ty_is_fn_type(fn_ty) && desc != 0u && desc <= eng->arr_count &&
@@ -34231,7 +34233,9 @@ static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t
             n = sig->nparams < BUSTER_WF_MAX_PARAMS ? sig->nparams : BUSTER_WF_MAX_PARAMS;
             for (uint32_t i = 0u; i < n; i += 1u)
             {
-                ptys[i] = wf_fn_sig_param_type(eng, sig, i);
+                const uint32_t word = wf_fn_sig_param_word(eng, sig, i);
+                ptys[i] = wf_param_word_type(word);
+                idents[i] = wf_param_word_ident(word);
             }
             var = wf_fn_sig_is_variadic(sig);
         }
@@ -34284,16 +34288,17 @@ static WfBind wf_bind_block_fn_typedef_cold(WfEngine* eng, uint32_t name_id, WfB
     WfBind result = 0u;
     uint32_t ret_type = 0u;
     uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+    uint32_t idents[BUSTER_WF_MAX_PARAMS];
     uint32_t nparams = 0u;
     bool is_variadic = false;
-    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_type, ptys, &nparams, &is_variadic)))
+    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_type, ptys, idents, &nparams, &is_variadic)))
     {
         wf_fail_cold(eng, "function declared through a function typedef that names no function signature");
     }
     else
     {
         const WfBind prev = eng->binds[name_id];
-        wf_bind_func_sig_cold(eng, name_id, ret_type, ptys, nparams, is_variadic, 0u);
+        wf_bind_func_sig_cold(eng, name_id, ret_type, ptys, idents, nparams, is_variadic, 0u);
         result = eng->binds[name_id];
         if (prev != 0u)
         {
@@ -34622,14 +34627,14 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     }
     if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
     {
-        wf_bind_func_sig_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, keep_hi);
+        wf_bind_func_sig_cold(eng, name, ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams, pr.is_variadic, keep_hi);
     }
     else if (pr.nparams != 0u || (prev_is_fn && wf_bind_fn_sig(prev_b) != 0u))
     {
-        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams,
+        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name, ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams,
                                                           pr.p64_mask, keep_hi)))
         {
-            wf_bind_func_plain_slow_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams, pr.p64_mask, keep_hi);
+            wf_bind_func_plain_slow_cold(eng, name, ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams, pr.p64_mask, keep_hi);
         }
     }
     else
@@ -34720,9 +34725,10 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, WfBind
 {
     uint32_t ret_ty = 0u;
     uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+    uint32_t idents[BUSTER_WF_MAX_PARAMS];
     uint32_t nparams = 0u;
     bool is_variadic = false;
-    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_ty, ptys, &nparams, &is_variadic)))
+    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_ty, ptys, idents, &nparams, &is_variadic)))
     {
         wf_fail_cold(eng, "function declared through a function typedef that names no function signature");
     }
@@ -34758,7 +34764,7 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, WfBind
         }
         else
         {
-            wf_bind_func_sig_cold(eng, name_id, ret_ty, ptys, nparams, is_variadic, keep_hi);
+            wf_bind_func_sig_cold(eng, name_id, ret_ty, ptys, idents, nparams, is_variadic, keep_hi);
         }
         if (BUSTER_UNLIKELY(eng->decl_alias_target_id != 0u))
         {
@@ -36318,18 +36324,18 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         // An old-style definition has no prototype: calls apply the default argument promotions,
                         // while the body keeps the declared parameter types (and float receives promoted double).
-                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, true, keep_hi);
+                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, true, keep_hi);
                     }
                     else if (BUSTER_UNLIKELY(has_special_param || record_sig || is_variadic))
                     {
-                        wf_bind_func_sig_cold(eng, name_id, base_ty, dst_ptys, nparams, is_variadic, keep_hi);
+                        wf_bind_func_sig_cold(eng, name_id, base_ty, dst_ptys, dst_pids, nparams, is_variadic, keep_hi);
                     }
                     else if (nparams != 0u || (prev_fb_is_fn && wf_bind_fn_sig(prev_fb) != 0u))
                     {
-                        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, base_ty, dst_ptys, nparams, p64_mask,
+                        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, base_ty, dst_ptys, dst_pids, nparams, p64_mask,
                                                                           keep_hi)))
                         {
-                            wf_bind_func_plain_slow_cold(eng, name_id, base_ty, dst_ptys, nparams, p64_mask, keep_hi);
+                            wf_bind_func_plain_slow_cold(eng, name_id, base_ty, dst_ptys, dst_pids, nparams, p64_mask, keep_hi);
                         }
                     }
                     else
@@ -36723,14 +36729,15 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         wf_set_fn_proto_idx(eng, d->name_id, 0u);
                         if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
                         {
-                            wf_bind_func_sig_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, pb_linkage);
+                            wf_bind_func_sig_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams,
+                                                  pr.is_variadic, pb_linkage);
                         }
                         else if (pr.nparams != 0u || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
                         {
                             if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext,
-                                                                              pr.nparams, pr.p64_mask, pb_linkage)))
+                                                                              eng->param_ids_ext, pr.nparams, pr.p64_mask, pb_linkage)))
                             {
-                                wf_bind_func_plain_slow_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, pr.nparams,
+                                wf_bind_func_plain_slow_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams,
                                                              pr.p64_mask, pb_linkage);
                             }
                         }
