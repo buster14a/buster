@@ -5282,7 +5282,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                            (uint64_t)fst.st_dev == entry->out_dev && (uint64_t)fst.st_ino == entry->out_ino &&
                            (uint64_t)fst.st_size == cap->file_size;
             uint8_t* shstr_copy = 0;
-            uint8_t* shdr_copy = 0;
+            Elf64_Shdr* shdr_copy = 0;
             if (file_ok && relocate_kind_mask != 0)
             {
                 if (cap->shstrtab_size != 0)
@@ -5292,9 +5292,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 }
                 if (file_ok && cap->section_header_count != 0)
                 {
-                    const uint64_t sh_bytes = (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr);
-                    shdr_copy = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, sh_bytes);
-                    file_ok = shdr_copy != 0 && daemon_pread_exact(fd, shdr_copy, sh_bytes, cap->section_headers_offset);
+                    shdr_copy = BUSTER_ARENA_PUSH_ARRAY(tmp, Elf64_Shdr, cap->section_header_count);
+                    file_ok = shdr_copy != 0 && daemon_pread_exact(fd, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr), cap->section_headers_offset);
                 }
                 if (file_ok && new_file_size > cap->file_size)
                 {
@@ -5949,17 +5948,15 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 const uint32_t sidx = cap->section_indices[EXECUTABLE_SECTION_DEBUG_INFO + k];
                                 if (sidx != 0 && sidx < cap->section_header_count)
                                 {
-                                    Elf64_Shdr* sh = (Elf64_Shdr*)(void*)(shdr_copy + (uint64_t)sidx * sizeof(Elf64_Shdr));
-                                    sh->sh_offset = reloc_sec_new_offset[k];
-                                    sh->sh_size = reloc_sec_new_size[k];
+                                    shdr_copy[sidx].sh_offset = reloc_sec_new_offset[k];
+                                    shdr_copy[sidx].sh_size = reloc_sec_new_size[k];
                                 }
                             }
                         }
                         // The names moved too, and the sections above may lie where they were (#5843).
                         if (eh.e_shstrndx != 0 && eh.e_shstrndx < cap->section_header_count)
                         {
-                            Elf64_Shdr* names = (Elf64_Shdr*)(void*)(shdr_copy + (uint64_t)eh.e_shstrndx * sizeof(Elf64_Shdr));
-                            names->sh_offset = new_shstrtab_off;
+                            shdr_copy[eh.e_shstrndx].sh_offset = new_shstrtab_off;
                         }
                         patch_ok = daemon_pwrite_exact(fd, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr), new_shoff);
                     }
@@ -6031,7 +6028,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         executable_hash_begin(&bh);
                         executable_hash_bytes(&bh, cap->chunk_hashes, (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * cap->chunk_count);
                         executable_hash_bytes(&bh, (const uint8_t*)&new_file_size, sizeof(new_file_size));
-                        executable_hash_bytes(&bh, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
+                        executable_hash_bytes(&bh, (const uint8_t*)shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
                         executable_hash_end(&bh, build_id);
                         write_build_id = true;
                     }
