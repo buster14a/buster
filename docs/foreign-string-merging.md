@@ -266,6 +266,15 @@ those passes. It retains ELF section-symbol identity, which the flattened
 Link flags alone cannot express. It applies a pool only if its byte size is
 smaller than the original sections' total.
 
+**It merges nothing in position-independent code.** Compilers address
+literals by PC32 in every PIE and shared library, one such reference refuses
+the whole pool ("Refusals" below), and the output keeps every copy: with one
+literal in each of four objects, `-pie --merge-strings` leaves 4 copies where
+lld leaves 1, and `-no-pie --merge-strings` leaves 1
+([#5845](https://github.com/buster14a/buster/issues/5845)). The link succeeds
+and the driver says so on standard error. Merging those literals is
+[#5846](https://github.com/buster14a/buster/issues/5846)'s layout design.
+
 This pass is an explicit consumer choice. The default foreign driver does
 not call it. Saving literal bytes does not by itself make the complete link
 faster; the measured cost below keeps that choice opt-in.
@@ -304,14 +313,38 @@ also refused in this initial consumer; named PC64 is data-only in Link and
 uses the same-entry rule above. Any unsupported expression leaves every Link column and
 the output arena unchanged, so the caller can write the unmerged input.
 
-Such a refusal does not depend on the pool, so the consumer looks for it
-first (#3261): `foreign_strings_refused` compares the fixups' kinds 64 at a
-time and reads the target atom of each PC32 or CALL until one is selected.
-A link it finds one in builds its pool by whole entries alone, the rule
-before one-byte suffixes, with no block head: the pool is then thrown away
-or refused as under that rule, and the link costs what it did. Compilers
-address their literals so: on clang -O2's `build_regression.o` the block
-heads had cost the merge-strings stage 5.1 times main's (above).
+### Refusals
+
+`foreign_strings_refusal` gives a refusal's reason, and the driver prints it
+in one note on standard error (#5845):
+
+```text
+link-foreign: note: --merge-strings left the string literals unmerged: a PC-relative reference reaches one, as in position-independent code
+```
+
+| Error | Reason in the note |
+| --- | --- |
+| `FOREIGN_STRINGS_ERROR_PC_RELATIVE` | a PC-relative reference reaches one, as in position-independent code |
+| `FOREIGN_STRINGS_ERROR_RELOCATED` | a section of them has relocations |
+| `FOREIGN_STRINGS_ERROR_EXPRESSION` | a symbol or an address reaches outside its string |
+
+It is a note, not a warning: the output is correct, only larger, so
+`--fatal-warnings` doesn't fail the link. A link that merges, that wasn't
+asked to, or whose pool would save nothing prints none. The daemon prints it
+again when it keeps an unchanged link's output.
+
+A PC32 or CALL refusal does not depend on the pool, so the consumer looks for
+it before building one: `foreign_strings_refused` (#3261) compares the
+fixups' kinds 64 at a time and reads the target atom of each PC32 or CALL
+until one is selected, and the pass ends there (#5845). It therefore doesn't
+know whether merging would have saved a byte, or whether every string is
+terminated: a PIE without a repeated literal gets the note too, and one with
+an unterminated string section links with its bytes as they are instead of
+failing. Until #5845 a refused link still built a pool, by whole entries
+alone, which was nearly all of its cost: of 4.5 to 5.5 ms for 513 C objects
+(513 string sections, 172,567 fixups) in a cloud container,
+selecting the sections took 0.03 ms, the check 0.001 ms, building the pool 3.8
+to 4.7 ms and refusing it 0.6 to 0.7 ms.
 
 All translated symbol values and changed addends are computed before any
 Link mutation. Relocations inside the string storage are unsupported.

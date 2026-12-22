@@ -6553,6 +6553,10 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
     const bool done_fast = hit != 0 && done;
+    if (done_fast)
+    {
+        foreign_driver_strings_note(&hit->driver);
+    }
 
     if (!done)
     {

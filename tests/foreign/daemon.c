@@ -10,7 +10,8 @@
 // a PIE and as a position-dependent executable, plain and --incremental. The daemon used to patch other atoms than the
 // edited ones once the writer had reordered the atoms, and --incremental to pad .init_array with null entries. Then a
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
-// edit after must still match a fresh link.
+// edit after must still match a fresh link. A PIE whose literals --merge-strings can't merge gets the linker's note
+// (#5845) from the daemon as well, and again when nothing changed and the daemon keeps its output.
 //
 // daemon BUSTER_LD [CLANG]
 
@@ -372,6 +373,29 @@ static void daemon_test_case(DaemonTest* test, const DaemonTestProgram* program,
     }
 }
 
+// Links the program's PIE with --merge-strings twice, unchanged: each link must succeed and hand its client one note.
+static void daemon_test_strings_note(DaemonTest* test, const DaemonTestProgram* program)
+{
+    char ld_path[DAEMON_TEST_PATH_BYTES + 16];
+    char object[DAEMON_TEST_PATH_BYTES + 64];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(object, sizeof(object), "%s.o", program->name);
+    snprintf(log, sizeof(log), "%s/strings-note.link", test->directory);
+    char* arguments[] = { (char*)test->clang, "-pie", ld_path, object, "-o", "strings-note", "-Wl,--merge-strings", NULL };
+    for (uint32_t link = 0; link < 2; link += 1)
+    {
+        static const char note[] = "note: --merge-strings left the string literals unmerged";
+        const bool linked = daemon_test_spawn(test, arguments, test->client_environment, log) == 0;
+        uint64_t length = 0;
+        char* text = daemon_test_read(log, &length);
+        const char* first = text != NULL ? memmem(text, length, note, sizeof(note) - 1) : NULL;
+        const bool once = first != NULL && memmem(first + 1, length - (uint64_t)(first + 1 - text), note, sizeof(note) - 1) == NULL;
+        daemon_test_expect(test, linked && once, "a refused --merge-strings prints one note through the daemon", link == 0 ? "first link" : "unchanged link");
+        free(text);
+    }
+}
+
 int main(int argc, char** argv)
 {
     int result = 2;
@@ -432,6 +456,10 @@ int main(int argc, char** argv)
         for (uint32_t p = 0; started && p < DAEMON_TEST_PROGRAMS; p += 1)
         {
             daemon_test_case(&test, &daemon_test_programs[p], true, false, false);
+        }
+        if (started)
+        {
+            daemon_test_strings_note(&test, &daemon_test_programs[DAEMON_TEST_PROGRAMS - 1]);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         printf("buster-ld daemon: %u checks, %u failures\n", test.checks, test.failures);

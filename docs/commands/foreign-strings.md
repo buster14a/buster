@@ -16,8 +16,9 @@ requirements. [Command index](README.md).
   blocks, and only those are sorted by reversed content (an MSD radix on
   8-byte keys, ties refined from a work list, each level past its members'
   common tail) before a stack pass writes the heads. A link whose PC32 or
-  CALL fixups reach a pooled string, which the consumer refuses whatever the
-  pool, shares whole entries alone (#3261).
+  CALL fixups reach a pooled string, as every PIE's and shared library's do,
+  is refused before a pool is built: it keeps every copy, and `link-foreign`
+  prints one note with the reason (#5845).
   `benchmark-foreign-strings` has six shapes: `unique` and `duplicate` (one
   length, nothing sorted), `suffix` (every second literal the end of the one
   before), `lengths` (several lengths, nothing to share), `repeats` (the

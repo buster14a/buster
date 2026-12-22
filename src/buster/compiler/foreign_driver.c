@@ -55,6 +55,8 @@ struct ForeignDriver
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
     bool merge_strings;
+    // Why --merge-strings merged nothing (foreign_strings_refusal), or null: set by the link, for its note.
+    const char* strings_refusal;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
     bool dedup_unwind;
@@ -2136,6 +2138,16 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
+// Says that --merge-strings merged nothing, and why (#5845). A note, not a warning, which --fatal-warnings would fail
+// the link on: the output is right, only larger. The daemon repeats it when an unchanged link needs no work.
+static void foreign_driver_strings_note(const ForeignDriver* driver)
+{
+    if (driver->strings_refusal != 0)
+    {
+        fprintf(stderr, "link-foreign: note: --merge-strings left the string literals unmerged: %s\n", driver->strings_refusal);
+    }
+}
+
 // A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
 typedef struct ForeignDriverWarning ForeignDriverWarning;
 struct ForeignDriverWarning
@@ -3326,7 +3338,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         ForeignStringsMerge merged = { 0 };
         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
-        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+        driver.strings_refusal = foreign_strings_refusal(error);
+        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || driver.strings_refusal != 0;
+        foreign_driver_strings_note(&driver);
         if (!succeeded)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
