@@ -79,7 +79,7 @@ growth relinked), and the capture has the bytes it reserved for each atom, which
 bound what the daemon may write.
 
 A section that changes its size within its slot is still relinked in full when
-the edit also:
+the edit also ([#5884](https://github.com/buster14a/buster/issues/5884)):
 
 - adds or removes a section or a symbol of the object, or changes a section's
   alignment;
