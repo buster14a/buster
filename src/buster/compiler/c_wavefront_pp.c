@@ -6325,7 +6325,8 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                 const uint32_t l1 = wf_pp_spell_tok_cold(eng, lhs, buf, 250u);
                 const uint32_t l2 = wf_pp_spell_tok_cold(eng, rhs, buf + l1, 250u);
                 const uint32_t total = l1 + l2;
-                buf[total] = '\0';
+                // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the at most 500 bytes of text.
+                _mm512_storeu_si512((void*)(buf + total), _mm512_setzero_si512());
                 WfPpTok tmp[4];
                 const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
                 if (nt > 0u)
