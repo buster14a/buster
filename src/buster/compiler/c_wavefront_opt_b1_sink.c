@@ -2030,6 +2030,10 @@ static void wf_sink_asm_keep_cold(WfB1FnCtx* fc, WfB1Val v, bool in_memory)
     {
         at = wf_b1_materialize_rval(fc, v);
         const uint8_t ir_ty = wf_b1_ok(fc) ? wf_opt_ssa_val_ty(fc->ssa, at) : WF_IR_TY_VOID;
+        if (wf_ir_type_is_vec(ir_ty))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a vector operand of an empty template");
+        }
         if (ir_ty == WF_IR_TY_F32 || ir_ty == WF_IR_TY_F64)
         {
             at = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, ir_ty == WF_IR_TY_F32 ? WF_IR_TY_I32 : WF_IR_TY_I64, at);

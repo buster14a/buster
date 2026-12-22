@@ -1352,6 +1352,7 @@ static bool b1_run_refusals(void)
     static const char* const src =
         "struct __attribute__((packed)) K { unsigned a : 7; int b : 29; int c : 4; };\n"
         "typedef int Wide __attribute__((aligned(32)));\n"
+        "typedef int V __attribute__((vector_size(16)));\n"
         "typedef __float128 Q;\n"
         "_Atomic int at;\n"
         "_Atomic double ad;\n"
@@ -1372,6 +1373,7 @@ static bool b1_run_refusals(void)
         "int r_auto_type(int v) { __auto_type x = v; return x; }\n"
         "int k_empty_asm(int v) { __asm__ volatile(\"\" : \"+r\"(v) : : \"memory\"); return v; }\n"
         "int r_asm(int v) { __asm__ volatile(\"mfence\" : : : \"memory\"); return v; }\n"
+        "void r_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
         "int k_builtin(unsigned v) { __builtin_prefetch(&v); return __builtin_popcount(v); }\n"
         "int k_vla(int n) { int a[n]; a[0] = n; return a[0]; }\n"
@@ -1383,8 +1385,8 @@ static bool b1_run_refusals(void)
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
-                                           "r_auto_type",  "r_asm",          "r_register",      "r_vla_inner",  "r_vla_sizeof",
-                                           "r_vla_pointer", "r_proto",       "r_quad_and",      "r_quad_pass" };
+                                           "r_auto_type",  "r_asm",          "r_vector_asm",    "r_register",   "r_vla_inner",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
                                          "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_proto" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
