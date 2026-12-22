@@ -362,7 +362,12 @@ and so does a link by
 wild: wild 0.10.0's static executables fault in glibc's `__ctype_init`, at
 their first TLS access, against Ubuntu's glibc, so a static build's `auto`
 linker is lld, then mold (or clang's default without either), and an explicit
-`BUSTER_LINKER=wild` links dynamically. lld links at `-O0`, which keeps each
+`BUSTER_LINKER=wild` links dynamically. With `BUSTER_LINKER=/path/to/buster-ld`,
+buster's own linker links both executables (#5848). `buster-ld`'s link then has
+`--startup-applies-irelative`: its entry is `buster_ld_entry`, which jumps to
+glibc's `_start`, and the linker accepts no entry but `_start` as one that
+applies the IFUNCs' relocations unless the line says so. Give a copy of
+`build/buster-ld`, since the build replaces that file. lld links at `-O0`, which keeps each
 object's strings in its order rather than merging the objects' in their hashes'
 order: a compile's comparisons of its options against their names then read a
 few pages of the pool, which took 7% to 14% off a small compile from a cold

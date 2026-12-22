@@ -5399,7 +5399,16 @@ struct WfCensus
     uint8_t cfg_in_func;
     uint8_t cfg_had_non_label;
     uint8_t cfg_oom;
+    // The mop recorder of buster-wf --dump-mops (#5525, tools/wavefront/wf_mops.c), told of each batch of mops before it is
+    // encoded, of each tile's end while its labels and function fixups still stand, and of a flushed prologue's frame size.
+    void (*mop_sink)(struct WfEngine* eng, uint32_t event, uint32_t label, uint32_t value);
 };
+
+// WfCensus.mop_sink's events: VALUE mops are about to be encoded; the tile is done; the prologue of the function that starts
+// at LABEL was encoded before its frame's size, VALUE, was known.
+#define BUSTER_WF_MOP_SINK_BATCH 0u
+#define BUSTER_WF_MOP_SINK_TILE 1u
+#define BUSTER_WF_MOP_SINK_FRAME 2u
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
 

@@ -66,6 +66,8 @@ struct ForeignDriver
     bool help;
     // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
     bool version;
+    // The line is valid but names no input: an error, except after -v/-V (#5844).
+    bool no_inputs;
     // Whether -e named the entry point: without it, a shared library takes the default _start only if defined.
     bool entry_given;
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
@@ -1811,7 +1813,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.defsym_count = driver->defsym_count;
         driver->command.wrap = driver->wrap;
         driver->command.wrap_count = driver->wrap_count;
-        valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
+        driver->no_inputs = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count == 0;
+        valid = failure.error == FOREIGN_ERROR_NONE && !driver->no_inputs && driver->entry.length <= UINT32_MAX;
         driver->command.elf32 = driver->elf32;
         if (valid && driver->refuse_shlib_undefined)
         {
@@ -3630,10 +3633,19 @@ static int run_foreign_link(int argc, char** argv)
     run.arena = arena_reserve(1ull << 36);
     run.names = arena_reserve(1ull << 34);
     run.succeeded = run.arena.base != 0 && run.names.base != 0 && foreign_driver_arguments(&run.driver, argc, argv, &run.arena);
-    if (run.driver.version)
+    if (run.driver.version || run.driver.linker.print_version)
     {
-        // -v/-V/--version (#5033): the identification probes' line, and exit, as GNU ld's do.
+        // The identification probes' line (#5033), before anything the link prints.
         printf("buster link-foreign (GNU ld-compatible, development build)\n");
+        if (run.driver.linker.print_emulations)
+        {
+            printf("  Supported emulations:\n   elf_x86_64\n   elf_i386\n");
+        }
+        fflush(stdout);
+    }
+    if (run.driver.version || (run.driver.linker.print_version && run.driver.no_inputs))
+    {
+        // --version exits whatever else the line holds, and -v/-V where it names no input, as GNU ld's do (#5844).
         run.result = 0;
     }
     else

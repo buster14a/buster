@@ -2108,7 +2108,8 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_try_match_rmw(const WfOptSoAFunc
         uint8_t rfl = (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | BUSTER_WF_VMOP_F_HAS_MEM | am.mem_flags);
         uint32_t raux = am.sym_id;
         uint32_t rs2 = ni;
-        if (sf->op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[rhs]))
+        // One field holds the immediate or a RIP-relative operand's symbol, not both (as STORE_MI below).
+        if (sf->op[rhs] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[rhs]) && am.mem_flags != BUSTER_WF_VMOP_F_MEM_RIP)
         {
             rfl |= BUSTER_WF_VMOP_F_HAS_IMM;
             raux = (uint32_t)(int32_t)(int64_t)sf->imm_u64[rhs];
@@ -2592,7 +2593,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             }
                             case WF_IR_OP_BR:
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JMP, 0u, 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
-                                                         ni, ni, ni, ni, (int32_t)sf->op0[i], 0u);
+                                                         ni, ni, ni, ni, (int32_t)wf_ir_aux_lo(sf->imm_u64[i]),
+                                                         0u);
                                 break;
                             case WF_IR_OP_COND_BR:
                             {
