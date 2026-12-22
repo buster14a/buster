@@ -277,8 +277,11 @@ the limits to accommodate module detail.
   gate once: `wf_gates` for the wavefront compiler, the module's `test-*`
   commands for the linker. Don't re-run a check that passed on the same code.
 - Benchmark a change to a default path, a throughput claim, or what another
-  rule here asks to be measured: one paired main-vs-head comparison on the
-  9700X, with its numbers in the PR. Repeat it only if noise hides the answer.
+  rule here asks to be measured: one complete main-vs-head experiment on the
+  9700X, with its numbers in the PR. Complete means all that the owning guide
+  requires (placements, copies, controls, the 1% gate), not one placement.
+  Repeat it when the tested source, its base or a configuration it covers
+  changes in a way that can move the result, or when noise hides the answer.
 - Check as much as you need to for wrong code, a failure that is hard to
   reproduce, and the sanitizer runs a change needs before it is queued.
 - Do what was asked. File other work you notice as an issue and leave it alone.
