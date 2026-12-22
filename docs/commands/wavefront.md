@@ -551,7 +551,7 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   unit of bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on
   the function and the definitions before it, so objects are the same at every tile target.
 - **Reading a body** (`wf_ai_read_body_cold`) happens once a unit, at the function's first call. The intrinsics' headers
-  define 4,104 of these functions and radbin calls 58 of them, so a definition costs one flag.
+  define 4,104 of these functions and radbin calls 64 of them, so a definition costs one flag.
 - **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
 - **The optimizing path** has no inliner yet and calls these functions
   ([#6080](https://github.com/buster14a/buster/issues/6080)).
