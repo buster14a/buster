@@ -2226,7 +2226,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Lexer.** `<:` and `:>` are two more pairs of the vector two-byte merge: `wf_op_first`/`wf_op_second` bits (no other
   pair of those bytes matches) and two `wf_op_merge` slots, for which `&` gave up `BUSTER_WF_CLS_DUP`. `wf_lex_tile_core`
   compiles to the same instructions. `%` is a rare special (`BUSTER_WF_CLS_RARE`), so `wf_lex_percent_cold` takes it:
-  - `%:` becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
+  - `%:` that starts a directive ([below](#where-a--starts-a-directive-5912)) becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
     `wf_handle_directive` like a `#`, so every directive handler, and a lex that stops at the directive and resumes
     there, sees an ordinary `#`;
   - `%>` is `}`, `%=` and `%` are themselves, and a `%` right after a one-byte `<` token makes it `<%`, `{`;
@@ -2602,6 +2602,29 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Where a `#` starts a directive (#5912)
+
+A `#` or `%:` starts a directive only as the first token of its logical line, with splices and comments before it as
+white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #define Q 7` is an error.
+
+- **The test** is `wf_hash_starts_line`, asked wherever the lexer reaches a `#`: in `wf_lex_hash_warm`, which the vector
+  loop and the rare path call, and for a `%:`. It is there and not in the vector loop so that `wf_lex_tile_core` and the
+  hot functions behind it keep their size and places. Nearly every directive follows an unescaped newline, which two
+  byte compares settle. The directive
+  after a directive (`wf_handle_directive`'s own loop) and the one after a comment's newline are at a line's start by
+  construction. A skipped group asks its own scan (#5293), which shares `wf_lex_to_hash_cold`.
+- **`wf_hash_starts_line_cold`** takes the rest. White space back to an unescaped newline is a line start, and a token's
+  last byte is not. Only the end of a comment or a splice leaves it open: then the text is lexed forward from the last
+  token of this round or from the last `#` settled this way, whichever is later, so many such lines stay linear.
+- **Any other `#`** is a `WF_TOK_STRAY`, as a `@` is (#5450): `##` is two, and `%:` is a `%` with the `:` behind it. An
+  argument spells or drops them, and one that survives is refused (`stray '#' in program`).
+- **In an object-like macro's body** a `#` stays `WF_TOK_PP_STR`, so that `#` spells it and `# ## #` joins it (the
+  example of C17 6.10.3.3p4). A body that has one sets `saw_stray`, and the scan before lowering refuses a
+  `WF_TOK_PP_STR` or a `WF_TOK_PP_PASTE` that reached the code.
+- **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two headers it
+  includes again, for the recorded place across files, the stray refusal rows and batches of `check.sh`, and
+  `wf_pptok`'s `#`, `##` and `%:` rows.
 
 ## Preprocessing tokens by macro place (#5895)
 
