@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1182,7 +1183,7 @@ static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
 // after a failure.
 static pid_t wf_build_pending[BUSTER_WF_BUILD_COUNT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 
-// Each compile's start and end (wf_now_sec's, 0 until it ends), CPU seconds, and the seconds that GATE stood still for it,
+// Each compile's start (wf_now_sec's), CPU seconds, and the seconds that GATE stood still for it,
 // for the table at a run's end (#5966). GATE is NULL until a gate waited for it.
 typedef struct WfBuildTime WfBuildTime;
 struct WfBuildTime
@@ -1193,26 +1194,52 @@ struct WfBuildTime
     const char* gate;
 };
 static WfBuildTime wf_build_times[BUSTER_WF_BUILD_COUNT];
-static volatile double wf_build_ends[BUSTER_WF_BUILD_COUNT];
-static volatile pid_t wf_build_pids[BUSTER_WF_BUILD_COUNT];
+// What the SIGCHLD handler shares with the program, so lock-free atomics: each compile's end in CLOCK_MONOTONIC
+// nanoseconds, 0 until it is seen, and its process, 0 until it is published.
+static _Atomic uint64_t wf_build_ends[BUSTER_WF_BUILD_COUNT];
+static _Atomic pid_t wf_build_pids[BUSTER_WF_BUILD_COUNT];
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_LONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "a signal handler uses them");
 static double wf_gates_start;
 static const char* wf_gate_now = "build";
 
-// SIGCHLD: stamps the compiles that have ended. A gate may wait for one long after, so the wait's return is not its end.
+static uint64_t wf_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+// Stamps the published compiles that have ended; a stamp, once made, stays.
+static void wf_build_stamp_ended(void)
+{
+    for (uint32_t i = 0u; i < BUSTER_WF_BUILD_COUNT; i += 1u)
+    {
+        siginfo_t info = { 0 };
+        const pid_t pid = atomic_load(&wf_build_pids[i]);
+        if (pid > 0 && atomic_load(&wf_build_ends[i]) == 0u &&
+            waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid)
+        {
+            uint64_t unset = 0u;
+            (void)atomic_compare_exchange_strong(&wf_build_ends[i], &unset, wf_now_ns());
+        }
+    }
+}
+
+// SIGCHLD: a gate may wait for a compile long after it ended, so the wait's return is not its end.
 static void wf_build_ended(int signal_number)
 {
     (void)signal_number;
     const int saved = errno;
-    for (uint32_t i = 0u; i < BUSTER_WF_BUILD_COUNT; i += 1u)
-    {
-        siginfo_t info = { 0 };
-        if (wf_build_pids[i] > 0 && wf_build_ends[i] == 0.0 &&
-            waitid(P_PID, (id_t)wf_build_pids[i], &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == wf_build_pids[i])
-        {
-            wf_build_ends[i] = wf_now_sec();
-        }
-    }
+    wf_build_stamp_ended();
     errno = saved;
+}
+
+// Publishes PID as build I's compile. One that ended before this had its signal while the handler couldn't know it, so it
+// is looked for here; one that ends later has its signal still to come.
+static void wf_build_publish(uint32_t i, pid_t pid)
+{
+    atomic_store(&wf_build_pids[i], pid);
+    wf_build_stamp_ended();
 }
 
 // Waits for PID, build I's compile, and records its times.
@@ -1224,12 +1251,48 @@ static int wf_build_reap(uint32_t i, pid_t pid)
     const double to = wf_now_sec();
     t->waited = to - from;
     t->gate = wf_gate_now;
-    if (wf_build_ends[i] == 0.0)
-    {
-        // The wait took it before the signal's handler saw it, so it ended just now.
-        wf_build_ends[i] = to;
-    }
+    // The wait may take it before the signal's handler sees it; it ended just now then.
+    uint64_t unset = 0u;
+    (void)atomic_compare_exchange_strong(&wf_build_ends[i], &unset, wf_now_ns());
     return result;
+}
+
+// Whether a child that ends before it is published, and one that ends after, both have their end stamped when they are
+// waited for later, not at that wait. It uses build 0's entries, before any compile starts, and clears them.
+static bool wf_build_times_check(const WfGateCfg* cfg)
+{
+    bool ok = true;
+    for (uint32_t late = 0u; late < 2u && ok; late += 1u)
+    {
+        char* av[] = { "/bin/sh", "-c", ":", NULL };
+        siginfo_t info = { 0 };
+        const pid_t pid = wf_spawn_proc(av, cfg->tmp_dir, NULL, NULL, NULL, NULL, 0u, 60u);
+        if (late == 1u)
+        {
+            wf_build_publish(0u, pid);
+        }
+        ok = pid > 0;
+        while (ok && waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) != 0)
+        {
+            ok = errno == EINTR;
+        }
+        if (late == 0u)
+        {
+            wf_build_publish(0u, pid);
+        }
+        const struct timespec delay = { .tv_nsec = 10000000 };
+        (void)nanosleep(&delay, NULL);
+        const uint64_t before_wait = wf_now_ns();
+        ok = ok && wf_build_reap(0u, pid) == 0 && atomic_load(&wf_build_ends[0]) < before_wait;
+        atomic_store(&wf_build_pids[0], 0);
+        atomic_store(&wf_build_ends[0], 0u);
+        wf_build_times[0] = (WfBuildTime){ 0 };
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[build] FAIL: a compile's end is recorded when it is waited for, not when it ended\n");
+    }
+    return ok;
 }
 
 static void wf_build_print_times(void)
@@ -1246,7 +1309,7 @@ static void wf_build_print_times(void)
                 printf("  [build] compiles (seconds; start and end from the first gate's start):\n");
                 printf("  [build] %7s %7s %7s %7s  %-7s %s\n", "cpu", "start", "end", "waited", "by gate", "compile");
             }
-            printf("  [build] %7.2f %7.2f %7.2f %7.2f  %-7s %s\n", t->cpu, t->start - wf_gates_start, wf_build_ends[i] - wf_gates_start,
+            printf("  [build] %7.2f %7.2f %7.2f %7.2f  %-7s %s\n", t->cpu, t->start - wf_gates_start, (double)atomic_load(&wf_build_ends[i]) * 1e-9 - wf_gates_start,
                    t->waited, t->gate, wf_build_names[i]);
             cpu += t->cpu;
             count += 1u;
@@ -1768,12 +1831,13 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     on_child.sa_handler = wf_build_ended;
     on_child.sa_flags = SA_RESTART | SA_NOCLDSTOP;
     (void)sigaction(SIGCHLD, &on_child, NULL);
+    result = wf_build_times_check(cfg);
     for (uint32_t i = 0u; i < BUSTER_WF_BUILD_COUNT; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
         wf_build_times[i].start = wf_now_sec();
         pid[i] = want[i] ? wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u) : -1;
-        wf_build_pids[i] = pid[i];
+        wf_build_publish(i, pid[i]);
         if (want[i] && pid[i] < 0)
         {
             // Nothing is pending then, so no gate would wait for it.
