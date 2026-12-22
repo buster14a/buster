@@ -577,7 +577,9 @@ function(buster_settings_linker)
         if(linker_name STREQUAL "wild" OR "${version}\n${version_errors}" MATCHES "(^|\n)Wild ")
             set(wild TRUE)
         endif()
-        if("${version}\n${version_errors}" MATCHES "(^|\n)LLD ")
+        # lld's own banner, first in what a --version that succeeds prints: LLD and its version, after at most a vendor's
+        # word and its parenthesis ("Ubuntu LLD 23.1.8 ...", #6030). Another linker's may name LLD later, which isn't it.
+        if(status EQUAL 0 AND "${version}" MATCHES "^([A-Za-z]+ (\\([^()\n]*\\) )?)?LLD [0-9]")
             set(lld TRUE)
         endif()
         if("${version}\n${version_errors}" MATCHES "(^|\n)buster link-foreign ")
