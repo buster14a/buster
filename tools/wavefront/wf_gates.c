@@ -1216,14 +1216,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[6][k++] = "-Werror";
     av[6][k++] = "-mllvm";
     av[6][k++] = "-enable-ipra";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-phi-node-folding-threshold=8";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-two-entry-phi-node-folding-threshold=16";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-enable-ext-tsp-block-placement";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-inline-threshold=100";
     av[6][k++] = "-fno-pie";
     av[6][k++] = src_inc;
     av[6][k++] = "-c";

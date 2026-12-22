@@ -206,7 +206,7 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
 clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -226,6 +226,8 @@ The four `-mllvm` options after `-enable-ipra` turn more small branches into str
 folding thresholds), order blocks by the ext-TSP model and inline less: 0.3 to 0.6% less time on average over
 the seven corpora, with the same objects (#5819). They are hidden LLVM options, so re-time them when the pinned clang
 changes: a removed one fails the build, but one whose meaning changes fails nothing.
+`buster-wf-opt` keeps its flags without them: with `--wf-opt -O2` they gained nothing on `sqlite3.c` and Lua and cost
+0.4 to 0.7% on musl.
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
