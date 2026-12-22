@@ -61,6 +61,9 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_TAB_MID,
     FOREIGN_DRIVER_TEST_TAB_END,
     FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN,
+    FOREIGN_DRIVER_TEST_DOT_TAB_MID,
+    FOREIGN_DRIVER_TEST_DOT_TAB_END,
     FOREIGN_DRIVER_TEST_DATA_A,
     FOREIGN_DRIVER_TEST_DATA_B,
     FOREIGN_DRIVER_TEST_DATA_MAIN,
@@ -189,6 +192,20 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
                 "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The same table in a section whose name the import drops, as every name with a dot (#5843): --incremental must not
+    // take it for .data and put slack before tab_end.
+    [FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN] = {
+        .name = "fdriver_dot_tab_begin",
+        .text = ".section .mytab,\"aw\",@progbits\n.globl tab_begin\ntab_begin:\n",
+    },
+    [FOREIGN_DRIVER_TEST_DOT_TAB_MID] = {
+        .name = "fdriver_dot_tab_mid",
+        .text = ".section .mytab,\"aw\",@progbits\n.quad 20\n.quad 22\n",
+    },
+    [FOREIGN_DRIVER_TEST_DOT_TAB_END] = {
+        .name = "fdriver_dot_tab_end",
+        .text = ".section .mytab,\"aw\",@progbits\n.globl tab_end\ntab_end:\n",
     },
     // A standard section's end label (#5049): DATA_A's one byte ends at lab_a_end, DATA_B's section is
     // 64-aligned at lab_b_start; link order must keep lab_a_end below lab_b_start, or DATA_MAIN exits 19.
@@ -5213,6 +5230,24 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_TAB_END],
             };
             foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            // --incremental's slack is for the plain sections alone (#5843): _start's .text gets it, and the markers still
+            // bracket the two entries, in a section with a C identifier's name and in one with a dot.
+            for (uint32_t dot = 0; dot < 2; dot += 1)
+            {
+                char* slack_arguments[] = {
+                    (char*)"-static",
+                    (char*)"--incremental",
+                    files->objects[FOREIGN_DRIVER_TEST_TAB_MAIN],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN : FOREIGN_DRIVER_TEST_TAB_BEGIN],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_MID : FOREIGN_DRIVER_TEST_TAB_MID],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_END : FOREIGN_DRIVER_TEST_TAB_END],
+                };
+                const char* name = dot != 0 ? "incremental_dot_table" : "incremental_table";
+                const String8 slack = foreign_driver_test_invoke(tally, directory, name, "-o", slack_arguments, BUSTER_ARRAY_LENGTH(slack_arguments), true, 42, arena);
+                const ExecutableTestImage slack_image = executable_test_image_of(slack, ET_EXEC);
+                const Elf64_Shdr* text = executable_test_section(&slack_image, ".text");
+                foreign_test_expect(tally, text != 0 && text->sh_size >= 256, "--incremental reserves slack in .text", name);
+            }
             // The same link order in a standard section (#5049): DATA_A's end label stays below DATA_B's
             // 64-aligned start, or the iteration's exit is 19, not 42.
             char* data_arguments[] = {

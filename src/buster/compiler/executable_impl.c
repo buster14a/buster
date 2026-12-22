@@ -1614,7 +1614,7 @@ static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom
 // What a block that isn't one run needs of its lanes besides: `refused`, the lanes of the atoms the layout doesn't take
 // (executable_alignment_log2's, or larger than executable_atom_limit), whose other fields mean nothing; `buckets`, each
 // lane's bucket with an oversized .bss atom's (executable_bucket_for) and a bound atom's, which its mark names;
-// `padded`, what each lane adds to its bucket's addresses, the block's padded size or a bound atom's size alone;
+// `padded`, what each lane adds to its bucket's addresses, the block's padded size or a bound atom's size or slot alone;
 // `ordered`, the lanes of the classes that keep id order, and `eh_frame`, .eh_frame's among them.
 typedef struct ExecutableAtomLanes ExecutableAtomLanes;
 struct ExecutableAtomLanes
@@ -1661,13 +1661,28 @@ static inline __attribute__((always_inline)) ExecutableAtomLanes executable_atom
     if (block->marked != 0)
     {
         // A bound atom's bucket is its mark's, and its place in it its own alignment's (ExecutableShared.bound_pad):
-        // it adds its size alone.
+        // it adds its size alone, or its slot, as executable_atom_extent has it for the gaps.
         const __m128i marks = _mm_maskz_loadu_epi8(lanes, columns->bound + first);
         result.buckets = _mm_mask_sub_epi8(result.buckets, block->marked, marks, _mm_set1_epi8(1));
-        result.padded[0] = _mm512_mask_mov_epi64(result.padded[0], (__mmask8)block->marked, block->sizes[0]);
-        result.padded[1] = _mm512_mask_mov_epi64(result.padded[1], (__mmask8)(block->marked >> 8), block->sizes[1]);
+        for (uint32_t half = 0; half < 2; half += 1)
+        {
+            const __mmask8 marked = (__mmask8)(block->marked >> (8 * half));
+            const __m512i extent = columns->slot_size != 0
+                                       ? _mm512_mask_max_epu64(block->sizes[half], marked, block->sizes[half],
+                                                               _mm512_maskz_loadu_epi64(marked, columns->slot_size + first + (uint64_t)half * 8))
+                                       : block->sizes[half];
+            result.padded[half] = _mm512_mask_mov_epi64(result.padded[half], marked, extent);
+        }
     }
     return result;
+}
+
+// The bytes the layout reserves for an atom before any padding: its slot's (ExecutableOptions.slot_sizes, or null), or its
+// own if they are more. The vector passes take the same maximum (executable_atom_block, executable_atom_lanes).
+static uint64_t executable_atom_extent(const LinkAtoms* atoms, const uint64_t* slot_sizes, AtomId atom)
+{
+    const uint64_t size = atoms->size[atom];
+    return slot_sizes != 0 && slot_sizes[atom] > size ? slot_sizes[atom] : size;
 }
 
 // The lanes of a block of up to 16 records from `first`, whose end is `end`.
@@ -4296,7 +4311,8 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
 // end and no other atom is between its atoms. A section's atoms keep their own alignments, as the members of a GNU ld
 // section do (each pre-aligned where it goes, the padding inside the bounds, not after them); the bucket the run takes
 // is its largest member alignment's, and shared->bound records it per atom for the count and the placement, which
-// place a bound atom at the first aligned address after the one before it and count its size, not its padded size.
+// place a bound atom at the first aligned address after the one before it and count its size (its slot's, where
+// ExecutableOptions.slot_sizes gives it a larger one), not its padded size.
 // This is idempotent: a second write makes the same order from the same records. A section of atoms of more than one
 // class — a thread-local one and one that isn't, or an ordered class's, which the order of the runtime's arrays or the
 // unwind records makes — can't be one run of one output section, and fails EXECUTABLE_ERROR_UNSUPPORTED with one of
@@ -4587,14 +4603,15 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     const uint32_t want = last_group[b] == g ? log2 : sections->groups[g - 1].alignment;
                     const uint64_t aligned = executable_align(group_end[b], 1ull << want);
                     bound_pad[p] = (uint32_t)(aligned - group_end[b]);
-                    group_end[b] = aligned + atoms->size[p];
+                    group_end[b] = aligned + executable_atom_extent(atoms, shared->slot_sizes, p);
                     last_marked[b] = p;
                     last_group[b] = g;
                 }
                 else
                 {
                     // The layout adds the atom's padded size: the bucket's offset stays a multiple of its alignment's.
-                    group_end[executable_bucket_for(atoms->class[p], log2, atoms->size[p])] += executable_align(atoms->size[p], 1ull << log2);
+                    group_end[executable_bucket_for(atoms->class[p], log2, atoms->size[p])] +=
+                        executable_align(executable_atom_extent(atoms, shared->slot_sizes, p), 1ull << log2);
                 }
             }
             // Each bucket's extent ends a multiple of its alignment's, as a whole bucket of unpadded atoms' would: the
@@ -8602,17 +8619,19 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                 {
                     capture->atom_file_offsets[a] = UINT64_MAX;
                     capture->atom_addresses[a] = link->atoms.address[a];
+                    // What the layout reserved, which a patch in place may fill and never passes: a bound atom's extent,
+                    // as executable_atom_lanes counts it, or another's padded one, as executable_atom_block does.
+                    const uint64_t extent = executable_atom_extent(&link->atoms, options->slot_sizes, a);
                     if (shared->bound != 0 && shared->bound[a] != 0)
                     {
-                        capture->atom_padded_sizes[a] = link->atoms.size[a];
+                        capture->atom_padded_sizes[a] = extent;
                     }
                     else
                     {
                         const uint8_t cls = link->atoms.class[a];
                         const bool known = cls != BUSTER_LINK_CLASS_NONE && cls < BUSTER_LINK_CLASS_COUNT;
                         const uint32_t log2 = known ? executable_alignment_log2(cls, link->atoms.alignment_log2[a], link->atoms.size[a], layout->crt) : 0;
-                        const uint64_t base = options->slot_sizes != 0 && options->slot_sizes[a] > link->atoms.size[a] ? options->slot_sizes[a] : link->atoms.size[a];
-                        capture->atom_padded_sizes[a] = log2 < BUSTER_EXECUTABLE_ALIGNMENTS ? executable_align(base, 1ull << log2) : base;
+                        capture->atom_padded_sizes[a] = log2 < BUSTER_EXECUTABLE_ALIGNMENTS ? executable_align(extent, 1ull << log2) : extent;
                     }
                 }
                 for (uint64_t p = 0; p < layout->piece_count; p += 1)

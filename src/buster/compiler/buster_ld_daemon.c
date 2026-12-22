@@ -3731,17 +3731,11 @@ static void daemon_hash_chunks_lane(void* argument)
     }
 }
 
-static bool daemon_allow_inc_class(uint8_t cls)
+// Whether an atom's section may change its size in place: the link gave it a slot (foreign_driver_slot_sizes, whose
+// column follows the atoms the writer moves), so that this and the layout can't disagree about which sections do.
+static bool daemon_atom_has_slot(const uint64_t* slot_sizes, AtomId atom)
 {
-    return cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA ||
-           cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS;
-}
-
-static bool daemon_atom_is_plain_slottable(const LinkAtoms* atoms, AtomId atom)
-{
-    const String8 sec = atoms->section[atom];
-    const bool plain_sec = sec.length == 0 || (sec.pointer[0] == '.' && !(sec.length >= 5 && memcmp(sec.pointer, ".note", 5) == 0));
-    return plain_sec && daemon_allow_inc_class(atoms->class[atom]);
+    return slot_sizes != 0 && slot_sizes[atom] != 0;
 }
 
 #define BUSTER_DAEMON_DBG_KIND(sec) ((uint32_t)((sec) - EXECUTABLE_SECTION_DEBUG_INFO))
@@ -3815,7 +3809,7 @@ static bool daemon_eh_frame_records_match(const uint8_t* old_bytes, const uint8_
 }
 
 static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture* cap, const ImportSymbols* old_syms, const ImportObject* imp_obj,
-                                       const DaemonPatchObjectPlan* plan, uint32_t si, bool strtab_equal, bool incremental,
+                                       const DaemonPatchObjectPlan* plan, uint32_t si, bool strtab_equal, const uint64_t* slot_sizes,
                                        DaemonSymDelta** deltas, uint32_t* delta_count, uint32_t* delta_cap,
                                        DaemonIdMap* delta_map, DaemonIdSet* shifted_set, Arena* tmp)
 {
@@ -3849,17 +3843,15 @@ static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture
             uint64_t new_off = 0;
             if (osym.st_value != nsym.st_value)
             {
-                const uint8_t cls = link->atoms.class[satom];
-                const bool plain_slottable = incremental && daemon_atom_is_plain_slottable(&link->atoms, satom);
                 const bool has_dyn = link->symbols.dynamic_index != 0 && link->symbols.dynamic_index[lsym] != 0;
                 const bool has_got = cap->got_slots != 0 && cap->got_slots[lsym] != 0;
                 const bool has_tlsgd = cap->tlsgd_slots != 0 && cap->tlsgd_slots[lsym] != 0;
                 const bool has_far = cap->far_addresses != 0 && cap->far_addresses[lsym] != 0;
-                if (!plain_slottable || has_dyn || has_got || has_tlsgd || has_far || ELF64_ST_TYPE(nsym.st_info) == STT_SECTION)
+                if (!daemon_atom_has_slot(slot_sizes, satom) || has_dyn || has_got || has_tlsgd || has_far || ELF64_ST_TYPE(nsym.st_info) == STT_SECTION)
                 {
                     valid = false;
                 }
-                else if (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA || cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS)
+                else
                 {
                     new_off = cap->atom_addresses[satom] + nsym.st_value;
                     if (new_off > (uint64_t)INT32_MAX)
@@ -3870,10 +3862,6 @@ static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture
                     {
                         do_shift = true;
                     }
-                }
-                else
-                {
-                    valid = false;
                 }
             }
             if (valid)
@@ -4031,7 +4019,9 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     const ExecutableCapture* cap = &entry->capture;
     const Foreign* foreign = &entry->foreign;
     Link* link = &entry->converted.link;
-    const bool incremental = entry->driver.incremental;
+    // A map lists the sections' sizes, which a patch doesn't write again: with one, a size that changes relinks.
+    const bool incremental = entry->driver.incremental && entry->driver.map_path == 0 && !entry->driver.print_map;
+    const uint64_t* slot_sizes = incremental ? entry->slot_sizes : 0;
     bool valid = cap->captured && !entry->driver.gc && !entry->driver.dedup_unwind && !entry->driver.merge_strings &&
                  changed_count >= 1 && changed_count <= BUSTER_LD_MAX_PATCH_OBJECTS &&
                  entry->atom_object != 0 && entry->rev_begin != 0;
@@ -4549,8 +4539,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 }
                 if (nhdr.sh_size != ohdr.sh_size)
                 {
-                    if (!incremental || !daemon_atom_is_plain_slottable(link->atoms.class != 0 ? &link->atoms : 0, atom) ||
-                        (nhdr.sh_size == 0) != (ohdr.sh_size == 0) || nhdr.sh_size > cap->atom_padded_sizes[atom])
+                    if (!daemon_atom_has_slot(slot_sizes, atom) || (nhdr.sh_size == 0) != (ohdr.sh_size == 0) || nhdr.sh_size > cap->atom_padded_sizes[atom])
                     {
                         valid = false;
                         break;
@@ -4753,7 +4742,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     if (si > last_si && si < plan->new_syms.count)
                     {
                         last_si = si;
-                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, incremental,
+                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, slot_sizes,
                                                            &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
                     }
                 }
@@ -4775,7 +4764,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     if (si > last_si && si < plan->new_syms.count)
                     {
                         last_si = si;
-                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, incremental,
+                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, slot_sizes,
                                                            &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
                     }
                 }
@@ -4785,7 +4774,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
         {
             for (uint32_t si = 1; valid && si < plan->new_syms.count; si += 1)
             {
-                valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, strtab_equal, incremental,
+                valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, strtab_equal, slot_sizes,
                                                    &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
             }
         }
@@ -5945,7 +5934,9 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 // Phase 5: Write relocated shstrtab + updated Shdr[] + e_shoff if any debug section expanded.
                 if (patch_ok && relocate_kind_mask != 0)
                 {
-                    if (shstr_copy != 0)
+                    Elf64_Ehdr eh;
+                    patch_ok = daemon_pread_exact(fd, &eh, sizeof(eh), 0);
+                    if (patch_ok && shstr_copy != 0)
                     {
                         patch_ok = daemon_pwrite_exact(fd, shstr_copy, cap->shstrtab_size, new_shstrtab_off);
                     }
@@ -5964,21 +5955,19 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 }
                             }
                         }
+                        // The names moved too, and the sections above may lie where they were (#5843).
+                        if (eh.e_shstrndx != 0 && eh.e_shstrndx < cap->section_header_count)
+                        {
+                            Elf64_Shdr* names = (Elf64_Shdr*)(void*)(shdr_copy + (uint64_t)eh.e_shstrndx * sizeof(Elf64_Shdr));
+                            names->sh_offset = new_shstrtab_off;
+                        }
                         patch_ok = daemon_pwrite_exact(fd, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr), new_shoff);
                     }
                     if (patch_ok)
                     {
-                        Elf64_Ehdr eh;
-                        if (daemon_pread_exact(fd, &eh, sizeof(eh), 0))
-                        {
-                            eh.e_shoff = new_shoff;
-                            patch_ok = daemon_pwrite_exact(fd, &eh, sizeof(eh), 0);
-                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, 0, sizeof(eh));
-                        }
-                        else
-                        {
-                            patch_ok = false;
-                        }
+                        eh.e_shoff = new_shoff;
+                        patch_ok = daemon_pwrite_exact(fd, &eh, sizeof(eh), 0);
+                        daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, 0, sizeof(eh));
                     }
                 }
 

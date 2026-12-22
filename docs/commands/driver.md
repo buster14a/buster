@@ -51,7 +51,8 @@ sqlite3's shell reached the byte budget at 743 MB of resident memory. With the
 1 TiB resolution arena that `link-foreign` reserves, the 149th cached link's
 reservations failed, so `buster-ld` reserves 64 GiB for it instead
 (`buster_ld.c`). `tests/foreign/daemon.c`, a correctness block, links through a
-daemon and checks every patched output against a fresh link.
+daemon and checks every patched output against a fresh link: its bytes, or, where
+a section was patched at a new size, its runs, symbols and line tables.
 
 The patches read the link's atoms by the objects' section maps. The writer may
 reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot
@@ -59,6 +60,36 @@ sizes with them and reports each atom's new id (`ExecutableOptions.atom_places`)
 which `link-foreign` applies to the section maps after a captured write (#5397:
 before that, `--incremental` gave `.text` atoms' slack to `.init_array` atoms,
 and the patches wrote other atoms' addresses).
+
+**`--incremental`** leaves slack after the sections that may grow, so that the
+daemon patches an edit that changes their size instead of relinking. A slot is
+the section's size and a quarter of it, at least 256 bytes for `.text` and 64
+for the others, at most 64 KiB (`foreign_driver_slot_sizes`). Only the sections
+of the command line's own objects that are named `.text`, `.rodata`, `.data` or
+`.bss`, or one of those and a dot, have one. The objects' section headers decide
+it, since the link keeps no name that starts with a dot: slack inside `.init`,
+the arrays, a note or a custom section, whose parts a program may walk between a
+begin and an end marker or `__start_` and `__stop_`, would be read as entries
+(#5397, #5049). The writer keeps a section's slot in its link-order run (#5843:
+from #5126 on it counted the bare size there, so nothing was reserved and every
+growth relinked), and the capture has the bytes it reserved for each atom, which
+bound what the daemon may write.
+
+A section that changes its size within its slot is still relinked in full when
+the edit also:
+
+- adds or removes a section or a symbol of the object, or changes a section's
+  alignment;
+- changes the size of a section without a slot, such as `.eh_frame`,
+  `.gcc_except_table`, a string section, `.debug_loclists` or, but for the last
+  object's, `.debug_info`, or changes `.debug_str` at all;
+- in a PIE or a shared library, moves a function or a variable whose address
+  another section holds as a pointer (a table of functions), or changes a
+  section that holds one, since the loader's relocation isn't rewritten;
+- moves a symbol that has a GOT slot or is in `.dynsym`.
+
+A link with `-Map` or `--print-map` is relinked for every change of a size, and
+one with `--gc-sections`, `--dedup-unwind` or `--merge-strings` for every edit.
 
 ## Response files
 
