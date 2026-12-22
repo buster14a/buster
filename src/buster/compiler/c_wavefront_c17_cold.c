@@ -3668,20 +3668,27 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                 p = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s, limit, pd);
                 if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
-                    // `__attribute__((item, item(args), ...))`: one pass over the inner list, as cheap a token as
-                    // before #5572. An identifier wf_attr_kind knows, at the list's own paren depth, names an item;
-                    // only it looks for the end of its arguments.
+                    // `__attribute__((item, item(args), ...))`: the identifiers at the list's own paren depth name its
+                    // items. One mask finds them 64 tokens at a time, so that commas and arguments cost nothing; only an
+                    // item wf_attr_kind knows looks for the end of its arguments.
                     const uint32_t* const datas = tile->data;
-                    const uint8_t item_pd = pdepths[inner_s + 1u];
-                    for (uint32_t q = inner_s + 1u; q < p; q += 1u)
+                    const __m512i item_pd = _mm512_set1_epi8((char)pdepths[inner_s + 1u]);
+                    for (uint32_t b = inner_s + 1u; b < p; b += 64u)
                     {
-                        if (kinds[q] == WF_TOK_IDENT)
+                        const uint32_t rest = p - b;
+                        const __mmask64 valid = (__mmask64)_bzhi_u64(~UINT64_C(0), rest < 64u ? rest : 64u);
+                        const __mmask64 at_depth = _mm512_mask_cmpeq_epi8_mask(valid, _mm512_maskz_loadu_epi8(valid, pdepths + b), item_pd);
+                        uint64_t names = (uint64_t)_mm512_mask_cmpeq_epi8_mask(at_depth, _mm512_maskz_loadu_epi8(valid, kinds + b),
+                                                                               _mm512_set1_epi8((char)WF_TOK_IDENT));
+                        while (names != 0u)
                         {
+                            const uint32_t q = b + (uint32_t)_tzcnt_u64(names);
+                            names &= names - 1u;
                             const uint32_t aid = datas[q];
                             const uint8_t* name = wf_ident_ptr(eng, aid);
                             uint32_t len = eng->ident_str_len[aid];
                             const uint32_t kind = wf_attr_kind(name, len);
-                            if (BUSTER_UNLIKELY(kind != WF_ATTR_NONE && pdepths[q] == item_pd))
+                            if (kind != WF_ATTR_NONE)
                             {
                                 if (name[0] == '_')
                                 {

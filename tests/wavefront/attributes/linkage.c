@@ -82,3 +82,20 @@ __attribute__((weak, visibility("hidden"))) int at_weak_hidden(void)
 {
     return 10;
 }
+
+// Lists past 64 tokens, which the item scan reads 64 at a time: `weak` is token 62, 63, 64 and 65 of its list, and
+// visibility's arguments cross from the first 64 into the next.
+#define AT_U7 unused, unused, unused, unused, unused, unused, unused
+#define AT_U28 AT_U7, AT_U7, AT_U7, AT_U7
+int at_b62 __attribute__((AT_U28, unused, unused, unused, weak)) = 62;
+int at_b63 __attribute__((aligned(8), AT_U28, unused, weak)) = 63;
+int at_b64 __attribute__((AT_U28, unused, unused, unused, unused, weak)) = 64;
+int at_b65 __attribute__((aligned(8), AT_U28, unused, unused, weak)) = 65;
+int at_bvis __attribute__((AT_U28, unused, unused, unused, visibility("hidden"))) = 66;
+
+// An argument that has an attribute's name is no item: at_arg stays a strong symbol.
+enum
+{
+    weak = 32,
+};
+int at_arg __attribute__((aligned(weak))) = 67;
