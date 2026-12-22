@@ -6770,15 +6770,14 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 {
                     if (sc == '"' && sp < 63u)
                     {
-                        const uint64_t rem_hi = hi_mask & (~UINT64_C(0) << (sp + 1u));
+                        // The first special byte or newline after the quote. A newline leaves the string open: no
+                        // backslash stands before it, so it isn't a splice, and the rare path takes it (#5894).
+                        const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                        const uint64_t rem_hi = (hi_mask | nl) & (~UINT64_C(0) << (sp + 1u));
                         if (rem_hi != 0u)
                         {
                             const uint32_t qe = (uint32_t)__builtin_ctzll(rem_hi);
-                            // A newline before the closing quote leaves the string open: no backslash stands between
-                            // the quotes, so none is a splice, and the rare path takes it (#5894).
-                            const uint64_t nl = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-                            const uint64_t in_lit = (rem_hi ^ (rem_hi - 1u)) & (~UINT64_C(0) << sp);
-                            if (src[pos + qe] == '"' && pos + qe < len && (nl & in_lit) == 0u)
+                            if (src[pos + qe] == '"' && pos + qe < len)
                             {
                                 sp_lit_off = (uint32_t)(pos + sp);
                                 sp_lit_aux = qe - sp + 1u;

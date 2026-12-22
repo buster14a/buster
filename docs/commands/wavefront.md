@@ -1991,8 +1991,8 @@ a `)` or a comment opener included. It is an error where it survives preprocessi
 comment, a `#pragma`, a macro body that isn't used and an argument that is discarded. Before #5894 the literal ran to the
 next quote and the lines between were lost without a message.
 
-- **In-block strings:** `wf_lex_tile_core` pairs two quotes of one 64-byte block only if no newline stands between them,
-  one compare on that path alone. No backslash stands there either, so such a newline is never a splice.
+- **In-block strings:** `wf_lex_tile_core` looks for the closing quote in the mask of special bytes and newlines, one
+  compare on that path alone. A newline found first is never a splice, since a backslash would have stopped it sooner.
 - **Other strings:** `wf_consume_special_rare` calls `wf_lex_string_line_cold` for a string with a newline in it, or one
   that ends at the end of the file. It reads the literal through its splices and says whether it is open.
 - **An open string** fails with `missing terminating '"' character`. In a macro invocation's arguments
