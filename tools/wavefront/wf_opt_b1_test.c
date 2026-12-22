@@ -690,6 +690,23 @@ static bool b1_run_op_families(bool dump_ir)
             "5 5 6 7 1 one 3 4 1.5 two 9 -2.5\n"
             "20 7 1 3 42 -0.5 3 hey unsized 8 bb 5 5 9 6\n",
         },
+        {
+            // The same for objects with thread storage duration (#5922): addresses of objects and functions, with offsets.
+            "static_tls_initializers",
+            "#include <stdio.h>\n"
+            "int g = 5, gg[4] = { 1, 2, 3, 4 };\n"
+            "static int nine(void) { return 9; }\n"
+            "int main(void) {\n"
+            "    static _Thread_local int *t[4] = { 0, &g, &gg[2], gg + 3 };\n"
+            "    static _Thread_local struct { int (*fn)(void); const char *s; } r[2] = { { nine, \"ab\" }, { .s = \"cd\" + 1 } };\n"
+            "    static _Thread_local int n = 3;\n"
+            "    n += 1;\n"
+            "    printf(\"%d %d %d %d %d %s %d %s %d\\n\", t[0] == 0, t[1] == &g, *t[1], *t[2], *t[3], r[0].s, r[0].fn(), r[1].s, n);\n"
+            "    return r[1].fn != 0;\n"
+            "}\n",
+            0,
+            "1 1 5 3 4 ab 9 d 4\n",
+        },
     };
 
     bool ok = true;
