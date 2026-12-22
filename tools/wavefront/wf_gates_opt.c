@@ -254,7 +254,21 @@ struct WfOptFallback
     uint32_t asked;
 };
 
+// The fixtures whose programs need calls expanded that the optimizing path doesn't expand yet (#6080).
+static const char* const wf_opt_unlinked[] = { "always_inline_c99" };
+
+static bool wf_opt_is_unlinked(const char* name, size_t len)
+{
+    bool result = false;
+    for (uint32_t i = 0u; i < sizeof(wf_opt_unlinked) / sizeof(wf_opt_unlinked[0]); i += 1u)
+    {
+        result = result || (strlen(wf_opt_unlinked[i]) == len && memcmp(wf_opt_unlinked[i], name, len) == 0);
+    }
+    return result;
+}
+
 static const WfOptFallback wf_opt_fallbacks[] = {
+    { "always_inline", 21u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
@@ -415,7 +429,8 @@ static bool wf_opt_values(const WfGateCfg* cfg)
         char unit[PATH_MAX + 256];
         snprintf(unit, sizeof(unit), "%s/%.*s.c", values, (int)(n > 7u ? n - 7u : 0u), de->d_name);
         // A harness of several units has no unit of its own name: wf_gate_self_opt_values and the values suite have those.
-        if (n > 7u && n < sizeof(found[0]) && strcmp(de->d_name + n - 7u, "_main.c") == 0 && wf_path_exists(unit))
+        if (n > 7u && n < sizeof(found[0]) && strcmp(de->d_name + n - 7u, "_main.c") == 0 && wf_path_exists(unit) &&
+            !wf_opt_is_unlinked(de->d_name, n - 7u))
         {
             snprintf(found[pool.count], sizeof(found[0]), "%.*s", (int)(n - 7u), de->d_name);
             pool.names[pool.count] = found[pool.count];

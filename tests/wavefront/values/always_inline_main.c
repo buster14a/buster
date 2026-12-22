@@ -6,6 +6,8 @@
 void ai_scalars(void);
 void ai_structs(void);
 void ai_vectors(void);
+void ai_bytes(void);
+void ai_pokes(void);
 int ai_names(int a, int b);
 int ai_parameters(int x);
 int ai_calls(int x);
@@ -45,6 +47,8 @@ int main(void)
     ai_scalars();
     ai_structs();
     ai_vectors();
+    ai_bytes();
+    ai_pokes();
     for (int x = -1; x < 5; x += 1)
     {
         printf("%d: %d %d %d %d %d\n", x, ai_names(x, x * 3), ai_parameters(x), ai_calls(x + 1), ai_aligned_caller(x), ai_deep(x, x + 2));

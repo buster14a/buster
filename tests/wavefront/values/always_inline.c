@@ -28,6 +28,7 @@ double ai_pair(double x, double y);
 void ai_store(int* p, int v);
 
 int ai_g = 11;
+_Complex double ai_z;
 int ai_seq;
 volatile int ai_vol = 5;
 static int ai_reads;
@@ -74,7 +75,9 @@ void ai_scalars(void)
     R(r_l(-i)); R(r_ul(-i) / 3); R(r_b(256 * i)); R(r_b(i - 1)); R(r_bp(&i)); R(r_f(0.1 * i)); R(r_d(0.1f * i)); R(r_fi(-2.9 * i));
     R(r_ld(1.5 * i)); R((double)(r_128(3 * i) >> 58)); R(r_e(E2 * i)); R(r_str()[3] + i); R(r_const() + i); R(r_uc(r_sc(r_us(70000 + i))));
     R(p_mix(300 * i, -1, 70000, -2, -3, -4, 8, 0.75, 0.125)); R(p_mix(i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8));
-    R(p_wide((__int128)i << 62, 2.5L, 3.0 + 2.0i)); R(p_wide(i, i, i)); R(r_i(i++) * 10 + i); R(r_i((i += 4, i * 3)));
+    __real__ ai_z = 3;
+    __imag__ ai_z = 2;
+    R(p_wide((__int128)i << 62, 2.5L, ai_z)); R(p_wide(i, i, i)); R(r_i(i++) * 10 + i); R(r_i((i += 4, i * 3)));
 }
 
 AI S3 m3(int x) { return (S3){ { x, x + 1, x + 2 } }; }
@@ -122,13 +125,24 @@ AI void vstoreu(void* p, V4 v) { struct load { V4 v; } __attribute__((packed, ma
 void ai_vectors(void)
 {
     V4 a = { 1, 2, 3, 4 };
-    B64 z = bset(3);
     int words[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     char* const raw = (char*)words;
-    R(vfirst(vadd(a, vset(i)))); R(vadd(vadd(a, a), vadd(a, vset(i)))[3]); R(dmul(dset(i), dset(2.5))[2]); R(bsum(bxor(z, bset(i))));
-    R(bsum(bzero64()) + i); R(bsum(bsame(z))); R(bpoke(z, 9) + z[9]); R(bpoke(bsame(z), 0) + z[0]); R(vthrough(a, &((int*)&a)[1]) + i);
+    R(vfirst(vadd(a, vset(i)))); R(vadd(vadd(a, a), vadd(a, vset(i)))[3]); R(dmul(dset(i), dset(2.5))[2]);
+    R(vthrough(a, &((int*)&a)[1]) + i);
     a[1] = 2;
     R(vloadu(raw + i)[2]); R((vstoreu(raw + 3, vadd(vloadu(raw + 5), a)), raw[7])); R(vloadu(raw + 3)[1]);
+}
+
+void ai_bytes(void)
+{
+    B64 z = bset(3);
+    R(bsum(bxor(z, bset(i)))); R(bsum(bzero64()) + i); R(bsum(bsame(z)));
+}
+
+void ai_pokes(void)
+{
+    B64 z = bset(3);
+    R(bpoke(z, 9) + z[9]); R(bpoke(bsame(z), 0) + z[0]);
 }
 
 // The body's names are the file's, whatever the caller calls its own.
