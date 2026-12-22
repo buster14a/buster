@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints the values of sizeof_operand.c; check.sh builds this with clang.
+// Prints the values of sizeof_operand.c; the values suite builds this with clang.
 #include <stdio.h>
 
 void so_run(void);

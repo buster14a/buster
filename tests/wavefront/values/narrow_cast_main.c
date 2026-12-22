@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Harness for narrow_cast.c (#5449): prints every object's bytes and values so check.sh compares them with clang's.
+// Harness for narrow_cast.c (#5449): prints every object's bytes and values so the values suite compares them with clang's.
 #include <stddef.h>
 #include <stdio.h>
 

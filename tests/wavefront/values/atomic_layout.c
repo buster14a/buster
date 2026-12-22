@@ -3,7 +3,7 @@
 // Compile-time layout of C17 `_Atomic` types (#5570): every declaration form (`_Atomic T`, `T _Atomic`,
 // `_Atomic(T)`) and type name has the same size and alignment as T, including typedefs, locals, struct members,
 // arrays, pointers, function pointers and the `<stdatomic.h>` typedefs. The harness prints all computed sizes,
-// offsets and values so check.sh compares them with clang's.
+// offsets and values so the values suite compares them with clang's.
 
 #include <stdatomic.h>
 

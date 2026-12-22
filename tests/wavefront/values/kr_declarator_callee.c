@@ -3,7 +3,7 @@
 // The definitions of the old-style parameter declarator fixture (#5859): each parameter declared after an identifier
 // list has a full declarator (pointers to functions and arrays, arrays and functions adjusted to pointers, lists of
 // declarators, an order other than the identifier list's), and char, short and float parameters arrive promoted.
-// kr_declarator_caller.c calls them without a prototype and defines the functions they call back; check.sh links
+// kr_declarator_caller.c calls them without a prototype and defines the functions they call back; the values suite links
 // every pairing of the two files built by wavefront, clang and gcc.
 
 struct KrPair

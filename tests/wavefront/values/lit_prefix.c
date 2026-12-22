@@ -3,7 +3,7 @@
 // String literals and character constants whose encoding prefix (L, u, U, u8) ends a lexer tile (#5452): a tile
 // that fills up right after the prefix must leave it to the next tile with its literal. The prefixed literals sit at
 // staggered token counts, so that each prefix, with and without escapes, ends a tile at some target from 16 to 80;
-// check.sh compares the values with clang's at the default target and the objects of every target from 16 to 80.
+// The values suite compares the values with clang's at the default target and the objects of every target from 16 to 80.
 // lit_prefix_main.c prints sizeof, the stored code units and the case label each literal selects.
 #include <stddef.h>
 #include <uchar.h>

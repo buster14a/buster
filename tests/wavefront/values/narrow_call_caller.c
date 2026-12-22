@@ -4,7 +4,7 @@
 // upper bits are set, to _Bool, char and short parameters, and uses _Bool, char and short results where every bit of
 // the register counts: widened, compared, as an index, as a condition, as another call's argument. Calls are direct,
 // through pointers, in registers and on the stack, prototyped and variadic. The nc_back_* functions are this file's
-// own callees, which narrow_call_callee.c calls back. check.sh builds this file with wavefront, clang and gcc.
+// own callees, which narrow_call_callee.c calls back. The values suite builds this file with wavefront, clang and gcc.
 
 #include "narrow_call.h"
 

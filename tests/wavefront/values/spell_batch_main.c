@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every value of spell_batch.c; check.sh builds this with clang.
+// Prints every value of spell_batch.c; the values suite builds this with clang.
 #include <stdio.h>
 extern const int sb_carry[];
 extern const unsigned long sb_carry_count;

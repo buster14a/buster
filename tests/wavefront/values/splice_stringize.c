@@ -4,7 +4,7 @@
 // so a string literal keeps none of its own, and white space beside a splice counts only if it is there without it.
 // Strings (prefixed ones, several splices, a splice that cuts an escape), and splices next to punctuators,
 // identifiers, numbers, character constants, comments and stray bytes, through nested and variadic macros. The lane
-// tables put the splice after 0 to 70 bytes, on both sides of the 64-byte block edge of the copy that drops it. check.sh
+// tables put the splice after 0 to 70 bytes, on both sides of the 64-byte block edge of the copy that drops it. The values suite
 // also builds a CRLF copy and compares both with clang at every tile target from 16 to 80. splice_stringize_main.c
 // prints every string.
 

@@ -4,7 +4,7 @@
 // bit of its first byte, so a char, short, int or long field covers one byte more than its unit; it must be read and
 // written in full, with sign extension, and never past its last byte. Each struct is used as a global with a static
 // initializer, as a local and through a pointer that pb_values gets at the end of a page whose successor is
-// PROT_NONE. packed_bitfield_main.c prints the values and the bytes; check.sh compares them with clang.
+// PROT_NONE. packed_bitfield_main.c prints the values and the bytes; the values suite compares them with clang.
 
 #pragma pack(push, 1)
 struct PbInt

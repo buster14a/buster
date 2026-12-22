@@ -265,9 +265,9 @@ static uint32_t wf_oc_units_of(enum WfOcGroup group, const char* name)
 }
 
 // Whether the units are the whole inventory, each once: the pinned corpora's counts, and every value fixture that
-// tests/wavefront/values/check.sh lists in its `units`. A file of that directory that isn't a unit is one of
+// the values suite lists (wf_vl_units). A file of that directory that isn't a unit is one of
 // wf_oc_is_no_unit's. WHY says what is wrong.
-static bool wf_oc_reconcile(const WfGateCfg* cfg, char why[256])
+static bool wf_oc_reconcile(char why[256])
 {
     // Lua's 33 units of its link and luac.c; musl's are wf_collect_musl_files', by name.
     static const uint32_t pinned[WF_OC_GROUPS] = {
@@ -291,44 +291,26 @@ static bool wf_oc_reconcile(const WfGateCfg* cfg, char why[256])
             snprintf(why, 256u, "%s has %.100s more than once", wf_oc_groups[wf_oc_units[i].group], name);
         }
     }
-    char path[PATH_MAX + 64], line[256];
-    snprintf(path, sizeof(path), "%s/tests/wavefront/values/check.sh", cfg->repo);
-    FILE* const fp = fopen(path, "r");
-    bool inside = false;
-    uint32_t listed = 0u;
-    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
     {
-        line[strcspn(line, "\n")] = '\0';
-        if (inside && line[0] != '"')
+        // NAME_crlf is NAME with other line ends, which the values suite makes.
+        const char* const listed = wf_vl_units[i].name;
+        const size_t n = strlen(listed);
+        const size_t stem = n > 5u && strcmp(listed + n - 5u, "_crlf") == 0 ? n - 5u : n;
+        char name[300];
+        snprintf(name, sizeof(name), "%.*s.c", (int)stem, listed);
+        const enum WfOcGroup group = strcmp(name, "asm_ident.c") == 0 ? WF_OC_STRICT : WF_OC_VALUES;
+        if (wf_oc_units_of(group, name) != 1u)
         {
-            // NAME_crlf is NAME with other line ends, which check.sh makes.
-            const size_t n = strlen(line);
-            const size_t stem = n > 5u && strcmp(line + n - 5u, "_crlf") == 0 ? n - 5u : n;
-            char name[300];
-            snprintf(name, sizeof(name), "%.*s.c", (int)stem, line);
-            const enum WfOcGroup group = strcmp(name, "asm_ident.c") == 0 ? WF_OC_STRICT : WF_OC_VALUES;
-            listed += 1u;
-            if (wf_oc_units_of(group, name) != 1u)
-            {
-                snprintf(why, 256u, "check.sh lists the value fixture %.100s, which isn't here", name);
-            }
+            snprintf(why, 256u, "the values suite lists %.100s, which isn't here", name);
         }
-        inside = strcmp(line, "units=\"") == 0 || (inside && line[0] != '"');
-    }
-    if (fp != NULL)
-    {
-        fclose(fp);
-    }
-    if (listed == 0u)
-    {
-        snprintf(why, 256u, "check.sh lists no value fixtures");
     }
     return why[0] == '\0';
 }
 
 // Whether wf_oc_reconcile misses a unit: the first one of each group is taken away in turn, for the value fixtures
-// dense.c, which check.sh lists, and a second one of a name is added.
-static bool wf_oc_reconcile_control(const WfGateCfg* cfg)
+// dense.c, which the values suite lists, and a second one of a name is added.
+static bool wf_oc_reconcile_control(void)
 {
     char why[256];
     bool ok = true;
@@ -343,7 +325,7 @@ static bool wf_oc_reconcile_control(const WfGateCfg* cfg)
         const WfOcUnit gone = wf_oc_units[i];
         wf_oc_units[i] = wf_oc_units[last];
         wf_oc_count = last;
-        if (wf_oc_reconcile(cfg, why))
+        if (wf_oc_reconcile(why))
         {
             fprintf(stderr, "[objcheck] FAIL: the inventory doesn't miss %s\n", gone.source);
             ok = false;
@@ -353,7 +335,7 @@ static bool wf_oc_reconcile_control(const WfGateCfg* cfg)
     }
     const WfOcUnit twice = wf_oc_units[0];
     wf_oc_units[0] = wf_oc_units[1];
-    if (wf_oc_reconcile(cfg, why))
+    if (wf_oc_reconcile(why))
     {
         fprintf(stderr, "[objcheck] FAIL: the inventory accepts a unit twice\n");
         ok = false;
@@ -385,12 +367,12 @@ static bool wf_oc_collect(const WfGateCfg* cfg)
         wf_oc_add(musl[i], WF_OC_MUSL, 3u);
         free(musl[i]);
     }
-    bool ok = wf_oc_reconcile(cfg, why);
+    bool ok = wf_oc_reconcile(why);
     if (!ok)
     {
         fprintf(stderr, "[objcheck] FAIL: the inventory: %s\n", why);
     }
-    ok = ok && wf_oc_reconcile_control(cfg);
+    ok = ok && wf_oc_reconcile_control();
     if (ok)
     {
         printf("  [objcheck] inventory: %u units, %u of them value fixtures; one missing in any group, or there twice, is rejected PASS\n", wf_oc_count,

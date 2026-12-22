@@ -3,7 +3,7 @@
 // Requested alignment (#5571): `_Alignas` and `aligned` on members (leading, inside the specifiers, after the
 // declarator, on a nested struct member, under `#pragma pack` and in a packed struct), on typedefs (and the typedefs
 // and pointers made from them), on globals, static locals, thread-local objects and locals, and the natural alignment
-// of over-aligned struct types. Each function reports through emit; check.sh compares the values with clang's. An
+// of over-aligned struct types. Each function reports through emit; the values suite compares the values with clang's. An
 // object's report is its address modulo its alignment, 0 when it is placed right.
 #include <stddef.h>
 #include <stdint.h>

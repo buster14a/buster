@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Long double floating literals (#5559): an `l`/`L` suffix has type long double and parses to the 80-bit x87 value,
 // in sizeof, _Generic, usual arithmetic conversions and non-variadic calls, and in global, static and automatic
-// initializers. long_double_main.c prints every function's value; check.sh compares it with clang -O0.
+// initializers. long_double_main.c prints every function's value; the values suite compares it with clang -O0.
 #include <float.h>
 
 #define LD_MACRO 0.1L
