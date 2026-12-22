@@ -691,6 +691,23 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     }
                 }
                 break;
+            case WF_IR_OP_X86_UN:
+            case WF_IR_OP_X86_BIN:
+            case WF_IR_OP_X86_SYS:
+                if (res->ok)
+                {
+                    const uint32_t insn = wf_ir_aux_lo(aux->imm_u64);
+                    const bool takes_two = insn > WF_X86_LAST_UN && insn <= WF_X86_LAST_BIN;
+                    const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN
+                                      : op == WF_IR_OP_X86_BIN ? takes_two
+                                                               : insn > WF_X86_LAST_BIN && insn < WF_X86_COUNT;
+                    const bool typed = op == WF_IR_OP_X86_SYS ? ty == WF_IR_TY_VOID : ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64;
+                    if (!fits || !typed)
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction on these types");
+                    }
+                }
+                break;
             case WF_IR_OP_VEXTRACT_LANE:
                 if (res->ok)
                 {

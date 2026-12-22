@@ -12345,11 +12345,13 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
+    const uint8_t* const pdepths = tile->paren_depth;
     const uint32_t* const datas = tile->data;
 
     // p points to `(`, p + 1 points to `{`
     const uint32_t lbrace = p + 1u;
     const uint8_t blk_bd = bdepths[lbrace];
+    const uint8_t blk_pd = pdepths[lbrace];
     uint32_t blk_end = lbrace + 1u;
     while (blk_end < end && !(kinds[blk_end] == WF_TOK_RBRACE && bdepths[blk_end] < blk_bd))
     {
@@ -12378,8 +12380,16 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     {
         last_semi = blk_end - 1u;
     }
-    uint32_t last_s = blk_s;
-    uint32_t next_s = wf_stmt_end_cold(kinds, blk_s, blk_end);
+    // A `;` at the block's depth ends a statement. A `}` there may be a compound statement's or a compound literal's, so
+    // the statements between the last such `;` and the end are walked forward if there is one.
+    uint32_t last_s = last_semi;
+    bool braces = false;
+    while (last_s > blk_s && !(kinds[last_s - 1u] == WF_TOK_SEMI && bdepths[last_s - 1u] == blk_bd && pdepths[last_s - 1u] == blk_pd))
+    {
+        last_s -= 1u;
+        braces = braces || kinds[last_s] == WF_TOK_RBRACE;
+    }
+    uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, blk_end) : blk_end;
     while (next_s < blk_end)
     {
         last_s = next_s;

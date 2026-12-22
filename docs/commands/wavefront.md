@@ -1576,11 +1576,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
   - **`--exec`** generates about 4,700 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, all 14 floating predicates with NaN and both zeros, 21 sizes and classes of
-    aggregates passed, returned and read by `va_arg` with registers left and without, `__int128` and `long double`, calls
-    through a spilled pointer, and 200 random functions with more live values than registers. Each runs over up to 1,000
-    combinations of boundary values. Every one must match, and B2's checker must accept it. Seven kinds of fault are then
-    seeded one at a time, and some input must show each.
+    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, all 14 floating predicates with NaN and
+    both zeros, 21 sizes and classes of aggregates passed, returned and read by `va_arg` with registers left and without,
+    `__int128` and `long double`, calls through a spilled pointer, and 200 random functions with more live values than
+    registers. Each runs over up to 1,000 combinations of boundary values. Every one must match, and B2's checker must
+    accept it. Seven kinds of fault are then seeded one at a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
@@ -1797,10 +1797,12 @@ code. The driver says so only when asked:
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
-**What falls back:** inline assembly, vector, complex and binary128 values, atomic updates that need a compare-exchange
-loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and builtins that B1
-doesn't know. B1 reserves room for a function's IR by its tokens, and builds one that needs more again with eight times as
-much. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
+**What falls back:** vector, complex and binary128 values, inline assembly but for the forms below, atomic updates that need
+a compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels,
+and builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
+assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector ones alone (#5994).
+`-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
+needs more again with eight times as much.
 
 **Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
 function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
@@ -1825,6 +1827,17 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   (local-exec). Another's distance from the thread pointer is read from the global offset table (`@gottpoff`, initial-exec)
   into the register that the operation fills, one that the function doesn't use, or one that is pushed and popped around it.
   Nothing it adds changes a flag. A unit without thread-local objects skips the pass.
+- **Instructions that C has no operator for (#5994)** are three IR operations, `x86.un`, `x86.bin` and `x86.sys`, whose
+  `enum WfOptX86` says which. The scans, counts and swaps, `bzhi` and the prefetches are one machine operation with registers
+  like any other (`WF_MOP2_X86`). `cpuid`, `xgetbv` and `cmpxchg16b`, whose registers are fixed, have their operands and
+  results in 16 to 40 bytes of the frame, change what a call may change, and put `%rbx` back (`WF_MOP2_X86_SYS`).
+  `__builtin_ctz` is `bsf` with the prefix that makes it `tzcnt` where the processor has that: they differ for 0 alone, which
+  is undefined. `popcnt` and `lzcnt` need a `-march` that has them; without it a count is sums over pairs, fours and eights.
+- **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
+  (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
+  `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.
+- **Alignment above 16 bytes,** asked for by `aligned`, `_Alignas`, a typedef or a type: the frame stays aligned to 16, and
+  the object gets as much room more and an address that is rounded up once.
 - **Target:** K-Match has the driver's `isa_mask`. For baseline x86-64 a variable shift takes its count in `%cl`, and there is
   no BMI instruction.
 
@@ -1849,12 +1862,16 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
   clang's linker with `-no-pie` and `-pie`.
+- Two of the value fixtures are for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what they test wrong:
+  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers, and `vla_align.c` (#5560).
+  `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
+  the object.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
   Objects with functions that fall back are checked too, and `buster-wf-cc`'s object of every value fixture
   ([below](#instructions-outside-baseline-x86-64-5981)). `wf_opt_fallbacks` has the instructions outside it that a fixture's
-  source asks for, by mnemonic and count, and one in a function that `--opt-report` doesn't name fails.
+  source asks for, by mnemonic and count, and how many of them are in functions that `--opt-report` doesn't name.
 
 ## Instructions outside baseline x86-64 (#5981)
 

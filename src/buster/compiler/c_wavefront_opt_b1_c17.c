@@ -56,8 +56,36 @@ static uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t lim
     return p;
 }
 
-// wf_b1d_skip_attrs for a declaration: the attributes that change what is declared, such as aligned, mode, vector_size
-// and cleanup, and _Alignas make B1 refuse the function; -O0 reads them.
+static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
+
+// The alignment that the aligned attribute whose name is at *POS, or the _Alignas there, asks for goes into fc->decl_align,
+// and *POS to the last token of it.
+BUSTER_WF_COLD
+static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t* pos, uint32_t limit)
+{
+    WfEngine* const eng = fc->eng;
+    const uint32_t req = eng->decl_req_align;
+    const uint32_t attr = eng->decl_attr_align;
+    uint32_t want = 0u;
+    if (kinds[*pos] == WF_TOK_KW_ALIGNAS)
+    {
+        bool structured = false;
+        uint32_t end = *pos;
+        wf_b1d_ensure_structured(eng, &structured);
+        wf_skip_attr_cold(eng, &end, wf_b1d_skip_balanced(kinds, *pos + 1u, limit, WF_TOK_LPAREN, WF_TOK_RPAREN), &want);
+        *pos = end - 1u;
+    }
+    else
+    {
+        *pos = wf_attr_aligned_cold(eng, *pos, limit, &want);
+    }
+    eng->decl_req_align = req;
+    eng->decl_attr_align = attr;
+    fc->decl_align = want > fc->decl_align ? want : fc->decl_align;
+}
+
+// wf_b1d_skip_attrs for a declaration: the attributes that change what is declared, such as mode, vector_size and cleanup,
+// make B1 refuse the function; -O0 reads them. What aligned and _Alignas ask for goes into fc->decl_align.
 static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
 {
     static const char* const harmless[] = { "unused", "maybe_unused", "used",     "uninitialized", "nonstring", "noinline", "cold",
@@ -66,15 +94,23 @@ static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uin
     const uint32_t end = wf_b1d_skip_attrs(kinds, p, limit);
     for (uint32_t q = p; q < end && wf_b1_ok(fc); q += 1u)
     {
-        bool plain = kinds[q] != WF_TOK_KW_ALIGNAS;
-        if (kinds[q] == WF_TOK_IDENT && (kinds[q - 1u] == WF_TOK_LPAREN || kinds[q - 1u] == WF_TOK_COMMA))
+        bool plain = true;
+        if (kinds[q] == WF_TOK_KW_ALIGNAS)
+        {
+            wf_b1d_requested_align(fc, kinds, &q, end);
+        }
+        else if (kinds[q] == WF_TOK_IDENT && (kinds[q - 1u] == WF_TOK_LPAREN || kinds[q - 1u] == WF_TOK_COMMA))
         {
             const uint8_t* s = wf_ident_ptr(fc->eng, datas[q]);
             uint32_t len = fc->eng->ident_str_len[datas[q]];
             const bool wrapped = len > 4u && s[0] == '_' && s[1] == '_' && s[len - 1u] == '_' && s[len - 2u] == '_';
             s += wrapped ? 2u : 0u;
             len -= wrapped ? 4u : 0u;
-            plain = false;
+            plain = len == 7u && memcmp(s, "aligned", 7u) == 0;
+            if (plain)
+            {
+                wf_b1d_requested_align(fc, kinds, &q, end);
+            }
             for (uint32_t k = 0u; k < sizeof(harmless) / sizeof(harmless[0]) && !plain; k += 1u)
             {
                 plain = strlen(harmless[k]) == len && memcmp(harmless[k], s, len) == 0;
@@ -206,7 +242,7 @@ struct WfB1dDeclSpec
     bool is_inline;
     bool is_complex;
     bool is_thread_local;
-    bool over_aligned; // by the typedef's own attribute, which a pointer to the type doesn't matter to
+    uint32_t td_align; // more than the type's own, asked for by its typedef, which doesn't matter to a pointer to the type
     bool seen;
 };
 
@@ -446,7 +482,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             ds.wf_ty = wf_val_type(eng->binds[tid]);
             ds.ex = (WfTyEx)(eng->ident_ty_extra[tid] & BUSTER_WF_IDENT_TY_MASK);
-            ds.over_aligned = wf_bind_td_align(eng->binds[tid]) != 0u;
+            ds.td_align = wf_bind_td_align(eng->binds[tid]);
             if (tid < fc->mc->ident_cap && (fc->mc->loc_flags[tid] & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
             {
                 ds.opt_ty = fc->mc->loc_opt_ty[tid];
@@ -1270,11 +1306,12 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, bool has_init,
-                                               uint32_t init_s, uint32_t init_e)
+                                               uint32_t init_s, uint32_t init_e, uint32_t req_align)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
     uint32_t wty = *io_wty;
-    const uint32_t al = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+    const uint32_t own_align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+    const uint32_t al = req_align > own_align ? req_align : own_align;
     char sname[64];
     const int sn = snprintf(sname, sizeof(sname), "__wf_sloc_%u_%u", fc->fn_desc->fn_index, fc->mc->static_loc_seq++);
     const uint32_t slen = sn > 0 ? (uint32_t)sn : 10u;

@@ -913,6 +913,7 @@ static uint8_t wf_t3_classify_inst(const WfOptFunc* fn, WfT3Work* work, WfT3Scan
         case WF_IR_OP_CALL_IND:
         case WF_IR_OP_CALL_HELPER:
         case WF_IR_OP_INLINE_ASM:
+        case WF_IR_OP_X86_SYS:
         case WF_IR_OP_VA_START:
         case WF_IR_OP_VA_ARG:
         case WF_IR_OP_VA_COPY:
@@ -1077,6 +1078,7 @@ static uint8_t wf_t3_effects(const WfOptFunc* fn, const WfT3Work* work, uint32_t
                 case WF_IR_OP_ATOMIC_CAS:
                 case WF_IR_OP_FENCE:
                 case WF_IR_OP_INLINE_ASM:
+                case WF_IR_OP_X86_SYS:
                 case WF_IR_OP_VA_START:
                 case WF_IR_OP_VA_ARG:
                 case WF_IR_OP_VA_COPY:

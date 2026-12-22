@@ -197,7 +197,17 @@ enum WfCorpusEncForm
     X(VCVTSS2SD, VVVV, "vcvtss2sd", 'x', 'x')       \
     X(VCVTSD2SS, VVVV, "vcvtsd2ss", 'x', 'x')       \
     X(VPINSRQ, VRM_IMM, "vpinsrq", 'x', '8')        \
-    X(VPEXTRQ, RM_IMM, "vpextrq", 'x', '8')
+    X(VPEXTRQ, RM_IMM, "vpextrq", 'x', '8')         \
+    X(TZCNT, RM, "tzcnt%x", 'g', 'g')               \
+    X(BSR, RM, "bsr%x", 'g', 'g')                   \
+    X(LZCNT, RM, "lzcnt%x", 'g', 'g')               \
+    X(POPCNT, RM, "popcnt%x", 'g', 'g')             \
+    X(BSWAP, UNARY, "bswap%x", '-', 'g')            \
+    X(BZHI, SHIFTX, "bzhi%x", 'g', 'g')             \
+    X(PREFETCHNTA, UNARY, "prefetchnta", '-', '-')  \
+    X(PREFETCHT2, UNARY, "prefetcht2", '-', '-')    \
+    X(PREFETCHT1, UNARY, "prefetcht1", '-', '-')    \
+    X(PREFETCHT0, UNARY, "prefetcht0", '-', '-')
 
 enum WfCorpusEncOp
 {

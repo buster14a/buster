@@ -310,7 +310,11 @@ enum WfOptMopOp
 
     WF_MOP2_RESULT = 124,   // the aggregate the call just before returned in registers, of class cc_scale, to [rbp + disp]
 
-    WF_MOP2_OP_COUNT = 125,
+    WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
+                            // for a prefetch or pause
+    WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
+
+    WF_MOP2_OP_COUNT = 127,
 };
 
 // Virtual WfOptMop flags (uint8_t) — low 4 bits match BUSTER_WF_PMOP_F_* 1:1 so pm.flags = (mfl & 0x0Fu)!
