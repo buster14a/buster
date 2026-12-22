@@ -674,6 +674,8 @@ static uint32_t wf_b1_get_or_add_ident_sym(WfB1ModuleCtx* mc, uint32_t ident_id,
                 sym = wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
+                    const bool tls = ident_id <= mc->eng->ident_count && wf_bind_sym_kind(mc->eng->binds[ident_id]) == WF_SYM_TLS;
+                    mc->mod->syms[sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
                     mc->ident_to_sym[ident_id] = sym;
                 }
             }
@@ -813,6 +815,8 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
         else
         {
+            const bool tls = sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS || stype == STT_TLS;
+            mod->syms[ir_sym].flags |= tls ? BUSTER_WF_IR_SYM_TLS : 0u;
             mc->objsym_to_sym[si] = ir_sym;
             if (ident_id != 0u && ident_id < mc->ident_cap && eng->ident_sym_idx[ident_id] == si)
             {

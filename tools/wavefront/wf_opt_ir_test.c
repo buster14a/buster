@@ -143,9 +143,11 @@ static bool test_ir_roundtrip_and_binary(void)
         "; wf_opt_ir v1\n"
         "extern fn @printf(ptr, ...) -> i32\n"
         "extern global @stdout\n"
+        "extern global @e_tls tls\n"
         "global @g_ro rodata align 16 size 4 = hex \"deadbeef\"\n"
         "global @g_fp data align 8 size 8 = hex \"0000000000000000\" reloc 0:@target_fn+0\n"
         "global @g_bss bss align 8 size 16\n"
+        "global @g_tls bss align 4 size 4 static tls\n"
         "\n"
         "fn @target_fn(i64) -> i64 [static, acyclic, leaf, loop_count=0] {\n"
         "bb0:\n"
@@ -223,6 +225,10 @@ static bool test_ir_roundtrip_and_binary(void)
                      !wf_opt_print_ir(&m1, text2, 65536u, &l2))
             {
                 fprintf(stderr, "FAIL [roundtrip]: text roundtrip failed: %s\n", perr);
+            }
+            else if (strstr(text1, "@e_tls tls\n") == NULL || strstr(text1, "@g_tls bss align 4 size 4 static tls\n") == NULL)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: thread-local symbols lost their mark\n");
             }
             else if (l1 != l2 || memcmp(text1, text2, l1) != 0)
             {

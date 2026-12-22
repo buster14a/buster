@@ -872,6 +872,7 @@ static bool b1_run_op_families(bool dump_ir)
             "    wchar_t w[] = L\"a\\u00e9\";\n"
             "    unsigned short u[] = u\"\\U0001F600x\";\n"
             "    static const wchar_t sw[] = L\"st\";\n"
+            "    static char exact[3] = \"abc\", longer[6] = \"abc\", less[2] = \"abc\", open[] = \"abc\", nested[2][3] = { \"abc\", \"d\" };\n"
             "    const char *spliced = \"ab\\\n"
             "c\";\n"
             "    printf(\"%d %d %d %d %d\\n\", (int)sizeof a, (int)sizeof b, (int)sizeof c, (int)sizeof w, (int)sizeof u);\n"
@@ -879,13 +880,17 @@ static bool b1_run_op_families(bool dump_ir)
             "    printf(\"%s %s %s %d %d\\n\", spliced, b, c, (int)sizeof(\"x\\\n"
             "yz\"), (int)sizeof sw);\n"
             "    printf(\"%d %d %d\\n\", (int)sizeof u\"ab\"[0], u\"\\u00e9\"[0], U\"\\U0001F600\"[0]);\n"
+            "    printf(\"%d %d %d %d %d\\n\", (int)sizeof exact, (int)sizeof longer, (int)sizeof less, (int)sizeof open, sum(nested, sizeof nested));\n"
+            "    printf(\"%d %d %d %d\\n\", sum(exact, 3), sum(longer, 6), sum(less, 2), sum(open, 4));\n"
             "    return 0;\n"
             "}\n",
             0,
             "6 7 6 12 8\n"
             "8699 29843 41812 59155 30833\n"
             "abc braced comma 4 12\n"
-            "2 233 128512\n",
+            "2 233 128512\n"
+            "3 6 2 4 37583\n"
+            "30833 7004 3105 38529\n",
         },
         {
             // The current object of an initializer list after designators, left-out braces, ranges, anonymous members and GNU C's `field:`.
@@ -1238,6 +1243,81 @@ static bool b1_run_refusals(void)
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
+    return ok;
+}
+
+// Suite 1e: every kind of object with thread storage duration has a symbol that says so (#5829), in the module and in one
+// read back from its binary form. Nothing in the IR addresses such an object as a thread's own yet, so whoever emits code
+// must refuse a function that names one.
+static bool b1_run_tls_symbols(void)
+{
+    static const char* const src =
+        "_Thread_local int t_data = 1;\n"
+        "static _Thread_local int t_zero;\n"
+        "extern _Thread_local int t_extern;\n"
+        "int g_data = 2;\n"
+        "extern int g_extern;\n"
+        "int* f(int n)\n"
+        "{\n"
+        "    static _Thread_local int t_local = 3;\n"
+        "    static int g_local = 4;\n"
+        "    t_local += t_data + t_zero + t_extern;\n"
+        "    g_local += g_data + g_extern;\n"
+        "    return n ? &t_local : &g_local;\n"
+        "}\n";
+    bool ok = false;
+    WfOptModule mod;
+    WfOptModule read;
+    WfOptSsaBuilder ssa;
+    const size_t cap = (size_t)1 << 20;
+    uint8_t* const bin = (uint8_t*)malloc(cap);
+    if (bin == NULL || !wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_mod_init(&read, UINT64_C(8) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [tls_symbols]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        size_t len = 0u;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("tls_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read);
+        // The two locals have names of B1's own, in the order of their declarations.
+        const WfOptModule* const mods[2] = { &mod, &read };
+        for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+        {
+            uint32_t named = 0u;
+            uint32_t locals = 0u;
+            for (uint32_t s = 0u; s < mods[m]->sym_count; s += 1u)
+            {
+                const WfOptSymbol* const sym = &mods[m]->syms[s];
+                const char* const name = mods[m]->str_pool + sym->name_off;
+                const bool local = sym->name_len > 9u && memcmp(name, "__wf_sloc", 9u) == 0;
+                const bool object = sym->name_len > 2u && name[1] == '_' && (name[0] == 't' || name[0] == 'g');
+                const bool want = local ? locals == 0u : name[0] == 't';
+                if (local || object)
+                {
+                    ok = ok && ((sym->flags & BUSTER_WF_IR_SYM_TLS) != 0u) == want;
+                    named += 1u;
+                    locals += local ? 1u : 0u;
+                }
+            }
+            ok = ok && named == 7u && locals == 2u;
+        }
+        if (ok)
+        {
+            printf("[tls_symbols] PASS (four thread-local objects marked, three others not, also after a binary round trip)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [tls_symbols]: an object's symbol is missing or says the wrong storage duration\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&read);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(bin);
     return ok;
 }
 
@@ -2128,6 +2208,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_refusals())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_tls_symbols())
         {
             all_ok = false;
         }

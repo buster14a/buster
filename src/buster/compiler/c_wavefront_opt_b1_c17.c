@@ -1294,33 +1294,6 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         const uint32_t sz = wf_type_byte_size(fc->eng, wty);
         sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_BSS, al, NULL, sz == 0u ? 1u : sz);
     }
-    else if (kinds[init_s] == WF_TOK_STR && (wty & BUSTER_WF_TY_ARRAY) != 0u)
-    {
-        uint32_t sp = init_s;
-        uint32_t sl = 0u;
-        uint32_t width = 1u;
-        const uint32_t rsym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &sp, init_e, &sl, &width);
-        if (rsym != BUSTER_WF_IR_SYM_NONE)
-        {
-            uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            if (sz < sl)
-            {
-                wty = wf_make_array_type_cold(fc->eng, wf_ty_deref_ext(fc->eng, wty), sl / width);
-                *io_wty = wty;
-                sz = sl;
-            }
-            const size_t mark = fc->ssa->scratch.used;
-            uint8_t* const buf = (uint8_t*)wf_opt_ir_arena_zalloc(&fc->ssa->scratch, (size_t)sz, 16u);
-            if (buf != NULL)
-            {
-                const WfOptSymbol* const rs = &fc->mc->mod->syms[rsym];
-                const uint32_t cp = sl < sz ? sl : sz;
-                memcpy(buf, fc->mc->mod->data_pool + rs->data_off, cp);
-                sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, buf, sz);
-                fc->ssa->scratch.used = mark;
-            }
-        }
-    }
     else if (wf_ty_is_float128(wty))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 initializer refused in B1");
