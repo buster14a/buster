@@ -525,6 +525,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          BUSTER_TOOLCHAIN: path
+          BUSTER_HOST_ARCH: vector
           LC_ALL: C
         run: |
           set -euo pipefail
