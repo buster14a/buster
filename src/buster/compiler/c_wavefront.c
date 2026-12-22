@@ -8503,7 +8503,7 @@ static bool wf_rec_write_file_cold(const WfRecorder* rec, const char* path)
         {
             const WfRecFileHeader hdr = {
                 .magic = BUSTER_WF_REC_MAGIC,
-                .version = 1u,
+                .version = BUSTER_WF_REC_VERSION,
                 .n_units = rec->cur_unit,
                 .n_funcs = rec->func_count,
                 .n_syms = rec->sym_count,

@@ -5557,6 +5557,10 @@ struct WfCensus
 #define BUSTER_WF_MOP_SINK_FRAME 2u
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
+// A reader takes the version it was written for and refuses any other: the records are the structures below as they stand.
+// Change it with any of them. Version 2 (#5959) has a symbol's type extras in 16 bits, BUSTER_WF_TYEX_*, where version 1
+// had them in 8 bits of another meaning.
+#define BUSTER_WF_REC_VERSION 2u
 
 typedef struct WfRecFileHeader WfRecFileHeader;
 struct WfRecFileHeader
@@ -5585,8 +5589,10 @@ struct WfRecSym
     int64_t val;  // enum value or const_val
     uint8_t kind; // WfBindKind
     uint8_t pad;
-    WfTyEx extras;
+    WfTyEx extras; // BUSTER_WF_TYEX_*
 };
+
+_Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, extras) == 26u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
 
 typedef struct WfRecStruct WfRecStruct;
 struct WfRecStruct
