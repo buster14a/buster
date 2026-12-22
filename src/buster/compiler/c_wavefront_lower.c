@@ -1834,8 +1834,6 @@ BUSTER_WF_PRESERVE_COLD
 static WfBind wf_bind_typedef_cold(WfEngine* eng, uint32_t ty, uint32_t req)
 {
     WfBind result = wf_bind_sym(WF_SYM_TYPEDEF, ty);
-    // A function typedef: from now on declarations look for one among their specifiers (#5740).
-    eng->seen_fn_typedef = eng->seen_fn_typedef || wf_ty_is_fn_type(ty);
     if (req != 0u && req > wf_type_align(eng, ty))
     {
         result |= (uint64_t)req << 32;
@@ -26673,7 +26671,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
         }
         else
         {
-            const uint32_t fn_tid = BUSTER_UNLIKELY(eng->seen_fn_typedef) ? wf_spec_fn_typedef_cold(eng, spec_start, p) : 0u;
+            const uint32_t fn_tid = BUSTER_UNLIKELY(wf_ty_is_fn_type(base_ty)) ? wf_spec_fn_typedef_cold(eng, spec_start, p) : 0u;
             result = BUSTER_UNLIKELY(fn_tid != 0u)
                          ? wf_lower_local_fn_typedef_decls_cold(eng, p, decl_bd, eng->binds[fn_tid], base_ty, base_ex)
                          : wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, is_static, is_extern, is_tls);
@@ -33614,8 +33612,10 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         const uint8_t pt_base_ex = eng->last_ty_extra;
         io->spec_ex = pt_base_ex;
         p = tp;
-        // The function typedef the specifiers name (#5740): `typedef F G;` and `F f;` keep the function type.
-        const uint32_t pt_fn_tid = (eng->seen_fn_typedef && !pt_td && kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
+        // The function typedef the specifiers name (#5740): `typedef F G;` and `F f;` keep the function type, which no
+        // other specifier but a `__typeof__` gives, so the specifiers are searched for the name only then (#5817).
+        const uint32_t pt_fn_tid =
+            BUSTER_UNLIKELY(wf_ty_is_fn_type(pt_spec) && !pt_td && kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
         if (kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
