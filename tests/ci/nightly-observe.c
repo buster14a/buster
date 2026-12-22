@@ -982,6 +982,54 @@ static void history_write_sealed(const char* directory, const char* evidence, co
                 directory, evidence);
 }
 
+// The sealed file with the rows of `run` that begin with `prefix` left out: all of them with a digest to match, as an
+// incomplete seal would have it, or the last one alone with the digest it had, as damage would.
+static char* history_hollow(const char* evidence, long long run, const char* prefix, bool sealed)
+{
+    char needle[64];
+    snprintf(needle, sizeof(needle), "\t%lld\t1\t", run);
+    const char* start = strstr(evidence, needle);
+    char done[64];
+    snprintf(done, sizeof(done), "done\t%lld\t", run);
+    const char* end = strstr(evidence, done);
+    if (start == NULL || end == NULL)
+    {
+        fail("no sealed run %lld", run);
+    }
+    start += 1;
+    const char* last = NULL;
+    for (const char* at = start; at < end; at = strchr(at, '\n') + 1)
+    {
+        last = strncmp(at, prefix, strlen(prefix)) == 0 ? at : last;
+    }
+    char* result = NULL;
+    size_t length = 0;
+    FILE* file = open_memstream(&result, &length);
+    fwrite(evidence, 1, (size_t)(start - evidence), file);
+    unsigned long long digest = 14695981039346656037ull;
+    for (const char* at = start; at < end;)
+    {
+        const char* next = strchr(at, '\n') + 1;
+        if (sealed ? strncmp(at, prefix, strlen(prefix)) != 0 : at != last)
+        {
+            fwrite(at, 1, (size_t)(next - at), file);
+            for (const char* byte = at; byte < next; byte += 1)
+            {
+                digest = (digest ^ (unsigned char)*byte) * 1099511628211ull;
+            }
+        }
+        at = next;
+    }
+    if (sealed)
+    {
+        fprintf(file, "%s%llu\n", done, digest);
+        end = strchr(end, '\n') + 1;
+    }
+    fputs(end, file);
+    fclose(file);
+    return result;
+}
+
 static const char* history_overlay(const char* name)
 {
     static char path[PATH_MAX];
@@ -1141,6 +1189,14 @@ static void test_history(void)
     char endpoint[256];
     snprintf(endpoint, sizeof(endpoint), "actions/artifacts/%lld/zip", (HISTORY_FIRST + 20 * 2 + 1) * 1000LL + 1);
     history_answer(overlay, endpoint, "not a zip");
+    // Runs whose sealed envelope is whole but whose record is absent, whose facts are, or that lost one row.
+    char* hollow = history_hollow(evidence, 10041, "record\t", true);
+    hollow = history_hollow(hollow, 10043, "fact\t", true);
+    hollow = history_hollow(hollow, 10045, "fact\t", false);
+    snprintf(path, sizeof(path), "%s/hollow.tsv", work);
+    write_file(path, hollow);
+    free(hollow);
+    history_write_sealed(history_overlay("hollow"), path, "main");
     // Sealed evidence that is cut, another collector's or not main's is no evidence: the runs are read again.
     const char* const refused[] = { "cut", "foreign", "branch" };
     for (int i = 0; i < 3; i += 1)
@@ -1158,6 +1214,7 @@ static void test_history(void)
     const pid_t rerunning = history_start("rerun", 300);
     const pid_t changed = history_start("changed", 300);
     const pid_t lost = history_start("lost", 300);
+    const pid_t hollowed = history_start("hollow", 300);
     pid_t refusals[3];
     for (int i = 0; i < 3; i += 1)
     {
@@ -1175,6 +1232,20 @@ static void test_history(void)
     if (count_lines_starting(path, "run\t") != 92)
     {
         fail("reused evidence wasn't sealed again for the next observer");
+    }
+    history_finish(hollowed, "hollow", 0, report);
+    expect_file(report, "^46 closed cycles: 46 complete", "damaged sealed runs are read again, not reused");
+    snprintf(path, sizeof(path), "%s/history-hollow/notes.tsv", work);
+    if (history_attempts("hollow", "\tfresh\t") != 5 || history_attempts("hollow", "\treused\t") != 87 || count_lines_starting(path, "sealed-run-") != 3)
+    {
+        fail("exactly the three damaged sealed runs must be read again");
+    }
+    char healed[PATH_MAX];
+    snprintf(healed, sizeof(healed), "%s/history-hollow/sealed/evidence.tsv", work);
+    if (count_lines_starting(healed, "record\t") != count_lines_starting(sealed, "record\t") ||
+        count_lines_starting(healed, "fact\t") != count_lines_starting(sealed, "fact\t"))
+    {
+        fail("the next observer would get the damaged evidence again");
     }
     history_finish(resumed, "resumed", 0, report);
     expect_file(report, "^46 closed cycles: 46 complete", "a second observer finishes the history the first one's budget left");

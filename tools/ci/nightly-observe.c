@@ -87,6 +87,7 @@ struct SealedRun
     long long collected;
     char* identity;
     char* body;
+    unsigned long long digest;
 };
 static SealedRun* sealed_runs;
 static size_t sealed_count;
@@ -1587,6 +1588,30 @@ static void sealed_add(SealedRun run)
     sealed_count += 1;
 }
 
+// FNV-1a of a run's row and body. It finds damage, not forgery: the artifact's origin is what is trusted.
+static unsigned long long sealed_digest(const char* identity, const char* body)
+{
+    unsigned long long hash = 14695981039346656037ull;
+    const char* const parts[] = { identity, "\n", body };
+    for (size_t i = 0; i < 3; i += 1)
+    {
+        for (const char* at = parts[i]; *at != 0; at += 1)
+        {
+            hash = (hash ^ (unsigned char)*at) * 1099511628211ull;
+        }
+    }
+    return hash;
+}
+
+// Rejected evidence must not reach the next observer, even when this one then fails to read the run.
+static void sealed_drop(SealedRun* run)
+{
+    free(run->identity);
+    free(run->body);
+    sealed_count -= 1;
+    *run = sealed_runs[sealed_count];
+}
+
 static void seal_file(FILE* output, const char* kind, const char* directory, const char* run_text, long long attempt)
 {
     char path[PATH_MAX];
@@ -1632,6 +1657,7 @@ static void seal_run(const char* run_text, long long attempts, const char* run_p
             .collected = snapshot_seconds,
             .identity = format_alloc("%s", identity),
             .body = body,
+            .digest = sealed_digest(identity, body),
         };
         SealedRun* earlier = sealed_find(id);
         if (earlier != NULL)
@@ -1664,7 +1690,8 @@ static void write_sealed(void)
             for (size_t i = 0; i < sealed_count; i += 1)
             {
                 const SealedRun* run = &sealed_runs[i];
-                fprintf(file, "run\t%lld\t%lld\t%s\n%sdone\t%llu\n", run->origin, run->collected, run->identity, run->body, run->id);
+                fprintf(file, "run\t%lld\t%lld\t%s\n%sdone\t%llu\t%llu\n", run->origin, run->collected, run->identity,
+                        run->body, run->id, run->digest);
             }
             fprintf(file, "end\t%zu\n", sealed_count);
             ok = !ferror(file);
@@ -1716,7 +1743,8 @@ static bool parse_sealed(const char* data, size_t length)
                     closed = valid && strncmp(line, "done\t", 5) == 0;
                 }
                 unsigned long long id = 0;
-                valid = valid && parse_ull_digits(line + 5, strlen(line + 5), &id) && id == run.id;
+                valid = valid && count_tab_tokens(line, tokens, 4) == 3 && parse_ull_digits(tokens[1], strlen(tokens[1]), &id) &&
+                        id == run.id && parse_ull_digits(tokens[2], strlen(tokens[2]), &run.digest);
                 run.body = format_alloc("%.*s", (int)(end - start), data + start);
                 sealed_add(run);
             }
@@ -1730,13 +1758,17 @@ static bool parse_sealed(const char* data, size_t length)
     return valid;
 }
 
-// Write a sealed run's files and rows, or with `write` false only check that they can be.
+// Write a sealed run's files and rows, or with `write` false only check that they are whole: every attempt in order,
+// each followed by its facts, from the run's own row, and its record, from the format to the outcome.
 static bool restore_run(const SealedRun* run, const char* cycle, bool write)
 {
     unsigned long long attempts = 0;
     unsigned long long expected = 0;
     const char* attempt_field = after_fields(run->identity, 1);
-    bool valid = attempt_field != NULL && parse_ull_digits(attempt_field, strcspn(attempt_field, "\t"), &expected);
+    unsigned long long facts = 0;
+    unsigned long long records = 0;
+    unsigned long long outcomes = 0;
+    bool valid = sealed_digest(run->identity, run->body) == run->digest && attempt_field != NULL && parse_ull_digits(attempt_field, strcspn(attempt_field, "\t"), &expected);
     const size_t length = strlen(run->body);
     size_t offset = 0;
     char line[4096];
@@ -1768,6 +1800,20 @@ static bool restore_run(const SealedRun* run, const char* cycle, bool write)
             unsigned long long number = 0;
             valid = row != NULL && parse_ull_digits(number_text, (size_t)(row - number_text) - 1, &number) && number >= 1 &&
                     number <= expected;
+            if (valid && fact && number == facts + 1)
+            {
+                char own[64];
+                format_text(own, sizeof(own), "run\t%llu\t%llu\t", run->id, number);
+                valid = strncmp(row, own, strlen(own)) == 0;
+                facts = number;
+            }
+            else if (valid && !fact && number == records + 1)
+            {
+                valid = strncmp(row, "format\t", 7) == 0;
+                records = number;
+            }
+            valid = valid && number == (fact ? facts : records);
+            outcomes += valid && !fact && strncmp(row, "outcome\t", 8) == 0;
             if (valid && write)
             {
                 format_text(path, sizeof(path), "%s/%s/%llu-%llu.tsv", output_directory, fact ? "attempts" : "records", run->id, number);
@@ -1779,7 +1825,7 @@ static bool restore_run(const SealedRun* run, const char* cycle, bool write)
             valid = false;
         }
     }
-    return valid && attempts == expected;
+    return valid && attempts == expected && facts == expected && records == expected && outcomes == expected;
 }
 
 // Find the newest sealed evidence that an observer on main retained. All of it only saves reads: whatever goes wrong
@@ -2294,9 +2340,20 @@ static void collect_run(const char* run_text, const char* cycle, const char* thr
         append_line(path, "%s\n", run_text);
         const bool dated = cycle[0] != 0;
         const ObserverScope previous = scope_set(dated ? cycle : BUSTER_OBSERVE_DATE_FIRST, dated ? cycle : through, false);
-        const SealedRun* run = sealed_find(id);
+        SealedRun* run = sealed_find(id);
+        if (run != NULL && !restore_run(run, cycle, false))
+        {
+            const ObserverScope narrowed = scope;
+            scope.optional = true;
+            char key[128];
+            format_text(key, sizeof(key), "sealed-run-%s", run_text);
+            unavailable(key, "Sealed evidence is incomplete or damaged; the run is read again.");
+            scope = narrowed;
+            sealed_drop(run);
+            run = NULL;
+        }
         if (dated && run != NULL && identity != NULL && strcmp(run->identity, identity) == 0 && updated > 0 &&
-            updated <= snapshot_seconds - BUSTER_OBSERVE_SETTLED && restore_run(run, cycle, false))
+            updated <= snapshot_seconds - BUSTER_OBSERVE_SETTLED)
         {
             char sha[41] = { 0 };
             const char* field = after_fields(identity, 2);

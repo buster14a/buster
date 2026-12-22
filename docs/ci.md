@@ -1998,7 +1998,8 @@ from the API again. The newest cycle is thus always read afresh. The report
 marks reused attempts as historical evidence with their collection time and
 observer. The measured commit's worker declaration is never sealed: each
 observation derives it from the source. Evidence sealed by a different
-`nightly-observe.c`, or a cut or malformed file, is not used, which costs only
+`nightly-observe.c`, or a cut or malformed file, is not used, and a run whose
+sealed rows are damaged or lack an attempt's facts or record is dropped, which costs only
 repeated reads: after such a change, one or two observations rebuild it.
 
 The report exposes its expected date range, collection time and
