@@ -2,7 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The gate of wf_objcheck (#5837), which wf_gates.c includes: both paths' objects for SQLite, Lua, musl, c-testsuite, RAD's
 // raddbg_main.c and the value fixtures, and clang -O0's for Lua and c-testsuite, are well formed but for what
-// tests/wavefront/objcheck/expected.tsv lists, and the checker rejects every fault seeded in shapes.c's objects.
+// tests/wavefront/objcheck/expected.tsv lists, and the checker rejects every fault seeded in shapes.c's objects. buster-wf-opt
+// also writes its own record of each object (#6014), and the two records of an object must have its hash and count the same
+// functions.
 
 // ---------------------------------------------------------------------------
 // Gate 10: the objects (#5837)
@@ -133,6 +135,12 @@ static void wf_oc_add_dir(const char* dir, enum WfOcGroup group, uint32_t modes)
     }
 }
 
+// The file that buster-wf-opt leaves run ITEM's records in.
+static void wf_oc_run_record(const WfOptPool* pool, uint32_t item, char out[PATH_MAX])
+{
+    snprintf(out, PATH_MAX, "%.3000s/%s/%u.jsonl", pool->dir, wf_oc_modes[1], item);
+}
+
 static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
 {
     static const char* const lua[3] = { "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX" };
@@ -145,7 +153,7 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     const WfOcRun* const r = &wf_oc_runs[item];
     const WfOcUnit* const u = &wf_oc_units[r->first];
     char inc[7][PATH_MAX];
-    char dir[PATH_MAX], log[PATH_MAX], object[PATH_MAX + 256], name[256];
+    char dir[PATH_MAX], log[PATH_MAX], object[PATH_MAX + 256], name[256], record[PATH_MAX], verify[PATH_MAX + 32];
     char* av[96];
     uint32_t k = 0u;
     wf_oc_dir(pool, r->mode, u->group, dir);
@@ -154,6 +162,12 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     av[k++] = "-w";
     av[k++] = "-c";
     av[k++] = r->mode == 1u ? "-O2" : "-O0";
+    if (r->mode == 1u)
+    {
+        wf_oc_run_record(pool, item, record);
+        snprintf(verify, sizeof(verify), "--opt-verify=%s", record);
+        av[k++] = verify;
+    }
     if (r->mode == 2u)
     {
         av[k++] = "-fno-pic";
@@ -249,6 +263,105 @@ static bool wf_oc_wait(pid_t pid, const char* what, const char* log)
         fprintf(stderr, "[objcheck] FAIL: %s:\n", what);
         wf_print_file_tail(log, 4096u);
     }
+    return ok;
+}
+
+// The number after FIELD in the record LINE, or UINT32_MAX without that field.
+static uint32_t wf_oc_number(const char* line, const char* field)
+{
+    const char* const at = strstr(line, field);
+    return at != NULL ? (uint32_t)strtoul(at + strlen(field), NULL, 10) : UINT32_MAX;
+}
+
+// Joins the records of the RUNS runs' -O2 objects, which buster-wf-opt wrote, with wf_objcheck's on the objects' hashes: every
+// object has one, the two count the same functions, and each function was checked or has a reason why not.
+static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
+{
+    enum
+    {
+        AT = sizeof("{\"format\":\"buster-object-check/1\",\"object_sha256\":\"") - 1u,
+        HASH = 64,
+        LINE = 1 << 14,
+    };
+    typedef struct WfOcSeen WfOcSeen;
+    struct WfOcSeen
+    {
+        char hash[HASH];
+        uint32_t functions;
+    };
+    char path[PATH_MAX];
+    char* const line = (char*)malloc(LINE);
+    WfOcSeen* const seen = (WfOcSeen*)malloc(BUSTER_WF_OC_UNITS * sizeof(*seen));
+    uint32_t seen_count = 0u;
+    uint32_t units = 0u;
+    uint32_t records = 0u;
+    uint32_t functions = 0u;
+    uint32_t checked = 0u;
+    bool ok = line != NULL && seen != NULL;
+    snprintf(path, sizeof(path), "%.3000s/%s.jsonl", pool->dir, wf_oc_modes[1]);
+    FILE* fp = ok ? fopen(path, "r") : NULL;
+    while (fp != NULL && seen_count < BUSTER_WF_OC_UNITS && fgets(line, LINE, fp) != NULL)
+    {
+        if (strlen(line) > AT + HASH)
+        {
+            memcpy(seen[seen_count].hash, line + AT, HASH);
+            seen[seen_count].functions = wf_oc_number(line, ",\"functions\":");
+            seen_count += 1u;
+        }
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    for (uint32_t r = 0u; ok && r < runs; r += 1u)
+    {
+        if (wf_oc_runs[r].mode == 1u)
+        {
+            units += wf_oc_runs[r].count;
+            wf_oc_run_record(pool, r, path);
+            fp = fopen(path, "r");
+            while (ok && fp != NULL && fgets(line, LINE, fp) != NULL)
+            {
+                const uint32_t have = wf_oc_number(line, ",\"functions\":");
+                const uint32_t good = wf_oc_number(line, ",\"checked\":");
+                uint32_t left = 0u;
+                for (const char* at = strstr(line, "{\"count\":"); at != NULL; at = strstr(at + 1, "{\"count\":"))
+                {
+                    left += wf_oc_number(at, "{\"count\":");
+                }
+                uint32_t s = 0u;
+                while (strlen(line) > AT + HASH && s < seen_count && memcmp(seen[s].hash, line + AT, HASH) != 0)
+                {
+                    s += 1u;
+                }
+                ok = s < seen_count && seen[s].functions == have && good + left == have && strstr(line, "\"verdict\":\"pass\"") != NULL;
+                if (!ok)
+                {
+                    fprintf(stderr, "[objcheck] FAIL: buster-wf-opt's record doesn't fit %s:\n%s",
+                            s < seen_count ? "its own numbers or wf_objcheck's" : "any object that wf_objcheck saw", line);
+                }
+                records += 1u;
+                functions += have;
+                checked += good;
+            }
+            if (fp != NULL)
+            {
+                fclose(fp);
+            }
+        }
+    }
+    if (ok && (records != units || seen_count != units))
+    {
+        fprintf(stderr, "[objcheck] FAIL: %u -O2 objects have %u records from buster-wf-opt and %u from wf_objcheck\n", units, records, seen_count);
+        ok = false;
+    }
+    if (ok)
+    {
+        printf("  [objcheck] buster-wf-opt --opt-verify=FILE (#6014): %u records fit wf_objcheck's by hash and functions; %u of %u functions verified PASS\n", records, checked,
+               functions);
+    }
+    free(seen);
+    free(line);
     return ok;
 }
 
@@ -426,6 +539,7 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
             snprintf(what, sizeof(what), "objcheck %s", m < BUSTER_WF_OC_MODES ? wf_oc_modes[m] : "faults");
             ok = wf_oc_wait(pid[m], what, log[m]) && ok;
         }
+        ok = ok && wf_oc_join(&pool, pool.count);
     }
     wf_opt_pool_close(&pool);
     for (uint32_t i = 0u; i < wf_oc_count; i += 1u)

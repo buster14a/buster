@@ -752,6 +752,73 @@ static bool wf_opt_isa_control(const WfGateCfg* cfg)
     return ok;
 }
 
+// --opt-verify=FILE writes one record of each object (#6014): its hash, as sha256sum has it, how many functions it has and how
+// many were verified, and the others by reason. A unit that fails leaves no record, nor one of an earlier compile.
+static bool wf_opt_records(const WfGateCfg* cfg)
+{
+    static const char* const wanted[] = {
+        "\"mode\":\"O2\",\"tool\":\"buster-wf-opt --opt-verify\"",
+        "\"verdict\":\"pass\",\"first_failure\":null,\"functions\":5,\"checked\":1,\"fallbacks\":["
+        "{\"count\":1,\"reason\":\"--bisect-fn leaves it out\",\"first_function\":\"early\"},"
+        "{\"count\":2,\"reason\":\"inline assembly, mfence\",\"first_function\":\"fence\"},"
+        "{\"count\":1,\"reason\":\"a complex value\",\"first_function\":\"complex\"}]}\n",
+    };
+    char src[2][PATH_MAX], obj[2][PATH_MAX], log[PATH_MAX], record[PATH_MAX], option[PATH_MAX + 32], cmd[PATH_MAX + 64], hash[160] = "\"object_sha256\":\"";
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(src[i], sizeof(src[i]), "%s/opt_record_%u.c", cfg->tmp_dir, i);
+        snprintf(obj[i], sizeof(obj[i]), "%s/opt_record_%u.o", cfg->tmp_dir, i);
+    }
+    snprintf(log, sizeof(log), "%s/opt_record.log", cfg->tmp_dir);
+    snprintf(record, sizeof(record), "%s/opt_record.jsonl", cfg->tmp_dir);
+    snprintf(option, sizeof(option), "--opt-verify=%s", record);
+    snprintf(cmd, sizeof(cmd), "sha256sum '%s'", obj[0]);
+    char* good[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--bisect-fn=1..9", option, "-c", src[0], "-o", obj[0], NULL };
+    bool ok = wf_write_text(src[0], "int early(int x) { return x + 2; }\n"
+                                    "static inline int unused(int x) { return x; }\n"
+                                    "int fence(int x) { __asm__(\"mfence\"); return x; }\n"
+                                    "int fence2(int x) { __asm__(\"mfence\"); return x; }\n"
+                                    "int complex(double _Complex* z) { return *z == 1.0; }\n"
+                                    "int made(int x) { return x * 3 + 1; }\n") &&
+              wf_write_text(src[1], "int refused(\n") && wf_run_proc(good, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    FILE* const fp = ok ? popen(cmd, "r") : NULL;
+    const size_t at = strlen(hash);
+    ok = fp != NULL && fread(hash + at, 1u, 64u, fp) == 64u && ok;
+    hash[at + 64u] = '\0';
+    if (fp != NULL)
+    {
+        (void)pclose(fp);
+    }
+    ok = ok && wf_file_has(record, hash) && wf_file_has(record, wanted[0]) && wf_file_has(record, wanted[1]);
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: --opt-verify=FILE must record the object, five functions, one of them verified, and why the others aren't:\n");
+        wf_print_file_tail(log, 1024u);
+        wf_print_file_tail(record, 2048u);
+    }
+    // In turn: a unit that doesn't compile, -O0, an output that can't be read back, and a record that can't be written.
+    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+    {
+        char* bad[] = {
+            (char*)cfg->wf_opt_cc_bin, i == 1u ? "-O0" : "-O2", i == 3u ? "--opt-verify=/dev/full" : option, "-c", src[i == 0u ? 1u : 0u], "-o", i == 2u ? "/dev/null" : obj[1], NULL,
+        };
+        struct stat st;
+        (void)unlink(obj[1]);
+        ok = wf_run_proc(bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 1 && !wf_path_exists(obj[1]) && stat(record, &st) == 0 && (st.st_size == 0 || i == 1u || i == 3u);
+        if (!ok)
+        {
+            static const char* const what[4] = { "a unit that doesn't compile", "-O0", "an output that can't be read back", "a record that can't be written" };
+            fprintf(stderr, "[self] FAIL: --opt-verify=FILE with %s must fail, and leave neither an object nor an old record:\n", what[i]);
+            wf_print_file_tail(log, 1024u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] --opt-verify=FILE (#6014): the object's hash, its functions and why four of them weren't verified; a compile that fails leaves no record PASS\n");
+    }
+    return ok;
+}
+
 // --opt-verify runs its checkers on each optimized function, and says so, and without it nothing runs them (#5524). That they
 // find faults is wf_opt_ir_test's and wf_opt_b2_test --faults' to show.
 static bool wf_opt_verifies(const WfGateCfg* cfg)
@@ -879,6 +946,7 @@ static bool wf_opt_diff_self_test(const WfGateCfg* cfg)
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
+    const bool records = wf_opt_records(cfg);
     const bool room = wf_opt_room(cfg);
     const bool diff = wf_opt_diff_self_test(cfg);
     const bool refusals = wf_opt_refusals(cfg);
@@ -889,7 +957,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && room && diff && refusals && late && isa && unseen && abi && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------

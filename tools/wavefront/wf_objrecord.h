@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// The record of one check of one object (#5837): what wf_objcheck and the B2 checker hand to #5630's report and to the
-// linker's checks. It is one line of JSON, joined to other records on object_sha256; docs/commands/wavefront.md has the
-// fields. A record says what its tool checked and nothing about whether the program runs correctly.
+// The record of one check of one object (#5837): what wf_objcheck and buster-wf-opt --opt-verify=FILE (#6014) hand to
+// #5630's report and to the linker's checks. It is one line of JSON, joined to other records on object_sha256;
+// docs/commands/wavefront.md has the fields. A record says what its tool checked and nothing about whether the program runs correctly.
 #pragma once
 
 #include <stdbool.h>
@@ -12,6 +12,8 @@
 
 #define BUSTER_WF_RECORD_FORMAT "buster-object-check/1"
 #define BUSTER_WF_RECORD_REASONS 8u
+// Room for a record's text: two paths of 4,096 bytes, all escaped, and the rest.
+#define BUSTER_WF_RECORD_TEXT (UINT32_C(1) << 17)
 
 typedef struct WfRecordFallback WfRecordFallback;
 struct WfRecordFallback
@@ -132,38 +134,68 @@ static inline void wf_sha256_hex(const uint8_t* data, uint64_t bytes, char out[6
     }
 }
 
-static inline void wf_record_string(FILE* f, const char* s)
+// A record's text, for a writer that has a file descriptor and no stdio: buster-wf-opt compiles before glibc has started.
+typedef struct WfRecordText WfRecordText;
+struct WfRecordText
 {
-    fputc('"', f);
+    char* data;
+    size_t cap;
+    size_t used;
+    bool full; // something didn't fit, so the text is no record
+};
+
+static inline void wf_record_put(WfRecordText* t, const char* s)
+{
+    const size_t n = strlen(s);
+    t->full = t->full || n > t->cap - t->used;
+    if (!t->full)
+    {
+        memcpy(t->data + t->used, s, n);
+        t->used += n;
+    }
+}
+
+static inline void wf_record_number(WfRecordText* t, const char* name, uint64_t value)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "%llu", (unsigned long long)value);
+    wf_record_put(t, name);
+    wf_record_put(t, text);
+}
+
+static inline void wf_record_string(WfRecordText* t, const char* s)
+{
+    wf_record_put(t, "\"");
     for (; *s != '\0'; s += 1)
     {
         const unsigned char c = (unsigned char)*s;
+        char text[8] = { (char)c };
         if (c == '"' || c == '\\')
         {
-            fprintf(f, "\\%c", c);
+            text[0] = '\\';
+            text[1] = (char)c;
         }
         else if (c < 0x20u)
         {
-            fprintf(f, "\\u%04x", c);
+            snprintf(text, sizeof(text), "\\u%04x", c);
         }
-        else
-        {
-            fputc(c, f);
-        }
+        wf_record_put(t, text);
     }
-    fputc('"', f);
+    wf_record_put(t, "\"");
 }
 
-static inline void wf_record_field(FILE* f, const char* name, const char* value)
+static inline void wf_record_field(WfRecordText* t, const char* name, const char* value)
 {
-    fprintf(f, ",\"%s\":", name);
+    wf_record_put(t, ",\"");
+    wf_record_put(t, name);
+    wf_record_put(t, "\":");
     if (value != NULL && value[0] != '\0')
     {
-        wf_record_string(f, value);
+        wf_record_string(t, value);
     }
     else
     {
-        fputs("null", f);
+        wf_record_put(t, "null");
     }
 }
 
@@ -185,38 +217,46 @@ static inline void wf_record_fallback(WfRecord* r, const char* function, const c
     b->count += 1u;
 }
 
-static inline void wf_record_write(FILE* f, const WfRecordRun* run, const char* object, const WfRecord* r)
+// Writes R's line at the CAP bytes of OUT. Returns its length, or 0 when it doesn't fit.
+static inline size_t wf_record_text(char* out, size_t cap, const WfRecordRun* run, const char* object, const WfRecord* r)
 {
-    fputs("{\"format\":\"" BUSTER_WF_RECORD_FORMAT "\"", f);
-    wf_record_field(f, "object_sha256", r->object_sha256);
-    wf_record_field(f, "object", object);
-    wf_record_field(f, "producer", run->producer);
-    wf_record_field(f, "producer_sha256", run->producer_sha256);
-    wf_record_field(f, "mode", run->mode);
-    wf_record_field(f, "tool", run->tool);
-    wf_record_field(f, "tool_sha256", run->tool_sha256);
-    wf_record_field(f, "rules", run->rules);
-    wf_record_field(f, "verdict", r->rule[0] != '\0' ? "fail" : "pass");
+    WfRecordText t = {
+        .data = out,
+        .cap = cap,
+    };
+    wf_record_put(&t, "{\"format\":\"" BUSTER_WF_RECORD_FORMAT "\"");
+    wf_record_field(&t, "object_sha256", r->object_sha256);
+    wf_record_field(&t, "object", object);
+    wf_record_field(&t, "producer", run->producer);
+    wf_record_field(&t, "producer_sha256", run->producer_sha256);
+    wf_record_field(&t, "mode", run->mode);
+    wf_record_field(&t, "tool", run->tool);
+    wf_record_field(&t, "tool_sha256", run->tool_sha256);
+    wf_record_field(&t, "rules", run->rules);
+    wf_record_field(&t, "verdict", r->rule[0] != '\0' ? "fail" : "pass");
     if (r->rule[0] != '\0')
     {
-        fputs(",\"first_failure\":{\"rule\":", f);
-        wf_record_string(f, r->rule);
-        wf_record_field(f, "function", r->function);
-        fprintf(f, ",\"offset\":%llu", (unsigned long long)r->offset);
-        wf_record_field(f, "detail", r->detail);
-        fputc('}', f);
+        wf_record_put(&t, ",\"first_failure\":{\"rule\":");
+        wf_record_string(&t, r->rule);
+        wf_record_field(&t, "function", r->function);
+        wf_record_number(&t, ",\"offset\":", r->offset);
+        wf_record_field(&t, "detail", r->detail);
+        wf_record_put(&t, "}");
     }
     else
     {
-        fputs(",\"first_failure\":null", f);
+        wf_record_put(&t, ",\"first_failure\":null");
     }
-    fprintf(f, ",\"functions\":%u,\"checked\":%u,\"fallbacks\":[", r->functions, r->checked);
+    wf_record_number(&t, ",\"functions\":", r->functions);
+    wf_record_number(&t, ",\"checked\":", r->checked);
+    wf_record_put(&t, ",\"fallbacks\":[");
     for (uint32_t i = 0u; i < r->reason_count; i += 1u)
     {
-        fprintf(f, "%s{\"count\":%u", i != 0u ? "," : "", r->fallbacks[i].count);
-        wf_record_field(f, "reason", r->fallbacks[i].reason);
-        wf_record_field(f, "first_function", r->fallbacks[i].first);
-        fputc('}', f);
+        wf_record_number(&t, i != 0u ? ",{\"count\":" : "{\"count\":", r->fallbacks[i].count);
+        wf_record_field(&t, "reason", r->fallbacks[i].reason);
+        wf_record_field(&t, "first_function", r->fallbacks[i].first);
+        wf_record_put(&t, "}");
     }
-    fputs("]}\n", f);
+    wf_record_put(&t, "]}\n");
+    return t.full ? 0u : t.used;
 }

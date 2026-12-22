@@ -53,7 +53,7 @@ layouts and placements with clang, and `unwind.c`'s
 | Tool | Source | Purpose |
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
-| `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
+| `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c`, `wf_opt_cli.c`, `wf_opt_record.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([below](#the-encoder-corpus-5525)), `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations run against the IR (#5833), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test --opt1` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
@@ -1740,10 +1740,25 @@ fault without a place fails too.
   row with that `object_sha256`. A missing record is a missing stage, and a `pass` is never an execution that was verified.
 - **For the linkers:** they can take the same hashes, in the order of their inputs. A pass on clang's objects says nothing
   about Wavefront's, and the reverse.
-- **`fallbacks` are this tool's.** An object doesn't say which functions `buster-wf-opt` left to `-O0`'s code;
-  `--opt-report` does.
-- **Not written yet:** a record of [B2's checker](#b2s-checker-5834). It checks an IR dump and never sees the object, so it
-  has no hash to join on until `buster-wf-opt` runs it in the compile that writes the object (#6014).
+- **`fallbacks` are the tool's own.** An object doesn't say which functions `buster-wf-opt` left to `-O0`'s code, so
+  `wf_objcheck`'s record can't either; the compiler's own does:
+
+**The compiler's record (#6014).** `buster-wf-opt --opt-verify=FILE` does what [`--opt-verify`](#optimized-code-buster-wf-opt--o1-and-up-5829)
+does and writes the same line for each object it writes, a batch's in order (`wf_opt_record.c`). Join the two on
+`object_sha256`:
+
+- `tool` is `buster-wf-opt --opt-verify`, `producer` and both hashes are the running compiler's, and `rules` is
+  `BUSTER_WF_OPT_VERIFY_RULES`, for the IR verifier and [B2's checker](#b2s-checker-5834) together. `mode` is the level, with
+  `-strict` under `--opt-strict`.
+- `functions` counts what the unit's source defines and the object has, `checked` those that both checkers accepted. The others
+  have `-O0`'s code: `fallbacks` has `--opt-report`'s reasons, or says that `--bisect-fn` left the function out.
+- The hash is of the file, read back after it was written, so an output that isn't a regular file fails the unit.
+- The verdict is always `pass`. A rejection fails the unit, which leaves no object to have a record. The file is emptied before
+  the first unit is compiled, so it has no older run's records, and a batch that fails has those of the units before.
+- `-O0` with it is an error. Hashing `sqlite3.c`'s object and the compiler takes about 25 ms; no other compile runs any of this.
+
+`wf_gates --only objcheck` compiles its `-O2` objects so, and joins them: each has both records, with the same count of
+functions, each of them checked or with a reason.
 
 ## Scalar encoder (`wf_opt_enc_test`, #5829)
 
@@ -1785,6 +1800,7 @@ code. The driver says so only when asked:
 - **`--opt-verify`** (#5524) runs the IR verifier on what B1 builds, and [B2's checker](#b2s-checker-5834) on its live
   rows, its selection and its allocation. A rejection is a fault of this compiler, so it fails the unit, and nothing takes
   `-O0`'s code instead. The code doesn't change, and `sqlite3.c` takes about twice as long. Without the option nothing runs.
+  **`--opt-verify=FILE`** also writes [a record](#the-object-checker-wf_objcheck-5837) of each object to `FILE` (#6014).
 - **`--opt-list`** prints `wf_opt_fn: INDEX NAME STATE` for each function: the index that `--bisect-fn` takes, and `optimized`,
   `optimized verified`, `O0` or `unused`.
 - **`--bisect-fn=FIRST..LAST`** optimizes only the functions with these indexes. [`wf_opt_diff`](#differential-runs-wf_opt_diff-5524)

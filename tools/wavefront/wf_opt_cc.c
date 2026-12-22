@@ -15,6 +15,7 @@
 #include "wf_cc_start.c"
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
+#include "wf_opt_record.c"
 
 static WfEngine eng;
 static WfOptCtx wf_opt_ctx;
@@ -129,6 +130,17 @@ static int wf_cc_main(int argc, char** argv)
     else if (cfg.opt_level == WF_OPT_O0 && !cfg.force_capture && (cfg.pic || cfg.fast_math))
     {
         fprintf(stderr, "buster-wf-opt: error: %s is unsupported at -O0\n", cfg.pic ? "-fPIC" : "-ffast-math");
+        result = 1;
+    }
+    else if (cfg.record_path != NULL && cfg.opt_level == WF_OPT_O0)
+    {
+        fprintf(stderr, "buster-wf-opt: error: --opt-verify=%s needs -O1 or higher: at -O0 there is nothing to check\n", cfg.record_path);
+        result = 1;
+    }
+    else if (cfg.record_path != NULL && !wf_opt_record_open(&cfg))
+    {
+        wf_cli_remove_failed_input(cli, in_count == 1u ? in_files[0] : NULL, out_path);
+        fprintf(stderr, "buster-wf-opt: error: can't write '%s'\n", cfg.record_path);
         result = 1;
     }
     else
@@ -296,6 +308,7 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng.elf_direct_data = true;
+                wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
                 eng.hdr_compose = hdr_compose;
@@ -347,7 +360,8 @@ static int wf_cc_main(int argc, char** argv)
                         built = wf_compile_unit_pooled(&eng, in_files[fi], false);
                     }
                     if (!built || !wf_write_elf_file(&eng, dst_o) ||
-                        (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
+                        (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
+                        (cfg.record_path != NULL && !wf_opt_record_unit(&eng, dst_o)))
                     {
                         if (eng.elf_map != NULL)
                         {
