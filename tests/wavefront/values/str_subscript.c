@@ -105,6 +105,34 @@ double ss_form_addr[] = {
     (&ss_ints[3] - &ss_ints[0]) * 0.5, 1 ? 2.0 : ss_ints[0], 0 && ss_ints[0], 1 || ss_ints[0],
 };
 
+// An operand that is not evaluated still has a type, and the arms of `?:` give the whole its own: a float arm rounds
+// 16777217, an unsigned one makes -1 4294967295, and a double one makes 1 / 2 0.5.
+float ss_f;
+float ss_fs[2];
+float* ss_fp = ss_fs;
+double ss_d;
+long double ss_ld;
+unsigned ss_u;
+unsigned ss_us[2];
+unsigned* ss_up = ss_us;
+unsigned char ss_uc;
+unsigned long ss_ul;
+struct ss_mixed { unsigned u; float f; unsigned narrow : 5; unsigned full : 32; } ss_mix;
+struct ss_mixed* ss_mixp = &ss_mix;
+double ss_form_typed[] = {
+    1 ? 16777217 : ss_f, 0 ? ss_f : 16777217, 1 ? 16777217 : -ss_f, 1 ? 16777217 : ss_f + 1, 1 ? 16777217 : (ss_f),
+    1 ? 16777217 : ss_fs[1], 1 ? 16777217 : *ss_fp, 1 ? 16777217 : ss_mix.f, 1 ? 16777217 : ss_mixp->f,
+    1 ? 16777217 : (0 ? 2 : ss_f), 1 ? 16777217 : (int)ss_f, 1 ? 16777217 : ss_f > 1, 1 ? 16777217 : !ss_f,
+    1 ? 0.1 : ss_f, 1 ? 0.1f : ss_d, (1 ? 0.1f : ss_ld) * 3, (1 ? 1 : ss_d) / 2, (1 ? 1 : ss_u) / 2,
+    1 ? -1 : ss_u, 1 ? -1 : ~ss_u, 1 ? -1 : ss_us[1], 1 ? -1 : *ss_up, 1 ? -1 : ss_mix.u, 1 ? -1 : ss_mixp->full,
+    1 ? -1 : ss_mix.narrow, 1 ? -1 : ss_uc, 1 ? -1 : ss_ul, 1 ? -1.0 : ss_u, 1 ? -1 : (0 && ss_f), 0 ? ss_u : -1,
+};
+long ss_form_typed_long[] = {
+    1 ? -1 : ss_u, 0 ? ss_u : -1, 1 ? -1 : (ss_u + 1), 1 ? -1 : (ss_us[1] + 1), 1 ? -1 : (*ss_up + 1), 1 ? -1 : (ss_mix.u + 1),
+    1 ? -1 : (ss_mix.narrow + 1), 1 ? -1 : (ss_uc + 1), 1 ? 3 : ss_ints[1], 0 && ss_f, 1 || ss_f > 2, (0 && ss_f) ? 4 : 5,
+    1 ? -1 : (int)(ss_f + 1), 1.0 ? 16777217 : ss_f,
+};
+
 enum { SS_FORM_A = ("abc")[2], SS_FORM_B, SS_FORM_C = 2["abc"], SS_FORM_D = *"abc", SS_FORM_E = (1 + 1)["abc"] - 1 };
 int ss_form_enum[] = {SS_FORM_A, SS_FORM_B, SS_FORM_C, SS_FORM_D, SS_FORM_E};
 int ss_form_index[] = {[("\2")[0]] = 7, [4["\1\1\1\1\5"]] = 8, 9};

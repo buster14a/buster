@@ -976,9 +976,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     the index: the address evaluator puts the literal in `.rodata`, reads the element there, and takes the literal
     back if the value is no address in it (`wf_ac_rvalue_cold`, `wf_ac_drop_strings_cold`).
     A floating initializer never stores 0 for an operand it can't evaluate: the value keeps the reason
-    (`WfFloatVal.bad`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An integer
-    one that the address evaluator can't fold is refused too. So `_Generic`, `(int){3}`, `__builtin_nanf("")` and the value of a `const` object,
-    which clang and gcc fold there, are refused, not 0.
+    (`WfFloatVal.bad`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An operand
+    that is not evaluated keeps its type, which can be the whole expression's: `1 ? 16777217 : f` is 16777216 when
+    `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
+    something the evaluator reads (`BUSTER_WF_CONST_CLS_NONE`). So `_Generic`, `(int){3}`, `__builtin_nanf("")` and
+    the value of a `const` object, which clang and gcc fold there, are refused, not 0.
   - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
     from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
     cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.

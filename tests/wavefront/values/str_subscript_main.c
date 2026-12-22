@@ -48,6 +48,8 @@ extern _Complex double ss_form_complex;
 extern struct { float x; int n; double y; } ss_form_struct[2];
 extern int ss_form_from_double;
 extern double ss_form_addr[9];
+extern double ss_form_typed[30];
+extern long ss_form_typed_long[14];
 extern int ss_form_enum[5];
 extern int ss_form_index[];
 extern unsigned long ss_form_sizes[5];
@@ -102,6 +104,14 @@ int main(void)
     for (int i = 0; i < 9; i += 1)
     {
         printf("form_addr %d %g\n", i, ss_form_addr[i]);
+    }
+    for (int i = 0; i < 30; i += 1)
+    {
+        printf("form_typed %d %.17g\n", i, ss_form_typed[i]);
+    }
+    for (int i = 0; i < 14; i += 1)
+    {
+        printf("form_typed_long %d %ld\n", i, ss_form_typed_long[i]);
     }
     for (unsigned long i = 0; i < ss_form_sizes[1] / sizeof(int); i += 1)
     {
