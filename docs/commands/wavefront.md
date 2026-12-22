@@ -1662,7 +1662,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit, `--copies` (4 cases) and `--check-placements` (6 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
   - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and

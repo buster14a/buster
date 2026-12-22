@@ -1652,7 +1652,8 @@ static int wfb_self_test_pair(void)
 }
 
 // The arm limit: BUSTER_WFB_MAX_VARIANTS arms all split out with their own label and command, and one more is counted
-// rather than dropped, so that wfb_pair_main refuses it (#5929).
+// rather than dropped. wfb_pair_main, given that one more, returns 2 and runs nothing: every run that starts writes a line
+// to the raw stream or fails with 1, so an empty stream and a 2 mean no arm ran (#5929).
 static int wfb_self_test_pair_arms(void)
 {
     bool ok = true;
@@ -1677,15 +1678,67 @@ static int wfb_self_test_pair_arms(void)
             ok = labels[arm] == names[arm] && argvs[arm][0] == command && argvs[arm][1] == NULL;
         }
     }
-    if (ok)
+    int refused = -1;
+    long raw_bytes = -1;
+    FILE* raw = tmpfile();
+    // The refusal's message is expected here, so it is kept out of the self-test's output.
+    fflush(stderr);
+    const int saved_stderr = dup(STDERR_FILENO);
+    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (raw != NULL && saved_stderr >= 0 && null_fd >= 0)
     {
-        printf("wf_bench --self-test: --pair arm limit PASS (%d arms split, one more is counted)\n", BUSTER_WFB_MAX_VARIANTS);
+        char label[] = "arm";
+        char command[] = "/bin/true";
+        char separator[] = ":::";
+        char* groups[3 * (BUSTER_WFB_MAX_VARIANTS + 1)];
+        for (int arm = 0; arm <= BUSTER_WFB_MAX_VARIANTS; arm += 1)
+        {
+            groups[3 * arm] = label;
+            groups[3 * arm + 1] = command;
+            groups[3 * arm + 2] = separator;
+        }
+        const WfbPairConfig config = {
+            .reps = 1,
+            .repeat = 1,
+            .copies = 0,
+            .copy_dir = "/tmp",
+            .src_bytes = 0u,
+            .raw = raw,
+            .sibling = -1,
+            .sib_max = 100.0,
+        };
+        (void)dup2(null_fd, STDERR_FILENO);
+        refused = wfb_pair_main(groups, 3 * (BUSTER_WFB_MAX_VARIANTS + 1) - 1, &config);
+        fflush(stderr);
+        (void)dup2(saved_stderr, STDERR_FILENO);
+        raw_bytes = ftell(raw);
     }
-    else
+    if (null_fd >= 0)
+    {
+        close(null_fd);
+    }
+    if (saved_stderr >= 0)
+    {
+        close(saved_stderr);
+    }
+    if (raw != NULL)
+    {
+        fclose(raw);
+    }
+    const bool refusal_ok = refused == 2 && raw_bytes == 0;
+    if (!ok)
     {
         fprintf(stderr, "FAIL self-test (--pair arm limit): %d arms or one more did not split as given\n", BUSTER_WFB_MAX_VARIANTS);
     }
-    return ok ? 0 : 1;
+    else if (!refusal_ok)
+    {
+        fprintf(stderr, "FAIL self-test (--pair arm limit): %d arms returned %d with %ld raw bytes (want 2 and 0)\n", BUSTER_WFB_MAX_VARIANTS + 1, refused, raw_bytes);
+    }
+    else
+    {
+        printf("wf_bench --self-test: --pair arm limit 2/2 PASS (%d arms split, one more is counted; %d arms return 2 and run nothing)\n", BUSTER_WFB_MAX_VARIANTS, BUSTER_WFB_MAX_VARIANTS + 1);
+    }
+    return (ok && refusal_ok) ? 0 : 1;
 }
 
 // --copies, three cases. (1) Two arms of two copies each, with the file bias of buster#5749's sqlite3.c record shaped:
