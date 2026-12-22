@@ -2868,7 +2868,11 @@ discards them, and an attribute's own arguments are read only for the attributes
 - **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 249 invalid one-line units, each refused by clang and gcc, and
   `tokens-ok.txt` 93 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
-- **Cost:** COSTTEXT
+- **Cost** on the 9700X against `c574726`: 0.82% more user instructions on `sqlite3.c` (0.72% on `shell.c`, 0.80% on
+  Lua, 0.82% on musl, 0.13% on a hello), about half of them the pairs', and 0.1% to 1.4% fewer mispredicts. Wall time by
+  `wf_bench --pair --copies 4` at four placements: 0.995 to 1.007 on `sqlite3.c`, 1.000 to 1.009 on `shell.c`, 0.996 to
+  1.003 on Lua and 1.003 to 1.010 on musl. Asking before every statement in the production build costs another 0.28%
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5836-skipped-tokens-2026-12-22)).
 
 ## Where a `#` starts a directive (#5912)
 
