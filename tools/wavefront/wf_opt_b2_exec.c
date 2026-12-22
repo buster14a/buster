@@ -814,6 +814,16 @@ static void b2x_fault_func(B2xFaults* f)
 // 5. The suite
 // ---------------------------------------------------------------------------
 
+static void b2x_add_shapes(WfB2iShapes* to, const WfB2iShapes* from)
+{
+    uint64_t* const t = (uint64_t*)to;
+    const uint64_t* const f = (const uint64_t*)from;
+    for (size_t i = 0u; i < sizeof(*to) / sizeof(uint64_t); i += 1u)
+    {
+        t[i] += f[i];
+    }
+}
+
 static const char* const b2x_form_names[WF_B2I_FORM_IMM] = { "register", "[base]", "[base + index]", "[rip]", "[frame]", "[spill slot]" };
 
 // Whether the matching functions ran every shape of operation that B2 makes of MOD: operation, width, operand form and
@@ -873,7 +883,8 @@ static bool b2x_covers(const WfB2iShapes* ran, const WfOptModule* mod)
 static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faults)
 {
     B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
-    WfB2iShapes* const shapes = (WfB2iShapes*)calloc(1u, sizeof(WfB2iShapes));
+    WfB2iShapes* const shapes = (WfB2iShapes*)calloc(2u, sizeof(WfB2iShapes)); // all functions', then one's
+    uint32_t known_runs[BUSTER_B2X_COUNT(b2x_known)] = { 0u };
     B2xFaults f = {
         .suite = s,
         .tally = {
@@ -897,8 +908,17 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         const B2xCase* const c = &s->gen.cases[i];
         const B2xKnown* const known = b2x_known_fault(c->name);
         const enum B2xVerdict want = known != NULL ? (enum B2xVerdict)known->verdict : B2X_MATCH;
-        const enum B2xVerdict got = b2x_run_case(s, c, known == NULL ? inputs : BUSTER_B2X_RUN_CAP, known == NULL ? shapes : NULL, &runs);
+        memset(&shapes[1], 0, sizeof(shapes[1]));
+        const enum B2xVerdict got = b2x_run_case(s, c, known == NULL ? inputs : BUSTER_B2X_RUN_CAP, &shapes[1], &runs);
         counts[got] += 1u;
+        if (known != NULL)
+        {
+            known_runs[known - b2x_known] += 1u;
+        }
+        if (got == B2X_MATCH)
+        {
+            b2x_add_shapes(shapes, &shapes[1]);
+        }
         // K-RA loses a value where every register is live (#5946), and which functions that hits depends on its choices.
         // So a function with that many values may go wrong, but only where the checker rejects it.
         if (got != want && c->inputs == B2X_RANDOM && b2x_checker_rejects(s, s->mod.syms[b2x_symbol(s, c->name)].func_idx))
@@ -917,6 +937,14 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
             {
                 fprintf(stderr, "[exec] FAIL: %s %s: %s\n", c->name, b2x_verdict_names[got], s->pair.why);
             }
+        }
+    }
+    for (uint32_t i = 0u; ok && i < BUSTER_B2X_COUNT(b2x_known); i += 1u)
+    {
+        if (known_runs[i] == 0u)
+        {
+            fprintf(stderr, "[exec] FAIL: no function is called %s, which b2x_known lists\n", b2x_known[i].name);
+            wrong += 1u;
         }
     }
     const uint64_t t1 = b2x_now_ns();
