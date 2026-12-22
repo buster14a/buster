@@ -1,10 +1,10 @@
 # SPMD C and ISPC in `buster-wf-opt`
 
-**Status: a contract. Nothing here is built yet.** It says what SPMD C means, which ISPC programs will compile, and how both
-become AVX-512 code. The issues for the milestones below are filed once it is accepted. Part of
-[#5520](https://github.com/buster14a/buster/issues/5520). Every measurement is from the Ryzen 7 9700X, in
-[this record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/spmd-s0-2026-12-22) unless another
-is named.
+**Status: a contract. Nothing here is built yet.** It says what SPMD C means, which ISPC programs will compile, and how
+both become AVX-512 code. The issues for the milestones below are filed once it is accepted. Part of
+[#5520](https://github.com/buster14a/buster/issues/5520). Every measurement is from the Ryzen 7 9700X, in [this
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/spmd-s0-2026-12-22) unless another is
+named.
 
 SPMD code is written for one element and runs on many at once, one in each lane of a vector. There are two ways in:
 
@@ -17,13 +17,12 @@ SPMD code is written for one element and runs on many at once, one in each lane 
 .ispc -> a new ISPC front end (buster-ispc) -----+
 ```
 
-K-Gang is a new pass from IR to IR. `buster-wf-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>` gives
-every compiler without SPMD.
+K-Gang is a new pass from IR to IR. `buster-wf-cc` doesn't change by a byte: it compiles the serial loop that `<spmd.h>`
+gives every compiler without SPMD.
 
 **What it is for.** SQLite, Lua, musl and RAD hold almost no loops that would gain, by the counts that closed
 [#4967](https://github.com/buster14a/buster/issues/4967) and [#4969](https://github.com/buster14a/buster/issues/4969). The
-gain is
-for code written this way, and for ISPC code that exists.
+gain is for code written this way, and for ISPC code that exists.
 
 ## Contents
 
@@ -53,10 +52,8 @@ int keep_small(uint32_t* restrict out, const uint32_t* restrict in, int n, uint3
 ```
 
 Read as a plain `for`, this is right, and that reading is its definition. `foreach` adds one promise: the iterations don't
-depend on
-each other, except through the few constructs that say how. Here `lane_claim` gives each kept element the next place, as
-`kept++`
-would.
+depend on each other, except through the few constructs that say how. Here `lane_claim` gives each kept element the next
+place, as `kept++` would.
 
 ## The words
 
@@ -70,9 +67,8 @@ would.
 | `_Uniform` | `uniform` | A declaration inside: one object for the whole gang |
 
 The words are reserved identifiers, which C leaves to compilers. The short names are macros, and `SPMD_NO_SHORT_NAMES`,
-defined first,
-leaves them out. `buster-wf-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header (`lane_claim`,
-[and more](#lane-operations)).
+defined first, leaves them out. `buster-wf-opt` defines `__SPMD_C__` as 1. Lane operations are functions of the header
+(`lane_claim`, [and more](#lane-operations)).
 
 **In every other compiler** the header gives the serial meaning. It needs C11 and nothing else:
 
@@ -137,23 +133,18 @@ Without `SPMD_ONE_LANE` a file that uses `_Gang` doesn't compile elsewhere, sinc
 These rules are about the source, never about what the optimizer can prove, so a program's validity doesn't change with a
 compiler version.
 
-- **A region** is the body of a `_Foreach` or of a `_Gang(N)` block. A function that it calls, whose body is in the unit, is
-  checked
-  as if that body were written in place.
-- **A shared object** is declared outside the region, or inside it with `_Uniform`. Memory from outside, reached through any
-  pointer, is
-  shared. **Every other object is one per lane.** The index of a `_Foreach` is one per lane wherever it is declared.
+- **A region** is the body of a `_Foreach` or of a `_Gang(N)` block. A function that it calls, whose body is in the unit,
+  is checked as if that body were written in place.
+- **A shared object** is declared outside the region, or inside it with `_Uniform`. Memory from outside, reached through
+  any pointer, is shared. **Every other object is one per lane.** The index of a `_Foreach` is one per lane wherever it is
+  declared.
 - **A uniform expression** uses only constants, shared objects at uniform addresses, `lane_count()` and gang-wide results,
-  with C's
-  operators on those. `p[i]` is uniform if `p` and `i` are. A call is uniform if its arguments are and it is a `const`
-  function or a
-  math builtin. **Every other expression varies,** `lane_index() * 0` included.
+  with C's operators on those. `p[i]` is uniform if `p` and `i` are. A call is uniform if its arguments are and it is a
+  `const` function or a math builtin. **Every other expression varies,** `lane_index() * 0` included.
 - **A varying condition** decides about a statement if it stands in an `if`, `switch`, loop condition, `?:`, `&&` or `||`
-  around it, or
-  led to a `break` or `continue` before it in the same loop.
+  around it, or led to a `break` or `continue` before it in the same loop.
 - **A lane is there** at a statement if its own conditions led it there. A lane that isn't there does nothing: no memory
-  access, no
-  trap, no call, no effect.
+  access, no trap, no call, no effect.
 
 ## `_Foreach`
 
@@ -163,16 +154,15 @@ _Foreach ( init ; condition ; step ) clauses statement       clauses: _Gang(N), 
 
 ### Form
 
-- **`init`** declares one integer index with its first value, or assigns one to an outer local integer. An outer index has the
-  serial
-  loop's final value afterwards.
+- **`init`** declares one integer index with its first value, or assigns one to an outer local integer. An outer index has
+  the serial loop's final value afterwards.
 - **`condition`** compares the index with `<`, `<=`, `>` or `>=` to a bound that uses no object that the body assigns.
 - **`step`** is `++`, `--`, `+= c` or `-= c`, for a constant c that isn't 0 and leads towards the bound.
-- **The body** doesn't assign the index or take its address. A loop that would overflow its index or never end is undefined.
+- **The body** doesn't assign the index or take its address. A loop that would overflow its index or never end is
+  undefined.
 - **`continue`** ends the iteration. A `goto` stays inside the body.
 - **Errors:** `break` and `return` of the loop, `goto` across its boundary, `volatile`, atomics, inline `asm`, `static`
-  locals, arrays of
-  variable length, `alloca`, and `#pragma STDC FENV_ACCESS ON`.
+  locals, arrays of variable length, `alloca`, and `#pragma STDC FENV_ACCESS ON`.
 - **A `_Foreach` inside a region** is an ordinary loop of each lane.
 
 ### Independence
@@ -183,9 +173,8 @@ _Foreach ( init ; condition ; step ) clauses statement       clauses: _Gang(N), 
 - objects declared in the body, which each iteration has for itself;
 - bytes written inside `_Ordered`, if other iterations touch them only inside `_Ordered` too.
 
-A neighbour in one bit-field unit counts as the same byte. **Breaking this rule is undefined behaviour, as breaking `restrict`
-is.**
-Within one iteration everything happens in C's order.
+A neighbour in one bit-field unit counts as the same byte. **Breaking this rule is undefined behaviour, as breaking
+`restrict` is.** Within one iteration everything happens in C's order.
 
 ### What may cross iterations
 
@@ -199,15 +188,13 @@ Each construct gives what the serial loop gives, in the order of iterations, wha
 | `s *= e`, `s &= e`, `s \|= e`, `s ^= e` | The same for a product and for bits |
 | `last = e` | A scalar that the body assigns and never reads. It ends with the value from the last iteration that assigned it, and is unchanged if none did |
 
-- **Variables:** `k`, `s` and `last` are outer locals whose address is taken nowhere else, so no pointer reaches them. A name
-  in a
-  construct belongs to it alone: `_Ordered { out[j] = k; }` beside `j = lane_claim(&k, 1)` is an error.
-- **One kind of operator for each `s`:** `s += x; s *= 2;` depends on the order, so it is an error. A sum's four forms are one
-  kind.
-- **One place each:** one `_Ordered` in a body and one claim for each counter, outside inner loops. Two blocks that write one
-  log
-  would give `A0 A1 B0 B1`, where the serial loop gives `A0 B0 A1 B1`. Sums and last values may stand anywhere, more than
-  once.
+- **Variables:** `k`, `s` and `last` are outer locals whose address is taken nowhere else, so no pointer reaches them. A
+  name in a construct belongs to it alone: `_Ordered { out[j] = k; }` beside `j = lane_claim(&k, 1)` is an error.
+- **One kind of operator for each `s`:** `s += x; s *= 2;` depends on the order, so it is an error. A sum's four forms are
+  one kind.
+- **One place each:** one `_Ordered` in a body and one claim for each counter, outside inner loops. Two blocks that write
+  one log would give `A0 A1 B0 B1`, where the serial loop gives `A0 B0 A1 B1`. Sums and last values may stand anywhere,
+  more than once.
 - **A `_Uniform` object** takes only uniform values, and never under a varying condition. So it always equals the serial
   loop's copy.
 
@@ -228,41 +215,41 @@ void histogram(uint32_t* restrict bins, const uint32_t* restrict value, int n)
 ### Calls
 
 - **A function with a body in the unit** is checked as if written in place, as [above](#shared-and-per-lane). One that can
-  call itself
-  counts as having no body.
-- **A function without one, and a call through a pointer,** may stand only in `_Ordered`, and must return. A `const` or `pure`
-  function may
-  stand anywhere, and runs for the lanes that are there.
-- **`sqrt`, `fabs`, `floor`, `ceil`, `trunc`, `rint`, `fma`, `copysign`** and their `float` forms are operations that don't
-  set `errno`.
+  call itself counts as having no body.
+- **A function without one, and a call through a pointer,** may stand only in `_Ordered`, and must return. A `const` or
+  `pure` function may stand anywhere, and runs for the lanes that are there.
+- **`sqrt`, `fabs`, `floor`, `ceil`, `trunc`, `rint`, `fma`, `copysign`** and their `float` forms are operations that
+  don't set `errno`.
 
 ### `_Strict`
 
-A gather, a scatter, `_Ordered` or a serial fallback is an error that names the expression. The loop is then as fast as its
-arithmetic.
+A gather, a scatter, `_Ordered` or a serial fallback is an error that names the expression. The clause constrains the code
+that is made. It promises no speed.
 
 ## `_Reduce`
 
-`_Reduce(+ : s)` and `_Reduce(* : s)` let a `float` or `double` sum or product be made in another order. Without the clause `s
-+= e` on a
-float is an error, because the serial order can't be kept in lanes. `s` follows the rules for variables above, and takes `+=`
-and `-=`, or
-`*=`.
+`_Reduce(+ : s)` and `_Reduce(* : s)` let a `float` or `double` sum or product be made in another order. Without the
+clause `s += e` on a float is an error, because the serial order can't be kept in lanes. `s` follows the rules for
+variables above, and takes `+=` and `-=`, or `*=`.
 
 **The order is fixed for each lane count W:**
 
-1. Element i, counted from 0, belongs to lane i mod W. Every lane starts at `-0.0` for a sum or `1.0` for a product, and takes
-   its
-   own terms in order.
-2. After the last element the lanes are combined in halves: for h = W/2, W/4, ... 1, lane r takes lane r + h, for each r below
-   h.
+1. Element i, counted from 0, belongs to lane i mod W. Every lane starts at `-0.0` for a sum or `1.0` for a product, and
+   takes its own terms in order.
+2. After the last element the lanes are combined in halves: for h = W/2, W/4, ... 1, lane r takes lane r + h, for each r
+   below h.
 3. The result is the first value of `s`, then lane 0. A loop without iterations leaves `s` as it was.
 
-Each step is rounded in the type of `s`. A product and a sum are fused only where the plain loop's would be. A result that is
-NaN is
-some NaN: its payload isn't defined. W is fixed when the unit is compiled, `--opt-report` prints it, and `_Gang(N)` fixes it
-in the
-source.
+Each step is rounded in the type of `s`. A product and a sum are fused only where the plain loop's would be. A result that
+is NaN is some NaN: its payload isn't defined.
+
+**Who fixes W:**
+
+- **`_Gang(N)`** fixes it in the source. The result then has the same bits at every `-O` level, since such a loop [never
+  falls back](#errors-and-fallback).
+- **Without it** the compiler chooses, when it compiles the unit, and `--opt-report` prints the number. A loop that falls
+  back has one lane, and its order is the plain loop's: `s` takes each term in turn. That is `<spmd.h>`'s meaning in other
+  compilers too.
 
 ```c
 float dot(const float* x, const float* y, int n)
@@ -278,9 +265,8 @@ float dot(const float* x, const float* y, int n)
 
 ## `_Gang(N)`
 
-N is 4, 8, 16, 32 or 64. The lanes run in step: **those that are there finish each full expression before any of them starts
-the
-next.** So lanes can see each other's work, which `_Foreach` alone never allows.
+N is 4, 8, 16, 32 or 64. The lanes run in step: **those that are there finish each full expression before any of them
+starts the next.** So lanes can see each other's work, which `_Foreach` alone never allows.
 
 ```c
 void neighbour(int out[32])
@@ -298,29 +284,23 @@ void neighbour(int out[32])
 - **Writing one shared object** needs a uniform value, and happens once if any lane is there. `total += 1` adds 1, not N.
   `box[0] = lane_index() * 0` is an error.
 - **Any other way for two lanes to touch one byte in the same full expression,** one of them writing, is undefined. That
-  includes
-  `box[me] = box[(me + 1) % 32]`: read into a lane's own object first.
-- **Conditions:** `if (c) A else B` runs A for the lanes where c holds, then B for the rest, and then they go on together. The
-  lanes of a
-  loop leave one by one, and the loop ends with the last. An arm that no lane takes does nothing.
+  includes `box[me] = box[(me + 1) % 32]`: read into a lane's own object first.
+- **Conditions:** `if (c) A else B` runs A for the lanes where c holds, then B for the rest, and then they go on together.
+  The lanes of a loop leave one by one, and the loop ends with the last. An arm that no lane takes does nothing.
 - **`_Ordered`** runs for one lane at a time, in the order of lanes.
 - **Per-lane objects** may have their address taken. Another lane may not use that address.
 - **`_Gang(N) _Strict { ... }`** has the clause's meaning for a block.
 - **Errors:** those of `_Foreach`, a `continue` of a loop around the block, and a gang inside a region.
 
-**As a clause of a loop,** `_Foreach (...) _Gang(N)` runs iteration k in lane k mod N, one group of N after another. The rules
-of
-`_Foreach` hold for every object outside the body. So there `total += 1` adds one per iteration, as in the serial loop, and
-lanes talk
-only through lane operations. A `_Uniform` object inside follows the rules of a gang. In a last group that isn't full, the
-other lanes
-aren't there.
+**As a clause of a loop,** `_Foreach (...) _Gang(N)` runs iteration k in lane k mod N, one group of N after another. The
+rules of `_Foreach` hold for every object outside the body. So there `total += 1` adds one per iteration, as in the serial
+loop, and lanes talk only through lane operations. A `_Uniform` object inside follows the rules of a gang. In a last group
+that isn't full, the other lanes aren't there.
 
 ## Lane operations
 
-`lane_claim` stands in any `_Foreach`. The others need a `_Gang(N)`, since they show how many lanes there are. They look only
-at the
-lanes that are there.
+`lane_claim` stands in any `_Foreach`. The others need a `_Gang(N)`, since they show how many lanes there are. They look
+only at the lanes that are there.
 
 | Operation | Result |
 | --- | --- |
@@ -345,47 +325,39 @@ x is a scalar of any arithmetic or pointer type. A gang-wide result is uniform.
 4. Only then may a loop fall back. Each message names the loop's line and the expression.
 
 **One kind of conflict beyond the rules is an error,** when nothing around it is conditional: every iteration writes one
-address, or
-`a[i]` stands beside `a[i + c]` for a constant c that is a multiple of the step and not 0, and one of the two is a write.
-Other suspicions
-are printed by `--spmd-report`, and never refuse a program.
+address, or `a[i]` stands beside `a[i + c]` for a constant c that is a multiple of the step and not 0, and one of the two
+is a write. Other suspicions are printed by `--spmd-report`, and never refuse a program.
 
-**Fallback:** a loop without lane operations may take the serial loop, which gives the same result except for `_Reduce`'s
-order.
-`--opt-report` says so and why, and `--opt-strict` makes it an error. At `-O0` this is the normal case. A loop with `_Strict`
-and a
-function with lane operations use the vector path at every level, or the unit fails with the reason. **It never runs with one
-lane in silence.**
+**Fallback:** a loop with neither `_Gang(N)` nor `_Strict` may take the serial loop. It gives the same result, but for the
+order of a [`_Reduce`](#_reduce). `--opt-report` says so and why, and `--opt-strict` makes it an error. At `-O0` this is
+the normal case.
+
+**`_Gang(N)` and `_Strict` ask for the vector path.** They get it at every level, or the unit fails with the reason. Lane
+operations need a `_Gang(N)`, so none of them ever runs with one lane in silence.
 
 ## ISPC
 
-`buster-ispc` takes unmodified `.ispc` files and writes an object and a C header, for the targets `avx512skx-x4` to `-x64` and
-`avx512icl-x4` to `-x64`. Another target is refused by name. The language is that of ispc 1.32.
+`buster-ispc` takes unmodified `.ispc` files and writes an object and a C header, for the targets `avx512skx-x4` to `-x64`
+and `avx512icl-x4` to `-x64`. Another target is refused by name. The language is that of ispc 1.32.
 
 - **The gang is the target's,** never split and never resized. Several registers for one gang are one step: each row is
-  finished for
-  all of them before the next row starts.
+  finished for all of them before the next row starts.
 - **Writes are seen by the other lanes after the next sequence point,** as ispc promises. No memory row moves past another
-  unless no
-  two lanes can meet there.
+  unless no two lanes can meet there.
 - **Lanes meet again at the first point that all their paths reach.** The arms of a condition run in source order, so the
-  guide's
-  example of a uniform variable changed in both arms ends at 10.
+  guide's example of a uniform variable changed in both arms ends at 10.
 - **C's differences:** `varying` is the default, there are no integer promotions, and `int64` ranks above `float`.
 - **`launch` and `sync`** call `ISPCAlloc`, `ISPCLaunch` and `ISPCSync`, so a program's own task system links unchanged.
-- **Tests:** ispc's own. Of its 1,641 test programs, its rules skip 6 at each width here (three for AMX, three for Xe). The
-  expected
-  values are computed by code that our compiler also compiles, so the arrays from ispc 1.32's build are frozen and compared
-  too. The
-  BSD-3 sources stay outside this repository, read from the release's archive by hash.
+- **Tests:** ispc's own. Of its 1,641 test programs, its rules skip 6 at each width here (three for AMX, three for Xe).
+  The expected values are computed by code that our compiler also compiles, so the arrays from ispc 1.32's build are
+  frozen and compared too. The BSD-3 sources stay outside this repository, read from the release's archive by hash.
 
 ## How it is built
 
 ### K-Gang
 
-It takes the per-lane IR of one region and writes vector IR. A row that is the same in every lane stays one row, a row that
-varies
-becomes one for each register of the gang.
+It takes the per-lane IR of one region and writes vector IR. A row that is the same in every lane stays one row, a row
+that varies becomes one for each register of the gang.
 
 | Step | What it does | How |
 | --- | --- | --- |
@@ -395,22 +367,18 @@ becomes one for each register of the gang.
 | Count | How many rows each row becomes, and where they start | A table by opcode and shape, then a prefix sum |
 | Write | The vector rows | Common operations in batches of 16. Memory, phis, blends and calls one by one, from a compressed list |
 
-Shape, count and most of the writing work on rows, and are data-parallel. The order and the masks go by blocks, of which there
-are
-fewer, and stay sequential: a block's mask needs its predecessors'. S2 has to show by measurement that this costs little.
+Shape, count and most of the writing work on rows, and are data-parallel. The order and the masks go by blocks, of which
+there are fewer, and stay sequential: a block's mask needs its predecessors'. S2 has to show by measurement that this
+costs little.
 
-An arm with a once-per-gang effect, a call, `_Ordered` or an inner loop is entered by a branch on its mask. Any other arm of
-less than
-about 50 instructions runs masked, since a test costs more than it saves
-([payoff record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/simd-payoff-model-2026-12-21)). A
-gather, a
-scatter or a division counts by its µops there, because it costs as much on an empty mask.
+An arm with a once-per-gang effect, a call, `_Ordered` or an inner loop is entered by a branch on its mask. Any other arm
+of less than about 50 instructions runs masked, since a test costs more than it saves ([payoff
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/simd-payoff-model-2026-12-21)). A
+gather, a scatter or a division counts by its µops there, because it costs as much on an empty mask.
 
-**The ISPC front end** reuses the lexer and the preprocessor, which are vectorized, with ispc's words. Copying a template's
-tokens is data-
-parallel. Declarations with their scopes and the choice of an overload have an order in the language. I1 has to measure what
-stays
-scalar.
+**The ISPC front end** reuses the lexer and the preprocessor, which are vectorized, with ispc's words. Copying a
+template's tokens is data- parallel. Declarations with their scopes and the choice of an overload have an order in the
+language. I1 has to measure what stays scalar.
 
 ### Vector rows in the IR
 
@@ -421,9 +389,34 @@ scalar.
 | `flags` | Stays as it is: its 16 bits are all used |
 | Rows shared with #5994 | `vec.un` and `vec.bin`, at 32 and 64 bytes. Comparisons differ, since at 64 bytes they give a mask |
 | New rows | About 16: load, store, gather, scatter, compress, expand, blend, compare, fused multiply-add, shift by a count for each lane, permutes of one and of two tables, conversions, operations on masks, a test of a mask, and moves between masks and integers. 87 of 128 opcodes are used |
-| Masks | Loads, stores, gathers, scatters and divisions carry one. **All other rows are total:** they have a result for every input and no `nsw`, `nuw` or `exact`, so they may run for lanes that aren't there. A shift by the width or more gives 0 or the sign, for bytes too. A conversion to an integer gives x86's `0x80...` where C leaves it undefined |
 | Gather | Three operands: base, index, mask. Lanes that aren't there read 0, and a blend follows where another value is wanted |
 | Scatter | Four operands, so it uses the `call_args` list. Every pass asks one trait, "has a list", in place of the test for `CALL` |
+
+### Lanes that aren't there
+
+Each row is of one of three kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
+
+| Kind | Rows | In a lane that isn't there |
+| --- | --- | --- |
+| Masked | Loads, stores, gathers, scatters | No access, so no fault. A load or a gather gives 0 |
+| Guarded | Integer division and remainder | The divisor becomes 1, so nothing traps |
+| Total | All others | It runs, and its result isn't used |
+
+**A total row has a result for every input, and no effect but the floating-point status flags:**
+
+- Integer arithmetic wraps, with no `nsw`, `nuw` or `exact`. A shift by the width or more gives 0 or the sign, for bytes
+  too.
+- Floating-point arithmetic, division, square root, fused multiply-add, comparisons and conversions give IEEE 754's
+  result, NaN and infinities included. A conversion to an integer that doesn't hold the value gives x86's `0x80...`, or
+  all ones if it is unsigned.
+
+**The floating-point environment** in a region is C's default: round to nearest, every exception masked, no flushing of
+subnormals. A region may raise flags that the serial loop wouldn't. C allows both while `FENV_ACCESS` is off, and makes
+running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error, which is the
+only check there is. Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
+
+The interpreter that runs per-lane IR marks every result of a lane that isn't there as undefined, so a use of one is
+found.
 
 ### Machine operations, registers and the frame
 
@@ -435,17 +428,16 @@ scalar.
 | Gather and scatter | Both clear their mask, so K-Emit copies it to `k7` first, 1 µop beside 40 or more. `k7` never holds a value between instructions, and the allocator has `k1` to `k6`. A gather writes its result before it has read its index, so the two need different registers. The allocator and the spill code already keep an untied result apart from its sources, and B2's checker will require it |
 | Registers | 32 vector registers, in functions with wide rows alone. Masks need eviction, expiry and saves of 8 bytes. #5994's 64-byte builtins use `zmm16` and up and `k1` inside one operation, so in such functions those count as changed by it |
 | Stack | 64-byte slots in functions with wide rows. The prologue stays `-O0`'s up to `sub rsp`, since `.eh_frame` is read from those bytes, and `and rsp, -64` follows. Slots, and objects aligned to more than 16 bytes, lie above the outgoing arguments, which round up to 64. `rsp` doesn't move in the body |
-| Upper halves | `vzeroupper` before a call out of the function and before its return, if it wrote a `ymm` or `zmm` register |
+| Upper halves | A function that wrote a `ymm` or `zmm` register runs `vzeroupper` before a call that leaves the code K-Gang made, and before its return. It does not where an argument or the result is itself in a `ymm` or `zmm` register, once [#5849](https://github.com/buster14a/buster/issues/5849) passes any so. Nothing else is alive in a vector register at a call: System V lets a callee change all of them, so live values are in their slots by then |
 | Checkers | The IR verifier, both interpreters and B2's checker learn each row in the pull request that adds it |
 | Allowed instructions | The gate disassembles each object and assembles it again with GNU `as`, given exactly the target's features. GNU `as` refuses `vpermb` and `vpcompressb` for `x86-64-v4`; LLVM's assembler takes them |
 
 ## Defaults
 
-From S0, which timed hand-written stand-ins for K-Gang's output. Its rules were written down before the timings, and the
-record says
-where a prediction was wrong. The figures are for `znver5` code; `x86-64-v4` differs only where it is named. None of these
-defaults
-belongs to the language: `_Reduce`'s order for a given number of lanes is the only thing a program can see.
+From S0, which timed **hand-written stand-ins** for K-Gang's output. No compiled SPMD code exists, and the gates of S2 to
+S4 are what will measure it. Its rules were written down before the timings, and the record says where a prediction was
+wrong. The figures are for `znver5` code; `x86-64-v4` differs only where it is named. None of these defaults belongs to
+the language: `_Reduce`'s order for a given number of lanes is the only thing a program can see.
 
 | Choice | Default | Measured |
 | --- | --- | --- |
@@ -468,18 +460,17 @@ belongs to the language: `_Reduce`'s order for a given number of lanes is the on
 | The same for `x86-64-v4` | 12.2 | 14.3 | 1.2 |
 | Escape-time, an image | 29.7 | 30.8 | 15.7 |
 
-A matrix product written for one element gains little over clang's i-k-j loop. The two fast forms are tiled in their source,
-and SPMD C
-needs the same. On escape-time the model leads ispc because it keeps the loop's counter as one value, which [K-Gang](#k-gang)
-must do too.
+A matrix product written for one element gains little over clang's i-k-j loop. The two fast forms are tiled in their
+source, and SPMD C needs the same. On escape-time the model leads ispc because it keeps the loop's counter as one value,
+which [K-Gang](#k-gang) must do too.
 
 ## Milestones
 
 | | Work | Gate |
 | --- | --- | --- |
 | **S1** | `v256`, `v512` and masks inside a function, after #5994's builtins are on `main`. C's own vector types stay as #5994 and [#5849](https://github.com/buster14a/buster/issues/5849) leave them | Encodings equal LLVM's; native code equals both interpreters; legal for `x86-64-v4`; objects of SQLite, Lua and RAD byte for byte the same, and compile time within 1% |
-| **S2** | `_Foreach` on bodies without inner loops, several registers, sums, last turns, `<spmd.h>`, `--spmd-lanes=N` | At 8 to 64 lanes and 8 to 64 bits an element: results equal clang's serial loop, and `_Reduce` its tree; the report shows that the width was used. At 4,096 elements in L1 and in the mean over lengths 1 to 256, at most 1.1 times clang's cycles where clang vectorizes. One register against two for simple loops is settled by a rule written first |
-| **S3** | Inner loops, per-lane arrays, calls, `_Gang(N)`, lane operations, `lane_claim`, `_Ordered` | Native code equals an interpreter that runs the lanes in step; the matrix product written for one element takes at most 1.25 times the model's cycles (26.6 flops a cycle at order 96), and tiled by hand in SPMD C at most 1.25 times `hand_matmul_f32`'s (60) |
+| **S2** | `_Foreach` on bodies without inner loops, the clause `_Gang(N)`, several registers, sums, last turns, `<spmd.h>`, `--spmd-lanes=N` | At 8 to 64 lanes and 8 to 64 bits an element: results equal clang's serial loop, and `_Reduce` its tree, with the same bits at every `-O` level under `_Gang(N)`; the report shows that the width was used. At 4,096 elements in L1 and in the mean over lengths 1 to 256, at most 1.1 times clang's cycles where clang vectorizes. One register against two for simple loops is settled by a rule written first |
+| **S3** | Inner loops, per-lane arrays, calls, `_Gang(N)` blocks, lane operations, `lane_claim`, `_Ordered` | Native code equals an interpreter that runs the lanes in step; the matrix product written for one element takes at most 1.25 times the model's cycles (26.6 flops a cycle at order 96), and tiled by hand in SPMD C at most 1.25 times `hand_matmul_f32`'s (60) |
 | **S4** | Byte arithmetic in bytes, strides of records, tables in registers, `break` in pure searches, `min` and `max` in `_Reduce` | At most 1.25 times the hand-written code's cycles, `v4` and `znver5` apart |
 | **I1** | ISPC's core language, `task` and `launch`, `export` with a header, templates parsed | [261 named programs](#ispcs-first-261-programs) and a C caller at x4 to x64. Over all eligible programs: no crash and no wrong answer; refusals are counted apart |
 | **I2** | Templates, overloads, references, short vectors | More named programs, the same rule |
@@ -487,37 +478,37 @@ must do too.
 | **Q** | Against ispc 1.32 | Programs, data and flags fixed first. Geometric mean of ispc's cycles over ours at least 1, none under 0.95. Compile time apart. One worker in both task systems |
 
 **Oracles:** clang's serial loop, first under UBSan, for code without lane operations; the tree of `_Reduce`; and an
-interpreter that runs
-per-lane IR in step, written apart from K-Gang, for whatever can see its width.
+interpreter that runs per-lane IR in step, written apart from K-Gang, for whatever can see its width.
 
 ### ISPC's first 261 programs
 
 ispc 1.32's 271 `test-*`, `cfor-*` and `foreach-*` programs without `foreach-double-1`, `test-104`, `test-104_fast`,
-`test-105`,
-`test-105_fast`, `test-139`, `test-140`, `test-141`, `test-147` and `test-148`. They use 12 functions of its library: `abs`,
-`all`, `any`,
-`ceil`, `clamp`, `extract`, `floor`, `insert`, `min`, `reduce_add`, `round` and `sqrt`.
+`test-105`, `test-105_fast`, `test-139`, `test-140`, `test-141`, `test-147` and `test-148`. They use 12 functions of its
+library: `abs`, `all`, `any`, `ceil`, `clamp`, `extract`, `floor`, `insert`, `min`, `reduce_add`, `round` and `sqrt`.
 
 ## First tests
 
 | Test | Result it must have | In |
 | --- | --- | --- |
 | One element before a page that can't be read, then an empty mask; the same for a gather, a scatter and a divisor of 0 in a lane that isn't there | No access, no trap | S1 |
+| Each total row on its worst inputs, with that lane there and not: NaN, infinities, a divisor of 0, counts past the width, values that no integer holds | IEEE's or x86's result; no trap; the lane that isn't there changes nothing | S1 |
 | `if (s[i] < 32) out[i] = 1u << s[i];` for counts 1 and 32 | The second output is untouched | S1 |
+| Wide values and masks alive across a call of a baseline function, and of one that writes all 32 `zmm` and all masks | Every value survives, and `vzeroupper` comes before the first call | S1 |
 | Two scatters and a masked store with one mask, with few registers free | Each uses the whole mask | S1 |
 | A gather and the scatter it feeds, each input used nowhere else, at 64 and 65 rows, in one block and across blocks, spilled or not | Every input is alive; the gather's result and index are in different registers | S1 |
 | Each error of this document, at `-O0` and `-O2` | The same message | S2, S3 |
+| A `_Reduce` under `_Gang(16)` at every `-O` level, for 0 to 33 elements: terms that cancel, `-0.0`, a NaN. Then the same with a forced refusal | The tree's bits each time; the unit fails | S2 |
 | `neighbour`, and the same in ISPC at x32 | Lane 15 reads 16, lane 31 reads 0 | S3, I1 |
 | `total += 1` in a `_Gang(32)` block, and in a `_Foreach` of 100 iterations with `_Gang(32)`; a uniform write in an arm that no lane takes | 1; 100; unchanged | S3 |
 | In a plain `_Foreach`, a `_Uniform` object written after a varying `continue`, or after an inner loop's varying `break` | An error | S3 |
-| A forced refusal of a function with lane operations; `_Gang` in clang without `SPMD_ONE_LANE` | An error; doesn't compile | S3 |
+| A forced refusal of a block with lane operations; `_Gang` in clang without `SPMD_ONE_LANE` | An error; doesn't compile | S3 |
 | Two iterations append after unequal work, the earlier one finishing last | The output is in input order | S3 |
 | The ispc guide's uniform variable, with lanes in both arms | 10 | I1 |
+| Wide arguments and results to and from clang's and gcc's code | The same values | With #5849's convention |
 | A search whose hit is the last byte of a page before one that can't be read; a search that reads `*p[i]` | The right index and no fault; an error | S4 |
 
 ## Left open
 
-- **ISPC's library (I3):** our own, or ispc's BSD-3 `stdlib.ispc`, which calls functions that exist only in LLVM and wouldn't
-  by itself give
-  ispc's bits.
+- **ISPC's library (I3):** our own, or ispc's BSD-3 `stdlib.ispc`, which calls functions that exist only in LLVM and
+  wouldn't by itself give ispc's bits.
 - **After Q:** AVX2 and SSE lanes, filters in place, a gang inside a gang, `_Gang` on functions, `FENV_ACCESS ON`.
