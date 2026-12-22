@@ -914,8 +914,8 @@ static bool import_test_object(ImportTestObject* test, Arena* arena)
     const uint8_t weak = BUSTER_LINK_SYMBOL_WEAK;
     import_test_add_symbol(s, "", 0, 0, SHN_UNDEF, 0, 0, none, 0);
     test->file_symbol = import_test_add_symbol(s, "test.c", ELF64_ST_INFO(STB_LOCAL, STT_FILE), 0, SHN_ABS, 0, 0, none, 0);
-    const uint32_t text_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_TEXT, 0, 0, local, IMPORT_TEST_TEXT);
-    const uint32_t rodata_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_RODATA, 0, 0, local, IMPORT_TEST_RODATA);
+    const uint32_t text_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_TEXT, 0, 0, local | BUSTER_LINK_SYMBOL_SECTION, IMPORT_TEST_TEXT);
+    const uint32_t rodata_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_RODATA, 0, 0, local | BUSTER_LINK_SYMBOL_SECTION, IMPORT_TEST_RODATA);
     import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_SFRAME, 0, 0, none, 0);
     import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_TDATA, 0, 0, local | BUSTER_LINK_SYMBOL_TLS, IMPORT_TEST_TDATA);
     const uint32_t local_function =
@@ -925,7 +925,7 @@ static bool import_test_object(ImportTestObject* test, Arena* arena)
     const uint32_t tls_local = import_test_add_symbol(s, "tls_local", ELF64_ST_INFO(STB_LOCAL, STT_TLS), 0, IMPORT_TEST_TDATA, 0, 8, local | BUSTER_LINK_SYMBOL_TLS, IMPORT_TEST_TDATA);
     import_test_add_symbol(s, "sframe_label", ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE), 0, IMPORT_TEST_SFRAME, 0, 0, none, 0);
     import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_OBJECT), 0, IMPORT_TEST_DATA, 8, 8, local | BUSTER_LINK_SYMBOL_OBJECT, IMPORT_TEST_DATA);
-    const uint32_t base_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_BASE, 0, 0, local, IMPORT_TEST_BASE);
+    const uint32_t base_symbol = import_test_add_symbol(s, "", ELF64_ST_INFO(STB_LOCAL, STT_SECTION), 0, IMPORT_TEST_BASE, 0, 0, local | BUSTER_LINK_SYMBOL_SECTION, IMPORT_TEST_BASE);
     import_test_add_symbol(s, "absolute_local", ELF64_ST_INFO(STB_LOCAL, STT_OBJECT), 0, SHN_ABS, 0x1234, 4, local | BUSTER_LINK_SYMBOL_OBJECT, 0);
     const uint32_t first_global = s->count;
     test->global_function =
@@ -3728,8 +3728,8 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 // small-field kinds and GOT32 read as fixups too (#5030), and the TLSDESC kinds read as fixups (#4944), and a
 // writable+executable section reads unsupported (#5022), a non-alloc section carrying defined symbols
 // keeps its atom (#5069), and .preinit_array sections read as contents (#5027), and init/fini array priorities are
-// arbitrary-length decimal digit slices (#5580).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x7a162066ed658605ull
+// arbitrary-length decimal digit slices (#5580), and a section's own symbol keeps its type (#5898).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x37ff12f5c231c7c0ull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 

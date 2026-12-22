@@ -1516,8 +1516,8 @@ static BUSTER_MAYBE_UNUSED ImportResult import_object_symbols(Link* link, const 
         else if (type == STT_SECTION)
         {
             // The section's own symbol: an unnamed local at the atom's start, a TLS symbol for a TLS section.
-            const uint8_t tls = link_class_is_tls(link->atoms.class[atom]) ? BUSTER_LINK_SYMBOL_TLS : BUSTER_LINK_SYMBOL_NOTYPE;
-            added = link_add_symbol(link, 0, atom, 0, 0, (uint8_t)(BUSTER_LINK_SYMBOL_LOCAL | tls), source);
+            const uint8_t kept = link_class_is_tls(link->atoms.class[atom]) ? BUSTER_LINK_SYMBOL_TLS : BUSTER_LINK_SYMBOL_SECTION;
+            added = link_add_symbol(link, 0, atom, 0, 0, (uint8_t)(BUSTER_LINK_SYMBOL_LOCAL | kept), source);
             failed = added == 0;
         }
         else if (!known || (reserved && !absolute && !common_valid) || (absolute && !link_absolute_fits(0, flags)) || (section != SHN_UNDEF && !reserved && atom == 0) ||
@@ -3279,7 +3279,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
                 uint32_t record_count = (uint32_t)__builtin_popcount(records);
                 const __mmask8 kept = (__mmask8)records;
                 const __m512i flags = _mm512_mask_mov_epi64(_mm512_or_si512(_mm512_or_si512(type, _mm512_slli_epi64(binding, 4)), _mm512_slli_epi64(visibility, BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT)),
-                                                            (__mmask8)section_symbols, _mm512_maskz_mov_epi64((__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
+                                                            (__mmask8)section_symbols, _mm512_mask_mov_epi64(_mm512_set1_epi64(BUSTER_LINK_SYMBOL_SECTION), (__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
                 const uint32_t in_atom = defined | section_symbols;
                 import_store32(object_symbols + first, _mm512_maskz_expand_epi64(kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
                 import_store32(record_names + at, zero, record_count);

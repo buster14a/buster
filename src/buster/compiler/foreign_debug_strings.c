@@ -99,6 +99,10 @@ struct ForeignDebugStringPool
     // Where the block starts in its output section, and the most bytes it may take there.
     uint64_t base;
     uint64_t limit;
+    // Each string's alignment in the block, less 1, for a pool of literals (foreign_literals.c): 0 for a debug section's.
+    // The bytes between strings are zero. And where the last string ends, by the lanes' largest.
+    uint64_t align_mask;
+    uint64_t end;
     // The link's arena, lane 0's between syncs.
     Arena* arena;
     bool allow_compact;
@@ -1127,12 +1131,13 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
                                 }
                                 if (out_offset == UINT64_MAX)
                                 {
-                                    if (len + 1 > pool->limit - merged_bytes || merged_bytes + len + 1 >= UINT32_MAX)
+                                    const uint64_t gap = (0 - merged_bytes) & pool->align_mask;
+                                    if (gap + len + 1 > pool->limit - merged_bytes || merged_bytes + gap + len + 1 >= UINT32_MAX)
                                     {
                                         foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_CAPACITY, 0);
                                         break;
                                     }
-                                    const uint64_t need_buf = merged_bytes + len + 1;
+                                    const uint64_t need_buf = merged_bytes + gap + len + 1;
                                     if (need_buf > merged_cap)
                                     {
                                         uint64_t grow = need_buf - merged_cap;
@@ -1149,7 +1154,11 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
                                         }
                                         merged_cap += grow;
                                     }
-                                    out_offset = merged_bytes;
+                                    if (gap != 0)
+                                    {
+                                        memset(merged_buf + merged_bytes, 0, gap);
+                                    }
+                                    out_offset = merged_bytes + gap;
                                     memcpy(merged_buf + out_offset, mine, len + 1);
                                     merged_bytes = need_buf;
                                     table[slot] = ((uint64_t)expected_hi << 32) | (uint32_t)(out_offset + 1);
@@ -1334,7 +1343,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
                 {
                     mine.candidates[kept] = candidate;
                     kept += 1;
-                    section->kept_bytes += (uint64_t)candidate.length + 1;
+                    section->kept_bytes += ((uint64_t)candidate.length + 1 + pool->align_mask) & ~pool->align_mask;
                 }
             }
             mine.candidate_count = kept;
@@ -1389,6 +1398,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         {
             uint32_t current = UINT32_MAX;
             uint64_t at = 0;
+            uint64_t end = 0;
             for (uint64_t c = 0; c < mine.candidate_count; c += 1)
             {
                 const ForeignDebugStringCandidate candidate = mine.candidates[c];
@@ -1398,8 +1408,21 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
                 memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
                 pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
                 at += (uint64_t)candidate.length + 1;
+                end = at > end ? at : end;
+                const uint64_t gap = (0 - at) & pool->align_mask;
+                if (gap != 0)
+                {
+                    memset(pool->merged + at, 0, gap);
+                }
+                at += gap;
             }
+            __atomic_fetch_max(&pool->end, end, __ATOMIC_RELAXED);
             lane_sync();
+            if (lane == 0)
+            {
+                // Without the last string's own padding.
+                pool->merged_bytes = pool->end;
+            }
             // Pass 3: each string's start and its place, its slot's, with prefetch ahead instead of vpgather.
             const uint32_t* slot_places = pool->slot_places;
             for (uint32_t j = 0; j < mine.owned_count; j += 1)

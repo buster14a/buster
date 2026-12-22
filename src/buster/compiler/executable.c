@@ -438,6 +438,10 @@ struct ExecutableDebugStrings
     // Producers allocate 16 trailing uint32_t words past the last entry so branchless 64-byte AVX-512 bucket loads stay in bounds.
     const uint32_t* compact_strings;
     uint64_t size;
+    // For a loaded section's literals (foreign_literals.c): the link's symbol by which their places become addresses, and
+    // the place that the symbol has. 0 for a debug section's strings, whose places are the values.
+    SymbolId symbol;
+    uint32_t symbol_place;
 };
 
 typedef struct ExecutableDebugPart ExecutableDebugPart;

@@ -55,8 +55,7 @@
 #include <buster/compiler/foreign_gc.c>
 #include <buster/compiler/foreign_link.c>
 #include <buster/compiler/foreign_gc_link.c>
-#include <buster/compiler/foreign_strings.c>
-#include <buster/compiler/foreign_strings_link.c>
+#include <buster/compiler/foreign_literals.c>
 #include <buster/compiler/foreign_relink.c>
 #include <buster/compiler/foreign_driver.c>
 #include <buster/compiler/main_response.c>

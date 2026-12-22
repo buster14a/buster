@@ -57,8 +57,6 @@ struct ForeignDriver
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
     bool merge_strings;
-    // Why --merge-strings merged nothing (foreign_strings_refusal), or null: set by the link, for its note.
-    const char* strings_refusal;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
     bool dedup_unwind;
@@ -2216,16 +2214,6 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
-// Says that --merge-strings merged nothing, and why (#5845). A note, not a warning, which --fatal-warnings would fail
-// the link on: the output is right, only larger. The daemon repeats it when an unchanged link needs no work.
-static void foreign_driver_strings_note(const ForeignDriver* driver)
-{
-    if (driver->strings_refusal != 0)
-    {
-        fprintf(stderr, "link-foreign: note: --merge-strings left the string literals unmerged: %s\n", driver->strings_refusal);
-    }
-}
-
 // A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
 typedef struct ForeignDriverWarning ForeignDriverWarning;
 struct ForeignDriverWarning
@@ -2930,7 +2918,9 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
                 const uint32_t unit = link->atoms.unit[atom];
-                if (unit == 0 || unit >= foreign->object_count)
+                // The merged literals of an alignment (foreign_literals.c) are no object's, and are named as LLD names them.
+                const bool literals = unit == 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS && link->atoms.size[atom] != 0;
+                if ((unit == 0 && !literals) || unit >= foreign->object_count)
                 {
                     continue;
                 }
@@ -2938,6 +2928,11 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
                 if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
+                    continue;
+                }
+                if (literals)
+                {
+                    fprintf(out, " <internal>(.rodata.str1.%u) 0x%016llx %8llx\n", 1u << link->atoms.alignment_log2[atom], (unsigned long long)address, (unsigned long long)size);
                     continue;
                 }
                 String8 input_name = link->atoms.section[atom];
@@ -3505,16 +3500,20 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    if (succeeded && !driver.help && driver.merge_strings)
+    // A script's layout merges the literals itself, with the option or without (executable_script_dedup_strings).
+    if (succeeded && !driver.help && driver.merge_strings && driver.script == NULL)
     {
-        ForeignStringsMerge merged = { 0 };
-        const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
-        driver.strings_refusal = foreign_strings_refusal(error);
-        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || driver.strings_refusal != 0;
-        foreign_driver_strings_note(&driver);
+        ForeignLiterals literals;
+        if (foreign_literals_begin(&literals, &converted, &foreign, lanes, &arena))
+        {
+            lane_flow_round_begin(active_flow, FOREIGN_FLOW_LITERALS, &literals, lanes);
+            foreign_literals_lane(&literals);
+            lane_flow_round_end(active_flow);
+        }
+        succeeded = literals.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded)
         {
-            fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
+            foreign_driver_link_error(&driver, &foreign, (ForeignLinkResult){ .error = literals.error });
         }
     }
     // The SHF_LINK_ORDER sections' links, by the atoms that will be written (foreign_link_publish_orders).
@@ -3764,6 +3763,7 @@ static void foreign_driver_flow(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case FOREIGN_FLOW_END: break;
                 }

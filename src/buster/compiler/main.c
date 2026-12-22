@@ -146,9 +146,8 @@ int run_executable_benchmark(int argc, char** argv);
 #include <buster/compiler/foreign_link.c>
 #include <buster/compiler/foreign_relink.c>
 #include <buster/compiler/foreign_gc_link.c>
-#include <buster/compiler/foreign_strings.c>
-#include <buster/compiler/foreign_strings_link.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#include <buster/compiler/foreign_literals.c>
 #include <buster/compiler/foreign_driver.c>
 #include <buster/compiler/foreign_test.c>
 #endif
@@ -250,10 +249,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-foreign-corpus") == 0)
     {
         result = run_foreign_corpus_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-strings") == 0)
-    {
-        result = run_foreign_strings_benchmark(argc - 2, argv + 2);
     }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-foreign") == 0)
