@@ -2105,6 +2105,17 @@ clang's object or stop the compile with a diagnostic naming them:
   writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
   `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
   a negative one fails.
+- **`aligned` on functions** (#5861), on the declaration, the definition or both: each declaration that raises a
+  function's alignment appends its name and value (`wf_note_fn_align_cold`), and the largest one counts, as in gcc and
+  clang. The loops that call `wf_lower_function` test the list's count for each function; for a listed one
+  `wf_place_aligned_fn_cold` flushes what is encoded and pads `.text` with `int3` before the prologue, so labels, the
+  symbol, the `.eh_frame` record and relocations take the aligned place without being moved. `.text`'s `sh_addralign`
+  is the largest alignment of its functions (at least 16), and `__alignof__` of the name gives the recorded value
+  (8 without the attribute, as before). An aligned typedef of a function type aligns what it declares. When the object
+  is written, a listed function whose address does not meet its request fails the unit: a declaration after the
+  definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
+  functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
+  one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
 - **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
@@ -2144,13 +2155,16 @@ clang's object or stop the compile with a diagnostic naming them:
   nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
   (glibc's `__SOCKADDR_ARG` under `_GNU_SOURCE`) stays ignored too, a union of pointers being passed as one pointer
   either way.
-- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
+- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG [BUSTER_LD]]`, run by `wf_gates`' `self` gate:
   `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
   with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
-  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and print clang's
-  values linked with `alias_main.c` from either compiler, and a batch of units with and without the same aliases, pooled
-  and not, gives each unit's own object; 29 refused units fail naming the attribute and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
-  `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
+  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and
+  print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
+  aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
+  function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
+  eight tile targets, and batches whose units ask for different alignments; 32 refused units fail naming the attribute
+  and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
+  and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
