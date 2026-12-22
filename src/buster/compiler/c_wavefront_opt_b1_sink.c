@@ -2951,6 +2951,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         uint8_t p_irtys[64];
         uint32_t p_aggs[64];
         const uint32_t np = nparams > 64u ? 64u : nparams;
+        const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
         for (uint32_t pi = 0u; pi < np && wf_b1_ok(&fc); pi += 1u)
         {
             const uint32_t pid = pids != NULL ? pids[pi] : 0u;
@@ -2962,17 +2963,16 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             const uint32_t poty = potys != NULL ? potys[pi] : 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
             const uint32_t agg_sz = ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(eng, pwty) : 0u;
-            // An old-style definition's float parameter arrives as the promoted double (#5882).
-            const bool kr_float = (fn->kr_float_mask & (UINT64_C(1) << pi)) != 0u;
-            const uint8_t abi_ty = kr_float ? WF_IR_TY_F64 : ir_ty;
+            // An old-style definition's argument arrives after the default promotions (#5882, #5926), and is converted
+            // to the parameter's type as if by assignment (C17 6.9.1p10).
+            const uint32_t abi_wty = old_style ? wf_b1_default_arg_wty(pwty) : pwty;
+            const uint8_t abi_ty = wf_b1_ir_ty_from_wfty(eng, abi_wty);
             p_irtys[pi] = abi_ty;
             p_aggs[pi] = agg_sz;
             const uint32_t abi_v = wf_b1_emit_checked(&fc, WF_IR_OP_PARAM, abi_ty, 0u,
                                                       BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                       wf_ir_aux_pack(pi, agg_sz), 0u, 0u);
-            const uint32_t pv = kr_float ? wf_b1_emit_checked(&fc, WF_IR_OP_FPTRUNC, ir_ty, fc.fp_flags,
-                                                              abi_v, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u)
-                                         : abi_v;
+            const uint32_t pv = abi_wty != pwty ? wf_b1_convert_id(&fc, abi_v, abi_wty, pwty) : abi_v;
             if (pid != 0u && wf_b1_ok(&fc))
             {
                 uint16_t mfl = 0u;

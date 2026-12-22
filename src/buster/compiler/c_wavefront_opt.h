@@ -346,6 +346,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_PARAMS_LAZY UINT16_C(0x0200)
 #define BUSTER_WF_OPT_FN_KEEP UINT16_C(0x0400)
 #define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
+#define BUSTER_WF_OPT_FN_OLD_STYLE UINT16_C(0x1000) // no prototype: arguments arrive after the default promotions (#5926)
 
 typedef struct WfOptFnDesc WfOptFnDesc;
 struct WfOptFnDesc
