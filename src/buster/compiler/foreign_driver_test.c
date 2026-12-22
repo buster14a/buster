@@ -2626,7 +2626,6 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         " sections ",
         " relocations ",
         " exports ",
-        "  dedup-unwind ",
         "  merge-strings ",
         "  write ",
         " lanes+symbols ",

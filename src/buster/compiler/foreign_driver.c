@@ -2445,7 +2445,6 @@ typedef enum ForeignDriverStage
     FOREIGN_DRIVER_STAGE_OPEN,
     FOREIGN_DRIVER_STAGE_RESOLVE,
     FOREIGN_DRIVER_STAGE_CONVERT,
-    FOREIGN_DRIVER_STAGE_DEDUP_UNWIND,
     FOREIGN_DRIVER_STAGE_MERGE_STRINGS,
     FOREIGN_DRIVER_STAGE_WRITE,
     FOREIGN_DRIVER_STAGE_RELEASE,
@@ -2523,7 +2522,6 @@ static void foreign_driver_report(uint32_t lanes, uint32_t session, uint32_t ask
         "open",
         "resolve",
         "convert",
-        "dedup-unwind",
         "merge-strings",
         "write",
         "release",
@@ -2788,6 +2786,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                     continue;
                 }
                 const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
+                const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
                 if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
                     continue;
@@ -2810,7 +2809,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 fprintf(out, " ");
                 foreign_driver_map_object(out, foreign, unit);
                 fprintf(out, "(%.*s) 0x%016llx %8llx\n", (int)input_name.length, input_name.pointer != 0 ? input_name.pointer : "",
-                        (unsigned long long)address, (unsigned long long)link->atoms.size[atom]);
+                        (unsigned long long)address, (unsigned long long)size);
             }
         }
     }
@@ -2961,7 +2960,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
-    ForeignUnwindDedupLink deduplicated = { 0 };
     uint64_t convert[FOREIGN_LINK_PHASES] = { 0 };
     LaneFlow* const active_flow = run->flow_override != 0 ? run->flow_override : &run->flow;
     // The most lanes the link takes, which its session has (one if its threads couldn't start): --lanes's, or without it
@@ -3248,7 +3246,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
-            .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .skip_local_hashes = !driver.gc,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
@@ -3308,23 +3306,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
-    if (succeeded && !driver.help && !driver.relink && driver.dedup_unwind)
-    {
-        const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
-        const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
-        succeeded = result.error == FOREIGN_LINK_ERROR_NONE || result.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
-        if (result.error == FOREIGN_LINK_ERROR_NONE)
-        {
-            converted = deduplicated.converted;
-        }
-        else if (!succeeded)
-        {
-            fprintf(stderr, "link-foreign: unwind deduplication failed (%u, object %u, section %u, offset %llu)\n",
-                    (unsigned)result.error, result.object, result.import.section, (unsigned long long)result.import.offset);
-        }
-    }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
     if (succeeded && !driver.help && driver.merge_strings)
     {
         ForeignStringsMerge merged = { 0 };
@@ -3452,6 +3433,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .has_text_base = driver.linker.has_text_base,
                 .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
+                .pool_cies = driver.dedup_unwind,
                 .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,

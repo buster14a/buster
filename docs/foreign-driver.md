@@ -368,20 +368,20 @@ explicit, constructor/destructor, retained and dynamic-export roots. Its
 deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
-Optional CIE pooling follows GC and returns a terminal-executable link.
-Optional literal pooling follows CIE pooling. Unsupported pooling inputs
-leave the prior link intact; malformed input, memory and capacity failures
-stop the command. Literal pooling does not authorize replay of original
-relocations or unwind offsets. No such pass runs after it. The final writer
-uses the selected lane count.
+Optional literal pooling follows GC. Unsupported pooling inputs leave the
+prior link intact; malformed input, memory and capacity failures stop the
+command. Literal pooling does not authorize replay of original relocations or
+unwind offsets. No such pass runs after it. The final writer uses the selected
+lane count, and with `--dedup-unwind` pools the CIEs as it lays `.eh_frame`
+out ("Pooling CIEs" in `docs/object-writer-and-linker.md`): in executables and
+shared libraries, but not with a linker script, in a 32-bit output or with
+`--emit-relocs`, which keep every CIE.
 
 The original `Foreign`, its input mappings, the names arena, every compact
 link and the CIE history remain alive through writing. A caller that goes on
 running (the tests, and before #5156 the C source driver's mixed links) releases them after the
 writer returns, including error paths; `link-foreign`'s own process leaves
-them to its exit ("Memory and the process's exit"). The terminal CIE
-result is a caller contract, not a runtime type barrier; it must not go to
-ET_REL output or another GC/original-import pass.
+them to its exit ("Memory and the process's exit").
 
 ## Debug information
 
