@@ -831,7 +831,8 @@ static void foreign_place_check(ForeignPlacing* place)
 
 // Fills `placement`, which borrows `arena`'s columns, for `converted`'s atoms, to which it adds the scripts' gaps. False,
 // with the reason on standard error, for a section that can't go where a script puts it, a failed ASSERT and memory.
-static bool foreign_place(const ForeignPlaceRequest* request, const Foreign* foreign, ForeignLink* converted, Arena* arena, ExecutablePlacement* placement)
+// Out of line, or its 20 KB are in the middle of foreign_driver_link, where few links run them.
+static __attribute__((noinline)) bool foreign_place(const ForeignPlaceRequest* request, const Foreign* foreign, ForeignLink* converted, Arena* arena, ExecutablePlacement* placement)
 {
     Scratch scratch = scratch_begin(arena);
     ForeignPlacing place = {
