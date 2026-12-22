@@ -16,6 +16,7 @@ const char** tq_expressions(const char** out);
 const char** tq_deduced(const char** out);
 const char** tq_restricts(const char** out);
 const char** tq_functions(const char** out);
+const char** tq_deep_levels(const char** out);
 
 volatile int tq_v = 1;
 const int* tq_p;
@@ -61,7 +62,7 @@ const int* (*tq_ret_fn(void))(void)
 int main(void)
 {
     static const char** (*const groups[])(const char**) = { tq_file, tq_calls, tq_members, tq_scopes, tq_expressions, tq_deduced,
-                                                             tq_restricts, tq_functions };
+                                                             tq_restricts, tq_functions, tq_deep_levels };
     for (unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g += 1)
     {
         const char* names[64];

@@ -563,3 +563,121 @@ const char** tq_functions(const char** out)
     TF((void (*)(const char*))0);
     return tf_params(out, tf_static, tf_static, tf_static, 0);
 }
+
+// Qualifiers behind more than three pointers, which a type's extras keep in a table (#6008): the levels a three-pointer
+// object's address and a function pointer's address reach among them.
+#define TD_NAME(e) \
+    _Generic((e), \
+        int***: "int***", \
+        volatile int***: "volatile int***", \
+        int* restrict**: "int* restrict**", \
+        int****: "int****", \
+        volatile int****: "volatile int****", \
+        const int****: "const int****", \
+        const volatile int****: "const volatile int****", \
+        int* restrict***: "int* restrict***", \
+        int* volatile***: "int* volatile***", \
+        volatile int* restrict* const* volatile*: "volatile int* restrict* const* volatile*", \
+        volatile int*****: "volatile int*****", \
+        const int*****: "const int*****", \
+        const int* const* const* const* const*: "const int* const* const* const* const*", \
+        const volatile int* restrict*****: "const volatile int* restrict*****", \
+        const volatile signed char* const volatile restrict****** const restrict*: "seven pointers", \
+        volatile int*** (*)(void): "volatile int*** (void)", \
+        int*** (*)(void): "int*** (void)", \
+        volatile int**** (*)(void): "volatile int**** (void)", \
+        default: "other")
+#define TD(e) *out++ = TD_NAME(e)
+
+typedef volatile int*** td_three;
+typedef td_three* td_four;
+extern volatile int**** td_extern;
+static volatile int*** td_a;
+static int* restrict** td_b;
+static const int***** td_c;
+static const volatile int* restrict***** td_d;
+static td_three td_e[2];
+static td_four td_f;
+static const td_four td_g;
+static const volatile signed char* const volatile restrict****** const restrict* td_h;
+static volatile int*** (**td_i)(void);
+static volatile int**** (*td_j)(void);
+static struct
+{
+    volatile int*** a;
+    volatile int* restrict* const* volatile* b;
+    const int* const* const* const* const* c;
+} td_member;
+static volatile int td_w;
+static volatile int* td_x = &td_w;
+static volatile int** td_y = &td_x;
+
+static const char** td_params(const char** out, volatile int*** a, const int*** const b[2], int* restrict*** c, td_four d, volatile int*** e(void))
+{
+    TD(a);
+    TD(&a);
+    TD(b);
+    TD(c);
+    TD(*c);
+    TD(d);
+    TD(*d);
+    TD(&d);
+    TD(e);
+    TD(e());
+    {
+        const int**** c = 0;
+        TD(c);
+    }
+    TD(c);
+    return out;
+}
+
+const char** tq_deep_levels(const char** out)
+{
+    static volatile int**** a;
+    volatile int*** b = &td_y;
+    volatile int*** const c[2] = { 0 };
+    int* volatile*** d = 0;
+    TD(td_extern);
+    TD(*td_extern);
+    TD(td_a);
+    TD(&td_a);
+    TD(*&td_a);
+    TD((&td_a)[0]);
+    TD(&(&td_a)[1]);
+    TD(td_b);
+    TD(&td_b);
+    TD(*&td_b);
+    TD(td_c);
+    TD(*td_c);
+    TD(td_d);
+    TD(td_e);
+    TD(td_e[1]);
+    TD(td_f);
+    TD(*td_f);
+    TD(td_g);
+    TD(td_h);
+    TD(*td_i);
+    TD((*td_i)());
+    TD(td_j);
+    TD(td_j());
+    TD(td_member.a);
+    TD(&td_member.a);
+    TD(td_member.b);
+    TD(td_member.c);
+    out = td_params(out, 0, 0, 0, 0, 0);
+    TD(a);
+    TD(&b);
+    TD(*&b);
+    TD(c);
+    TD(d);
+    TD((volatile int****)0);
+    TD(*&(volatile int***){ 0 });
+    TD(1 ? a : (volatile int****)0);
+    __typeof__(&b) e = &b;
+    __typeof__(b)* f = 0;
+    TD(e);
+    TD(f);
+    *out++ = ***b == 0 && ****e == 0 ? "reads" : "wrong";
+    return out;
+}

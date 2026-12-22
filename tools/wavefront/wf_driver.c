@@ -617,6 +617,73 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+// #6008: compiles count objects whose types differ in qualifiers alone, and one more of the first one's type before the
+// last: pointers with a qualifier behind more than three pointers, or to functions with two three-pointer parameters. The
+// unit has to compile and leave count entries in the types' table, or, with a reason, to fail for it.
+static bool wf_test_qualified_types(bool functions, uint32_t count, const char* reason)
+{
+    static const char* const quals[4] = { "", "const ", "volatile ", "const volatile " };
+    bool ok = false;
+    if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        const uint64_t cap = UINT64_C(1) << 20;
+        char* const dst = (char*)eng.src_arena;
+        uint64_t pos = 0u;
+        bool fits = true;
+        for (uint32_t i = 0u; fits && i <= count; i += 1u)
+        {
+            // Two bits a level, from the outermost one on. A pointer's fourth to sixth are not all 0.
+            const uint32_t type = i + 1u == count ? 0u : (i == count ? count - 1u : i);
+            const uint32_t n = type + (functions ? 0u : 64u);
+            const char* q[6];
+            for (uint32_t l = 0u; l < 6u; l += 1u)
+            {
+                q[l] = quals[(n >> (2u * l)) & 3u];
+            }
+            if (functions)
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "extern void (*t%u)(%sint* %s* %s*, %sint* %s* %s*);\n", i, q[2], q[1], q[0],
+                                           q[5], q[4], q[3]);
+            }
+            else
+            {
+                fits = wf_test_medium_emit(dst, cap, &pos, "extern %sint* %s* %s* %s* %s* %s* t%u;\n", q[5], q[4], q[3], q[2], q[1], q[0], i);
+            }
+        }
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        wf_init_src_frame_0(&eng, "<qualified_types>", pos);
+        const bool compiled = wf_compile_memory(&eng, false);
+        // The type table starts with va_list's.
+        const uint32_t entries = functions ? eng.arr_count - 1u : eng.tyex_deep_count;
+        const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
+        ok = fits && (reason == NULL ? compiled && entries == count : !compiled && strstr(why, reason) != NULL);
+        if (ok)
+        {
+            printf("wf_test_qualified_types: %u %s, %s\n", count, functions ? "function types" : "deep types", compiled ? "compiled" : why);
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: wf_test_qualified_types: %u %s: fits=%d compiled=%d entries=%u reason=%s\n", count,
+                    functions ? "function types" : "deep types", (int)fits, (int)compiled, entries, why);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
+// Each table takes its last entry, and one more fails the compile instead of giving a type another one's.
+static bool wf_test_qualified_type_tables(void)
+{
+    return wf_test_qualified_types(false, BUSTER_WF_TYEX_DEEP_CAP, NULL) &&
+           wf_test_qualified_types(false, BUSTER_WF_TYEX_DEEP_CAP + 1u, "more than 1024 ways to qualify") &&
+           wf_test_qualified_types(true, 2045u, NULL) &&
+           wf_test_qualified_types(true, 2046u, "function type table capacity exceeded");
+}
+
 #if BUSTER_WF_ENABLE_TRACE
 #define BUSTER_WF_TEST_NAMES 1024u
 
@@ -1757,6 +1824,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_qualified_type_tables())
                                             {
                                                 result = 1;
                                                 done = true;

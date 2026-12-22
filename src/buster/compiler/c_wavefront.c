@@ -8408,7 +8408,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .val = val,
                 .kind = kind,
                 .pad = 0u,
-                .extras = (WfTyEx)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
+                .extras = (uint16_t)(wf_ident_ex(eng, id) & BUSTER_WF_IDENT_TY_MASK),
             };
         }
 

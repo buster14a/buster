@@ -554,29 +554,32 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
 ## Type extras: qualifiers, `signed char` and `long long` (#5959, #6008)
 
 A type word (24 bits) says neither how a type is qualified nor whether `char` was written `signed char` or `long`
-`long long`. `WfTyEx` (`BUSTER_WF_TYEX_*`, 13 bits) does, for `_Generic`, `__typeof__`, `__auto_type` and the few places
+`long long`. `WfTyEx` (`BUSTER_WF_TYEX_*`) does, for `_Generic`, `__typeof__`, `__auto_type` and the few places
 that ask whether an object is `const` or `volatile`.
 
-- **Levels:** level 0 is the type itself, level 1 what it points to, and so on, with a bit each for `volatile` (four
-  levels), `const` (five) and `restrict` (three), and one bit for `signed char` or `long long`, which the type word
-  tells apart. So a type of up to three pointers keeps every qualifier; a deeper one is dropped, also on the way through
-  `&x`. An array is on its elements' level, and a pointer to a function on its return type's. So a declarator's `*` and
+- **Levels:** level 0 is the type itself, level 1 what it points to, and so on, with a bit each for `volatile` and
+  `const` (eight levels) and `restrict` (seven), and one bit for `signed char` or `long long`, which the type word tells
+  apart. An array is on its elements' level, and a pointer to a function on its return type's. So a declarator's `*` and
   the operator `&` shift the levels up (`wf_tyex_ptr`), `*` and `[]` shift them down (`wf_tyex_deref`), a qualifier's
   token sets level 0's bit (`wf_tyex_qual`), and two types match when their words and extras are equal
   (`wf_generic_types_match_cold`).
-- **Where they are:** `ident_ty_extra` for a name, `last_ty_extra` for the type just parsed, `WfStructField.bf_meta` for
-  a member, and the top 13 bits of a parameter's identifier word (`wf_param_pack`). A new way to declare something has
-  to set them. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the
-  outer name's back.
+- **Where they are:** as a 13-bit code (`WfTyExCode`; `wf_tyex_code` makes it, `wf_tyex_of` and `wf_ident_ex` read it) in
+  `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier word
+  (`wf_param_pack`), and in full in `last_ty_extra` for the type just parsed. A type of up to three pointers is its own
+  code. A deeper qualifier makes the code a number in the engine's `tyex_deep`, whose 1,024 entries stay for the engine's
+  life, as preambles and phrases keep codes; one more fails the compile. A new way to declare something has to set the
+  extras. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the outer
+  name's code back.
 - **Functions** ([#6008](https://github.com/buster14a/buster/issues/6008)): a signature keeps a word for each parameter
   (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), the type word with the extras from level 1 on in
   its array bit, which no adjusted parameter's type has, and the eight bits above it. A parameter's own qualifiers are
-  left out, as they aren't part of the function's type (C17 6.7.6.3p15). Read a parameter's type with
+  left out, as they aren't part of the function's type (C17 6.7.6.3p15). So are those behind a parameter's third pointer,
+  which has no bits left: two functions that differ in one alone match. Read a parameter's type with
   `wf_fn_sig_param_type` or `wf_param_word_type`, and compare two parameters by their words. The result's qualifiers are
   in the extras of the function's name or pointer, without its own (C17 6.7.6.3p5: `const int f(void)` returns `int`;
   gcc agrees, clang keeps the `const`).
 - **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **Fixture:** `tests/wavefront/values/type_quals.c` names 218 types from every kind of declaration, call and
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 268 types from every kind of declaration, call and
   expression, functions included, against clang, at every tile target.
 
 ## M0 instrumentation and verification commands

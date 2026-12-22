@@ -4393,11 +4393,6 @@ static uint32_t wf_ty_fnptr_from_params_cold(
 {
     uint32_t result = 0u;
     bool done = false;
-    if (BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
-    {
-        wf_fail_cold(eng, "function type table capacity exceeded");
-        done = true;
-    }
     if (!done)
     {
         uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
@@ -4421,6 +4416,11 @@ static uint32_t wf_ty_fnptr_from_params_cold(
                 break;
             }
             slot = (slot + 1u) & 4095u;
+        }
+        if (!done && BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+        {
+            wf_fail_cold(eng, "function type table capacity exceeded");
+            done = true;
         }
         if (!done)
         {
@@ -4485,11 +4485,6 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
             }
         }
     }
-    if (BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
-    {
-        wf_fail_cold(eng, "function type table capacity exceeded");
-        done = true;
-    }
     if (!done)
     {
         const WfFnSig* const sig = sig_idx != 0u ? &eng->fn_sigs[sig_idx] : NULL;
@@ -4519,6 +4514,11 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
                 break;
             }
             slot = (slot + 1u) & 4095u;
+        }
+        if (!done && BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+        {
+            wf_fail_cold(eng, "function type table capacity exceeded");
+            done = true;
         }
         if (!done)
         {
@@ -8311,7 +8311,7 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 }
                 if (out_ex != NULL)
                 {
-                    *out_ex = (WfTyEx)(ex & BUSTER_WF_IDENT_TY_MASK);
+                    *out_ex = (WfTyEx)(ex & ~BUSTER_WF_TYEX_FUNC_DESIGNATOR);
                 }
             }
         }

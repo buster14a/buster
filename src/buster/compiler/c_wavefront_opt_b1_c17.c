@@ -489,7 +489,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
             }
             ds.wf_ty = wf_val_type(eng->binds[tid]);
-            ds.ex = (WfTyEx)(eng->ident_ty_extra[tid] & BUSTER_WF_IDENT_TY_MASK);
+            ds.ex = wf_ident_ex(eng, tid);
             ds.td_align = wf_bind_td_align(eng->binds[tid]);
             if (tid < fc->mc->ident_cap && (fc->mc->loc_flags[tid] & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
             {
@@ -1245,7 +1245,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         {
             const uint32_t sym = mc->loc_sym[id] != UINT32_MAX ? mc->loc_sym[id] : BUSTER_WF_B1D_LOCAL_SYM - 1u;
             const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, mc->loc_wf_ty[id]) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
-            wf_bind_push(eng, id, bind, (WfTyEx)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK));
+            wf_bind_push(eng, id, bind, wf_ident_ex(eng, id));
         }
     }
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end

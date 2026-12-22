@@ -498,23 +498,31 @@ static inline const char* wf_stray_reason(uint8_t c)
 
 // Type extras: what a type has and its type word doesn't say (#5959). A level is a pointer's depth: level 0 is the type
 // itself, level 1 what it points to and so on; an array is on its elements' level, as C qualifies them, and a pointer to
-// a function on its return type's. `*p` and `&x` shift the levels. A qualifier below the last level is dropped: `volatile`
-// has four levels, `const` five and `restrict`, which only a pointer takes, three (#6008), so a type of up to three
-// pointers keeps every one. wf_param_word relies on the order of the bits.
-typedef uint16_t WfTyEx;
-#define BUSTER_WF_TYEX_TOP_VOLATILE 0x0001u
-#define BUSTER_WF_TYEX_VOLATILES 0x000fu
-#define BUSTER_WF_TYEX_TOP_CONST 0x0010u
-#define BUSTER_WF_TYEX_CONSTS 0x01f0u
-#define BUSTER_WF_TYEX_TOP_RESTRICT 0x0200u
-#define BUSTER_WF_TYEX_RESTRICTS 0x0e00u
+// a function on its return type's. `*p` and `&x` shift the levels. `volatile` and `const` have eight levels, as many as the
+// type word's seven pointers give, and `restrict`, which only a pointer takes, seven. Levels 0 to 3 (`restrict`: 2), a type
+// of up to three pointers, are in the low 13 bits, and the deeper ones 13 bits further up (#6008).
+//
+// Names, members and parameters keep them in 13 bits (WfTyExCode): the low bits, as they are, or, with
+// BUSTER_WF_TYEX_CODE_DEEP, the number of the extras in tyex_deep in the bits below levels 0's `const` and `volatile`,
+// which stay in their places (wf_tyex_code, wf_tyex_of).
+typedef uint32_t WfTyEx;
+typedef uint16_t WfTyExCode;
+#define BUSTER_WF_TYEX_TOP_VOLATILE 0x0001u // to 0x0008, then from 0x00010000 to 0x00080000
+#define BUSTER_WF_TYEX_TOP_CONST 0x0010u    // to 0x0080, then from 0x00100000 to 0x00800000
+#define BUSTER_WF_TYEX_CODE_DEEP 0x0100u
+#define BUSTER_WF_TYEX_TOP_RESTRICT 0x0200u // to 0x0800, then from 0x01000000 to 0x08000000
 // `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the type word says which.
 #define BUSTER_WF_TYEX_BASE 0x1000u
 #define BUSTER_WF_TYEX_TOP (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE | BUSTER_WF_TYEX_TOP_RESTRICT)
-#define BUSTER_WF_TYEX_BELOW ((BUSTER_WF_TYEX_CONSTS | BUSTER_WF_TYEX_VOLATILES | BUSTER_WF_TYEX_RESTRICTS) & ~BUSTER_WF_TYEX_TOP)
+#define BUSTER_WF_TYEX_NEXT 0x0eee0ceeu  // the levels whose bit is one above the level before
+#define BUSTER_WF_TYEX_CARRY 0x01110000u // the first deep levels, whose bits are 13 above
+#define BUSTER_WF_TYEX_CARRY_SHIFT 13u
+#define BUSTER_WF_TYEX_DEEP_SHIFT 16u
+#define BUSTER_WF_TYEX_CODE_NUMBER 0x1eeeu // a code's bits for a number: ten, as BUSTER_WF_TYEX_DEEP_CAP has it
+#define BUSTER_WF_TYEX_DEEP_CAP 1024u
 // Expression-local only (never stored in ident_ty_extra): a function designator still awaiting decay or address-of.
 #define BUSTER_WF_TYEX_FUNC_DESIGNATOR 0x2000u
-// ident_ty_extra has the type extras in its low 13 bits; bits 13-14 keep the first non-default `#pragma GCC visibility`
+// ident_ty_extra has the type extras' code in its low 13 bits; bits 13-14 keep the first non-default `#pragma GCC visibility`
 // or `visibility` attribute a declaration gave the identifier (#5303, #5572), so a later definition or reference in
 // another visibility scope keeps it; bit 15 is BUSTER_WF_IDENT_WEAK_BIT.
 #define BUSTER_WF_IDENT_VIS_SHIFT 13u
@@ -526,18 +534,13 @@ typedef uint16_t WfTyEx;
 // The extras of a pointer to a type with extras ex.
 static inline __attribute__((always_inline)) WfTyEx wf_tyex_ptr(WfTyEx ex)
 {
-    return (WfTyEx)((ex & BUSTER_WF_TYEX_BASE) | (((uint32_t)ex << 1) & BUSTER_WF_TYEX_BELOW));
+    return (ex & BUSTER_WF_TYEX_BASE) | ((ex << 1) & BUSTER_WF_TYEX_NEXT) | ((ex << BUSTER_WF_TYEX_CARRY_SHIFT) & BUSTER_WF_TYEX_CARRY);
 }
 
 // The extras of what a pointer with extras ex points to.
 static inline __attribute__((always_inline)) WfTyEx wf_tyex_deref(WfTyEx ex)
 {
-    return (WfTyEx)((ex & BUSTER_WF_TYEX_BASE) | ((ex & BUSTER_WF_TYEX_BELOW) >> 1));
-}
-
-static inline uint32_t wf_param_pack(uint32_t id, WfTyEx ex)
-{
-    return id | ((uint32_t)(ex & BUSTER_WF_IDENT_TY_MASK) << BUSTER_WF_PARAM_EX_SHIFT);
+    return (ex & BUSTER_WF_TYEX_BASE) | ((ex & BUSTER_WF_TYEX_NEXT) >> 1) | ((ex & BUSTER_WF_TYEX_CARRY) >> BUSTER_WF_TYEX_CARRY_SHIFT);
 }
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
@@ -755,21 +758,26 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
 // A signature's word for a parameter: its type word with its extras from level 1 on, since a parameter's own qualifiers
 // aren't part of the function's type (C17 6.7.6.3p15). They take the eight bits above a type word and its array bit, which
 // no parameter's type has once it is adjusted: `const` and `volatile` three levels down, `restrict` two, and the base bit.
-// Two parameters have one type when their words are equal (#6008).
+// Two parameters have one type when their words are equal (#6008), but for qualifiers deeper than that, which are left out.
 #define BUSTER_WF_PARAM_WORD_TY_MASK (BUSTER_WF_TY_MASK & ~BUSTER_WF_TY_ARRAY)
 #define BUSTER_WF_PARAM_WORD_KEPT 0xe7400000u  // `volatile` level 3, `const` 1 to 3, `restrict` 1 and 2, base: as in the identifier word
 #define BUSTER_WF_PARAM_WORD_MOVED 0x18000000u // `volatile` levels 1 and 2, from seven bits below
 #define BUSTER_WF_PARAM_WORD_SHIFT 7u
 _Static_assert((BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED) == ~BUSTER_WF_PARAM_WORD_TY_MASK &&
-                   ((BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_BELOW) & ~0x0100u) << BUSTER_WF_PARAM_EX_SHIFT ==
+                   (uint32_t)(BUSTER_WF_TYEX_BASE | (BUSTER_WF_TYEX_NEXT & BUSTER_WF_IDENT_TY_MASK)) << BUSTER_WF_PARAM_EX_SHIFT ==
                        (BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED >> BUSTER_WF_PARAM_WORD_SHIFT),
-               "a parameter's word has its extras below level 0, but for the fifth level of const");
+               "a parameter's word has the extras a code has below level 0");
 
-// The word of a parameter of type ty whose identifier word (wf_param_pack) is ident.
+// The word of a parameter of type ty whose identifier word (wf_param_pack) is ident, without BUSTER_WF_TYEX_CODE_DEEP.
 static inline __attribute__((always_inline)) uint32_t wf_param_word(uint32_t ty, uint32_t ident)
 {
     return (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
            ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_param_word_ex(uint32_t ty, WfTyEx ex)
+{
+    return wf_param_word(ty, ex << BUSTER_WF_PARAM_EX_SHIFT);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_param_word_type(uint32_t word)
@@ -781,23 +789,6 @@ static inline __attribute__((always_inline)) uint32_t wf_param_word_type(uint32_
 static inline uint32_t wf_param_word_ident(uint32_t word)
 {
     return (word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT);
-}
-
-// Writes the words of the n parameters with types tys and identifier words idents.
-static inline void wf_param_words(uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
-{
-    const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
-    const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
-    const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
-    for (uint32_t i = 0u; i < n; i += 16u)
-    {
-        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
-        const __m512i ty = _mm512_maskz_loadu_epi32(in, tys + i);
-        const __m512i ident = _mm512_maskz_loadu_epi32(in, idents + i);
-        const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
-        const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
-        _mm512_mask_storeu_epi32(words + i, in, word);
-    }
 }
 
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
@@ -1552,7 +1543,7 @@ struct WfUndo
 {
     uint32_t ident_id;
     uint8_t prev_next_callee;
-    WfTyEx prev_ex; // the identifier's type extras, which leave scope with the binding
+    WfTyExCode prev_ex; // the code of the identifier's type extras, which leave scope with the binding
     WfBind prev;
 };
 
@@ -2122,7 +2113,7 @@ struct WfSwitchFrame
     uint32_t cond_ty;
 };
 
-#define BUSTER_WF_FIELD_EX_SHIFT 16u
+#define BUSTER_WF_FIELD_EX_SHIFT 16u // WfTyExCode
 typedef struct WfStructField WfStructField;
 struct WfStructField
 {
@@ -2130,7 +2121,7 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:28]=field type extras
+    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:28]=field type extras (WfTyExCode)
 };
 
 typedef struct WfArrayInfo WfArrayInfo;
@@ -2388,8 +2379,8 @@ struct WfPhraseMemo
     uint32_t name_at;     // the declared name
     uint32_t fn_mask;     // all ones for a function
     uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
-    WfTyEx first_ex;      // ident_ty_extra of the first name
-    WfTyEx ex;            // and of the declared name
+    uint16_t first_ex;    // ident_ty_extra of the first name
+    WfTyExCode ex;        // and of the declared name
     uint8_t params_at;    // a function's first parameter token
     uint8_t use;          // WF_PHRASE_*
 } __attribute__((aligned(64)));
@@ -2540,7 +2531,7 @@ struct WfEngine
     uint64_t* f64_pool;
     uint8_t* f64_kind;
     uint32_t f64_count;
-    uint16_t* ident_ty_extra; // WfTyEx in the low 13 bits; see BUSTER_WF_IDENT_VIS_SHIFT
+    uint16_t* ident_ty_extra; // WfTyExCode in the low 13 bits; see BUSTER_WF_IDENT_VIS_SHIFT
     WfTyEx last_ty_extra;
     WfMacro* macros;
     struct WfMacFast* mac_fast;
@@ -3106,6 +3097,10 @@ struct WfEngine
     uint32_t attr_memo_gen[2];
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
+    // The extras of types with qualifiers behind more than three pointers, by the number in their codes, without level 0's
+    // `const` and `volatile`. Codes outlive a unit (in preambles and phrases), so its entries stay.
+    uint32_t tyex_deep_count;
+    WfTyEx tyex_deep[BUSTER_WF_TYEX_DEEP_CAP];
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
@@ -3659,11 +3654,93 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
     ty_extra[id] = val;
 }
 
+BUSTER_WF_PRESERVE_COLD static void wf_fail_cold(WfEngine* eng, const char* reason);
+
+// The code of extras with a deep level: its number in tyex_deep, where it is added if it is new.
+BUSTER_WF_PRESERVE_COLD
+static WfTyExCode wf_tyex_code_deep_cold(WfEngine* eng, WfTyEx ex)
+{
+    const WfTyEx own = ex & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE);
+    const WfTyEx kept = ex & (BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_TOP_RESTRICT | BUSTER_WF_TYEX_NEXT | BUSTER_WF_TYEX_CARRY);
+    const uint32_t count = eng->tyex_deep_count;
+    const __m512i want = _mm512_set1_epi32((int)kept);
+    uint32_t at = count;
+    for (uint32_t i = 0u; i < count && at == count; i += 16u)
+    {
+        const uint32_t same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffffu, count - i < 16u ? count - i : 16u), want,
+                                                           _mm512_loadu_si512((const void*)(eng->tyex_deep + i)));
+        at = same != 0u ? i + _tzcnt_u32(same) : at;
+    }
+    if (at == BUSTER_WF_TYEX_DEEP_CAP)
+    {
+        wf_fail_cold(eng, "more than 1024 ways to qualify the types behind more than three pointers");
+        at = 0u;
+    }
+    else if (at == count)
+    {
+        eng->tyex_deep[count] = kept;
+        eng->tyex_deep_count = count + 1u;
+    }
+    return (WfTyExCode)(own | BUSTER_WF_TYEX_CODE_DEEP | _pdep_u32(at, BUSTER_WF_TYEX_CODE_NUMBER));
+}
+
+// The code a name, member or parameter keeps for its type's extras ex.
+static inline __attribute__((always_inline)) WfTyExCode wf_tyex_code(WfEngine* eng, WfTyEx ex)
+{
+    return BUSTER_LIKELY(ex >> BUSTER_WF_TYEX_DEEP_SHIFT == 0u) ? (WfTyExCode)(ex & BUSTER_WF_IDENT_TY_MASK) : wf_tyex_code_deep_cold(eng, ex);
+}
+
+// The extras whose code is in the low 13 bits of code.
+static inline __attribute__((always_inline)) WfTyEx wf_tyex_of(const WfEngine* eng, uint32_t code)
+{
+    WfTyEx ex = code & BUSTER_WF_IDENT_TY_MASK;
+    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYEX_CODE_DEEP) != 0u))
+    {
+        ex = eng->tyex_deep[_pext_u32(code, BUSTER_WF_TYEX_CODE_NUMBER)] | (code & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE));
+    }
+    return ex;
+}
+
+// The type extras of identifier id.
+static inline __attribute__((always_inline)) WfTyEx wf_ident_ex(const WfEngine* eng, uint32_t id)
+{
+    return wf_tyex_of(eng, eng->ident_ty_extra[id]);
+}
+
+// A parameter's identifier word: id, or 0, and its type's extras.
+static inline __attribute__((always_inline)) uint32_t wf_param_pack(WfEngine* eng, uint32_t id, WfTyEx ex)
+{
+    return id | ((uint32_t)wf_tyex_code(eng, ex) << BUSTER_WF_PARAM_EX_SHIFT);
+}
+
+// Writes the words of the n parameters with types tys and identifier words idents.
+static inline void wf_param_words(const WfEngine* eng, uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
+{
+    const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
+    const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
+    const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
+    const __m512i is_deep = _mm512_set1_epi32((int)(BUSTER_WF_TYEX_CODE_DEEP << BUSTER_WF_PARAM_EX_SHIFT));
+    for (uint32_t i = 0u; i < n; i += 16u)
+    {
+        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
+        const __m512i ty = _mm512_maskz_loadu_epi32(in, tys + i);
+        const __m512i ident = _mm512_maskz_loadu_epi32(in, idents + i);
+        const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
+        const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
+        _mm512_mask_storeu_epi32(words + i, in, word);
+        for (uint32_t deep = _mm512_test_epi32_mask(ident, is_deep); BUSTER_UNLIKELY(deep != 0u); deep &= deep - 1u)
+        {
+            const uint32_t at = i + _tzcnt_u32(deep);
+            words[at] = wf_param_word_ex(tys[at], wf_tyex_of(eng, idents[at] >> BUSTER_WF_PARAM_EX_SHIFT) & BUSTER_WF_IDENT_TY_MASK);
+        }
+    }
+}
+
 // Sets what a file-scope declaration gives the identifier. wf_bind_push does it for a local one.
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTyEx val)
 {
     const uint16_t old = eng->ident_ty_extra[id];
-    wf_set_ty_extra_full(eng, id, (uint16_t)((old & ~BUSTER_WF_IDENT_TY_MASK) | (val & BUSTER_WF_IDENT_TY_MASK)));
+    wf_set_ty_extra_full(eng, id, (uint16_t)((old & ~BUSTER_WF_IDENT_TY_MASK) | wf_tyex_code(eng, val)));
 }
 
 static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
@@ -5649,7 +5726,7 @@ struct WfRecSym
     int64_t val;  // enum value or const_val
     uint8_t kind; // WfBindKind
     uint8_t pad;
-    WfTyEx extras; // BUSTER_WF_TYEX_*
+    uint16_t extras; // BUSTER_WF_TYEX_*'s low 13 bits
 };
 
 _Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, extras) == 26u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
