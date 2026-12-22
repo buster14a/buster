@@ -2899,7 +2899,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* pass;
     } steps[9] = {
         { NULL, false, "self.log", 120u, NULL },
-        { "preamble", false, "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
+        { "preamble", true, "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", false, "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", true, "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", true, "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
@@ -2926,27 +2926,35 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
         else if (!steps[i].suite)
         {
-            // The preamble and driver checks take both drivers; the values, buster-wf-cc and clang.
+            // The driver's checks take both drivers; the values, buster-wf-cc and clang.
             snprintf(script[i], sizeof(script[i]), "%s/tests/wavefront/%s/check.sh", cfg->repo, steps[i].script);
-            const bool both = strcmp(steps[i].script, "values") != 0;
             av[k++] = "/bin/sh";
             av[k++] = script[i];
-            if (both)
+            if (strcmp(steps[i].script, "driver") == 0)
             {
                 av[k++] = (char*)cfg->wf_bin;
             }
             av[k++] = (char*)cfg->wf_cc_bin;
-            if (strcmp(steps[i].script, "preamble") != 0)
-            {
-                av[k++] = (char*)cfg->clang_bin;
-            }
+            av[k++] = (char*)cfg->clang_bin;
         }
         av[k] = NULL;
         if (steps[i].suite)
         {
-            // The aligned functions are linked with buster-ld as well (#5861).
-            const char* const extra = strcmp(steps[i].script, "diag") == 0 ? diag_report : strcmp(steps[i].script, "attributes") == 0 && !cfg->ld_clang ? cfg->ld_bin : NULL;
-            pid[i] = wf_fx_start(cfg, steps[i].script, cfg->wf_cc_bin, extra, log[i], steps[i].timeout);
+            const char* extra = NULL;
+            if (strcmp(steps[i].script, "diag") == 0)
+            {
+                extra = diag_report;
+            }
+            else if (strcmp(steps[i].script, "preamble") == 0)
+            {
+                extra = cfg->wf_bin;
+            }
+            else if (strcmp(steps[i].script, "attributes") == 0 && !cfg->ld_clang)
+            {
+                // The aligned functions are linked with buster-ld as well (#5861).
+                extra = cfg->ld_bin;
+            }
+            pid[i] = wf_fx_start(cfg, steps[i].script, cfg->wf_cc_bin, extra, log[i], NULL, 0u, steps[i].timeout);
         }
         else
         {
@@ -5530,15 +5538,12 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
     bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
     if (result)
     {
-        char script[PATH_MAX + 64];
         char log[PATH_MAX + 32];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/preamble/check.sh", cfg->repo);
         snprintf(log, sizeof(log), "%s/msan-preamble.log", cfg->tmp_dir);
-        char* av[] = { "/bin/sh", script, (char*)cfg->wf_msan_bin, (char*)cfg->wf_msan_bin, NULL };
-        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 300u);
+        const int rc = wf_wait_proc(wf_fx_start(cfg, "preamble", cfg->wf_msan_bin, cfg->wf_msan_bin, log, env, env_cnt, 300u));
         if (rc != 0)
         {
-            fprintf(stderr, "[msan] FAIL: tests/wavefront/preamble/check.sh under MSan exited %d:\n", rc);
+            fprintf(stderr, "[msan] FAIL: wf_gates --fixture preamble under MSan exited %d:\n", rc);
             wf_print_file_tail(log, 4096u);
             result = false;
         }

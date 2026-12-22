@@ -4,7 +4,7 @@
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
 // SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required (EXTRA: the driver's
-// level, -O2) or pptok. The self gate starts each as a process of its own, so that they run at once and keep their logs.
+// level, -O2), pptok or preamble (EXTRA: a buster-wf). The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
 #include <ftw.h>
@@ -134,6 +134,25 @@ static int wf_fx_remove_entry(const char* path, const struct stat* st, int kind,
     (void)kind;
     (void)at;
     return remove(path);
+}
+
+// The absolute path of a program given by path, whose name stays (a driver finds its siblings by it); a bare name stays as
+// it is, for PATH.
+static bool wf_fx_program(const char* given, char path[static PATH_MAX])
+{
+    const char* const slash = strrchr(given, '/');
+    bool ok;
+    if (slash == NULL)
+    {
+        ok = snprintf(path, PATH_MAX, "%s", given) < PATH_MAX;
+    }
+    else
+    {
+        char dir[PATH_MAX], real[PATH_MAX];
+        ok = snprintf(dir, sizeof(dir), "%.*s", (int)(slash - given) + 1, given) < (int)sizeof(dir) && realpath(dir, real) != NULL &&
+             snprintf(path, PATH_MAX, "%s%s", real, slash) < PATH_MAX;
+    }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -1401,45 +1420,415 @@ static void wf_fx_pptok(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 9. The command
+// 9. preamble: the preamble pool's fixtures (#5992)
 // ---------------------------------------------------------------------------
+// A unit's object is the same from any batch as compiled alone. BUSTER_WF_CC is the production driver, or the msan gate's
+// build, and EXTRA buster-wf (that build again).
 
-// The absolute path of a program given by path, whose name stays (a driver finds its siblings by it); a bare name stays as
-// it is, for PATH.
-static bool wf_fx_program(const char* given, char path[static PATH_MAX])
+#define BUSTER_WF_FX_BATCH_MAX 40u
+
+typedef struct WfFxBatch WfFxBatch;
+struct WfFxBatch
 {
-    const char* const slash = strrchr(given, '/');
-    bool ok;
-    if (slash == NULL)
+    // The group's directory: in tests/wavefront/preamble, or in the temporary directory for the units written at run time.
+    // `root` is tests/wavefront/preamble itself, whose headers are in inc/; every other group's are beside its units.
+    const char* name;
+    bool root;
+    bool written;
+    // Also as a batch without the pool, and as one in reverse order.
+    bool no_pool;
+    bool reverse;
+    // The pooled batch must restore a preamble at least once.
+    bool restores;
+    // -MD: the depfiles of the pooled batches must be the same as alone too.
+    bool depfiles;
+    // Texts that the pooled batch's --preamble-stats line must hold, and one that every one of its objects must.
+    const char* stats[4];
+    const char* object_text;
+    const char* flags[4];
+    uint32_t unit_count;
+    const char* units[BUSTER_WF_FX_BATCH_MAX];
+};
+
+// Whether the file at PATH, read up to 64 KiB, holds TEXT, past any zero bytes.
+static bool wf_fx_holds(const char* path, const char* text)
+{
+    static char buf[65536];
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(buf, 1u, sizeof(buf), fp) : 0u;
+    if (fp != NULL)
     {
-        ok = snprintf(path, PATH_MAX, "%s", given) < PATH_MAX;
+        fclose(fp);
+    }
+    return memmem(buf, n, text, strlen(text)) != NULL;
+}
+
+// The log must hold each text of a NULL-terminated list, or one of COUNT.
+static void wf_fx_need_stats(WfFx* fx, const char* what, const char* const* texts, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count && texts[i] != NULL; i += 1u)
+    {
+        if (!wf_file_has(fx->log, texts[i]))
+        {
+            wf_fx_fail(fx, "%s: no \"%s\" in:", what, texts[i]);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// Compares NAME.c's file of the suffix in the two directories.
+static void wf_fx_same_output(WfFx* fx, const char* group, const char* mode, const char* unit, char suffix)
+{
+    char alone[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    const int stem = (int)strlen(unit) - 1;
+    wf_fx_out(fx, alone, "%s/alone/%.*s%c", group, stem, unit, suffix);
+    wf_fx_out(fx, batch, "%s/%s/%.*s%c", group, mode, stem, unit, suffix);
+    if (!wf_files_equal(alone, batch))
+    {
+        wf_fx_fail(fx, "preamble %s: %s's .%c in the %s differs from alone", group, unit, suffix, mode);
+    }
+}
+
+static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
+{
+    static const char* const modes[3] = { "batch", "batch_nopre", "batch_rev" };
+    static char src[BUSTER_WF_FX_BATCH_MAX][BUSTER_WF_FX_PATH];
+    const uint32_t before = fx->bad;
+    char dir[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 8], work[BUSTER_WF_FX_PATH], what[128];
+    const char* argv[BUSTER_WF_FX_BATCH_MAX + 16u];
+    uint32_t fixed = 0u;
+    if (group->written)
+    {
+        wf_fx_out(fx, dir, "%s", group->name);
     }
     else
     {
-        char dir[PATH_MAX], real[PATH_MAX];
-        ok = snprintf(dir, sizeof(dir), "%.*s", (int)(slash - given) + 1, given) < (int)sizeof(dir) && realpath(dir, real) != NULL &&
-             snprintf(path, PATH_MAX, "%s%s", real, slash) < PATH_MAX;
+        snprintf(dir, sizeof(dir), "%s/tests/wavefront/preamble%s%s", fx->repo, group->root ? "" : "/", group->root ? "" : group->name);
     }
-    return ok;
+    snprintf(include, sizeof(include), "-I%s%s", dir, group->root ? "/inc" : "");
+    argv[fixed++] = fx->cc;
+    argv[fixed++] = "-c";
+    argv[fixed++] = "-w";
+    argv[fixed++] = include;
+    for (uint32_t i = 0u; i < 4u && group->flags[i] != NULL; i += 1u)
+    {
+        argv[fixed++] = group->flags[i];
+    }
+    if (group->depfiles)
+    {
+        argv[fixed++] = "-MD";
+    }
+    wf_fx_out(fx, work, "%s/alone", group->name);
+    bool ok = wf_mkdir_p(work);
+    for (uint32_t u = 0u; u < group->unit_count && ok; u += 1u)
+    {
+        snprintf(src[u], sizeof(src[u]), "%s/%s", dir, group->units[u]);
+        argv[fixed] = src[u];
+        argv[fixed + 1u] = NULL;
+        ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), group->units[u]);
+    }
+    for (uint32_t m = 0u; m < 3u && ok; m += 1u)
+    {
+        if ((m == 1u && !group->no_pool) || (m == 2u && !group->reverse))
+        {
+            continue;
+        }
+        uint32_t n = fixed;
+        argv[n++] = m == 1u ? "--no-preamble-pool" : "--preamble-stats";
+        for (uint32_t u = 0u; u < group->unit_count; u += 1u)
+        {
+            argv[n++] = src[m == 2u ? group->unit_count - 1u - u : u];
+        }
+        argv[n] = NULL;
+        snprintf(what, sizeof(what), "preamble %s, the %s", group->name, modes[m]);
+        wf_fx_out(fx, work, "%s/%s", group->name, modes[m]);
+        if (wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making a batch's directory") &&
+            wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), what))
+        {
+            if (m == 0u)
+            {
+                wf_fx_need_stats(fx, what, group->stats, 4u);
+                if (group->restores && (!wf_file_has(fx->log, "restored=") || wf_file_has(fx->log, "restored=0 ")))
+                {
+                    wf_fx_fail(fx, "%s restored no preamble", what);
+                }
+            }
+            for (uint32_t u = 0u; u < group->unit_count; u += 1u)
+            {
+                wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'o');
+                if (group->depfiles && m != 1u)
+                {
+                    wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'd');
+                }
+                if (group->object_text != NULL && m == 0u)
+                {
+                    char object[BUSTER_WF_FX_PATH];
+                    wf_fx_out(fx, object, "%s/%s/%.*so", group->name, modes[m], (int)strlen(group->units[u]) - 1, group->units[u]);
+                    if (!wf_fx_holds(object, group->object_text))
+                    {
+                        wf_fx_fail(fx, "%s: %s's object lost \"%s\"", what, group->units[u], group->object_text);
+                    }
+                }
+            }
+        }
+    }
+    printf("preamble %s: %u failures over %u units\n", group->name, fx->bad - before, group->unit_count);
 }
+
+// The groups whose units are files.
+static const WfFxBatch wf_fx_batches[] = {
+    // Pooled batches of the 33 units in tests/wavefront/preamble itself; buster-wf's --bench-restore asserts their counts.
+    {
+        .name = "pool",
+        .root = true,
+        .unit_count = 33u,
+        .units = {
+            "a_1.c", "a_2.c", "a_3.c", "a_4.c", "big_1.c", "b_1.c", "b_22.c", "b_333.c", "l_1.c", "l_2.c", "m_mid.c",
+            "l_3.c", "s_1.c", "s_2.c", "s_3.c", "t_1.c", "t_2.c", "t_3.c", "r_1.c", "r_2.c", "r_3.c", "f_1.c",
+            "f_22.c", "f_333.c", "e_1.c", "e_2.c", "e_3.c", "c_1.c", "c_2.c", "c_3.c", "d_1.c", "d_2.c", "d_3.c",
+        },
+    },
+    // Warm multi-TU batch macro-marking isolation (#5233 Part C): CLI -D across T1S/T1M/T1L/>56B, unit-local
+    // #define/#undef, keyword-as-macro (kw_mac), __LINE__ dyn-line macros, and header replay.
+    {
+        .name = "mac",
+        .no_pool = true,
+        .flags = {
+            "-DC1S=11",
+            "-DCLI_MED_MACRO_16=22",
+            "-DCLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES=33",
+            "-DCLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST=44",
+        },
+        .unit_count = 4u,
+        .units = { "m1.c", "m2.c", "m3.c", "m4.c" },
+    },
+    // A restored preamble keeps the source spelling of a header macro's long-double literal (#5448, #5611): stringizing an
+    // ordinary header macro written as 1.2500L must keep 1.2500L, not reformat the value.
+    {
+        .name = "ldstr",
+        .restores = true,
+        .object_text = "1.2500L",
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
+    // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
+    // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
+    // bumping, k0/k1/k2 and multi-word must_not_be_macro pass/fail on both seg 0 (wf_hdr_try_match_cold) and seg >= 1
+    // (wf_hdr_seg_ok_cold), trivially-valid 0xfffe segments, and -MD.
+    {
+        .name = "hdr",
+        .no_pool = true,
+        .reverse = true,
+        .depfiles = true,
+        .unit_count = 9u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
+    },
+    // Sticky warm reset (#5216): exercises undo_structs, undo_fn_sigs, undo_binds, undo_protos, saved_syms, undo_undefs
+    // (including #undef + re-#define), post_memb_slots, sticky_src_hwm, pre_inl_emitted_dirty, post-preamble
+    // macro/array/struct rollback, and sticky -> fallback same_ent -> sticky transitions.
+    {
+        .name = "stk",
+        .no_pool = true,
+        .reverse = true,
+        .stats = { "sticky=3 " },
+        .unit_count = 6u,
+        .units = { "s1.c", "s2.c", "s3.c", "s4.c", "s5.c", "s6.c" },
+    },
+};
+
+// Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs) followed by
+// distinct second headers is skipped rather than captured and restored, with byte-identical objects.
+static void wf_fx_preamble_trivial(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "triv",
+        .written = true,
+        .stats = { "captured=0 " },
+        .unit_count = 4u,
+        .units = { "t1.c", "t2.c", "t3.c", "t4.c" },
+    };
+    char path[BUSTER_WF_FX_PATH], text[512];
+    wf_fx_out(fx, path, "triv");
+    bool ok = wf_mkdir_p(path);
+    wf_fx_out(fx, path, "triv/triv_p.h");
+    ok = ok && wf_write_text(path, "#ifndef TRIV_P_H\n#define TRIV_P_H\n#define TP_A 1\n#define TP_B 2\n#define TP_C 3\n#define TP_D 4\n#endif\n");
+    for (uint32_t k = 1u; k <= 4u && ok; k += 1u)
+    {
+        snprintf(text, sizeof(text), "#define T_%u %u\n", k, k);
+        wf_fx_out(fx, path, "triv/triv_%u.h", k);
+        ok = wf_write_text(path, text);
+        snprintf(text, sizeof(text), "#include \"triv_p.h\"\n#include \"triv_%u.h\"\nint triv_fn_%u(void) { return TP_A + TP_D + T_%u; }\n", k, k, k);
+        wf_fx_out(fx, path, "triv/t%u.c", k);
+        ok = ok && wf_write_text(path, text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing triv/"))
+    {
+        wf_fx_batch(fx, &group);
+    }
+}
+
+// Adaptive small-batch breaker (#5216 / #5537 review): a 20-unit mixed batch (16 distinct full preambles followed by a 4-unit
+// repeated-header tail) trips the per-batch breaker after 16 unseen preambles with 0 restores, trading off the late
+// repeated tail. In --bench-batch, clearing the pool at each batch boundary resets the breaker so it trips again during
+// every timed repetition (while --no-preamble-pool remains an independent CLI opt-out).
+static void wf_fx_preamble_breaker(WfFx* fx)
+{
+    WfFxBatch group = {
+        .name = "brk",
+        .written = true,
+        .no_pool = true,
+        .stats = { "restored=0 ", "captured=0 ", "first_sight=16 ", "breaker_trips=1 " },
+        .unit_count = 20u,
+    };
+    static const char* const bench_stats[5] = { "preamble pool:", "restored=0 ", "captured=0 ", "first_sight=48 ", "breaker_trips=3 " };
+    static const char* const off_stats[1] = { "preamble pool: off" };
+    char name[20][16], src[20][BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 2], text[512];
+    wf_fx_out(fx, path, "brk");
+    snprintf(include, sizeof(include), "-I%s", path);
+    bool ok = wf_mkdir_p(path);
+    wf_fx_out(fx, path, "brk/brk_tail.h");
+    ok = ok && wf_write_text(path, "#ifndef BRK_TAIL_H\n#define BRK_TAIL_H\nstruct BrkPair { int a; int b; };\nextern int brk_tail_ext(struct BrkPair p);\n"
+                                   "#define BRK_T1 11\n#define BRK_T2 22\n#endif\n");
+    for (uint32_t i = 1u; i <= 20u && ok; i += 1u)
+    {
+        if (i <= 16u)
+        {
+            snprintf(text, sizeof(text), "#ifndef BRK_U_%u_H\n#define BRK_U_%u_H\n#define BRK_U_%u %u\nextern int brk_u_%u_ext(int x);\n#endif\n", i, i, i, i, i);
+            wf_fx_out(fx, path, "brk/brk_u_%u.h", i);
+            ok = wf_write_text(path, text);
+            snprintf(text, sizeof(text), "#include \"brk_u_%u.h\"\nint brk_fn_%u(int x) { return brk_u_%u_ext(x + BRK_U_%u); }\n", i, i, i, i);
+        }
+        else
+        {
+            snprintf(text, sizeof(text), "#include \"brk_tail.h\"\nint brk_fn_%u(int x) { struct BrkPair p = { x + BRK_T1, BRK_T2 + %u }; return brk_tail_ext(p); }\n", i, i);
+        }
+        snprintf(name[i - 1u], sizeof(name[i - 1u]), "b%u.c", i);
+        group.units[i - 1u] = name[i - 1u];
+        wf_fx_out(fx, src[i - 1u], "brk/%s", name[i - 1u]);
+        ok = ok && wf_write_text(src[i - 1u], text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing brk/"))
+    {
+        for (uint32_t off = 0u; off < 2u; off += 1u)
+        {
+            const char* argv[32];
+            uint32_t n = 0u;
+            argv[n++] = fx->extra;
+            argv[n++] = "--bench-batch";
+            argv[n++] = off == 0u ? "2" : "1";
+            if (off != 0u)
+            {
+                argv[n++] = "--no-preamble-pool";
+            }
+            argv[n++] = include;
+            argv[n++] = "--";
+            for (uint32_t i = 0u; i < 20u; i += 1u)
+            {
+                argv[n++] = src[i];
+            }
+            argv[n] = NULL;
+            const char* const what = off == 0u ? "--bench-batch 2" : "--bench-batch 1 --no-preamble-pool";
+            if (wf_fx_need(fx, wf_run_proc((char* const*)argv, NULL, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), what))
+            {
+                wf_fx_need_stats(fx, what, off == 0u ? bench_stats : off_stats, off == 0u ? 5u : 1u);
+            }
+        }
+        wf_fx_batch(fx, &group);
+    }
+}
+
+// Stray byte in a preamble macro body (#5450 review): the preamble pseudo-unit parses a macro body whose stray byte is
+// discarded; a later TU redefines the discarding macro and expands the parsed body into active code. The preamble must not be
+// cached with a replayable WF_TOK_STRAY while the per-unit scan flag resets, so the pooled batch and the standalone later
+// TU both fail with the stray diagnostic. The header's #pragma pack keeps the header recorder from replaying the header, so
+// the preamble pseudo-unit lexes it and materializes STRAY_BODY's body.
+static void wf_fx_preamble_stray(WfFx* fx)
+{
+    // The first unit and one like it: valid, alone and in a batch, whose preamble isn't captured.
+    static const WfFxBatch valid = {
+        .name = "stray",
+        .stats = { "captured=0 " },
+        .unit_count = 2u,
+        .units = { "stray_1.c", "stray_1b.c" },
+    };
+    static const char* const modes[3] = { "alone", "a pooled batch", "a batch without the pool" };
+    char dir[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 2], first[BUSTER_WF_FX_PATH], later[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], work[BUSTER_WF_FX_PATH];
+    wf_fx_batch(fx, &valid);
+    wf_fx_in(fx, dir, "preamble/stray");
+    snprintf(include, sizeof(include), "-I%s", dir);
+    wf_fx_in(fx, first, "preamble/stray/stray_1.c");
+    wf_fx_in(fx, later, "preamble/stray/stray_2.c");
+    wf_fx_out(fx, work, "stray/refused");
+    wf_fx_out(fx, object, "stray/refused/stray_2.o");
+    wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making stray/refused");
+    for (uint32_t m = 0u; m < 3u; m += 1u)
+    {
+        // A NULL ends the arguments: the first unit is only in the batches, and the option only in the last.
+        const int rc = m == 0u ? BUSTER_WF_FX_RUN(work, fx->log, fx->cc, "-c", "-w", include, later)
+                               : BUSTER_WF_FX_RUN(work, fx->log, fx->cc, "-c", "-w", include, first, later, m == 2u ? "--no-preamble-pool" : NULL);
+        if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "stray '@' in program") || wf_path_exists(object))
+        {
+            wf_fx_fail(fx, "preamble stray: the later unit in %s is not refused with the stray diagnostic and no object (exit %d):", modes[m], rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
+// each unit compiled alone against the production driver's batches.
+static void wf_fx_preamble(WfFx* fx)
+{
+    char dir[BUSTER_WF_FX_PATH], wf[PATH_MAX];
+    if (!wf_fx_program(fx->extra, wf) || wf[0] == '\0')
+    {
+        wf_fx_fail(fx, "preamble needs EXTRA, a buster-wf");
+    }
+    else
+    {
+        snprintf(fx->extra, sizeof(fx->extra), "%s", wf);
+        wf_fx_in(fx, dir, "preamble");
+        // Compositional header replay (#4961) records p_line_fresh.h: its second include of the #pragma once p_once.h is
+        // an include point, where the flat recorder aborted. P_HERE then stays lazy until a unit uses it, so the r_
+        // group's block is captured and restored rather than refused; the l_ group still covers the __LINE__ refusal.
+        const char* argv[BUSTER_WF_FX_BATCH_MAX + 16u] = { fx->extra, "--bench-restore", "10", "--reps", "1", "--expect", "14,6,4", "-Iinc", "--" };
+        memcpy(argv + 9, wf_fx_batches[0].units, wf_fx_batches[0].unit_count * sizeof(*argv));
+        wf_fx_need(fx, wf_run_proc((char* const*)argv, dir, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "--bench-restore of the pool's units");
+        // Capture the one- and two-include blocks, then extend them. The last file has a different quoted header and can
+        // reuse only the first line.
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->extra, "--bench-restore", "3", "--reps", "1", "--expect", "5,2,0", "-Iinc", "--", "prefix.c", "prefix.c", "suffix.c", "suffix.c", "longest.c", "local/shadow.c"),
+                   "--bench-restore of the prefixes");
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_batches); i += 1u)
+        {
+            wf_fx_batch(fx, &wf_fx_batches[i]);
+        }
+        wf_fx_preamble_trivial(fx);
+        wf_fx_preamble_breaker(fx);
+        wf_fx_preamble_stray(fx);
+    }
+    printf("preamble fixtures: %u failures\n", fx->bad);
+}
+
+// ---------------------------------------------------------------------------
+// 10. The command
+// ---------------------------------------------------------------------------
 
 // wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]], from the repository's root: 0 where every check passes, 2 for a wrong
 // command line.
 static int wf_fx_main(int argc, char** argv)
 {
-    static const char* const names[6] = { "pragma", "cond", "attributes", "diag", "required", "pptok" };
+    static const char* const names[7] = { "pragma", "cond", "attributes", "diag", "required", "pptok", "preamble" };
     int result = 2;
     uint32_t suite = 0u;
     WfFx fx = { 0 };
     const char* const suite_name = argc >= 4 ? argv[2] : "";
-    while (suite < 6u && strcmp(names[suite], suite_name) != 0)
+    while (suite < 7u && strcmp(names[suite], suite_name) != 0)
     {
         suite += 1u;
     }
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
-    if (suite == 6u || argc > 6)
+    if (suite == 7u || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|preamble BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -1460,7 +1849,8 @@ static int wf_fx_main(int argc, char** argv)
             case 2u: wf_fx_attributes(&fx); break;
             case 3u: wf_fx_diag(&fx); break;
             case 4u: wf_fx_required(&fx, fx.extra); break;
-            default: wf_fx_pptok(&fx); break;
+            case 5u: wf_fx_pptok(&fx); break;
+            default: wf_fx_preamble(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
         result = fx.bad == 0u ? 0 : 1;
@@ -1469,8 +1859,8 @@ static int wf_fx_main(int argc, char** argv)
 }
 
 // Starts a suite in a process of its own, this executable's, with its output in LOG. EXTRA may be NULL.
-static pid_t wf_fx_start(const WfGateCfg* cfg, const char* suite, const char* cc, const char* extra, const char* log, uint32_t timeout_sec)
+static pid_t wf_fx_start(const WfGateCfg* cfg, const char* suite, const char* cc, const char* extra, const char* log, const char* const* env, uint32_t env_count, uint32_t timeout_sec)
 {
     const char* const argv[] = { "/proc/self/exe", "--fixture", suite, cc, cfg->clang_bin, extra, NULL };
-    return wf_spawn_proc((char* const*)argv, cfg->repo, NULL, log, log, NULL, 0u, timeout_sec);
+    return wf_spawn_proc((char* const*)argv, cfg->repo, NULL, log, log, env, env_count, timeout_sec);
 }
