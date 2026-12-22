@@ -586,6 +586,8 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
+        { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
+          "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/opt_refusal.c", cfg->tmp_dir);
@@ -598,10 +600,11 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const bool strict = i % 2u == 0u;
         (void)unlink(obj);
         ok = wf_write_text(src, cases[i / 2u].text);
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-c", src, "-o", obj, NULL };
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", i / 2u == count - 1u ? "-march=x86-64-v3" : "-march=x86-64",
+                       "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
         ok = ok && (rc != 0) == strict && wf_path_exists(obj) != strict && wf_file_has(log, cases[i / 2u].function) &&
-             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'");
+             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'") && !wf_file_has(log, "'kept'");
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 %s must %s %s for %s (rc=%d):\n", strict ? "--opt-strict" : "--opt-report",
@@ -911,7 +914,9 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
         }
     }
     // Valid functions that a checker once rejected, and vectors (#5994), at each level of the architecture: each function is
-    // optimized and verified, and does what clang's code does.
+    // optimized and verified, and does what clang's code does. A CPU without AVX-512 builds the x86-64-v4 program and doesn't
+    // run it: its 64-byte vectors are in zmm registers between functions (#5849).
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     static const char* const programs[] = { "verified", "vectors", "vectors", "vectors" };
     static char* const arch[] = { "-march=x86-64", "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4" };
     char program[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
@@ -928,7 +933,7 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
         char* ld[] = { obj, "-o", exe[0], NULL };
         ok = (p > 1u || (wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0)) &&
              wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
-             wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1]);
+             ((p == 3u && !v4_runs) || (wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1])));
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: opt_exec/%s.c with --opt-strict --opt-verify %s:\n", programs[p], arch[p]);
@@ -937,15 +942,95 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4), "
-               "which print what clang's code does PASS\n");
+        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4%s), "
+               "which print what clang's code does PASS\n", v4_runs ? "" : ", whose run is SKIPPED: this CPU has no AVX-512");
     }
     return ok;
 }
 
-// Vectors wider than 16 bytes by value within a unit, which an AVX -march accepts although it refuses them between objects
-// (#5849): opt_exec/wide_local.c prints what clang's code does, from -O0's lowering and beside optimized callers. A CPU without
-// AVX-512 builds the x86-64-v4 programs and doesn't run them.
+// tests/wavefront/opt_exec/wide_abi.c: vectors wider than 16 bytes, and structs and unions that hold one, between compilers that
+// have an AVX target (#5849). Its two sides come from every two of clang, gcc, -O0's lowering and the optimizing path, for
+// x86-64-v3 and x86-64-v4. Where clang passes some of them in its own way, wavefront does what the psABI says, as gcc does, and
+// the pairs without clang pass those too (-DPSABI). A CPU without AVX-512 builds the x86-64-v4 programs and doesn't run them.
+static bool wf_opt_wide_abi(const WfGateCfg* cfg)
+{
+    const struct
+    {
+        const char* name;
+        const char* bin;
+        const char* level;
+    } cc[4] = {
+        { "clang", cfg->clang_bin, "-O0" },
+        { "gcc", "gcc", "-O0" },
+        { "buster-wf-opt -O0", cfg->wf_opt_cc_bin, "-O0" },
+        { "buster-wf-opt -O2", cfg->wf_opt_cc_bin, "-O2" },
+    };
+    char log[PATH_MAX], src[2][PATH_MAX], main_o[PATH_MAX], obj[4][2][PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_wide_abi.log", cfg->tmp_dir);
+    snprintf(src[0], sizeof(src[0]), "%s/tests/wavefront/opt_exec/wide_abi.c", cfg->repo);
+    snprintf(src[1], sizeof(src[1]), "%s/tests/wavefront/opt_exec/abi_main.c", cfg->repo);
+    snprintf(main_o, sizeof(main_o), "%s/opt_wide_abi_main.o", cfg->tmp_dir);
+    char* cc_main[] = { (char*)cfg->clang_bin, "-c", src[1], "-o", main_o, NULL };
+    char* gcc_version[] = { "gcc", "--version", NULL };
+    const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
+    bool ok = wf_run_proc(cc_main, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    uint32_t pairs = 0u;
+    uint32_t gcc_pairs = 0u; // with -DPSABI, what clang does in another way, against gcc
+    for (uint32_t set = 0u; set < 4u && ok; set += 1u)
+    {
+        const bool psabi = (set & 1u) != 0u;
+        const bool runs = (set & 2u) == 0u || v4_runs;
+        char* const arch = (set & 2u) != 0u ? "-march=x86-64-v4" : "-march=x86-64-v3";
+        bool use[4] = { !psabi, has_gcc, true, true };
+        for (uint32_t i = 0u; i < 8u && ok; i += 1u)
+        {
+            const uint32_t c = i / 2u;
+            const bool b = (i & 1u) != 0u;
+            snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_abi_%u%s.o", cfg->tmp_dir, c, b ? "b" : "a");
+            char* av[] = {
+                (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-w", arch, b ? "-DSIDE=b" : "-DSIDE=a", b ? "-DOTHER=a" : "-DOTHER=b",
+                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL, NULL,
+            };
+            ok = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/wide_abi.c: %s %s can't compile side %s:\n", cc[c].name, arch, b ? "b" : "a");
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+        for (uint32_t i = 0u; i < 16u && ok; i += 1u)
+        {
+            const uint32_t x = i / 4u;
+            const uint32_t y = i % 4u;
+            if (use[x] && use[y] && (x >= 2u || y >= 2u))
+            {
+                char exe[PATH_MAX];
+                snprintf(exe, sizeof(exe), "%s/opt_wide_abi_%u_%u", cfg->tmp_dir, x, y);
+                char* ld[] = { obj[x][0], obj[y][1], main_o, "-o", exe, NULL };
+                ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && (!runs || wf_opt_run_to(exe, cfg->tmp_dir, log) == 0);
+                pairs += 1u;
+                gcc_pairs += psabi && (x == 1u || y == 1u) ? 1u : 0u;
+                if (!ok)
+                {
+                    fprintf(stderr, "[self] FAIL: opt_exec/wide_abi.c %s%s: side a from %s and side b from %s disagree:\n", arch, psabi ? " -DPSABI" : "",
+                            cc[x].name, cc[y].name);
+                    wf_print_file_tail(log, 2048u);
+                }
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] vectors wider than 16 bytes between compilers with AVX (#5849): opt_exec/wide_abi.c, %u pairings of clang, gcc and buster-wf-opt -O0 "
+               "and -O2 for x86-64-v3 and x86-64-v4%s; what clang passes in its own way, %s%u pairings with gcc PASS\n",
+               pairs, v4_runs ? "" : " (its runs SKIPPED: this CPU has no AVX-512)", has_gcc ? "" : "NOT CHECKED against gcc, which isn't installed: ", gcc_pairs);
+    }
+    return ok;
+}
+
+// The same vectors by value within a unit: opt_exec/wide_local.c prints what clang's code does, from -O0's lowering and beside
+// optimized callers. A CPU without AVX-512 builds the x86-64-v4 programs and doesn't run them.
 static bool wf_opt_wide_local(const WfGateCfg* cfg)
 {
     char program[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
@@ -1073,11 +1158,12 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool abi = wf_opt_abi(cfg);
+    const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_local && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------

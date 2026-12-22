@@ -70,7 +70,7 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([below](#the-encoder-corpus-5525)), `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations run against the IR (#5833), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test --opt1` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
-| `wf_opt_test --ir` | `tools/wavefront/wf_opt_ir_test.c` | Part of `wf_opt_test.c`'s program, so that the engine is compiled once for both suites (#5966; no argument runs both). Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 71 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
+| `wf_opt_test --ir` | `tools/wavefront/wf_opt_ir_test.c` | Part of `wf_opt_test.c`'s program, so that the engine is compiled once for both suites (#5966; no argument runs both). Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 74 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 27/27 op-families (`float_literals`, `static_local_initializers` and `static_tls_initializers`: what a `float` literal and every form of static-local initializer hold (#5829, #5922); the ten from `block_scope_names` on: the C semantics that `tests/wavefront/values` found B1 to miss, with clang's output (#5829); `paren_string_arrays` and `paren_string_members`: arrays initialized from string literals, bare and in parentheses, found with `-O0`'s `wf_init_str_pos` and `wf_init_whole_str_cold` (#5940); `i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the `refusals` suite (#5829: 15 constructs that B1 can't lower are refused, and seven near relatives built), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--run-b2` also runs the op-families and c-testsuite as B2's machine operations ([below](#running-b2s-operations-5833)); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, runs what B2 makes of generated functions with `--exec` ([below](#running-b2s-operations-5833)), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it) and K-Match's 14 floating-point conditions against `ucomisd`'s own flags, NaNs included (#5832), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
@@ -1880,7 +1880,8 @@ A refused function leaves nothing in the object. Only the last step writes there
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
-16 (vectors are not), inline assembly but for the forms below, atomic updates that need a
+16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
+stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
 builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
 assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector builtins alone
@@ -1962,8 +1963,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
-- `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
-  against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
+- `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
+  gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
+- `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -2017,24 +2019,40 @@ arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant eva
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 
-With AVX the x86-64 psABI passes and returns a 32-byte vector in `ymm` registers, with AVX-512 a 64-byte one in `zmm`, and so
-too most structs and unions that hold just one. `--wf-opt` turns `-march` into `__AVX2__` and `__AVX512F__`, but its functions
-pass all of these in memory. Clang's and gcc's code also expects such memory to have the vector's own alignment, and the
-lowering gives it 16 bytes ([#6029](https://github.com/buster14a/buster/issues/6029)). So with an AVX `-march` or `-mavx`,
-at every level, a type that is or holds a vector wider than 16 bytes is refused by name where it could cross to another
-object by value:
+With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
+64-byte one in a `zmm`, as the x86-64 psABI says, and so too a struct or union whose value is one such vector
+(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `c_wavefront_opt.c`):
 
-- the definition of a function with external linkage, `weak` and `hidden` ones too, and a global alias of a static function;
-- a call of a function that the unit doesn't define with internal linkage, an unnamed or unprototyped argument included;
-- a call through a pointer, also when it is spelled `(f)(x)` or `(*f)(x)`;
-- `va_arg`;
-- a static function whose address is taken, since other code may call it.
+- **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
+  at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
+  pointer, a bit-field or a second element that reaches further puts it in memory. An empty member or an array of no elements
+  counts for nothing. A vector of `__int128` is in memory.
+- **Arguments:** the first eight, together with the other floating-point ones. What is left over goes in memory at the type's
+  alignment. A variadic function's unnamed argument is always in memory, and so `va_arg` reads it from there. A function
+  without a prototype gets its arguments in registers.
+- **A parameter's address:** a parameter that came in a register gets a slot at a multiple of 16, and one at its type's
+  alignment if the function takes its address, by `&` or as an array member's value (`wf_align_wide_params_cold`). That
+  realigns the frame as an over-aligned local does, with the same two limits.
+- **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
+- **Optimized code** has the value in memory, as every vector but a 16-byte one (#5994), and moves it to and from the register
+  at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`, `wf_ke_ymm_zmm`). A packed
+  structure of one as a named argument is the exception: a function that passes or takes it falls back.
 
-A call that stays in the unit keeps both sides on one convention and compiles: `<immintrin.h>`'s functions are static inline.
-So does passing a pointer to such a type. Without AVX nothing is refused, and 8- and 16-byte vectors follow the psABI on every
-target. `buster-wf-cc` ignores `-march` and has none of this code. `wf_opt_check_wide_functions_cold` (`c_wavefront_opt.c`)
-decides linkage and address-taking from the finished unit's symbols and relocations. `wf_opt_test`'s `wide_vector_abi` cases
-cover each refusal and each accepted form, on four targets and at two levels, and `opt_exec/wide_local.c` runs what is accepted.
+`buster-wf-cc` ignores `-march` and has none of this code.
+
+clang 23 and gcc 13 disagree with each other in five places. Wavefront does what the psABI says, so a call between its code
+and the other compiler's fails there, as one between clang's and gcc's does:
+
+| What | psABI and wavefront | Differs |
+| --- | --- | --- |
+| a union of a vector and an array of over 16 bytes (`int[8]`) | memory | clang: a register |
+| a struct of a vector and an empty member or an array of no elements | a register | clang: memory |
+| a variadic function's named vector | a register | clang: memory |
+| a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
+| a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
+
+`opt_exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-wf-opt`'s paths, and what the first
+three rows name between gcc and `buster-wf-opt` alone.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 

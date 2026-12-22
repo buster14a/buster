@@ -258,7 +258,15 @@ enum WfSysvAbiClass
     WF_SYSV_VEC16 = 12,
     WF_SYSV_X87_PAIR = 13, // long double _Complex: in memory as an argument, in st(0) and st(1) as a return value
     WF_SYSV_DOUBLE1 = 14,  // a vector of one double: in memory as an argument, in xmm0 as a return value, as clang has it (#6048)
+    // One ymm or zmm register, by the type's size, with buster-wf-opt and a target that has it (#5849). A variadic function's
+    // unnamed argument is in memory instead.
+    WF_SYSV_WIDE = 15,
 };
+
+static inline __attribute__((always_inline)) bool wf_sysv_is_wide(uint32_t cls)
+{
+    return BUSTER_WF_OPT && cls == WF_SYSV_WIDE;
+}
 
 static const uint8_t wf_sysv_need_gp[16] = {
     0u,
@@ -295,7 +303,7 @@ static const uint8_t wf_sysv_need_fp[16] = {
     1u,
     0u,
     0u,
-    0u,
+    BUSTER_WF_OPT, // WF_SYSV_WIDE
 };
 
 static inline uint8_t wf_sysv_merge_eb(uint8_t a, uint8_t b)
@@ -373,7 +381,12 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                     }
                     else if (si0.size > 16u)
                     {
+#if BUSTER_WF_OPT
+                        bool in_array = false;
+                        cls = (uint8_t)wf_opt_wide_class_cold(eng, sid, &in_array);
+#else
                         cls = WF_SYSV_MEMORY;
+#endif
                     }
                     else
                     {
@@ -392,7 +405,12 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                 }
                 else if (si0.size > 16u)
                 {
+#if BUSTER_WF_OPT
+                    bool in_array = false;
+                    cls = (uint8_t)wf_opt_wide_class_cold(eng, sid, &in_array);
+#else
                     cls = WF_SYSV_MEMORY;
+#endif
                 }
                 else
                 {
@@ -739,7 +757,7 @@ static inline bool wf_sysv_assign_struct_regs(
     uint32_t scls, uint32_t* n_gp, uint32_t* n_fp, uint8_t* out_gp, uint8_t* out_fp)
 {
     bool fits = false;
-    if (scls == WF_SYSV_EMPTY || (scls >= WF_SYSV_INT && scls <= WF_SYSV_VEC16))
+    if (scls == WF_SYSV_EMPTY || (scls >= WF_SYSV_INT && scls <= WF_SYSV_VEC16) || wf_sysv_is_wide(scls))
     {
         const uint32_t ng = wf_sysv_need_gp[scls];
         const uint32_t nf = wf_sysv_need_fp[scls];
@@ -4932,12 +4950,6 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
     const uint32_t al = wf_sysv_stack_align(eng, arg_ty, scls);
     const uint8_t ap_reg = (dst_reg == WF_REG_R11) ? WF_REG_RCX : dst_reg;
 
-#if BUSTER_WF_OPT
-    if (is_st && wf_opt_avx_target(eng))
-    {
-        wf_opt_wide_va_arg_cold(eng, arg_ty);
-    }
-#endif
     if (is_st)
     {
         const int32_t st_sz = sz > 0u ? (int32_t)((sz + 7u) & ~7u) : 8;
@@ -4953,7 +4965,10 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
             const uint32_t lbl_done = eng->label_count++;
             const uint32_t ng = wf_sysv_need_gp[scls & 15u];
             const uint32_t nf = wf_sysv_need_fp[scls & 15u];
-            const bool stack_only = (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR || scls == WF_SYSV_DOUBLE1);
+            bool stack_only = (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR || scls == WF_SYSV_DOUBLE1);
+#if BUSTER_WF_OPT
+            stack_only = stack_only || wf_sysv_is_wide(scls);
+#endif
             wf_emit_load_lval(eng, ap_val, ap_reg);
             if (!stack_only)
             {
@@ -5277,6 +5292,11 @@ static void wf_emit_sysv_struct_arg_load_warm(
         case WF_SYSV_VEC16:
             wf_emit_vec_mem_cold(eng, false, 16u, fp0, WF_REG_RBP, slot);
             break;
+#if BUSTER_WF_OPT
+        case WF_SYSV_WIDE:
+            wf_emit_vec_mem_cold(eng, false, ssz, fp0, WF_REG_RBP, slot);
+            break;
+#endif
         default:
             break;
     }
@@ -5319,6 +5339,11 @@ static void wf_emit_sysv_struct_ret_store_warm(WfEngine* eng, uint32_t ret_cls, 
         case WF_SYSV_VEC16:
             wf_emit_vec_mem_cold(eng, true, 16u, 0u, WF_REG_RBP, ret_slot);
             break;
+#if BUSTER_WF_OPT
+        case WF_SYSV_WIDE:
+            wf_emit_vec_mem_cold(eng, true, ret_sz, 0u, WF_REG_RBP, ret_slot);
+            break;
+#endif
         default:
             break;
     }
@@ -8100,13 +8125,6 @@ static WfVal wf_emit_call_full_cold(
                 ret_cls = wf_sysv_struct_info_cold(eng, rty, &ret_st_sz);
             }
         }
-#if BUSTER_WF_OPT
-        const uint32_t wide_fn_id = is_indirect ? 0u : fn_id;
-        if (ret_is_struct && wf_opt_avx_target(eng))
-        {
-            wf_opt_wide_call_cold(eng, wide_fn_id, fb, rty);
-        }
-#endif
         const bool ret_is_x87 = ret_is_struct && (ret_cls == WF_SYSV_X87 || ret_cls == WF_SYSV_X87_PAIR);
         const bool use_sret = ret_is_struct && ret_cls == WF_SYSV_MEMORY;
 
@@ -8255,16 +8273,20 @@ static WfVal wf_emit_call_full_cold(
 
             const bool is_ld = wf_ty_is_ldouble(aty);
             const bool is_st = ((aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(aty) || is_ld;
+            uint32_t* arg_n_fp = &n_fp;
 #if BUSTER_WF_OPT
-            if (is_st && wf_opt_avx_target(eng))
+            // A variadic function's unnamed argument never goes in a ymm or zmm register: no vector register is left for it.
+            // An old-style function's signature is variadic too, but has no parameters.
+            uint32_t no_fp_left = 8u;
+            if (is_st && !has_param_ty && sig != NULL && sig->nparams != 0u && wf_fn_sig_is_variadic(sig) && wf_sysv_is_wide(wf_sysv_struct_class(eng, aty)))
             {
-                wf_opt_wide_call_cold(eng, wide_fn_id, fb, aty);
+                arg_n_fp = &no_fp_left;
             }
 #endif
             if (is_st)
             {
                 wf_call_full_struct_arg_cold(eng, av, aty, is_leaf_ident || a + 1u == nargs, a,
-                                             &n_gp, &n_fp, &stack_qwords, &stack_align, arg_slots, arg_tys, arg_szs, arg_cls, arg_loc, arg_st_cls);
+                                             &n_gp, arg_n_fp, &stack_qwords, &stack_align, arg_slots, arg_tys, arg_szs, arg_cls, arg_loc, arg_st_cls);
             }
             else
             {

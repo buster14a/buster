@@ -10299,7 +10299,7 @@ static bool wf_fn_sig_build_plan_cold(WfEngine* eng, uint32_t sig_idx, WfFnSig* 
                 const uint32_t scls = wf_sysv_struct_class(eng, pty);
                 uint8_t gp0 = 0u;
                 uint8_t fp0 = 0u;
-                if (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR ||
+                if (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR || wf_sysv_is_wide(scls) ||
                     !wf_sysv_assign_struct_regs(scls, &n_gp, &n_fp, &gp0, &fp0))
                 {
                     ok = false;
@@ -27314,19 +27314,24 @@ static void wf_cleanup_return_cold(WfEngine* eng)
     const bool is_void = (fty & BUSTER_WF_TY_VOID) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u;
     const bool is_st = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
     const bool x87 = wf_ty_is_ldouble(fty) || (is_st && wf_sysv_struct_class(eng, fty) == WF_SYSV_X87);
-    if (wf_ty_is_vector(eng, fty) && wf_type_byte_size(eng, fty) > 16u)
+    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(wf_sysv_struct_class(eng, fty)) ? wf_type_byte_size(eng, fty) : 0u;
+    if (wide == 0u && wf_ty_is_vector(eng, fty) && wf_type_byte_size(eng, fty) > 16u)
     {
         wf_fail_cold(eng, "returning a vector wider than 16 bytes from the scope of a cleanup variable is not supported");
     }
     if (eng->cleanup_save_slot == 0)
     {
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-        eng->cleanup_save_slot = wf_frame_sub(eng, 48u);
+        eng->cleanup_save_slot = wf_frame_sub(eng, wide > 48u ? wide : 48u);
     }
     const int32_t s = eng->cleanup_save_slot;
     if (x87)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s); // fstp tbyte
+    }
+    else if (wide != 0u)
+    {
+        wf_emit_vec_mem_cold(eng, true, wide, 0u, WF_REG_RBP, s);
     }
     else if (!is_void)
     {
@@ -27339,6 +27344,10 @@ static void wf_cleanup_return_cold(WfEngine* eng)
     if (x87)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s); // fld tbyte
+    }
+    else if (wide != 0u)
+    {
+        wf_emit_vec_mem_cold(eng, false, wide, 0u, WF_REG_RBP, s);
     }
     else if (!is_void)
     {
@@ -30006,6 +30015,11 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                     case WF_SYSV_VEC16:
                         wf_emit_vec_mem_cold(eng, false, 16u, 0u, sbase, sdisp);
                         break;
+#if BUSTER_WF_OPT
+                    case WF_SYSV_WIDE:
+                        wf_emit_vec_mem_cold(eng, false, sz, 0u, sbase, sdisp);
+                        break;
+#endif
                     default:
                         break;
                 }
@@ -30818,6 +30832,41 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
     }
 }
 
+#if BUSTER_WF_OPT
+// Moves each parameter that came in a ymm or zmm register and has its address taken, by `&` or as an array member's value
+// (#5849), from its slot at a multiple of 16 to one at the type's alignment, as a local of the type has. It runs once every argument register is stored and
+// the alignment of the stack's arguments, which says where rbp is, is known.
+BUSTER_WF_COLD
+static void wf_align_wide_params_cold(WfEngine* eng, uint32_t nparams)
+{
+    for (uint32_t a = 0u; a < nparams; a += 1u)
+    {
+        const uint32_t pid = eng->cur_param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
+        const uint32_t pty = eng->cur_param_types[a];
+        const bool is_st = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+        bool addressed = false;
+        if (pid != 0u && is_st && wf_sysv_is_wide(wf_sysv_struct_class(eng, pty)))
+        {
+            (void)wf_opt_wide_class_cold(eng, (pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT, &addressed);
+            addressed = addressed || wf_is_addr_taken_fast(eng, pid);
+        }
+        if (addressed)
+        {
+            const int32_t from = wf_val_disp(eng->binds[pid]);
+            if (from < 0) // not one that came on the stack, which has its alignment
+            {
+                const uint32_t size = wf_type_byte_size(eng, pty);
+                (void)wf_frame_sub(eng, size);
+                wf_local_align_slot(eng, wf_type_align(eng, pty));
+                wf_emit_vec_mem_cold(eng, false, size, 0u, WF_REG_RBP, from);
+                wf_emit_vec_mem_cold(eng, true, size, 0u, WF_REG_RBP, eng->fn_next_slot);
+                eng->binds[pid] = wf_bind_local_stack(eng->fn_next_slot, pty);
+            }
+        }
+    }
+}
+#endif
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t nparams, uint32_t used_callee, int32_t next_slot, uint32_t ret_type)
 {
@@ -30944,7 +30993,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             }
             else if (wf_sysv_assign_struct_regs(scls, &n_gp, &n_fp, &gp0, &fp0))
             {
-                const uint32_t alloc_sz = ssz > 8u ? 16u : 8u;
+                const uint32_t alloc_sz = wf_sysv_is_wide(scls) ? ssz : ssz > 8u ? 16u : 8u;
                 if (alloc_sz >= 16u)
                 {
                     eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
@@ -30984,6 +31033,11 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
                     case WF_SYSV_VEC16:
                         wf_emit_vec_mem_cold(eng, true, 16u, fp0, WF_REG_RBP, slot);
                         break;
+#if BUSTER_WF_OPT
+                    case WF_SYSV_WIDE:
+                        wf_emit_vec_mem_cold(eng, true, ssz, fp0, WF_REG_RBP, slot);
+                        break;
+#endif
                     default:
                         break;
                 }
@@ -31062,6 +31116,9 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     eng->fn_n_fp_params = (uint8_t)n_fp;
     eng->fn_n_stack_params = n_stack;
     eng->fn_param_align = param_align;
+#if BUSTER_WF_OPT
+    wf_align_wide_params_cold(eng, nparams);
+#endif
     eng->undo_count = uc;
     eng->fn_next_callee = (uint8_t)next_callee;
     return (uint64_t)eng->mop_count;
@@ -31131,12 +31188,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->cur_fn_name_id = fn_id;
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
-#if BUSTER_WF_OPT
-    if (has_special_params && wf_opt_avx_target(eng))
-    {
-        wf_opt_wide_definition_cold(eng, fn_id, ret_type, nparams, is_static);
-    }
-#endif
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
         eng->goto_label_count = 0u;
