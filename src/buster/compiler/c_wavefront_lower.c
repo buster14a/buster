@@ -8245,16 +8245,7 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, rsz, old_r, lreg, 0u, 0u, 0));
             if (wf_ty_is_float(clean_ty))
             {
-                const bool is_f64 = wf_ty_is_f64(clean_ty);
-                if (is_f64)
-                {
-                    wf_emit_movabs_i64_cold(eng, WF_REG_R11, UINT64_C(0x3ff0000000000000));
-                }
-                else
-                {
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)UINT32_C(0x3f800000)));
-                }
-                wf_emit_fp_arith_cold(eng, is_inc ? WF_TOK_PLUS : WF_TOK_MINUS, is_f64, lreg, lreg, WF_REG_R11);
+                wf_emit_fp_step_cold(eng, is_inc, wf_ty_is_f64(clean_ty), lreg, lreg);
             }
             else
             {
@@ -8288,16 +8279,7 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
             wf_emit_load_lval(eng, lhs, old_r);
             if (wf_ty_is_float(clean_ty))
             {
-                const bool is_f64 = wf_ty_is_f64(clean_ty);
-                if (is_f64)
-                {
-                    wf_emit_movabs_i64_cold(eng, tmp_r, UINT64_C(0x3ff0000000000000));
-                }
-                else
-                {
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, tmp_r, 0u, 0u, 0u, (int32_t)UINT32_C(0x3f800000)));
-                }
-                wf_emit_fp_arith_cold(eng, is_inc ? WF_TOK_PLUS : WF_TOK_MINUS, is_f64, tmp_r, old_r, tmp_r);
+                wf_emit_fp_step_cold(eng, is_inc, wf_ty_is_f64(clean_ty), tmp_r, old_r);
             }
             else
             {
@@ -8758,16 +8740,7 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                             const uint8_t r = wf_val_reg(rhs);
                             if (wf_ty_is_float(rty))
                             {
-                                const bool is_f64 = wf_ty_is_f64(rty);
-                                if (is_f64)
-                                {
-                                    wf_emit_movabs_i64_cold(eng, WF_REG_R11, UINT64_C(0x3ff0000000000000));
-                                }
-                                else
-                                {
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)UINT32_C(0x3f800000)));
-                                }
-                                wf_emit_fp_arith_cold(eng, kind == WF_TOK_INC ? WF_TOK_PLUS : WF_TOK_MINUS, is_f64, r, r, WF_REG_R11);
+                                wf_emit_fp_step_cold(eng, kind == WF_TOK_INC, wf_ty_is_f64(rty), r, r);
                             }
                             else
                             {
@@ -8799,16 +8772,7 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                             wf_emit_load_lval(eng, rhs, vreg);
                             if (wf_ty_is_float(rty))
                             {
-                                const bool is_f64 = wf_ty_is_f64(rty);
-                                if (is_f64)
-                                {
-                                    wf_emit_movabs_i64_cold(eng, WF_REG_R11, UINT64_C(0x3ff0000000000000));
-                                }
-                                else
-                                {
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)UINT32_C(0x3f800000)));
-                                }
-                                wf_emit_fp_arith_cold(eng, kind == WF_TOK_INC ? WF_TOK_PLUS : WF_TOK_MINUS, is_f64, vreg, vreg, WF_REG_R11);
+                                wf_emit_fp_step_cold(eng, kind == WF_TOK_INC, wf_ty_is_f64(rty), vreg, vreg);
                             }
                             else
                             {
@@ -14432,6 +14396,11 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 }
 #endif
 
+// Bit r: a value in register r, or an address in it, moves before it waits on the value stack. An immediate has bit 5 of
+// the index set, which no bit here has, and a stack value's register is rbp.
+#define BUSTER_WF_PUSH_MOVE_REGS                                                                                      \
+    ((UINT64_C(1) << WF_REG_RAX) | (UINT64_C(1) << WF_REG_RCX) | (UINT64_C(1) << WF_REG_RDX) | (UINT64_C(1) << WF_REG_R11))
+
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 #define wf_eval_expr wf_eval_expr_base
 #endif
@@ -14874,7 +14843,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     continue;
                 }
                 const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
-                if (BUSTER_UNLIKELY(((uint32_t)vtop & 0x6fu) <= WF_REG_RDX && rslot < 5u))
+                // A left operand waits in its slot's register: not in rax, rcx or rdx, and not in r11, which is the scratch
+                // register of the right operand's code (#5751).
+                if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)vtop & 0x2fu)) & 1u) != 0u && rslot < 5u))
                 {
                     const uint8_t nr = wf_sreg[rslot];
                     wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, 3u, nr, wf_val_reg(vtop), 0u, 0u, 0));
