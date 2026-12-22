@@ -224,6 +224,21 @@ const char ss_edges[] = T(\
 );
 const char ss_nothing[] = T(\
 );
+// clang and gcc take a backslash, blanks and a newline for a splice too (#5894).
+const char ss_blank[] = T(b\  	
++\ 
+ c\ 
+"d\  
+e"\ 
+f 'g'\	
+'h'\ 
+\
++);
+const char ss_blank_space[] = T(b \ 
++ \  
+"d\ 
+e" \ 
+f);
 const char ss_expanded[] = XT("a\
 b"\
  +\

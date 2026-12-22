@@ -110,8 +110,8 @@ compiler. Those options alone do not establish host-vector execution.
   fixture code is deliberately uninstrumented, and sanitizer resource-failure
   tests substitute injected failures for some OS-limit tests. See the detailed
   [sanitizer policy](ci.md#sanitizer-builds-and-detection-policy).
-- The vector target uses generic x86-64-v4 tuning, not the measured `znver5`
-  binary; hosted virtual machines also have different CPU, OS and page-policy
+- The vector target has the measured `znver5` build's flags (#5827), but hosted
+  virtual machines have different CPU, OS and page-policy
   behavior. Each nightly snapshot runs the full native suite and the native
   `znver5` `wf_gates` and `wf_bench` wavefront measurements before and beside
   its benchmark blocks (#5469). A backlog state

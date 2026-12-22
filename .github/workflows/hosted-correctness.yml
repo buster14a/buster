@@ -386,7 +386,7 @@ jobs:
 
       - name: Check constrained arenas
         # On the plain configuration's item 1 (the vector row's `n1` since the hosted native row's removal, #5464; the
-        # 9700X's -march=znver5 build still runs natively there): tests/arena/resources.c's reservation and commit
+        # 9700X's build still runs natively there): tests/arena/resources.c's reservation and commit
         # contracts (#802) and the admission of `link-foreign` under them (#5164), first under refused reservations and
         # commits in limited children, then (--strict) under the strict overcommit policy, where pooled arenas mustn't
         # keep their commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and

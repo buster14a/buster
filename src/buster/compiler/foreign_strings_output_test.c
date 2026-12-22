@@ -438,7 +438,7 @@ static void foreign_strings_output_program(ForeignTestTally* tally, const char* 
                     memset(&merged, 0xa5, sizeof(merged));
                     memcpy(&sentinel, &merged, sizeof(merged));
                     const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, arena, &merged);
-                    const bool accepted = fallback ? error == FOREIGN_STRINGS_ERROR_UNSUPPORTED : error == FOREIGN_STRINGS_ERROR_NONE && merged.applied;
+                    const bool accepted = fallback ? error == FOREIGN_STRINGS_ERROR_PC_RELATIVE : error == FOREIGN_STRINGS_ERROR_NONE && merged.applied;
                     foreign_test_expect(tally, accepted, "merge supported references or refuse ambiguous PC32/CALL without mutation", detail);
                     if (fallback)
                     {

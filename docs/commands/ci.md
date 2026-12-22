@@ -251,9 +251,9 @@ build configuration such as libFuzzer needs its own analysis invocation.
 The same job then compiles and links the wavefront drivers (`buster-wf`,
 `buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
 [the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
-the analysis failed. They are no `build.sh` units. It builds them for `znver5`
-and does not run them; the `wavefront` job runs them, built for the vector
-target, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
+the analysis failed. They are no `build.sh` units. It builds them with the
+Zen 5 version's flags and does not run them; the `wavefront` job runs them, built with
+the same flags, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
 The step also builds the data-movement tracer's harness (`tools/wavefront/wf_memtrace.c`, #5687), runs its
 `--self-test` (plain C on a made-up trace, without Pin) and checks its stage-marked driver
 (`tools/wavefront/wf_memtrace_cc.c`) with `-fsyntax-only`, since nothing else builds them.

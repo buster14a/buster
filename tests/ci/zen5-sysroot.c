@@ -460,7 +460,7 @@ int main(int argc, char** argv)
                 if (strstr(cleaned, "/tools/codegen/") != NULL)
                 {
                     if (strstr(cleaned, "--sysroot=") != NULL || strstr(cleaned, "--gcc-toolchain=") != NULL ||
-                        strstr(cleaned, "-march=znver5") != NULL)
+                        strstr(cleaned, "-mtune=znver5") != NULL)
                     {
                         free(cleaned);
                         fail_fixture("host helper command carried target flags");
@@ -508,7 +508,7 @@ int main(int argc, char** argv)
     }
     must_bash("\"$cmake\" -DBUSTER_PRINT=host-flags -DBUSTER_PRINT_OUTPUT=/dev/stdout -DBUSTER_HOST_ARCH=znver5 "
         "-P \"$root/cmake/BusterPrint.cmake\" > \"$work/native-flags\" && "
-        "printf '%s\\n' -march=znver5 | cmp -s - \"$work/native-flags\"", "native host flags");
+        "printf '%s\\n' -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5 | cmp -s - \"$work/native-flags\"", "native host flags");
     if (packages_mode)
     {
         char package_root[4096];

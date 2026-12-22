@@ -11,7 +11,9 @@
 //   host_tier_exit      exit_group, for a refusal before glibc has started
 //
 // The Zen 5 version is selected on features, not on the CPU's model: x86-64-v4, host_isa.h's predicate and the OS's
-// AVX-512 state, which Zen 4 and Intel's AVX-512 CPUs from Ice Lake on have too. The x86-64-v3 version needs that
+// AVX-512 state, which Zen 4 and Intel's AVX-512 CPUs from Ice Lake on have too. That version is built with those
+// features and tuned for Zen 5, never with -march=znver5, whose SSE4A, AVX-VNNI and MWAITX nothing here asks for (#5827);
+// wf_gates' build gate refuses an executable with an instruction outside them. The x86-64-v3 version needs that
 // level, AES-NI (interning and stamps hash with AES rounds) and the OS's AVX state. A hypervisor that hides AVX-512's
 // state in XCR0 while CPUID still lists the features gets the x86-64-v3 version, as its guests' AVX-512 code traps.
 //

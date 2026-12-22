@@ -61,6 +61,9 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_TAB_MID,
     FOREIGN_DRIVER_TEST_TAB_END,
     FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN,
+    FOREIGN_DRIVER_TEST_DOT_TAB_MID,
+    FOREIGN_DRIVER_TEST_DOT_TAB_END,
     FOREIGN_DRIVER_TEST_DATA_A,
     FOREIGN_DRIVER_TEST_DATA_B,
     FOREIGN_DRIVER_TEST_DATA_MAIN,
@@ -189,6 +192,20 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
                 "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The same table in a section whose name the import drops, as every name with a dot (#5843): --incremental must not
+    // take it for .data and put slack before tab_end.
+    [FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN] = {
+        .name = "fdriver_dot_tab_begin",
+        .text = ".section .mytab,\"aw\",@progbits\n.globl tab_begin\ntab_begin:\n",
+    },
+    [FOREIGN_DRIVER_TEST_DOT_TAB_MID] = {
+        .name = "fdriver_dot_tab_mid",
+        .text = ".section .mytab,\"aw\",@progbits\n.quad 20\n.quad 22\n",
+    },
+    [FOREIGN_DRIVER_TEST_DOT_TAB_END] = {
+        .name = "fdriver_dot_tab_end",
+        .text = ".section .mytab,\"aw\",@progbits\n.globl tab_end\ntab_end:\n",
     },
     // A standard section's end label (#5049): DATA_A's one byte ends at lab_a_end, DATA_B's section is
     // 64-aligned at lab_b_start; link order must keep lab_a_end below lab_b_start, or DATA_MAIN exits 19.
@@ -2185,6 +2202,84 @@ static bool foreign_driver_test_string_values(String8 bytes, uint64_t* first, ui
     return valid;
 }
 
+// What the link alone writes on standard error: foreign_driver_test_invoke's file ends with its program's.
+static String8 foreign_driver_test_link_errors(ForeignTestTally* tally, const char* directory, const char* name, char* const* inputs, uint32_t count, Arena* arena)
+{
+    ForeignTestPath executable;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(executable, sizeof(executable), "%s/fdriver_%s_link", directory, name);
+    snprintf(output, sizeof(output), "%s/fdriver_%s_link.out", directory, name);
+    snprintf(errors, sizeof(errors), "%s/fdriver_%s_link.err", directory, name);
+    char* arguments[BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-o", executable };
+    const bool fits = count + 5 <= BUSTER_ARRAY_LENGTH(arguments);
+    if (fits)
+    {
+        memcpy(arguments + 4, inputs, count * sizeof(char*));
+    }
+    foreign_test_expect(tally, fits && test_run(arguments, output, errors) == 0, "driver links fixture for its diagnostics", name);
+    return foreign_test_read(arena, errors);
+}
+
+// The interim report of #5845: a link whose literals --merge-strings can't merge succeeds with one note that names the
+// reason, under --fatal-warnings too, and a link that merges, or wasn't asked to, says nothing.
+static void foreign_driver_test_strings_note(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
+{
+    static const char note[] = "link-foreign: note: --merge-strings left the string literals unmerged: "
+                               "a PC-relative reference reaches one, as in position-independent code\n";
+    static const struct
+    {
+        const char* name;
+        const char* kind;
+        const char* option;
+        uint32_t object;
+        bool noted;
+        bool merged;
+    } cases[] = {
+        {
+            .name = "strings_note_pie",
+            .kind = "-pie",
+            .option = "--merge-strings",
+            .object = FOREIGN_DRIVER_TEST_STRINGS_PC,
+            .noted = true,
+        },
+        {
+            .name = "strings_note_pie_unasked",
+            .kind = "-pie",
+            .option = "--no-merge-strings",
+            .object = FOREIGN_DRIVER_TEST_STRINGS_PC,
+        },
+        {
+            .name = "strings_note_no_pie",
+            .kind = "-no-pie",
+            .option = "--merge-strings",
+            .object = FOREIGN_DRIVER_TEST_STRINGS,
+            .merged = true,
+        },
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        char* arguments[] = {
+            (char*)cases[c].kind,
+            (char*)"--dynamic-linker",
+            interpreter.pointer,
+            (char*)"--fatal-warnings",
+            (char*)cases[c].option,
+            files->objects[cases[c].object],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, cases[c].name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const char text[] = "driver duplicate string";
+        const uint8_t* const first = bytes.pointer != 0 ? memmem(bytes.pointer, bytes.length, text, sizeof(text)) : 0;
+        const uint64_t past = first != 0 ? (uint64_t)(first - (const uint8_t*)bytes.pointer) + 1 : 0;
+        const bool repeated = first != 0 && memmem(bytes.pointer + past, bytes.length - past, text, sizeof(text)) != 0;
+        foreign_test_expect(tally, first != 0 && repeated == !cases[c].merged, "the shared literal is kept once where the link merges and twice where it doesn't", cases[c].name);
+        const String8 errors = foreign_driver_test_link_errors(tally, directory, cases[c].name, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        const uint64_t wanted = cases[c].noted ? sizeof(note) - 1 : 0;
+        foreign_test_expect(tally, errors.pointer != 0 && errors.length == wanted && memcmp(errors.pointer, note, wanted) == 0,
+                            "a refused --merge-strings prints exactly one note with its reason, and no other link prints any", cases[c].name);
+    }
+}
+
 static void foreign_driver_test_strings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     for (uint32_t mode = 0; mode < 5; mode += 1)
@@ -2626,7 +2721,6 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         " sections ",
         " relocations ",
         " exports ",
-        "  dedup-unwind ",
         "  merge-strings ",
         "  write ",
         " lanes+symbols ",
@@ -5428,6 +5522,24 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_TAB_END],
             };
             foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            // --incremental's slack is for the plain sections alone (#5843): _start's .text gets it, and the markers still
+            // bracket the two entries, in a section with a C identifier's name and in one with a dot.
+            for (uint32_t dot = 0; dot < 2; dot += 1)
+            {
+                char* slack_arguments[] = {
+                    (char*)"-static",
+                    (char*)"--incremental",
+                    files->objects[FOREIGN_DRIVER_TEST_TAB_MAIN],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN : FOREIGN_DRIVER_TEST_TAB_BEGIN],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_MID : FOREIGN_DRIVER_TEST_TAB_MID],
+                    files->objects[dot != 0 ? FOREIGN_DRIVER_TEST_DOT_TAB_END : FOREIGN_DRIVER_TEST_TAB_END],
+                };
+                const char* name = dot != 0 ? "incremental_dot_table" : "incremental_table";
+                const String8 slack = foreign_driver_test_invoke(tally, directory, name, "-o", slack_arguments, BUSTER_ARRAY_LENGTH(slack_arguments), true, 42, arena);
+                const ExecutableTestImage slack_image = executable_test_image_of(slack, ET_EXEC);
+                const Elf64_Shdr* text = executable_test_section(&slack_image, ".text");
+                foreign_test_expect(tally, text != 0 && text->sh_size >= 256, "--incremental reserves slack in .text", name);
+            }
             // The same link order in a standard section (#5049): DATA_A's end label stays below DATA_B's
             // 64-aligned start, or the iteration's exit is 19, not 42.
             char* data_arguments[] = {
@@ -8769,6 +8881,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
+        foreign_driver_test_strings_note(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_preinit(&tally, directory, &files, arena);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);

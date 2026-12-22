@@ -794,6 +794,10 @@ struct ExecutableOptions
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
+    // --dedup-unwind: of the CIEs of .eh_frame that are alike, the first in link order stays and the others' FDEs point
+    // to it (executable_impl.c, "Pooling CIEs"). The link's atoms and bytes are only read. The fixed layout's alone, and
+    // not with emit_relocs: a scripted, a 32-bit or an --emit-relocs output keeps every CIE.
+    bool pool_cies;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
     // bytes), 4 build_id's build_id_length bytes exactly. The fixed layout only; a scripted layout keeps its own.
     uint32_t build_id_style;
@@ -817,8 +821,9 @@ struct ExecutableOptions
     // as fit, of ExecutableResult.chunks + 1).
     uint64_t* boundaries;
     uint64_t boundary_capacity;
-    // Incremental daemon: optional per-atom padded byte sizes (indexed by AtomId) overriding natural-alignment
-    // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
+    // Incremental daemon: optional per-atom slot sizes (indexed by AtomId; 0, or less than the atom's size, for none),
+    // the bytes the layout reserves for an atom that may grow in place, in a link-order run or out of one (#5843), and
+    // optional capture destination for the emitted layout, hashes, and patch state.
     // The sizes are a column of the link's atoms: when the write reorders the atoms (executable_bound_sections), it
     // reorders them too, in place, so that each stays its atom's (#5397).
     uint64_t* slot_sizes;
@@ -886,6 +891,9 @@ struct ExecutableCapture
     uint64_t* atom_file_offsets;
     uint64_t* atom_addresses;
     uint64_t* atom_padded_sizes;
+    // With ExecutableOptions.pool_cies, each atom's bytes in the output, which an .eh_frame atom that lost a CIE has
+    // fewer of than its size; null without it.
+    uint64_t* atom_kept_sizes;
     uint64_t* debug_addresses;
     uint64_t* far_addresses;
     uint32_t* tlsgd_slots;
@@ -2163,6 +2171,8 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
 #define BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4 0x3b
 // The CIEs an atom's walk keeps, among which its FDEs' must be.
 #define BUSTER_EXECUTABLE_EH_FRAME_CIES 8
+// An FDE's distance back to its CIE, between its length and its pc_begin.
+#define BUSTER_EXECUTABLE_CIE_POINTER_BYTES 4
 
 static uint32_t executable_load32(const uint8_t* bytes)
 {

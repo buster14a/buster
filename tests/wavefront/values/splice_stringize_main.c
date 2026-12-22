@@ -53,6 +53,8 @@ extern const char ss_char_number[];
 extern const char ss_stray[];
 extern const char ss_edges[];
 extern const char ss_nothing[];
+extern const char ss_blank[];
+extern const char ss_blank_space[];
 extern const char ss_expanded[];
 extern const char ss_expanded_macro[];
 extern const char ss_nested[];
@@ -127,6 +129,8 @@ int main(void)
     SHOW(ss_stray);
     SHOW(ss_edges);
     SHOW(ss_nothing);
+    SHOW(ss_blank);
+    SHOW(ss_blank_space);
     SHOW(ss_expanded);
     SHOW(ss_expanded_macro);
     SHOW(ss_nested);
