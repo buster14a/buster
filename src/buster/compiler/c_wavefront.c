@@ -2140,6 +2140,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->attr_weak_count = 0u;
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
+    eng->fn_align_count = 0u;
     eng->cleanup_count = 0u;
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
@@ -2176,6 +2177,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
+    eng->text_align = 0u;
     eng->rodata_align = 0u;
     eng->data_align = 0u;
     eng->bss_align = 0u;
@@ -5725,6 +5727,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->attr_weak_count = eng->attr_weak_count;
     out->init_fn_count = eng->init_fn_count;
     out->sec_obj_count = eng->sec_obj_count;
+    out->fn_align_count = eng->fn_align_count;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
@@ -5803,6 +5806,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->attr_weak_count = sc->attr_weak_count;
     eng->init_fn_count = sc->init_fn_count;
     eng->sec_obj_count = sc->sec_obj_count;
+    eng->fn_align_count = sc->fn_align_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
     eng->pragma_pack_sp = sc->pragma_pack_sp;
@@ -6033,6 +6037,12 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         {
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, sec_objs), eng->sec_objs,
                                   eng->sec_obj_count * (uint32_t)sizeof(WfSecObj));
+        }
+        if (eng->fn_align_count != 0u)
+        {
+            const uint32_t nb = eng->fn_align_count * 4u;
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, fn_align_ids), eng->fn_align_ids, nb);
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, fn_align_vals), eng->fn_align_vals, nb);
         }
         // A conditional header's #define/#undef state is read only under its bit of cond_ran_mask, and written in full
         // when the bit is set: only the rows of set bits matter.
@@ -7131,6 +7141,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
+    eng->text_align = 0u;
     eng->rodata_align = 0u;
     eng->data_align = 0u;
     eng->bss_align = 0u;
@@ -7170,6 +7181,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->attr_weak_count = hwm->attr_weak_count;
     eng->init_fn_count = hwm->init_fn_count;
     eng->sec_obj_count = hwm->sec_obj_count;
+    eng->fn_align_count = hwm->fn_align_count;
     eng->cond_ran_mask = hwm->cond_ran_mask;
     eng->pragma_pack = hwm->pragma_pack;
     eng->pragma_pack_sp = hwm->pragma_pack_sp;
