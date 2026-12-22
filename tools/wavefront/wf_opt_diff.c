@@ -4,12 +4,13 @@
 // Opt-3.3c).
 //
 //   wf_opt_diff csmith --seeds A..B [options]                Csmith's programs for the seeds A to B
+//   wf_opt_diff yarpgen --seeds A..B [options]               YARPGen's programs for the seeds A to B (#6036)
 //   wf_opt_diff units [options] FILE.c...                    given programs, which print what they compute and end
 //   wf_opt_diff bisect --test COMMAND [options] -- ARGS...   the function at fault in a unit of a larger program
 //   wf_opt_diff self-test [options]                          planted faults must be found, and named, in time
 //
 // Options: --wf-opt BIN and --wf-cc BIN (the drivers), --objcheck BIN (wf_objcheck, #5837), --clang BIN, --csmith BIN,
-// --csmith-include DIR, --known FILE, --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when
+// --csmith-include DIR, --yarpgen BIN, --known FILE, --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when
 // nothing is wrong).
 //
 // A program's answer is its exit status and what it prints. clang gives it at -O0 and at -O2, and where the two differ, or
@@ -55,6 +56,7 @@
 #define BUSTER_DIFF_MAX_KNOWN 4096u
 #define BUSTER_DIFF_NAME_BYTES 128u
 #define BUSTER_DIFF_PROGRAM_SECONDS 1u // Csmith's programs end within milliseconds, or never
+#define BUSTER_DIFF_YARPGEN_SECONDS 5u // YARPGen's always end, but their arrays take some of them about a second
 #define BUSTER_DIFF_SLOW_SECONDS 20u
 #define BUSTER_DIFF_COMPILE_SECONDS 60u
 #define BUSTER_DIFF_NOTHING UINT32_C(1000000000) // a --bisect-fn index that no function has
@@ -75,6 +77,8 @@ struct DiffCfg
     const char* clang;
     const char* csmith;
     const char* csmith_include;
+    const char* yarpgen;
+    bool from_yarpgen; // the seeds are YARPGen's, and not Csmith's
     const char* known;
     const char* test;
     char dir[PATH_MAX - 512];
@@ -386,7 +390,7 @@ typedef enum DiffVerdict
 typedef enum DiffLeftOut
 {
     DIFF_USED,
-    DIFF_NO_PROGRAM, // Csmith or clang failed
+    DIFF_NO_PROGRAM, // the generator or clang failed
     DIFF_NO_END,     // it runs too long
     DIFF_NO_ANSWER,  // clang's levels disagree
     DIFF_UNDEFINED,  // a sanitizer stopped it
@@ -449,6 +453,18 @@ static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, con
     return diff_exec(argv, dir, log, NULL, 10u) == 0;
 }
 
+// YARPGen's program for SEED as the one unit PATH, in DIR. YARPGen writes func.c, with the code under test, driver.c, which
+// defines the variables, calls it and prints their hash, and init.h, which declares them. PATH includes the two in that order,
+// so that each variable is declared before it is defined, and the search for a wrong function covers both files.
+static bool diff_yarpgen(const DiffCfg* cfg, uint32_t seed, const char* path, const char* dir, const char* log)
+{
+    static const char unit[] = "#include \"func.c\"\n#include \"driver.c\"\n";
+    char number[32];
+    snprintf(number, sizeof(number), "--seed=%u", seed);
+    char* argv[] = { (char*)cfg->yarpgen, "--std=c", "--out-dir=.", "--check-algo=hash", number, NULL };
+    return diff_exec(argv, dir, log, NULL, 10u) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
+}
+
 // The last line of LOG that says something, for a report.
 static void diff_last_line(const char* log, char* out, size_t cap)
 {
@@ -495,12 +511,13 @@ static DiffLeftOut diff_reference(const DiffCfg* cfg, const char* unit, const ch
     snprintf(out, sizeof(out), "%s/clang.out", dir);
     snprintf(log, sizeof(log), "%s/clang.log", dir);
     snprintf(include, sizeof(include), "-I%s", cfg->csmith_include);
+    const uint32_t seconds = cfg->from_yarpgen ? BUSTER_DIFF_YARPGEN_SECONDS : BUSTER_DIFF_PROGRAM_SECONDS;
     DiffLeftOut left_out = DIFF_USED;
     for (uint32_t i = 0u; i < 2u && left_out == DIFF_USED; i += 1u)
     {
         char* argv[] = { (char*)cfg->clang, BUSTER_DIFF_FLAGS, (char*)levels[i], include, (char*)unit, "-lm", "-o", exe, NULL };
         const bool built = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0;
-        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? BUSTER_DIFF_PROGRAM_SECONDS : BUSTER_DIFF_SLOW_SECONDS) : -1;
+        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? seconds : BUSTER_DIFF_SLOW_SECONDS) : -1;
         left_out = !built || got == 127 ? DIFF_NO_PROGRAM : got == BUSTER_DIFF_TIMEOUT ? DIFF_NO_END : DIFF_USED;
         if (i == 0u)
         {
@@ -689,7 +706,7 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
     char dir[PATH_MAX - 256], unit[PATH_MAX], log[PATH_MAX], name[BUSTER_DIFF_NAME_BYTES];
     diff_case_name(cfg, i, name, sizeof(name));
     snprintf(dir, sizeof(dir), "%s/%u-%.100s", cfg->dir, i, name);
-    snprintf(log, sizeof(log), "%s/csmith.log", dir);
+    snprintf(log, sizeof(log), "%s/generator.log", dir);
     bool ok = mkdir(dir, 0755) == 0 || errno == EEXIST;
     if (cfg->file_count != 0u)
     {
@@ -697,8 +714,14 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
     }
     else
     {
-        snprintf(unit, sizeof(unit), "%s/case.c", dir);
-        ok = ok && diff_csmith(cfg, cfg->seed_first + i, unit, dir, log);
+        // With --dir an earlier run's program may be here, and it must not stand in for a file that the generator doesn't write.
+        static const char* const files[] = { "init.h", "func.c", "driver.c", "case.c" };
+        for (uint32_t f = 0u; f < BUSTER_DIFF_COUNT(files); f += 1u)
+        {
+            snprintf(unit, sizeof(unit), "%s/%s", dir, files[f]);
+            ok = ok && (unlink(unit) == 0 || errno == ENOENT);
+        }
+        ok = ok && (cfg->from_yarpgen ? diff_yarpgen : diff_csmith)(cfg, cfg->seed_first + i, unit, dir, log);
     }
     if (ok)
     {
@@ -1090,6 +1113,7 @@ struct DiffCheck
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
 #define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
+#define BUSTER_DIFF_FUNC "#include \"init.h\"\nvoid f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
 
 static const DiffCheck diff_checks[] = {
@@ -1135,10 +1159,42 @@ static const DiffCheck diff_checks[] = {
       NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: undefined" },
 };
 
+// The same for the yarpgen mode: `unit` is the func.c that diff_write_generator's script writes, NULL for a script that
+// fails, or "" for one that succeeds without writing func.c. Every check finds a right func.c of an earlier run in the case's directory.
+static const DiffCheck diff_yarpgen_checks[] = {
+    { "a right program of YARPGen's", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
+    { "a wrong program of YARPGen's, in func.c", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
+    { "a wrong program of YARPGen's, in driver.c", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 1 of 2, 'main', in 1 steps; wrong alone too" },
+    { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_FUNC,
+      "7\tO1\twrong: it prints\t#1\n7\tO2\twrong: it prints\t#1\n7\tO3\twrong: it prints\t#1\n", 1, "3 known failures, 0 new, 0 listed that didn't happen" },
+    { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+    { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+};
+
+#define BUSTER_DIFF_CHECKS (BUSTER_DIFF_COUNT(diff_checks) + BUSTER_DIFF_COUNT(diff_yarpgen_checks))
+
+// A generator with YARPGen's command line and files, as the shell script PATH: for the seed 7 alone it writes the program whose
+// func.c is FUNC. With FUNC NULL it writes the files and fails, and with FUNC empty it
+// writes no func.c and succeeds.
+static bool diff_write_generator(const char* path, const char* func)
+{
+    char script[2048];
+    const int length = snprintf(script, sizeof(script),
+                                "#!/bin/sh\n[ \"$*\" = '--std=c --out-dir=. --check-algo=hash --seed=7' ] || exit 1\n"
+                                "cat > init.h << 'END'\nextern int total;\nEND\n"
+                                "cat > %s << 'END'\n%sEND\n"
+                                "cat > driver.c << 'END'\nint printf(const char* format, ...);\nint total = 0;\nvoid f0(int x);\n"
+                                "int main(void)\n{\n    volatile int one = 1;\n    f0(one);\n    printf(\"%%d %%d\\n\", total, one + 0x5a5a0001);\n    return 0;\n}\nEND\n"
+                                "exit %d\n",
+                                func != NULL && func[0] == '\0' ? "/dev/null" : "func.c", func != NULL ? func : BUSTER_DIFF_FUNC, func != NULL ? 0 : 1);
+    return length > 0 && (size_t)length < sizeof(script) && diff_write(path, script, (size_t)length) && chmod(path, 0755) == 0;
+}
+
 static bool diff_check(const DiffCfg* cfg, uint32_t i)
 {
-    const DiffCheck* const c = &diff_checks[i];
-    char dir[PATH_MAX - 256], unit[PATH_MAX], expect[PATH_MAX], known[PATH_MAX], out[PATH_MAX], command[3u * PATH_MAX];
+    const bool yarpgen = i >= BUSTER_DIFF_COUNT(diff_checks);
+    const DiffCheck* const c = yarpgen ? &diff_yarpgen_checks[i - BUSTER_DIFF_COUNT(diff_checks)] : &diff_checks[i];
+    char dir[PATH_MAX - 256], unit[PATH_MAX], expect[PATH_MAX], known[PATH_MAX], out[PATH_MAX], generator[PATH_MAX], command[3u * PATH_MAX];
     char* argv[32];
     uint32_t n = 0u;
     snprintf(dir, sizeof(dir), "%s/check-%u", cfg->dir, i);
@@ -1146,10 +1202,12 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     snprintf(expect, sizeof(expect), "%s/expect", dir);
     snprintf(known, sizeof(known), "%s/known", dir);
     snprintf(out, sizeof(out), "%s/check.out", dir);
+    snprintf(generator, sizeof(generator), "%s/yarpgen", dir);
+    // The command runs in DIR, so that the generator's path is a relative one.
     snprintf(command, sizeof(command), "'%s' \"$OBJECT\" -o \"$OBJECT.exe\" && \"$OBJECT.exe\" > \"$OBJECT.out\" && cmp -s \"$OBJECT.out\" '%s'", cfg->clang, expect);
     bool ok = mkdir(dir, 0755) == 0;
     argv[n++] = (char*)cfg->self;
-    argv[n++] = c->functions != 0u ? "bisect" : "units";
+    argv[n++] = c->functions != 0u ? "bisect" : yarpgen ? "yarpgen" : "units";
     argv[n++] = "--wf-opt";
     argv[n++] = (char*)cfg->wf_opt[0];
     argv[n++] = "--clang";
@@ -1183,6 +1241,18 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
         argv[n++] = "-c";
         argv[n++] = unit;
     }
+    else if (yarpgen)
+    {
+        char stale[PATH_MAX];
+        snprintf(stale, sizeof(stale), "%s/0-7", dir);
+        ok = ok && diff_write_generator(generator, c->unit) && mkdir(stale, 0755) == 0;
+        snprintf(stale, sizeof(stale), "%s/0-7/func.c", dir);
+        ok = ok && diff_write(stale, BUSTER_DIFF_FUNC, sizeof(BUSTER_DIFF_FUNC) - 1u);
+        argv[n++] = "--yarpgen";
+        argv[n++] = "./yarpgen";
+        argv[n++] = "--seeds";
+        argv[n++] = "7";
+    }
     else
     {
         ok = ok && diff_write(unit, c->unit, strlen(c->unit));
@@ -1190,7 +1260,7 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     }
     argv[n] = NULL;
     size_t bytes = 0u;
-    const int status = ok ? diff_exec(argv, NULL, out, NULL, 300u) : -1;
+    const int status = ok ? diff_exec(argv, yarpgen ? dir : NULL, out, NULL, 300u) : -1;
     char* const text = diff_read(out, &bytes);
     uint32_t steps = 0u;
     const char* const in = text != NULL ? strstr(text, "', in ") : NULL;
@@ -1207,7 +1277,7 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
 
 static int diff_self_test(const DiffCfg* cfg)
 {
-    const uint32_t count = BUSTER_DIFF_COUNT(diff_checks);
+    const uint32_t count = BUSTER_DIFF_CHECKS;
     const uint32_t workers = cfg->jobs < count ? cfg->jobs : count;
     pid_t pids[BUSTER_DIFF_MAX_JOBS];
     bool ok = true;
@@ -1245,7 +1315,7 @@ static int diff_self_test(const DiffCfg* cfg)
 static void diff_remove_checks(const DiffCfg* cfg)
 {
     char dir[PATH_MAX];
-    for (uint32_t i = 0u; i < BUSTER_DIFF_COUNT(diff_checks); i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_DIFF_CHECKS; i += 1u)
     {
         snprintf(dir, sizeof(dir), "%s/check-%u", cfg->dir, i);
         DIR* const d = opendir(dir);
@@ -1288,6 +1358,13 @@ static uint32_t diff_cpus(void)
     return count < BUSTER_DIFF_MAX_JOBS ? count : BUSTER_DIFF_MAX_JOBS;
 }
 
+// The tool BIN for a run in another directory: a path is made absolute, and a name without a `/` is left for the PATH.
+static const char* diff_tool_path(const char* bin)
+{
+    char* const path = strchr(bin, '/') != NULL ? realpath(bin, NULL) : NULL;
+    return path != NULL ? path : bin;
+}
+
 // Reads the options from ARGV[AT] on. The index of the first argument that isn't one, or -1 for a bad option.
 static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
 {
@@ -1314,7 +1391,7 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         }
         else if (strcmp(a, "--wf-opt") == 0)
         {
-            cfg->wf_opt[0] = value;
+            cfg->wf_opt[0] = diff_tool_path(value);
         }
         else if (strcmp(a, "--wf-cc") == 0)
         {
@@ -1326,15 +1403,19 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         }
         else if (strcmp(a, "--clang") == 0)
         {
-            cfg->clang = value;
+            cfg->clang = diff_tool_path(value);
         }
         else if (strcmp(a, "--csmith") == 0)
         {
-            cfg->csmith = value;
+            cfg->csmith = diff_tool_path(value);
         }
         else if (strcmp(a, "--csmith-include") == 0)
         {
             cfg->csmith_include = value;
+        }
+        else if (strcmp(a, "--yarpgen") == 0)
+        {
+            cfg->yarpgen = diff_tool_path(value);
         }
         else if (strcmp(a, "--known") == 0)
         {
@@ -1391,19 +1472,21 @@ int main(int argc, char** argv)
         cfg.clang = "clang";
         cfg.csmith = "csmith";
         cfg.csmith_include = "/usr/include/csmith";
+        cfg.yarpgen = "yarpgen";
+        cfg.from_yarpgen = strcmp(mode, "yarpgen") == 0;
         cfg.jobs = diff_cpus();
         const int rest = argc >= 2 ? diff_options(&cfg, argc, argv, 2) : -1;
-        const bool csmith = strcmp(mode, "csmith") == 0 && cfg.seed_last != 0u && rest == argc;
+        const bool generated = (cfg.from_yarpgen || strcmp(mode, "csmith") == 0) && cfg.seed_last != 0u && rest == argc;
         const bool units = strcmp(mode, "units") == 0 && rest > 0 && rest < argc;
         const bool bisect = strcmp(mode, "bisect") == 0 && cfg.test != NULL && rest > 0 && rest + 1 < argc && strcmp(argv[rest], "--") == 0 &&
                             (uint32_t)(argc - rest) < BUSTER_DIFF_MAX_ARGS;
         const bool self_test = strcmp(mode, "self-test") == 0 && rest == argc;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
-        if (cfg.wf_opt[0] == NULL || length <= 0 || !(csmith || units || bisect || self_test))
+        if (cfg.wf_opt[0] == NULL || length <= 0 || !(generated || units || bisect || self_test))
         {
-            fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
+            fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | yarpgen --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
                             "       --wf-opt BIN [--wf-cc BIN] [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
-                            "       [--known FILE] [--allow-refusals] [--jobs N] [--dir DIR]\n");
+                            "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--jobs N] [--dir DIR]\n");
         }
         else if (!cfg.keep_dir && (snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_opt_diff.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp") < 0 || mkdtemp(cfg.dir) == NULL))
         {
@@ -1421,7 +1504,7 @@ int main(int argc, char** argv)
                 cfg.wf_opt[4] = cfg.fault_index;
                 cfg.wf_opt_words = 5u;
             }
-            if (csmith || units)
+            if (generated || units)
             {
                 cfg.files = units ? argv + rest : NULL;
                 cfg.file_count = units ? (uint32_t)(argc - rest) : 0u;

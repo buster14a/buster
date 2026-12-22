@@ -1,30 +1,45 @@
 # Foreign string merging
 
 `link-foreign --merge-strings` and `buster-ld --merge-strings` keep each string
-literal of the inputs once, as GNU ld, LLD, mold and wild do by default. The
+literal and each mergeable constant of the inputs once, as GNU ld, LLD, mold and
+wild do by default. The
 option is off by default; turning it on is the owner's decision in
 [#5841](https://github.com/buster14a/buster/issues/5841).
 `foreign_literals.c` implements it
 ([#5898](https://github.com/buster14a/buster/issues/5898); the design is on
-[#5846](https://github.com/buster14a/buster/issues/5846)).
+[#5846](https://github.com/buster14a/buster/issues/5846)), with
+`foreign_constants.c` for the constants and the strings of wider characters
+([#5899](https://github.com/buster14a/buster/issues/5899)).
 
 ## What is merged
 
-The loaded sections of one-byte strings: `SHF_MERGE | SHF_STRINGS` with
-`sh_entsize` 1, read-only, whose name starts with a dot, which is what compilers
-make for literals. There is a pool for each alignment that such sections have,
-and a string is in a pool once. In an aligned pool each string starts at the
-alignment, as in LLD's and mold's outputs. No string shares another's end,
-which GNU ld does by default and LLD only at `-O2`.
+The loaded, read-only sections that are `SHF_MERGE` and whose name starts with a
+dot, which is what compilers make for literals and constants:
+
+- strings (`SHF_STRINGS`) of characters of 1, 2 or 4 bytes, `sh_entsize`;
+- constants of 2 to 64 bytes, a power of two, `sh_entsize`.
+
+There is a pool for each of these and each alignment that such sections have,
+and a string or constant is in a pool once. In an aligned pool each one starts
+at the alignment, as in LLD's and mold's outputs. No string shares another's
+end, which GNU ld does by default and LLD only at `-O2`.
+
+**A constant keeps its section's alignment,** which may be more than its size:
+clang puts a 16-byte object of `_Alignas(64)` in a `.rodata.cst16` that is
+aligned to 64. GNU ld doesn't merge such a section. LLD does, and aligns every
+constant of the size to the largest alignment that one of the sections has.
+buster's own 45 objects have 233 KB of constants, which take 81,132 bytes here
+and 122,340 in LLD's output. Without the alignment they would take 51,588.
 
 These stay as they are:
 
-- a section that has relocations, or whose last byte isn't a NUL;
+- a section that has relocations, isn't a whole number of entries, or is of
+  strings and doesn't end with a zero character;
 - a section aligned past a page;
 - a section whose name is a C identifier, as those of a `__start_` and `__stop_`
   group are;
-- strings of wider characters and constants
-  ([#5899](https://github.com/buster14a/buster/issues/5899)).
+- constants and wider strings past the first 32 MB of a pool, whose places the
+  maps' 32-bit entries can't say.
 
 A `SECTIONS` script's layout merges by itself, with the option or without
 (`executable_script_dedup_strings`), so the option changes nothing there.
@@ -43,25 +58,39 @@ hold for every kind of relocation:
 For the second the importer keeps a section symbol's type
 (`BUSTER_LINK_SYMBOL_SECTION`). Its addend carries no instruction's bias: in
 22,058 objects of GCC, GNU as, rustc and clang, all 132,306 references through a
-section's symbol are to the start of a string.
+section's symbol are to the start of a string. To a constant, compilers refer by
+its own symbol, or from data by an absolute address.
 
 **What a map can't say keeps the section's own bytes**, once more and in their
 order, after its pool's strings. Only the symbols and references that need them
 point there:
 
-- a symbol whose size passes its string's end, or that is at the section's end;
+- a symbol whose size passes its string's or constant's end, or that is at the
+  section's end;
 - a reference through the section's symbol to a place outside the section, or to
-  one inside a string where a string starts 4 bytes on. Hand-written assembly
-  makes these for `lea .rodata.str1.1+N(%rip)`, whose addend is `N - 4`. LLD,
-  mold, wild and GNU ld link a wrong string there.
+  one inside a string, or in the zeros before an aligned one, where a string
+  starts 4 bytes on. Hand-written assembly makes these for
+  `lea .rodata.str1.1+N(%rip)`, whose addend is `N - 4`. LLD, mold, wild and
+  GNU ld link a wrong string there. One case can't be told from a compiler's
+  table of distances to strings, and is taken as one: where another string of
+  three letters is just before the one meant;
+- a PC-relative reference through the section's symbol to a constant, unless it
+  is to the start of one of 16 bytes or more, which any instruction's bias stays
+  in.
 
 ## How
 
 Each step ends with every lane at a barrier (`foreign_literals_lane`):
 
-1. **Select.** The atoms of `BUSTER_LINK_CLASS_STRINGS`, 64 classes a compare.
-2. **Merge.** `foreign_debug_strings_merge` for each pool: its bytes, and a map
-   of each section, by which a place in it is found with two reads.
+1. **Select.** The atoms of `BUSTER_LINK_CLASS_STRINGS`, 64 classes a compare,
+   and those of read-only data whose flags have `SHF_MERGE`, 8 a compare.
+2. **Merge.** `foreign_debug_strings_merge` for each pool of one-byte strings:
+   its bytes, and a map of each section, by which a place in it is found with
+   two reads. The other pools together go through `foreign_constants.c`'s
+   passes, which leave the same: the entries are hashed eight at a time and put
+   in a table that keeps each one's first occurrence, the firsts are counted and
+   copied, and the maps get their places. The kernel is the debug sections' too
+   and has nothing for them (see below).
 3. **Symbols.** 16 atoms a gather. A symbol in a merged section moves; a
    section's own is marked in a bitset.
 4. **References.** 16 targets a gather against that bitset. One through a
@@ -94,6 +123,13 @@ On the Ryzen 7 9700X, ms for a whole link, with 95% intervals:
 The strings then take what they take in LLD's output, but for 4 bytes and 1 in
 buster's: 1,662,507 in the C programs. Default links stayed within 1% of the
 ones before the change.
+
+That was before constants merged. On buster's objects, the only ones of the five
+with many, their merge adds 0.38 ms [0.37, 0.39] on one lane and 0.14 ms
+[0.13, 0.15] on the default lanes, by `--time`'s `merge-strings`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-constants-5899-2026-12-22)).
+On one lane about half of it is the pass itself, and the rest the constants'
+symbols, the references and the sections' flags.
 
 The debug sections share the kernel, and their part of it must not change for
 the literals. An alignment in the one-lane function made it 1 to 2% slower for

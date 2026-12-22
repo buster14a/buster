@@ -2367,6 +2367,225 @@ static __m128i wf_interp_vec_smear(__m128i s, uint32_t lane)
     return _mm_xor_si128(clear, _mm_set1_epi8(-1));
 }
 
+static uint32_t wf_interp_rol(uint32_t x, uint32_t by)
+{
+    return (x << by) | (x >> (32u - by));
+}
+
+static uint32_t wf_interp_choose(uint32_t x, uint32_t y, uint32_t z)
+{
+    return (x & y) | (~x & z);
+}
+
+static uint32_t wf_interp_majority(uint32_t x, uint32_t y, uint32_t z)
+{
+    return (x & y) | (x & z) | (y & z);
+}
+
+// V rotated right by X, by Y and by Z or, for SHIFT, shifted by Z, in one: SHA-256's functions of a word.
+static uint32_t wf_interp_sigma(uint32_t v, uint32_t x, uint32_t y, uint32_t z, bool shift)
+{
+    return wf_interp_rol(v, 32u - x) ^ wf_interp_rol(v, 32u - y) ^ (shift ? v >> z : wf_interp_rol(v, 32u - z));
+}
+
+// What the instruction WHAT of vec.bin makes of A and B. Word 3 of a state is its first one.
+static void wf_interp_sha(uint32_t what, uint32_t imm, const uint32_t a[4], const uint32_t b[4], uint32_t r[4])
+{
+    static const uint32_t k[4] = { 0x5A827999u, 0x6ED9EBA1u, 0x8F1BBCDCu, 0xCA62C1D6u };
+    memcpy(r, b, 16u);
+    if (what == WF_VEC_SHA1NEXTE)
+    {
+        r[3] = b[3] + wf_interp_rol(a[3], 30u);
+    }
+    else if (what == WF_VEC_SHA1MSG1)
+    {
+        r[3] = a[1] ^ a[3];
+        r[2] = a[0] ^ a[2];
+        r[1] = b[3] ^ a[1];
+        r[0] = b[2] ^ a[0];
+    }
+    else if (what == WF_VEC_SHA1MSG2)
+    {
+        r[3] = wf_interp_rol(a[3] ^ b[2], 1u);
+        r[2] = wf_interp_rol(a[2] ^ b[1], 1u);
+        r[1] = wf_interp_rol(a[1] ^ b[0], 1u);
+        r[0] = wf_interp_rol(a[0] ^ r[3], 1u);
+    }
+    else if (what == WF_VEC_SHA1RNDS4)
+    {
+        uint32_t s[5] = { a[3], a[2], a[1], a[0], 0u };
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            const uint32_t f = (imm & 3u) == 0u   ? wf_interp_choose(s[1], s[2], s[3])
+                               : (imm & 3u) == 2u ? wf_interp_majority(s[1], s[2], s[3])
+                                                  : s[1] ^ s[2] ^ s[3];
+            const uint32_t next = f + wf_interp_rol(s[0], 5u) + b[3u - i] + s[4] + k[imm & 3u];
+            s[4] = s[3];
+            s[3] = s[2];
+            s[2] = wf_interp_rol(s[1], 30u);
+            s[1] = s[0];
+            s[0] = next;
+        }
+        r[3] = s[0];
+        r[2] = s[1];
+        r[1] = s[2];
+        r[0] = s[3];
+    }
+    else if (what == WF_VEC_SHA256MSG1)
+    {
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            r[i] = a[i] + wf_interp_sigma(i < 3u ? a[i + 1u] : b[0], 7u, 18u, 3u, true);
+        }
+    }
+    else
+    {
+        r[0] = a[0] + wf_interp_sigma(b[2], 17u, 19u, 10u, true);
+        r[1] = a[1] + wf_interp_sigma(b[3], 17u, 19u, 10u, true);
+        r[2] = a[2] + wf_interp_sigma(r[0], 17u, 19u, 10u, true);
+        r[3] = a[3] + wf_interp_sigma(r[1], 17u, 19u, 10u, true);
+    }
+}
+
+// Two rounds of SHA-256 on the state's words C, D, G and H in A and A, B, E and F in B, from word 3 down. K has the rounds' words
+// and constants in sums.
+static void wf_interp_sha256_rounds(const uint32_t a[4], const uint32_t b[4], const uint32_t k[2], uint32_t r[4])
+{
+    uint32_t s[8] = { b[3], b[2], a[3], a[2], b[1], b[0], a[1], a[0] };
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        const uint32_t t = wf_interp_choose(s[4], s[5], s[6]) + wf_interp_sigma(s[4], 6u, 11u, 25u, false) + k[i] + s[7];
+        const uint32_t u = wf_interp_majority(s[0], s[1], s[2]) + wf_interp_sigma(s[0], 2u, 13u, 22u, false);
+        const uint32_t e = s[3] + t;
+        memmove(s + 1, s, 7u * sizeof(s[0]));
+        s[4] = e;
+        s[0] = t + u;
+    }
+    r[3] = s[0];
+    r[2] = s[1];
+    r[1] = s[4];
+    r[0] = s[5];
+}
+
+// The lanes that WHAT, of the shape PICK, takes from A and B.
+static __m128i wf_interp_vec_pick(uint32_t what, uint32_t imm, __m128i a, __m128i b)
+{
+    __m128i r = _mm_setzero_si128();
+    switch ((enum WfOptVec)what)
+    {
+        case WF_VEC_PUNPCKLBW: r = _mm_unpacklo_epi8(a, b); break;
+        case WF_VEC_PUNPCKLWD: r = _mm_unpacklo_epi16(a, b); break;
+        case WF_VEC_PUNPCKLDQ: r = _mm_unpacklo_epi32(a, b); break;
+        case WF_VEC_PUNPCKLQDQ: r = _mm_unpacklo_epi64(a, b); break;
+        case WF_VEC_PUNPCKHBW: r = _mm_unpackhi_epi8(a, b); break;
+        case WF_VEC_PUNPCKHWD: r = _mm_unpackhi_epi16(a, b); break;
+        case WF_VEC_PUNPCKHDQ: r = _mm_unpackhi_epi32(a, b); break;
+        case WF_VEC_PUNPCKHQDQ: r = _mm_unpackhi_epi64(a, b); break;
+        case WF_VEC_SHUFPS:
+        {
+            const __m128i at = _mm_setr_epi32((int)(imm & 3u), (int)((imm >> 2) & 3u), (int)(4u + ((imm >> 4) & 3u)), (int)(4u + ((imm >> 6) & 3u)));
+            r = _mm_permutex2var_epi32(a, at, b);
+            break;
+        }
+        case WF_VEC_PALIGNR:
+        {
+            uint8_t bytes[48];
+            memset(bytes, 0, sizeof(bytes));
+            _mm_storeu_si128((__m128i*)bytes, b);
+            _mm_storeu_si128((__m128i*)(bytes + 16), a);
+            r = _mm_loadu_si128((const __m128i*)(bytes + (imm < 32u ? imm : 32u)));
+            break;
+        }
+        default: break;
+    }
+    return r;
+}
+
+// Whether X's comparison IMM with Y, as vpcmpub has them, holds.
+static bool wf_interp_compares(uint32_t imm, uint8_t x, uint8_t y)
+{
+    const uint32_t kind = imm & 3u;
+    const bool holds = kind == 0u ? x == y : kind == 1u ? x < y : kind == 2u ? x <= y : false;
+    return holds != ((imm & 4u) != 0u);
+}
+
+// The instruction of x86.sys that the low aux word WORD names, on its block of operands at AT. The two interpreters share it.
+static void wf_interp_x86_sys(WfInterpState* st, uint32_t word, uint64_t at)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t imm = wf_ir_vec_imm(word);
+    if (what == WF_X86_SHA256RNDS2)
+    {
+        uint32_t v[3][4];
+        uint8_t undef[48];
+        uint32_t r[4];
+        if (wf_interp_mem_read_sh(st, at, (uint8_t*)v, undef, sizeof(v)))
+        {
+            // The third operand's high half isn't read.
+            wf_interp_sha256_rounds(v[0], v[1], v[2], r);
+            memset(undef, wf_interp_bytes_defined(undef, 40u) ? 0 : 0xFF, 16u);
+            (void)wf_interp_mem_write_sh(st, at, (const uint8_t*)r, undef, sizeof(r));
+        }
+    }
+    else if (what >= WF_X86_VPCMPUB && what <= WF_X86_VMOVDQU8)
+    {
+        const uint32_t count = what == WF_X86_VPCMPUB ? 2u : 4u;
+        const uint32_t first = what == WF_X86_VMOVDQU8 ? 1u : 0u; // the words from this on are addresses
+        uint64_t words[4] = { 0u, 0u, 0u, 0u };
+        uint64_t undef[4] = { 0u, 0u, 0u, 0u };
+        uint8_t v[3][64];
+        uint8_t sh[3][64];
+        memset(v, 0, sizeof(v));
+        memset(sh, 0, sizeof(sh));
+        bool ok = wf_interp_mem_read_sh(st, at, (uint8_t*)words, (uint8_t*)undef, 8u * count);
+        for (uint32_t k = first; k < count && ok; k += 1u)
+        {
+            if (undef[k] != 0u)
+            {
+                wf_interp_refuse_undef(st, "a wide instruction's address");
+                ok = false;
+            }
+        }
+        for (uint32_t k = first; k < (count < 3u ? count : 3u) && ok; k += 1u)
+        {
+            // vmovdqu8 reads what its mask says of the first, and all of the second.
+            const uint64_t reads = what == WF_X86_VMOVDQU8 && k == 1u ? words[0] | undef[0] : UINT64_MAX;
+            for (uint32_t i = 0u; i < 64u && ok; i += 1u)
+            {
+                ok = ((reads >> i) & 1u) == 0u || wf_interp_mem_read_sh(st, words[k] + i, &v[k][i], &sh[k][i], 1u);
+            }
+        }
+        if (ok && what == WF_X86_VPCMPUB)
+        {
+            uint64_t r[2] = { 0u, 0u };
+            for (uint32_t i = 0u; i < 64u; i += 1u)
+            {
+                r[0] |= (uint64_t)wf_interp_compares(imm, v[0][i], v[1][i]) << i;
+                r[1] |= (uint64_t)((sh[0][i] | sh[1][i]) != 0u) << i;
+            }
+            (void)wf_interp_mem_write_sh(st, at, (const uint8_t*)&r[0], (const uint8_t*)&r[1], 8u);
+        }
+        else if (ok)
+        {
+            uint8_t r[2][64];
+            for (uint32_t i = 0u; i < 64u; i += 1u)
+            {
+                const bool table = what == WF_X86_VPERMI2B;
+                const uint32_t from = table ? 1u + ((v[0][i] >> 6) & 1u) : ((words[0] >> i) & 1u) != 0u ? 1u : 2u;
+                const uint32_t lane = table ? v[0][i] & 63u : i;
+                const bool lost = table ? (sh[0][i] & 127u) != 0u : ((undef[0] >> i) & 1u) != 0u;
+                r[0][i] = v[from][lane];
+                r[1][i] = lost ? 0xFFu : sh[from][lane];
+            }
+            (void)wf_interp_mem_write_sh(st, words[3], r[0], r[1], 64u);
+        }
+    }
+    else
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "an instruction with fixed registers");
+    }
+}
+
 // The result of vec.un or vec.bin with the low aux word WORD, and in *SR its undefined bits, from A and B and theirs. FROM is
 // the size of a scalar operand. A lane is undefined if a bit it is made from is.
 static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b, __m128i sa, __m128i sb, __m128i* sr)
@@ -2409,11 +2628,31 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
                 s = wf_interp_vec_smear(_mm_and_si128(_mm_or_si128(sa, sb), read), lane);
                 break;
             }
-            case WF_VEC_SHAPE_UNPACK:
-                s = lane == 4u ? _mm_unpacklo_epi32(sa, sb) : _mm_unpacklo_epi64(sa, sb);
+            case WF_VEC_SHAPE_PICK:
+                r = wf_interp_vec_pick(what, imm, a, b);
+                s = wf_interp_vec_pick(what, imm, sa, sb);
                 break;
             case WF_VEC_SHAPE_SHIFT:
                 break;
+            case WF_VEC_SHAPE_MASK:
+                r = _mm_cvtsi32_si128(_mm_movemask_epi8(a));
+                s = _mm_cvtsi32_si128(_mm_movemask_epi8(sa));
+                break;
+            case WF_VEC_SHAPE_TABLE:
+                // An index's three bits below its highest aren't read.
+                r = _mm_shuffle_epi8(a, b);
+                s = _mm_or_si128(_mm_shuffle_epi8(sa, b), wf_interp_vec_smear(_mm_and_si128(sb, _mm_set1_epi8((char)0x8F)), 1u));
+                break;
+            case WF_VEC_SHAPE_WHOLE:
+            {
+                uint32_t x[3][4];
+                _mm_storeu_si128((__m128i*)x[0], a);
+                _mm_storeu_si128((__m128i*)x[1], b);
+                wf_interp_sha(what, imm, x[0], x[1], x[2]);
+                r = _mm_loadu_si128((const __m128i*)x[2]);
+                s = _mm_testz_si128(_mm_or_si128(sa, sb), ones) != 0 ? _mm_setzero_si128() : ones;
+                break;
+            }
         }
     }
     const bool counted = _mm_cvtsi128_si64(sb) == 0; // a shift's count is defined
@@ -2423,7 +2662,6 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
         case WF_VEC_FROM_FP: r = _mm_and_si128(a, low); break;
         case WF_VEC_TO_INT:
         case WF_VEC_TO_FP: r = a; break;
-        case WF_VEC_PSHUFD: break;
         case WF_VEC_PAND:
             r = _mm_and_si128(a, b);
             s = _mm_or_si128(_mm_and_si128(sa, sb), _mm_or_si128(_mm_and_si128(a, sb), _mm_and_si128(sa, b)));
@@ -2478,8 +2716,6 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
             r = _mm_xor_si128(_mm_castpd_si128(c), (imm & 4u) != 0u ? ones : _mm_setzero_si128());
             break;
         }
-        case WF_VEC_PUNPCKLDQ: r = _mm_unpacklo_epi32(a, b); break;
-        case WF_VEC_PUNPCKLQDQ: r = _mm_unpacklo_epi64(a, b); break;
         // An undefined bit moves with its lane's others.
         case WF_VEC_PSLLW:
             r = _mm_sll_epi16(a, b);
@@ -2513,7 +2749,7 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
             r = _mm_sra_epi32(a, b);
             s = counted ? _mm_sra_epi32(sa, b) : ones;
             break;
-        case WF_VEC_COUNT: break;
+        default: break; // its shape has made it
     }
     *sr = s;
     return r;
@@ -3312,9 +3548,12 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 break;
             }
             case WF_IR_OP_X86_SYS:
-                if (wf_ir_aux_lo(aux->imm_u64) <= WF_X86_LAST_FIXED)
+                if (wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64)) <= WF_X86_LAST_FIXED)
                 {
-                    wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "an instruction with fixed registers");
+                    if (wf_interp_require_defined(&st, &vals[inst->op0], "an instruction's operands' address"))
+                    {
+                        wf_interp_x86_sys(&st, wf_ir_aux_lo(aux->imm_u64), vals[inst->op0].v.u64);
+                    }
                 }
                 break;
             case WF_IR_OP_I128_MAKE:

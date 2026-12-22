@@ -74,6 +74,16 @@ jobs:
           else
             printf 'Nightly cycle evidence is unavailable: the observer did not finish a report. Inspect collection errors and retained inputs; coordinator success supplies no completion verdict.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
+      # A later observer reuses these settled runs instead of reading them again (#6095); on their own, so that it
+      # needn't fetch the whole report.
+      - name: Retain settled runs' evidence for later observers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nightly-observe/sealed/evidence.tsv
+          retention-days: 90
+          if-no-files-found: ignore
       - name: Retain report and original evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

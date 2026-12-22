@@ -509,6 +509,54 @@ static void nightly_test_observe(NightlyTest* test)
         nightly_expect(test, cycle.report_deadline == transitions[i].deadline + 2 * 3600 && strcmp(cycle.status, "complete-at-pin") == 0, "observer: both DST transition cycles retain separate reporting grace and valid native completion");
     }
 
+    // A failure to collect costs the cycles it can hide and no other (#6095).
+    nightly_observer_test_reset(fixture, 2026, 11, 24);
+    nightly_observer_test_pin(fixture, 1, 2026, 11, 25, 2);
+    nightly_observer_test_attempt(fixture, 0, 0, 2026, 11, 24, 1001, 1);
+    nightly_observer_test_attempt(fixture, 1, 1, 2026, 11, 25, 1002, 1);
+    nightly_observer_test_fresh(fixture, nightly_test_madrid(2026, 11, 25, 14, 0));
+    NightlyObserverGap gap = { .first = "0000-00-00", .last = "2026-11-24", .text = "runs: budget exhausted" };
+    fixture->input.gaps = &gap;
+    fixture->input.gap_count = 1;
+    report = nightly_observer_test_report(&fixture->input, &result);
+    nightly_expect(test, result == 2 && strstr(report, "## Latest closed cycle: 2026-11-25 — complete-at-pin") != NULL && strstr(report, "## 2026-11-24 — awaiting-evidence") != NULL && strstr(report, "Cycles through 2026-11-24: runs: budget exhausted") != NULL, "observer: an old cycle's gap is named, keeps the observation unavailable and leaves the newest cycle's verdict");
+    free(report);
+    nightly_copy(gap.last, sizeof(gap.last), "2026-11-25");
+    nightly_expect(test, nightly_observe_cycle(&fixture->input, "2026-11-25").unavailable, "observer: a gap that reaches the newest cycle withholds its verdict");
+    fixture->input.gap_count = 0;
+    fixture->attempts[0].record_state = NIGHTLY_OBSERVER_RECORD_UNAVAILABLE;
+    nightly_expect(test, nightly_observe_cycle(&fixture->input, "2026-11-24").unavailable && !nightly_observe_cycle(&fixture->input, "2026-11-25").unavailable, "observer: an unreadable record costs its own cycle only");
+    fixture->attempts[0].run.request[0] = 0;
+    fixture->attempts[0].facts_valid = false;
+    nightly_expect(test, nightly_observe_cycle(&fixture->input, "2026-11-25").unavailable, "observer: an attempt that names no cycle could belong to any");
+    nightly_copy(fixture->attempts[0].cycle, sizeof(fixture->attempts[0].cycle), "2026-11-24");
+    nightly_expect(test, !nightly_observe_cycle(&fixture->input, "2026-11-25").unavailable, "observer: the collector's date confines an attempt whose facts are unreadable");
+
+    static const struct
+    {
+        const char* text;
+        bool valid;
+        bool complete;
+    } manifests[] = {
+        { "collection\t100\t200\tcomplete\nledger\t150\tpresent\t90\n", true, true },
+        { "collection\t100\t200\tpartial\nledger\t150\tpresent\t90\ngap\t0000-00-00\t2026-11-24\truns\tstopped\n", true, true },
+        { "collection\t100\t200\tunavailable\nledger\t150\tpresent\t90\ngap\t0000-00-00\t9999-99-99\tcollector\taborted\n", true, false },
+        { "collection\t100\t200\tpartial\nledger\t150\tpresent\t90\n", false, true },
+        { "collection\t100\t200\tcomplete\nledger\t150\tpresent\t90\ngap\t0000-00-00\t2026-11-24\truns\tstopped\n", false, true },
+        { "collection\t100\t200\tpartial\nledger\t150\tpresent\t90\ngap\t2026-11-25\t2026-11-24\truns\tstopped\n", false, true },
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(manifests); i += 1)
+    {
+        NightlyObserverInput input = { 0 };
+        NightlyObserverGap gaps[2] = { 0 };
+        NightlyText manifest = { .data = strdup(manifests[i].text), .length = strlen(manifests[i].text) };
+        const bool valid = nightly_observer_manifest(manifest, &input, fixture->attempts, gaps);
+        nightly_expect(test, valid == manifests[i].valid && (!valid || input.collection_complete == manifests[i].complete), "observer: a partial collection must name its gaps, and only it may have them");
+        free(manifest.data);
+        free(gaps[0].text);
+        free(gaps[1].text);
+    }
+
     nightly_observer_test_reset(fixture, 2026, 2, 28);
     nightly_copy(fixture->since, sizeof(fixture->since), "2026-02-30");
     report = nightly_observer_test_report(&fixture->input, &result);

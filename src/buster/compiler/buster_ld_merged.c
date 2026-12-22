@@ -186,7 +186,8 @@ struct DaemonString
 static bool daemon_changed_strings(const ForeignLiterals* literals, uint32_t s, const uint8_t* old_bytes, const uint8_t* new_bytes, DaemonString* strings, uint32_t* count)
 {
     const uint64_t size = literals->sections[s].size;
-    bool result = true;
+    // Of the other pools, an edit is linked in full.
+    bool result = foreign_literals_bytes(literals->pool_of[s]) || memcmp(old_bytes, new_bytes, size) == 0;
     // Past the last string added.
     uint64_t done = 0;
     for (uint64_t at = 0; result && at < size; at += 64)
@@ -221,17 +222,6 @@ static bool daemon_changed_strings(const ForeignLiterals* literals, uint32_t s, 
         }
     }
     return result;
-}
-
-// The pool of merged section `s`: its sections' alignment.
-static uint32_t daemon_literal_pool(const ForeignLiterals* literals, uint32_t s)
-{
-    uint32_t pool = 0;
-    while (s >= literals->pool_begin[pool + 1])
-    {
-        pool += 1;
-    }
-    return pool;
 }
 
 // How many of `count` words of maps, strings or not, have `place` as a string's, 16 a compare.
@@ -307,13 +297,13 @@ static bool daemon_strings_stay(const ForeignLiterals* literals, const DaemonStr
     for (uint32_t i = 0; result && i < count; i += 1)
     {
         const DaemonString* string = &strings[i];
-        const uint32_t pool = daemon_literal_pool(literals, string->section);
+        const uint32_t pool = literals->pool_of[string->section];
         const ForeignDebugStringPool* merged = literals->pools[pool];
         result = daemon_string_is_alone(literals, pool, string->place) && !daemon_pool_has(merged->merged, merged->merged_bytes, string);
         for (uint32_t j = 0; result && j < i; j += 1)
         {
             const bool same = strings[j].length == string->length && memcmp(strings[j].bytes, string->bytes, string->length) == 0;
-            result = !same || daemon_literal_pool(literals, strings[j].section) != pool;
+            result = !same || literals->pool_of[strings[j].section] != pool;
         }
     }
     return result;

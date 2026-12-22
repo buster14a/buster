@@ -3055,7 +3055,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
                 const uint32_t unit = link->atoms.unit[atom];
-                // The merged literals of an alignment (foreign_literals.c) are no object's, and are named as LLD names them.
+                // The merged literals of a kind and an alignment (foreign_literals.c) are no object's, and are named as LLD names them.
                 const bool literals = unit == 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS && link->atoms.size[atom] != 0;
                 if ((unit == 0 && !literals) || unit >= foreign->object_count)
                 {
@@ -3069,7 +3069,16 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 }
                 if (literals)
                 {
-                    fprintf(out, " <internal>(.rodata.str1.%u) 0x%016llx %8llx\n", 1u << link->atoms.alignment_log2[atom], (unsigned long long)address, (unsigned long long)size);
+                    // A pool's atom was a section of its kind.
+                    const uint32_t entry = (uint32_t)link->atoms.entsize[atom];
+                    if ((link->atoms.flags[atom] & SHF_STRINGS) != 0)
+                    {
+                        fprintf(out, " <internal>(.rodata.str%u.%u) 0x%016llx %8llx\n", entry, 1u << link->atoms.alignment_log2[atom], (unsigned long long)address, (unsigned long long)size);
+                    }
+                    else
+                    {
+                        fprintf(out, " <internal>(.rodata.cst%u) 0x%016llx %8llx\n", entry, (unsigned long long)address, (unsigned long long)size);
+                    }
                     continue;
                 }
                 String8 input_name = link->atoms.section[atom];

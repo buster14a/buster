@@ -334,6 +334,144 @@ enum WfSinkBuiltin
     WF_SINK_BI_NOTHING, // its argument isn't evaluated
 };
 
+// The end of the argument that starts at P: the comma or the parenthesis after it.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_arg_end(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    uint32_t end = p;
+    bool more = true;
+    while (more && end < limit)
+    {
+        const uint8_t k = kinds[end];
+        const uint8_t close = k == WF_TOK_LPAREN ? WF_TOK_RPAREN : k == WF_TOK_LBRACKET ? WF_TOK_RBRACKET : k == WF_TOK_LBRACE ? WF_TOK_RBRACE : 0u;
+        more = k != WF_TOK_COMMA && k != WF_TOK_RPAREN;
+        end = close != 0u ? wf_b1d_skip_balanced(kinds, end, limit, k, close) : end + (more ? 1u : 0u);
+    }
+    return end;
+}
+
+// The type of the expression from S to E as a value, which nothing evaluates.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
+{
+    WfEngine* const eng = wf_sink_fc(sink)->eng;
+    wf_b1d_ensure_structured(eng, &sink->structured);
+    const uint32_t binds = eng->undo_count;
+    const uint32_t tags = eng->tag_undo_count;
+    WfTyEx ex = 0u;
+    const uint32_t ty = wf_infer_generic_type_cold(eng, s, e, &ex);
+    wf_bind_pop_to(eng, binds);
+    if (tags < eng->tag_undo_count)
+    {
+        wf_tag_pop_to(eng, tags);
+    }
+    return wf_ty_strip_bitfield(ty);
+}
+
+// A builtin on vectors, as wf_sink_named_builtin has the others. Their immediates are constant expressions.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t len, uint32_t* p_io, WfB1Val* out)
+{
+    typedef struct WfSinkVectorRow WfSinkVectorRow;
+    struct WfSinkVectorRow
+    {
+        const char* name;
+        uint8_t what; // enum WfB1VecBuiltin
+        uint8_t args;
+        uint8_t imm; // the argument that is a constant, or 0
+        uint8_t insn;
+    };
+    static const WfSinkVectorRow rows[] = {
+        { "shufflevector", WF_B1_VB_PICK, 3u, 2u, 0u },
+        { "nondeterministic_value", WF_B1_VB_ANY, 1u, 0u, 0u },
+        { "ia32_pmuludq128", WF_B1_VB_TWO, 2u, 0u, WF_VEC_PMULUDQ },
+        { "ia32_pshufb128", WF_B1_VB_TWO, 2u, 0u, WF_VEC_PSHUFB },
+        { "ia32_palignr128", WF_B1_VB_TWO, 3u, 2u, WF_VEC_PALIGNR },
+        { "ia32_sha1nexte", WF_B1_VB_TWO, 2u, 0u, WF_VEC_SHA1NEXTE },
+        { "ia32_sha1msg1", WF_B1_VB_TWO, 2u, 0u, WF_VEC_SHA1MSG1 },
+        { "ia32_sha1msg2", WF_B1_VB_TWO, 2u, 0u, WF_VEC_SHA1MSG2 },
+        { "ia32_sha1rnds4", WF_B1_VB_TWO, 3u, 2u, WF_VEC_SHA1RNDS4 },
+        { "ia32_sha256msg1", WF_B1_VB_TWO, 2u, 0u, WF_VEC_SHA256MSG1 },
+        { "ia32_sha256msg2", WF_B1_VB_TWO, 2u, 0u, WF_VEC_SHA256MSG2 },
+        { "ia32_sha256rnds2", WF_B1_VB_ROUNDS, 3u, 0u, 0u },
+        { "ia32_pshufd", WF_B1_VB_SHUFFLE, 2u, 1u, 0u },
+        { "ia32_psllqi128", WF_B1_VB_SHIFT, 2u, 0u, WF_VEC_PSLLQ },
+        { "ia32_psrlqi128", WF_B1_VB_SHIFT, 2u, 0u, WF_VEC_PSRLQ },
+        { "ia32_pmovmskb128", WF_B1_VB_MASK, 1u, 0u, 0u },
+        { "ia32_pmovmskb256", WF_B1_VB_MASK, 1u, 0u, 0u },
+        { "ia32_ptestz256", WF_B1_VB_NONE_SET, 2u, 0u, 0u },
+        { "ia32_insert128i256", WF_B1_VB_INSERT, 3u, 2u, 0u },
+        { "ia32_ucmpb512_mask", WF_B1_VB_COMPARE, 4u, 2u, 0u },
+        { "ia32_vpermi2varqi512", WF_B1_VB_PERMUTE, 3u, 0u, 0u },
+        { "ia32_selectb_512", WF_B1_VB_BLEND, 3u, 0u, 0u },
+        { "ia32_loaddquqi512_mask", WF_B1_VB_LOAD, 3u, 0u, 0u },
+    };
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint8_t* const kinds = fc->eng->tok_kind;
+    const uint32_t limit = sink->body_limit;
+    const WfSinkVectorRow* row = NULL;
+    for (uint32_t i = 0u; i < sizeof(rows) / sizeof(rows[0]) && row == NULL; i += 1u)
+    {
+        row = strlen(rows[i].name) == len && memcmp(rows[i].name, name, len) == 0 ? &rows[i] : NULL;
+    }
+    WfB1Val args[4] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
+    int32_t picks[64];
+    const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
+    const bool shuffles = row != NULL && row->what == WF_B1_VB_PICK;
+    const bool any = row != NULL && row->what == WF_B1_VB_ANY;
+    uint32_t any_ty = 0u;
+    int64_t imm = 0;
+    uint32_t n = 0u;
+    uint32_t p = *p_io;
+    bool more = row != NULL && p < limit && kinds[p] == WF_TOK_LPAREN;
+    while (more && p + 1u < limit && kinds[p + 1u] != WF_TOK_RPAREN && wf_b1_ok(fc))
+    {
+        if (any)
+        {
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            any_ty = wf_sink_unevaluated_type(sink, p + 1u, end);
+            p = end;
+        }
+        else if (row->imm != 0u && (n == row->imm || (shuffles && n > 1u)))
+        {
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            uint32_t next = p + 1u;
+            imm = wf_eval_const_expr_cold(fc->eng, p + 1u, end, &next);
+            if (shuffles && n - 2u < cap)
+            {
+                picks[n - 2u] = (int32_t)imm;
+            }
+            p = end;
+        }
+        else
+        {
+            const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            if (n < 4u)
+            {
+                args[n] = v;
+            }
+        }
+        n += 1u;
+        more = p < limit && kinds[p] == WF_TOK_COMMA;
+    }
+    const bool found = row != NULL && n >= row->args && wf_b1_ok(fc);
+    if (row != NULL)
+    {
+        *p_io = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    }
+    if (found && shuffles && n - 2u > cap)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle to more than 64 lanes");
+    }
+    else if (found)
+    {
+        *out = shuffles ? wf_b1_vec_shufflevector(fc, args[0], args[1], picks, n - 2u)
+               : any    ? wf_b1_vec_any(fc, any_ty)
+                        : wf_b1_vec_builtin(fc, row->what, row->insn, args, (uint32_t)imm);
+    }
+    return found;
+}
+
 // The call of __builtin_NAME, LEN bytes long, whose parenthesis is at *P_IO, for a builtin that has no keyword. The ones that
 // name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -436,7 +574,7 @@ static bool wf_sink_named_builtin(WfB1SinkCtx* sink, const char* name, uint32_t 
                 break;
         }
     }
-    return row != NULL && n >= row->args;
+    return row != NULL ? n >= row->args : wf_sink_vector_builtin(sink, name, len, p_io, out);
 }
 
 static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io, bool is_call_site)

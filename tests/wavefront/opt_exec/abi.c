@@ -293,6 +293,9 @@ int MINE(run)(void)
     expected = (1 * 5) + 'x' * 3 + (4 * 5) * 5 + 6 * 7 + 8 * 11 + 5 * 13 + 't';
     CHECK(THEIRS(qualified)(&five, (Int4x4){ 1, 2, 3, 4 }, text, loose.v, &five, &text) == expected);
     CHECK(qualified(&five, (Int4x4){ 1, 2, 3, 4 }, text, loose.v, &five, &text) == expected);
+    CHECK(_Generic(&THEIRS(qualified), int (*)(int*, Int4x4, const char*, Int4x8, const int*, const char* const*): 0,
+                   int (*)(const int*, Int4x4, const char*, Int4x8, const int*, char* const*): 0,
+                   int (*)(const int*, Int4x4, const char*, Int4x8, const int*, const char* const*): 1, default: 0));
     expected = 0;
     for (int i = 0; i < 4; i++)
     {

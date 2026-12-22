@@ -107,12 +107,13 @@ its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
 - a changed string has another length, was also in another section or twice in
   its own, or is one that the pool already has; or an edit changes two strings
   to the same one, or more than 64;
+- a merged constant changes, or a string of 2- or 4-byte characters;
 - a symbol moves within a merged section, or changes its size there;
 - a string changes in a link that keeps a section whole after its pool
   ([foreign string merging](../foreign-string-merging.md)), or whose pool has
   32 MB or more.
 
-A reference to another string of the object is patched. Every changed
+A reference to another string or constant of the object is patched. Every changed
 `.eh_frame` section's entries in `.eh_frame_hdr` are rewritten, for one object or
 several (#5873), unless their order changes, which relinks.
 

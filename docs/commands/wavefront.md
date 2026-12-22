@@ -76,7 +76,7 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
-| `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
+| `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([below](#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
@@ -1108,6 +1108,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     statement expression, the second with values live around it.
     A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
     whole body: `fn_return_jumps` makes it jump in a statement expression and in `main`, whose `return 0` follows.
+  - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
+    with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
+    an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
+    `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
+    computed `goto` is refused when its function's labels are under different counts, which `buster-wf-opt` compiles.
+    `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
+    a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
   - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
     its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
     the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
@@ -1945,9 +1952,8 @@ full section say, has its constants, data, relocations and symbols taken back (`
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
-builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
-assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector builtins alone
-(#5994).
+`__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
+these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
@@ -1996,6 +2002,15 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
     it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
+  - **Builtins:** every one that `-O0`'s lowering knows. One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
+    instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
+    is made of two halves. `sha256rnds2`, whose third operand is `xmm0`, and the ones of 64 bytes are `x86.sys`, on a block
+    in memory that has the operands or their addresses. The latter are AVX-512 instructions on `zmm16` to `zmm18` and `k1`,
+    which K-RA never gives out. They load an operand 16 bytes at a time, as copies of an aggregate store it: one load of what
+    four stores wrote waits for them (15.6 M waits and 138 M cycles against 1.7 M and 87 M in a loop on Zen 5). A masked load
+    doesn't touch the bytes that its mask leaves out.
+  - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
+    lane by lane. A lane that may be anything is zero there.
   - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
@@ -2011,10 +2026,13 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - c-testsuite's 220 programs, SQLite with its shell in both configurations and Lua's five scripts, with `--opt-strict`, at
   `-O1`, `-O2` and `-O3`. `-O1` has no strict aliasing and so code of its own. `-O3`'s objects are `-O2`'s today, and objects
   that are another level's byte for byte aren't run again.
-- RAD's five programs on the eight official tests, whose files must be those of clang's build.
+- RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
+  be those of clang's build.
 - musl's 1,336 units, and its run set against clang's build. 606 of their functions take `-O0`'s code, mostly for inline
   assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
+- `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
+  instructions the processor lacks is left out and named on the last line. A masked load ends at a page that can't be read.
 - `tests/wavefront/opt_exec/vectors.c`: vectors of 4 to 64 bytes with every type of lane, at `-march=x86-64`, `-v3` and `-v4`:
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
@@ -2125,6 +2143,8 @@ clang's, and names the function that a wrong one is wrong in.
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_opt_diff.c -o build/wf_opt_diff
 # Csmith's programs for the seeds 1 to 1000 (Ubuntu: apt install csmith libcsmith-dev)
 build/wf_opt_diff csmith --seeds 1..1000 --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
+# YARPGen's, with the generator at the revision below
+build/wf_opt_diff yarpgen --seeds 1..1400 --known tests/wavefront/opt_exec/yarpgen_known.tsv --yarpgen BIN --wf-cc build/buster-wf-cc --wf-opt build/buster-wf-opt --objcheck build/wf_objcheck
 build/wf_opt_diff units --wf-opt build/buster-wf-opt a.c b.c    # given programs
 # A unit of a larger program: COMMAND ends with 0 when the program with the object $OBJECT is right
 build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJECT"' -- -O2 -c unit.c
@@ -2132,7 +2152,7 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
 ```
 
 - **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree and come within a second,
-  or the program is left out and counted: about one in seven of Csmith's never ends. A run that compares fewer than half of
+  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds. A run that compares fewer than half of
   its programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
@@ -2150,6 +2170,16 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
   run. A fix removes its lines.
 - **Csmith's options** go by the seed (`diff_csmith_sets`), so that a range of seeds covers floats, deep expressions, many
   inline functions, builtins and programs without volatile objects.
+- **YARPGen** (#6036) is pinned at `1adb290f453505838f3aa33dc571f292b0c1810f` of `intel/yarpgen`, the revision of the
+  [earlier campaigns](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/typed-interpreter-176-2026-11-05),
+  and gets `--std=c --out-dir=. --check-algo=hash --seed=N`. Ubuntu has no package of it, so `--yarpgen` names a build. It writes
+  `init.h`, `func.c` and `driver.c`. `case.c` includes `func.c` and then `driver.c`, so a program is one unit, and the search
+  for a wrong function covers both files. The self-test runs the mode with a script in the generator's place. No gate runs it.
+  Its seeds are also Csmith's, so its known failures have a list of their own, `opt_exec/yarpgen_known.tsv`, for the seeds 1 to 1400.
+  Build it with `cmake -DCMAKE_CXX_COMPILER=g++`: clang 23 has a warning that its `-Werror` stops at. Those seeds took 14 minutes
+  on 4 CPUs: 1,123 are compared, of which 1,097 are right at every level, 26 are refused as listed and none is wrong. The other
+  277 have more data than clang links in the small code model ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-yarpgen-6036-2026-12-22)).
+- **A generated program is always new.** With `--dir`, a seed's files from an earlier run are removed before it is generated again.
 - **`--dir DIR`** keeps the files of a failed program: the source as `case.c`, each compiler's object, output and messages.
 
 `self-test`, in `wf_gates`' `self` gate, plants faults: a wrapper damages one function's code in the object, only if

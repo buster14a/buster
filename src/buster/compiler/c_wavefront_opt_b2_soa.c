@@ -2056,7 +2056,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         else if (op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS)
         {
             ma = wf_ir_aux_lo(sf->imm_u64[i]);
-            mop = ma > WF_X86_LAST_BIN && ma <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
+            mop = wf_ir_vec_what(ma) > WF_X86_LAST_BIN && wf_ir_vec_what(ma) <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
             s0 = sf->op0[i];
             s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
         }
