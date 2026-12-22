@@ -1650,6 +1650,35 @@ static int wfb_self_test_pair(void)
     return result;
 }
 
+// Points stderr at /dev/null while a self-test provokes a message it expects. Returns the saved descriptor for
+// wfb_restore_stderr, or -1 when stderr was left as it is, which only leaves the message visible.
+static int wfb_silence_stderr(void)
+{
+    fflush(stderr);
+    int saved = dup(STDERR_FILENO);
+    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (saved >= 0 && (null_fd < 0 || dup2(null_fd, STDERR_FILENO) < 0))
+    {
+        close(saved);
+        saved = -1;
+    }
+    if (null_fd >= 0)
+    {
+        close(null_fd);
+    }
+    return saved;
+}
+
+static void wfb_restore_stderr(int saved)
+{
+    if (saved >= 0)
+    {
+        fflush(stderr);
+        (void)dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+}
+
 // The arm limit: BUSTER_WFB_MAX_VARIANTS arms all split out with their own label and command, and one more is counted
 // rather than dropped. wfb_pair_main, given that one more, returns 2 and runs nothing: every run that starts writes a line
 // to the raw stream or fails with 1, so an empty stream and a 2 mean no arm ran (#5929).
@@ -1680,11 +1709,7 @@ static int wfb_self_test_pair_arms(void)
     int refused = -1;
     long raw_bytes = -1;
     FILE* raw = tmpfile();
-    // The refusal's message is expected here, so it is kept out of the self-test's output.
-    fflush(stderr);
-    const int saved_stderr = dup(STDERR_FILENO);
-    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    if (raw != NULL && saved_stderr >= 0 && null_fd >= 0)
+    if (raw != NULL)
     {
         char label[] = "arm";
         char command[] = "/bin/true";
@@ -1706,22 +1731,10 @@ static int wfb_self_test_pair_arms(void)
             .sibling = -1,
             .sib_max = 100.0,
         };
-        (void)dup2(null_fd, STDERR_FILENO);
+        const int saved_stderr = wfb_silence_stderr();
         refused = wfb_pair_main(groups, 3 * (BUSTER_WFB_MAX_VARIANTS + 1) - 1, &config);
-        fflush(stderr);
-        (void)dup2(saved_stderr, STDERR_FILENO);
+        wfb_restore_stderr(saved_stderr);
         raw_bytes = ftell(raw);
-    }
-    if (null_fd >= 0)
-    {
-        close(null_fd);
-    }
-    if (saved_stderr >= 0)
-    {
-        close(saved_stderr);
-    }
-    if (raw != NULL)
-    {
         fclose(raw);
     }
     const bool refusal_ok = refused == 2 && raw_bytes == 0;
@@ -2353,6 +2366,90 @@ static size_t wfb_make_test_elf(uint8_t* buf, size_t cap, uint16_t e_type, const
     return total;
 }
 
+// The command's refusals: each argument list must return 2, the usage status. The paths name no file, so a list that
+// was taken as well-formed would return 1 from the reader instead.
+static bool wfb_self_test_placement_args(void)
+{
+    static const char* const lists[][8] = {
+        {
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            ":::",
+            "/nonexistent/h0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            "/nonexistent/h2",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            NULL,
+        },
+        {
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            ":::",
+            "/nonexistent/x0",
+            "/nonexistent/x1",
+        },
+    };
+    const char* const well_formed[5] = {
+        "/nonexistent/b0",
+        "/nonexistent/b1",
+        ":::",
+        "/nonexistent/h0",
+        "/nonexistent/h1",
+    };
+    const char* too_many[BUSTER_WFB_MAX_PLACEMENTS + 1u];
+    for (uint32_t i = 0u; i < BUSTER_WFB_MAX_PLACEMENTS + 1u; i += 1u)
+    {
+        too_many[i] = "/nonexistent/b";
+    }
+    const int saved_stderr = wfb_silence_stderr();
+    bool ok = wfb_check_placements_cmd(well_formed, 5u) == 1 && wfb_check_placements_cmd(too_many, BUSTER_WFB_MAX_PLACEMENTS + 1u) == 2;
+    for (uint32_t list = 0u; list < sizeof(lists) / sizeof(lists[0]); list += 1u)
+    {
+        uint32_t count = 0u;
+        while (count < 8u && lists[list][count] != NULL)
+        {
+            count += 1u;
+        }
+        ok = wfb_check_placements_cmd(lists[list], count) == 2 && ok;
+    }
+    wfb_restore_stderr(saved_stderr);
+    return ok;
+}
+
 static int wfb_self_test_placements(void)
 {
     int result = 1;
@@ -2444,16 +2541,17 @@ static int wfb_self_test_placements(void)
     }
     const bool ok_arms = wfb_verify_placement_arms(base_arm, head_arm, labels2, labels2, 2u, NULL, NULL);
     const bool ok_reject_moved = wfb_verify_placements(moved_arm, labels2, 2u, NULL, NULL) && !wfb_verify_placement_arms(base_arm, moved_arm, labels2, labels2, 2u, NULL, NULL);
+    const bool ok_reject_args = wfb_self_test_placement_args();
     const bool ok_reject_missing = !wfb_parse_elf_hot_addrs(elf_short, ns, tmp, err, sizeof(err));
     const bool ok_reject_trunc = !wfb_parse_elf_hot_addrs(elf0, 32u, tmp, err, sizeof(err));
-    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved)
+    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved || !ok_reject_args)
     {
-        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d)\n",
-                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved);
+        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d)\n",
+                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved, (int)ok_reject_args);
     }
     else
     {
-        printf("wf_bench --self-test: --check-placements 8/8 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad REJECTED)\n");
+        printf("wf_bench --self-test: --check-placements 9/9 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, too few, too many, uneven, empty and third arms REJECTED)\n");
         result = 0;
     }
     return result;
