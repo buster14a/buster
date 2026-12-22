@@ -929,10 +929,10 @@ static BUSTER_MAYBE_UNUSED ForeignFailure foreign_run(Foreign* foreign, const Fo
 static BUSTER_MAYBE_UNUSED bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
 // Opens the command line's inputs on the calling thread, as lane 0 (foreign_open_input), in link order, until the
 // objects among them (their compressed sections at their decompressed size, foreign_object_weight), and the archives
-// under --whole-archive, as stored, come to `enough` bytes, or every one is open; returns those bytes, or 0 once one fails (lane 0's failure, as in the open phase, which the link then fails in on any number
-// of lanes). The lanes open the others, and the scripts' inputs, in their open phase. A caller decides from the bytes
-// how many lanes the link pays for (link-foreign's default, #594): one lane's link then opens each input once, as on
-// one lane it would.
+// under --whole-archive, as stored, come to `enough` bytes, or every one is open; returns those bytes, or 0 once one
+// fails (lane 0's failure, as in the open phase, which the link then fails in on any number of lanes). The lanes open
+// the others, and the scripts' inputs, in their open phase. A caller decides from the bytes how many lanes the link
+// pays for (link-foreign's default, #594): one lane's link then opens each input once, as on one lane it would.
 static BUSTER_MAYBE_UNUSED uint64_t foreign_open_first(Foreign* foreign, uint64_t enough);
 // Resolves what foreign_begin set up on a group of `lanes` lanes, at most its capacity (pinned to `cpus`, if given).
 // Returns the first failure by position (also foreign->failure); release `foreign` either way.
