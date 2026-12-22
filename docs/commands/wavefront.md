@@ -1066,6 +1066,18 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
     to 80.
+  - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
+    old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
+    `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
+    `[n]`, `[const 3]`), and adjusts arrays and functions to pointers; before, it read stars and a name alone, so
+    `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` passes over the declarators' parentheses when it
+    looks for the definition a `;` belongs to, so a tile never ends inside the declaration list. A malformed declaration in the list fails the compile. Rows: pointers to
+    functions (prototyped, unprototyped, variadic) and to arrays, arrays of function pointers, function and array
+    parameters and their typedefs, lists of declarators, an order other than the identifier list's, promoted `char`,
+    `short` and `float` parameters, and calls past six integer and eight floating arguments, made without a prototype.
+    All 25 pairings of a callee build with a caller build (wavefront, clang `-O0`/`-O2`, gcc `-O0`/`-O2`; 9 without
+    gcc), linked with clang's `kr_declarator_main.c`, must print what clang `-O0` with clang `-O0` prints. Both files
+    are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
     declares a function with no storage, at file and block scope, with the signature the typedef's function type

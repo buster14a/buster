@@ -29927,8 +29927,12 @@ struct WfDeclItem
     bool ok;
 };
 
+BUSTER_WF_COLD static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count);
+
+// is_param reads an array extent as a parameter's: `[static 4]`, `[const]`, `[*]`.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, uint8_t base_ex, WfDeclItem* out)
+static uint32_t wf_parse_decl_item_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, uint8_t base_ex, bool is_param, WfDeclItem* out)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -30016,17 +30020,24 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                 {
                     p += 1u;
                     uint32_t d = 0u;
-                    if (p < limit && kinds[p] != WF_TOK_RBRACKET)
+                    if (is_param)
                     {
-                        const int64_t dv = wf_eval_const_expr_cold(eng, p, limit, &p);
-                        if (dv > 0)
-                        {
-                            d = wf_array_dim(eng, dv);
-                        }
+                        d = wf_parse_param_array_extent_cold(eng, &p, limit);
                     }
-                    if (p < limit && kinds[p] == WF_TOK_RBRACKET)
+                    else
                     {
-                        p += 1u;
+                        if (p < limit && kinds[p] != WF_TOK_RBRACKET)
+                        {
+                            const int64_t dv = wf_eval_const_expr_cold(eng, p, limit, &p);
+                            if (dv > 0)
+                            {
+                                d = wf_array_dim(eng, dv);
+                            }
+                        }
+                        if (p < limit && kinds[p] == WF_TOK_RBRACKET)
+                        {
+                            p += 1u;
+                        }
                     }
                     if (lv[L].ndims < 8u)
                     {
@@ -30526,7 +30537,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 WfDeclItem item;
                 const uint32_t q0 = p;
-                p = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, &item);
+                p = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, false, &item);
                 if (!item.ok)
                 {
                     p = wf_next_bit(tile->semi_mask, q0, count);
@@ -33163,8 +33174,10 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* 
                 bool in_kr = (idx + 1u < count && kinds[idx + 1u] == WF_TOK_LBRACE);
                 if (!in_kr)
                 {
-                    const uint32_t floor = idx > 256u ? idx - 256u : 0u;
-                    for (uint32_t q = idx; q > floor; q -= 1u)
+                    // Inside an old-style definition's declaration list, an earlier `name(...)` is followed by a
+                    // declaration. The parentheses of the declarators in between, `(*f)(int)`, are passed over (#5859).
+                    const uint32_t floor = idx > 1024u ? idx - 1024u : 0u;
+                    for (uint32_t q = idx; !in_kr && q > floor; q -= 1u)
                     {
                         const uint32_t p = q - 1u;
                         if (tile->brace_depth[p] != 0u || kinds[p] == WF_TOK_RBRACE)
@@ -33195,7 +33208,6 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* 
                             {
                                 in_kr = true;
                             }
-                            break;
                         }
                     }
                 }
@@ -33389,7 +33401,7 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
     {
         WfDeclItem item;
         const uint32_t q0 = p;
-        (void)wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, &item);
+        (void)wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, false, &item);
         if (!item.ok)
         {
             p = wf_next_bit(semi_mask, q0, count);
@@ -33564,6 +33576,8 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
     return p;
 }
 
+// Reads the declaration list of an old-style definition: each declarator is parsed in full, adjusted as a parameter
+// (C17 6.9.1p6, 6.7.6.3p7-8) and gives its type to the parameter of that name in the identifier list (#5859).
 BUSTER_WF_COLD_OZ
 static uint32_t wf_parse_kr_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams,
@@ -33571,7 +33585,6 @@ static uint32_t wf_parse_kr_params_cold(
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
     while (p < count && kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_kp = p;
@@ -33579,34 +33592,44 @@ static uint32_t wf_parse_kr_params_cold(
         if (wf_parse_type_spec(eng, &p, count, &kty, NULL, NULL, NULL))
         {
             const uint32_t ksemi = wf_next_bit(tile->semi_mask, p, count);
-            while (p < ksemi)
+            const uint8_t kex = eng->last_ty_extra;
+            bool more = p < ksemi;
+            while (more)
             {
-                uint32_t dty = kty;
-                while (p < ksemi && kinds[p] == WF_TOK_STAR)
+                WfDeclItem item;
+                p = wf_parse_decl_item_cold(eng, p, ksemi, kty, kex, true, &item);
+                while (p < ksemi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
                 {
-                    dty = wf_ty_ptr(dty, 0u);
-                    p += 1u;
+                    wf_skip_attr_cold(eng, &p, ksemi, NULL);
                 }
-                if (p < ksemi && kinds[p] == WF_TOK_IDENT)
+                more = p < ksemi && kinds[p] == WF_TOK_COMMA;
+                if (BUSTER_UNLIKELY(!item.ok || (p < ksemi && !more)))
                 {
-                    const uint32_t kid = datas[p++];
+                    wf_fail_cold(eng, "malformed parameter declaration in an old-style function definition");
+                    more = false;
+                }
+                else
+                {
+                    uint32_t dty = item.ty;
+                    if (item.is_function)
+                    {
+                        uint32_t fn_next = item.fn_lparen;
+                        dty = wf_parse_fnptr_type_cold(eng, dty, item.fn_lparen, ksemi, &fn_next);
+                    }
+                    else if ((dty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(dty))
+                    {
+                        dty = wf_ty_adjust_param(eng, dty);
+                    }
                     for (uint32_t a = 0u; a < nparams; a += 1u)
                     {
-                        if (pids[a] == kid)
+                        if (pids[a] == item.name_id)
                         {
                             ptys[a] = dty;
                             *has_special_io = true;
                             *record_sig_io = true;
                         }
                     }
-                }
-                if (p < ksemi && kinds[p] == WF_TOK_COMMA)
-                {
-                    p += 1u;
-                }
-                else
-                {
-                    break;
+                    p += more ? 1u : 0u;
                 }
             }
             p = ksemi < count ? ksemi + 1u : count;
@@ -34141,7 +34164,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     // A parenthesized declarator other than `(name)`, such as SQLite shell.c's
                     // `static const char *(azHelp[]) = {...}`: an object, laid out by the general declarator parser,
                     // rather than skipped to its `;` (#5564).
-                    (void)wf_parse_decl_item_cold(eng, p, count, pt_ty, pt_base_ex, &pitem);
+                    (void)wf_parse_decl_item_cold(eng, p, count, pt_ty, pt_base_ex, false, &pitem);
                     pitem.ok = pitem.ok && !pitem.is_function && pitem.name_id != 0u;
                 }
                 if (pitem.ok)

@@ -4228,6 +4228,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "hide_chain",
                                 "holes",
                                 "i128_array",
+                                "kr_declarator_callee",
+                                "kr_declarator_caller",
                                 "lazy_member",
                                 "line_sat",
                                 "literals",
