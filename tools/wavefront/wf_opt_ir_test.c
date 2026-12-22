@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Unit, negative, complexity & interpreter test suite for Wavefront M1a (#5520, #5523 Opt-2.1, #5524 Opt-3.1/3.2).
-#define _GNU_SOURCE
-#define BUSTER_WF_ENABLE_TRACE 0
-#define BUSTER_WF_OPT 1
-#define BUSTER_WF_OPT_TEST_METRICS 1
+// Part of wf_opt_test.c, which includes the engine, with BUSTER_WF_OPT_TEST_METRICS, and this file (#5966).
 #include <time.h>
-#include <buster/compiler/c_wavefront.c>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include <buster/compiler/c_wavefront_opt_interp.c>
 
@@ -2730,9 +2726,8 @@ static bool test_c_op_family_opt1_integration(void)
     return ok;
 }
 
-int main(void)
+static bool wf_opt_ir_test_run(void)
 {
-    int rc = 0;
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
     bool ok = true;
     ok = test_ir_roundtrip_and_binary() && ok;
@@ -2757,7 +2752,6 @@ int main(void)
     else
     {
         fprintf(stderr, "=== Wavefront M1a (#5523/#5524): FAILED ===\n");
-        rc = 1;
     }
-    return rc;
+    return ok;
 }
