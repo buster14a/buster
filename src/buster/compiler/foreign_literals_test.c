@@ -328,6 +328,27 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         .script = true,
     },
     {
+        // A script's layout keeps a section's strings apart where a reference is to a place before it, whatever the later ones are.
+        .name = "scripted_biased",
+        .sources = {
+            "strings\n.asciz \"first\"\n.asciz \"second\"\n.section .rodata,\"a\",@progbits\npointers_a:\n.quad .rodata.str1.1+6\nbegin check_a\n"
+            "lea .rodata.str1.1(%rip),%rdi\nis \"first\"\nmov pointers_a(%rip),%rdi\nis \"second\"\nret\n",
+            "strings\n.asciz \"second\"\n.asciz \"first\"\n.section .rodata,\"a\",@progbits\npointers_b:\n.quad .rodata.str1.1,.rodata.str1.1+7\nbegin _start\n"
+            "call check_a\nmov pointers_b(%rip),%rdi\nis \"second\"\nmov pointers_b+8(%rip),%rdi\nis \"first\"\nfinish\n",
+        },
+        .texts = {
+            {
+                .text = "first",
+                .count = 2,
+            },
+            {
+                .text = "second",
+                .count = 2,
+            },
+        },
+        .script = true,
+    },
+    {
         // Enough strings that the lanes share a pool, whose table then grows.
         .name = "many",
         .sources = {
@@ -484,6 +505,8 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
         const ExecutableTestImage before = executable_test_image_of(plain, type);
         foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(plain, &before, fixture->texts), "debug information has its literals' addresses", name);
         String8 first = { 0 };
+        ForeignTestPath map;
+        snprintf(map, sizeof(map), "%s/literals_%s.map", directory, fixture->name);
         for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
             char lanes[16];
@@ -492,7 +515,9 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
             arguments[count] = (char*)"--merge-strings";
             arguments[count + 1] = (char*)"--lanes";
             arguments[count + 2] = lanes;
-            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 3, true, 42, arena);
+            arguments[count + 3] = (char*)"-Map";
+            arguments[count + 4] = map;
+            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 5, true, 42, arena);
             if (l == 0)
             {
                 first = merged;
@@ -504,6 +529,8 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
                                         "a literal is kept as often as it must be", fixture->texts[t].text);
                 }
                 foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(merged, &image, fixture->texts), "debug information has its merged literals' addresses", name);
+                const String8 listed = foreign_test_read(arena, map);
+                foreign_test_expect(tally, fixture->script || (listed.pointer != 0 && strstr(listed.pointer, "\n <internal>(.rodata.str1.") != 0), "the map lists the merged strings", name);
                 foreign_test_expect(tally, fixture->script == foreign_driver_test_same(plain, merged), "the option merges what a script's layout doesn't", name);
             }
             else

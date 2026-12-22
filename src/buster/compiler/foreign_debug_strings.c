@@ -103,6 +103,8 @@ struct ForeignDebugStringPool
     // The bytes between strings are zero. And where the last string ends, by the lanes' largest.
     uint64_t align_mask;
     uint64_t end;
+    // How many strings the sections have, if the producer has counted them, or 0: the table's first size.
+    uint64_t strings;
     // The link's arena, lane 0's between syncs.
     Arena* arena;
     bool allow_compact;
@@ -885,6 +887,14 @@ static bool foreign_debug_string_upgrade_compact(ForeignDebugStringPool* pool, u
     return ok;
 }
 
+// The slots of a table that three in four of `strings` strings fill to its half, where it grows: lane 0 alone makes the
+// larger table, and one with room for all of them costs more to clear than it saves where many repeat. Of the literals of
+// 512 generated C units 98 in 100 are distinct, and of buster's own 33.
+static uint64_t foreign_debug_string_counted_capacity(uint64_t strings)
+{
+    return foreign_debug_string_capacity(strings + strings / 2);
+}
+
 static uint64_t foreign_debug_string_estimate_capacity(const ForeignDebugStringPool* pool)
 {
     const uint64_t bytes = pool->costs[pool->count - 1];
@@ -930,7 +940,7 @@ static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
         Scratch scratch = scratch_begin(pool->arena);
         Scratch candidates = scratch_begin(scratch.arena);
         const bool apart = scratch.arena != candidates.arena && candidates.arena != pool->arena;
-        uint64_t capacity = foreign_debug_string_estimate_capacity(pool);
+        uint64_t capacity = pool->strings != 0 ? foreign_debug_string_counted_capacity(pool->strings) : foreign_debug_string_estimate_capacity(pool);
         uint32_t* tile_starts = apart ? BUSTER_ARENA_PUSH_ARRAY(candidates.arena, uint32_t, BUSTER_FOREIGN_DEBUG_STRING_TILE * 64 + 32) : 0;
         // 8-byte packed slots: [63:48]=hash>>48, [47:32]=min(len, 65535), [31:0]=out_offset+1; cold 32-bit hashes kept for rehash.
         uint64_t* table = apart ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, capacity) : 0;
@@ -1272,7 +1282,7 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
         Scratch candidates = scratch_begin(scratch.arena);
         if (lane == 0)
         {
-            const uint64_t capacity = foreign_debug_string_estimate_capacity(pool);
+            const uint64_t capacity = pool->strings != 0 ? foreign_debug_string_counted_capacity(pool->strings) : foreign_debug_string_estimate_capacity(pool);
             pool->failed_section = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint32_t, lanes);
             pool->failed_memory = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint8_t, lanes);
             // The two scratch arenas are the thread's, and neither is the pool's, which the tables come from.

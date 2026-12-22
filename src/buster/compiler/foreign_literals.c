@@ -51,6 +51,8 @@ struct ForeignLiteralLane
     uint32_t odd_symbol_count;
     uint32_t odd_fixup_count;
     bool failed;
+    // The strings of its sections, by pool.
+    uint64_t strings[BUSTER_FOREIGN_LITERAL_POOLS];
 };
 
 typedef struct ForeignLiterals ForeignLiterals;
@@ -130,8 +132,21 @@ static bool foreign_literals_proceed(ForeignLiterals* literals)
     return lane_broadcast(literals->error == FOREIGN_LINK_ERROR_NONE ? 1 : 0, 0) != 0;
 }
 
-// This lane's part of the sections to merge, in link order, 64 atoms' classes a compare; and its part of sections_of
-// cleared.
+// How many strings a section has: its NULs, 64 bytes a compare.
+static uint64_t foreign_literals_count(const uint8_t* bytes, uint64_t size)
+{
+    uint64_t result = 0;
+    for (uint64_t at = 0; at < size; at += 64)
+    {
+        const __mmask64 loaded = _bzhi_u64(~0ull, size - at < 64 ? (uint32_t)(size - at) : 64);
+        const __m512i block = _mm512_maskz_loadu_epi8(loaded, bytes + at);
+        result += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
+    }
+    return result;
+}
+
+// This lane's part of the sections to merge, in link order, 64 atoms' classes a compare, with their strings counted; and
+// its part of sections_of cleared.
 static void foreign_literals_select(ForeignLiterals* literals, ForeignLiteralLane* mine, Arena* arena)
 {
     const LinkAtoms* atoms = &literals->converted->link.atoms;
@@ -148,9 +163,10 @@ static void foreign_literals_select(ForeignLiterals* literals, ForeignLiteralLan
             const uint64_t size = atoms->size[atom];
             const bool taken = atom != 0 && size != 0 && size < BUSTER_FOREIGN_LITERAL_LIMIT && atoms->unit[atom] != BUSTER_LINK_UNIT_SHARED &&
                                atoms->alignment_log2[atom] < BUSTER_FOREIGN_LITERAL_POOLS && atoms->fixup_count[atom] == 0 && atoms->bytes[atom] != 0 && atoms->bytes[atom][size - 1] == 0;
-            if (taken && !foreign_literals_note(arena, &mine->atoms, &mine->atom_count, atom))
+            if (taken)
             {
-                mine->failed = true;
+                mine->failed = !foreign_literals_note(arena, &mine->atoms, &mine->atom_count, atom) || mine->failed;
+                mine->strings[atoms->alignment_log2[atom]] += foreign_literals_count(atoms->bytes[atom], size);
             }
         }
     }
@@ -162,10 +178,15 @@ static void foreign_literals_plan(ForeignLiterals* literals)
     const LinkAtoms* atoms = &literals->converted->link.atoms;
     Arena* arena = literals->arena;
     uint32_t counts[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
+    uint64_t strings_of[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
     uint64_t buckets = 0;
     for (uint32_t lane = 0; lane < lane_count(); lane += 1)
     {
         const ForeignLiteralLane* theirs = &literals->lanes[lane];
+        for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+        {
+            strings_of[pool] += theirs->strings[pool];
+        }
         for (uint32_t i = 0; i < theirs->atom_count; i += 1)
         {
             const AtomId atom = theirs->atoms[i];
@@ -231,6 +252,7 @@ static void foreign_literals_plan(ForeignLiterals* literals)
                         .align_mask = (1ull << pool) - 1,
                         .arena = arena,
                         .allow_compact = true,
+                        .strings = strings_of[pool],
                     };
                     literals->pools[pool] = strings;
                 }
@@ -385,8 +407,8 @@ static void foreign_literals_fixups(ForeignLiterals* literals, ForeignLiteralLan
                 const uint32_t place = at < section->size ? foreign_literals_place(literals, s, (uint32_t)at, &started) : 0;
                 if (started || (at < section->size && !(section->size - at > 4 && section->bytes[at + 3] == 0)))
                 {
+                    // A place below the section's size fits the field: the addend isn't a wide one.
                     fixups->addend[fixup] = (int32_t)(place - literals->firsts[s]);
-                    fixups->kind[fixup] = kind;
                 }
                 else
                 {
