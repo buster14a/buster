@@ -553,16 +553,11 @@ jobs:
               "$report/"*.log | sort -u
           exit "$status"
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
-      # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with tools/wavefront/drivers.flags and
-      # the pinned Clang, so that a change that breaks their build fails here. They are built with the Zen 5 version's flags
-      # and not run: nothing here needs an AVX-512 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
-      # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
-      # against the glibc functions it may call before glibc has initialised (tools/wavefront/wf_cc_glibc.allow, #5465).
-      # The data-movement tracer (#5687) rides along, since nothing else builds it: its harness is compiled and runs its
-      # self-test (plain C on a made-up trace: no Pin, no AVX-512), and its stage-marked driver, wf_cc.c with the engine's
-      # trace hooks, is checked with -fsyntax-only so that an engine rename it depends on fails here.
-      # The benchmark tool runs its self-test here too (#5936), which needs no perf, AVX-512 or pinned CPU: the other jobs
-      # that build it only time with it.
+      # docs/commands/wavefront.md builds with plain clang. tools/ci/wavefront-build.c compiles and links them, with
+      # tools/wavefront/drivers.flags and the pinned Clang, so that a change that breaks their build fails here, checks
+      # what buster-wf-cc asks glibc for, and runs the self-tests of the data-movement tracer and the benchmark tool
+      # (#5687, #5936). They are built with the Zen 5 version's flags: nothing it runs needs an AVX-512 runner. It runs
+      # after a failed analysis too, so that both report.
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -572,66 +567,8 @@ jobs:
           LC_ALL: C
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/wavefront"
-          mkdir -p "$out"
-          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
-          test "${#host_flags[@]}" -gt 0
-          driver_flags()
-          {
-              read -r -a "$1" < <(sed -n "s/^$2 //p" tools/wavefront/drivers.flags)
-              local -n list=$1
-              test "${#list[@]}" -gt 0
-          }
-          driver_flags wf_compile 'buster-wf compile'
-          driver_flags wf_link 'buster-wf link'
-          driver_flags cc_compile 'buster-wf-cc compile'
-          driver_flags cc_link 'buster-wf-cc link'
-          clang "${host_flags[@]}" "${wf_compile[@]}" -Isrc tools/wavefront/wf_driver.c -o "$out/buster-wf" "${wf_link[@]}" > "$out/buster-wf.log" 2>&1 &
-          wf=$!
-          wf_cc()
-          {
-              clang "${host_flags[@]}" "${cc_compile[@]}" -Isrc -c tools/wavefront/wf_cc.c -o "$out/wf_cc.o" || return 1
-              nm -u "$out/wf_cc.o" |
-                  awk 'NR == FNR { if ($0 != "" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' \
-                  tools/wavefront/wf_cc_glibc.allow - > "$out/wf_cc.undefined"
-              if [ -s "$out/wf_cc.undefined" ]; then
-                  echo "::error title=buster-wf-cc start-up::wf_cc.o asks glibc for functions c_wavefront_sys.h does not gate:"
-                  cat "$out/wf_cc.undefined"
-                  return 1
-              fi
-              clang "$out/wf_cc.o" -o "$out/buster-wf-cc" "${cc_link[@]}"
-          }
-          wf_cc > "$out/buster-wf-cc.log" 2>&1 &
-          cc=$!
-          clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
-          gates=$!
-          wf_memtrace()
-          {
-              clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o "$out/wf_memtrace" || return 1
-              "$out/wf_memtrace" --self-test || return 1
-              clang "${host_flags[@]}" "${cc_compile[@]}" -Isrc -Wno-unused-function -fsyntax-only tools/wavefront/wf_memtrace_cc.c
-          }
-          wf_memtrace > "$out/wf_memtrace.log" 2>&1 &
-          memtrace=$!
-          wf_bench()
-          {
-              clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o "$out/wf_bench" -lm || return 1
-              "$out/wf_bench" --self-test
-          }
-          wf_bench > "$out/wf_bench.log" 2>&1 &
-          bench=$!
-          status=0
-          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace" "wf_bench:$bench"; do
-              name=${job%%:*}
-              if wait "${job#*:}"; then
-                  echo "$name: built"
-              else
-                  status=1
-                  echo "::error title=Wavefront build failed::$name did not compile"
-              fi
-              cat "$out/$name.log"
-          done
-          exit "$status"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/wavefront-build.c -o "$RUNNER_TEMP/wavefront-build"
+          ./build.sh print-host-flags | "$RUNNER_TEMP/wavefront-build" "$RUNNER_TEMP/wavefront"
       - name: Preserve complete diagnostic paths
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -953,115 +890,6 @@ jobs:
               exit 1
           fi
 
-      - name: Record the host identity
-        id: host
-        run: |
-          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
-          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
-          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
-          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
-          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
-          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
-          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
-          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
-          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
-          # lines from here to the identity's end against stand-in tools.
-          kernel=$(uname -r 2> /dev/null || true)
-          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
-          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
-          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
-          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
-          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
-          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
-          # answer completely, which is not the same as an unowned file: there is no identity.
-          errors=$(mktemp)
-          software=''
-          incomplete=''
-          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
-          if [ -z "$packages" ]; then
-              incomplete='no package database'
-          else
-              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
-              for program in cc1 cc1plus collect2; do
-                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
-              done
-              files=()
-              listing=''
-              for tool in "${tools[@]}"; do
-                  path=$(command -v "$tool" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="tool $tool $real"$'\n'
-                      files+=("$real")
-                      while IFS= read -r library; do
-                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
-                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
-                  else
-                      listing+="tool $tool absent"$'\n'
-                  fi
-              done
-              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
-                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="runtime $runtime $real"$'\n'
-                      files+=("$real")
-                  else
-                      listing+="runtime $runtime absent"$'\n'
-                  fi
-              done
-              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
-              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
-              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
-              answered=$(grep -c . <<< "$ownership" || true)
-              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
-              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
-              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
-                  incomplete+='the ownership query did not account for every file; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
-                  incomplete+='an owner at another version than -Q lists; '
-              fi
-              installed=$(cut -d ' ' -f 1 <<< "$packages")
-              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
-                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
-                  done
-                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
-              listing+="packages $(printf '%s ' $owners)"$'\n'
-              listed=''
-              if [ -n "$owners" ]; then
-                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
-                  incomplete+='the owners file listing omits files attributed to them; '
-              fi
-              while IFS= read -r owned; do
-                  if [ -L "$owned" ]; then
-                      listing+="link $owned $(readlink "$owned")"$'\n'
-                  elif [ -f "$owned" ]; then
-                      files+=("$owned")
-                  fi
-              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
-              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
-              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
-              if [[ "$hashes" == *unhashable* ]]; then
-                  incomplete+="a file that can't be hashed; "
-              fi
-              if [ -z "$incomplete" ]; then
-                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
-              fi
-          fi
-          rm -f "$errors"
-          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
-              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
-              printf 'Host identity: %s\n' "$host"
-              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
-          else
-              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
-          fi
-          # The identity's end.
-
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -1094,6 +922,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Record the host identity
+        id: host
+        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
+        # toolchain is staged, since it records the host's own tools.
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
@@ -1210,20 +1046,20 @@ jobs:
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
 
       - name: Stage pinned Wavefront corpora for native gates and benchmark
-        # fetch-wavefront.sh's layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
+        # tools/ci/fetch-pinned.c's `wavefront` layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
         # verified cache holds the archives and mirrors; reuse the 9700X's pinned corpus rather than extracting a copy,
         # and keep the staged directory in the immutable campaign directory for the benchmark blocks.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
         shell: campaign-step {0}
         run: |
           inputs="$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"
+          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
           rm -rf -- "$inputs"
-          if [ -d /var/lib/buster-9700x/corpora/preprocessor-391e729af658 ]; then
-              BUSTER_WAVEFRONT_CORPUS_SOURCE=/var/lib/buster-9700x/corpora/preprocessor-391e729af658 \
-                  bash tools/ci/fetch-wavefront.sh "$inputs"
-          else
-              bash tools/ci/fetch-wavefront.sh "$inputs"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          if [ -d "$corpus" ]; then
+              export BUSTER_WAVEFRONT_CORPUS_SOURCE="$corpus"
           fi
+          "$RUNNER_TEMP/fetch-pinned" wavefront "$inputs"
 
       - name: Run native wavefront gates before benchmarks
         id: native_wavefront
@@ -1328,115 +1164,6 @@ jobs:
               exit 1
           fi
 
-      - name: Record the host identity
-        id: host
-        run: |
-          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
-          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
-          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
-          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
-          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
-          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
-          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
-          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
-          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
-          # lines from here to the identity's end against stand-in tools.
-          kernel=$(uname -r 2> /dev/null || true)
-          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
-          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
-          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
-          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
-          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
-          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
-          # answer completely, which is not the same as an unowned file: there is no identity.
-          errors=$(mktemp)
-          software=''
-          incomplete=''
-          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
-          if [ -z "$packages" ]; then
-              incomplete='no package database'
-          else
-              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
-              for program in cc1 cc1plus collect2; do
-                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
-              done
-              files=()
-              listing=''
-              for tool in "${tools[@]}"; do
-                  path=$(command -v "$tool" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="tool $tool $real"$'\n'
-                      files+=("$real")
-                      while IFS= read -r library; do
-                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
-                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
-                  else
-                      listing+="tool $tool absent"$'\n'
-                  fi
-              done
-              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
-                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="runtime $runtime $real"$'\n'
-                      files+=("$real")
-                  else
-                      listing+="runtime $runtime absent"$'\n'
-                  fi
-              done
-              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
-              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
-              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
-              answered=$(grep -c . <<< "$ownership" || true)
-              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
-              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
-              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
-                  incomplete+='the ownership query did not account for every file; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
-                  incomplete+='an owner at another version than -Q lists; '
-              fi
-              installed=$(cut -d ' ' -f 1 <<< "$packages")
-              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
-                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
-                  done
-                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
-              listing+="packages $(printf '%s ' $owners)"$'\n'
-              listed=''
-              if [ -n "$owners" ]; then
-                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
-                  incomplete+='the owners file listing omits files attributed to them; '
-              fi
-              while IFS= read -r owned; do
-                  if [ -L "$owned" ]; then
-                      listing+="link $owned $(readlink "$owned")"$'\n'
-                  elif [ -f "$owned" ]; then
-                      files+=("$owned")
-                  fi
-              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
-              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
-              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
-              if [[ "$hashes" == *unhashable* ]]; then
-                  incomplete+="a file that can't be hashed; "
-              fi
-              if [ -z "$incomplete" ]; then
-                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
-              fi
-          fi
-          rm -f "$errors"
-          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
-              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
-              printf 'Host identity: %s\n' "$host"
-              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
-          else
-              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
-          fi
-          # The identity's end.
-
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -1465,6 +1192,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Record the host identity
+        id: host
+        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
+        # toolchain is staged, since it records the host's own tools.
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
@@ -1587,94 +1322,7 @@ jobs:
           BUSTER_CAMPAIGN_CASE: c030
         shell: campaign-step {0}
         run: |
-          set -euo pipefail
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          tmp="$(mktemp -d /dev/shm/wavefront-bench.XXXXXX)"
-          trap 'rm -rf -- "$tmp"' EXIT
-          inputs="${BUSTER_CAMPAIGN_DIRECTORY:-}/wavefront-inputs"
-          corpus="${BUSTER_WAVEFRONT_CORPUS:-$inputs/corpus}"
-          lua_src="${BUSTER_WAVEFRONT_LUA:-$inputs/lua/src}"
-          ctest="${BUSTER_WAVEFRONT_CTEST:-$inputs/c-testsuite/tests/single-exec}"
-          rad_root="${BUSTER_WAVEFRONT_RAD:-$inputs}"
-          reps="${BENCH_WAVEFRONT_REPS:-${BUSTER_WAVEFRONT_REPS:-11}}"
-          pair_mode="${BENCH_WAVEFRONT_MODE:-}"
-          head_cc="$PWD/build/buster-wf-cc"
-          base_cc="$PWD/build/buster-wf-cc"
-          if [ -n "${BENCH_HEAD_BINARY:-}" ]; then
-              head_cc="$(dirname "$BENCH_HEAD_BINARY")/buster-wf-cc"
-              base_cc="$(dirname "$BENCH_BASE_BINARY")/buster-wf-cc"
-          fi
-          mkdir -p "$tmp/lua" "$tmp/musl" "$tmp/ctest" "$tmp/sqlite" "$tmp/rad"
-          lua_files=()
-          while IFS= read -r file; do lua_files+=("$file"); done < <(find "$lua_src" -maxdepth 1 -type f -name '*.c' ! -name 'luac.c' | LC_ALL=C sort)
-          [ "${#lua_files[@]}" -eq 33 ] || { echo "wavefront bench: expected 33 Lua units, got ${#lua_files[@]}" >&2; exit 1; }
-          musl_files=()
-          declare -A musl_seen=()
-          for pass in 0 1; do
-              while IFS= read -r sub; do
-                  dir="$sub"
-                  if [ "$pass" -eq 0 ]; then
-                      dir="$sub/x86_64"
-                  fi
-                  [ -d "$dir" ] || continue
-                  while IFS= read -r file; do
-                      base="${file##*/}"
-                      if [ -z "${musl_seen[$base]:-}" ]; then
-                          musl_seen[$base]=1
-                          musl_files+=("$file")
-                      fi
-                  done < <(find "$dir" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
-              done < <(find "$corpus/libc/musl/src" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
-          done
-          [ "${#musl_files[@]}" -eq 1336 ] || { echo "wavefront bench: expected 1336 musl units, got ${#musl_files[@]}" >&2; exit 1; }
-          ct_files=()
-          while IFS= read -r file; do ct_files+=("$file"); done < <(find "$ctest" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
-          [ "${#ct_files[@]}" -eq 220 ] || { echo "wavefront bench: expected 220 c-testsuite units, got ${#ct_files[@]}" >&2; exit 1; }
-          rad_tree="$rad_root/raddebugger"
-          if [ ! -d "$rad_tree" ]; then
-              rad_tree="$rad_root"
-          fi
-          rad_build="$rad_tree/build"
-          mkdir -p "$rad_build"
-          rad_inc=(-nostdinc -I../src -I../local)
-          if [ -d "$rad_root/headers/gui" ]; then
-              rad_inc+=(-I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system)
-          else
-              freetype_cflags="$(pkg-config --cflags freetype2 2>/dev/null || true)"
-              for flag in $freetype_cflags; do
-                  rad_inc+=("$flag")
-              done
-              clang_resource="${BUSTER_CLANG_RESOURCE_DIR:-$(clang -print-resource-dir 2>/dev/null || true)}"
-              if [ -n "$clang_resource" ]; then
-                  rad_inc+=(-isystem "$clang_resource/include")
-              fi
-              rad_inc+=(-isystem /usr/include/x86_64-linux-gnu -isystem /usr/include)
-          fi
-          rad_flags=(-c -w -O0 -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '-DBUILD_GIT_HASH="5b0d5f6"' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 "${rad_inc[@]}")
-          run_bench() {
-              local label=$1 bytes=$2 cwd=$3
-              shift 3
-              printf 'wavefront-corpus %s\n' "$label"
-              # Each arm runs from a fresh copy of its executable in "$tmp" (--copies 1, #5789): the same bytes in
-              # another file read up to 1.5% apart on the 9700X, so main-again, a copy of its own, measures that. One copy
-              # an arm exposes that noise but does not average it out: it cannot by itself clear a borderline 1% gate.
-              if [ "$pair_mode" = compare ]; then
-                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --copies 1 --copy-dir "$tmp" --pair -- \
-                      main "$base_cc" "$@" ::: head "$head_cc" "$@" ::: main-again "$base_cc" "$@"
-              elif [ -n "$pair_mode" ]; then
-                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --copies 1 --copy-dir "$tmp" --pair -- \
-                      main "$base_cc" "$@" ::: head "$head_cc" "$@"
-              else
-                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --sibling-max 2 --bytes "$bytes" -C "$cwd" -- "$head_cc" "$@"
-              fi
-          }
-          run_bench sqlite3 9507037 "$tmp/sqlite" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "-I$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o "$tmp/sqlite/sqlite3.o"
-          run_bench lua33 0 "$tmp/lua" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${lua_files[@]}"
-          run_bench musl1336 0 "$tmp/musl" -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$corpus/libc/musl/arch/x86_64" "-I$corpus/libc/musl/arch/generic" "-I$corpus/musl-generated/obj/src/internal" "-I$corpus/libc/musl/src/include" "-I$corpus/libc/musl/src/internal" "-I$corpus/musl-generated/obj/include" "-I$corpus/libc/musl/include" -c "${musl_files[@]}"
-          run_bench ctest220 0 "$tmp/ctest" -w -c "${ct_files[@]}"
-          run_bench raddbg 0 "$rad_build" "${rad_flags[@]}" ../src/raddbg/raddbg_main.c -o "$tmp/rad/raddbg.o"
-          run_bench radbin 0 "$rad_build" "${rad_flags[@]}" ../src/radbin/radbin_main.c -o "$tmp/rad/radbin.o"
-          run_bench lnk 0 "$rad_build" "${rad_flags[@]}" ../src/linker/lnk.c -o "$tmp/rad/lnk.o"
+          ./build/wf_bench --corpora
 
       - name: Seal the block or retain its incomplete outcome
         id: campaign_finish
@@ -1868,61 +1516,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          check_size() {
-              local path="$1" budget="$2" bytes
-              if [[ ! -f "$path" || -L "$path" ]]; then
-                  printf '%s must be a regular, non-symlink file.\n' "$path" >&2
-                  return 1
-              fi
-              bytes=$(LC_ALL=C wc -c < "$path") || return 1
-              if (( bytes == 0 || bytes > budget )); then
-                  printf '%s: %s bytes; allowed range is 1..%s bytes. Move detail to docs/commands/.\n' "$path" "$bytes" "$budget" >&2
-                  return 1
-              fi
-              printf '%s: %s / %s bytes\n' "$path" "$bytes" "$budget"
-          }
-
-          # Exercise the exact predicate used below, without expected-failure annotations.
-          fixtures=$(mktemp -d "$RUNNER_TEMP/agent-guide-size.XXXXXX")
-          trap 'rm -rf "$fixtures"' EXIT
-          for bytes in 1 29999 30000; do
-              truncate -s "$bytes" "$fixtures/guide"
-              check_size "$fixtures/guide" 30000
-          done
-          for bytes in 0 30001; do
-              truncate -s "$bytes" "$fixtures/guide"
-              if check_size "$fixtures/guide" 30000 > /dev/null 2>&1; then
-                  echo '::error::Agent-guide budget boundary self-test failed.'
-                  exit 1
-              fi
-          done
-          truncate -s 1024 "$fixtures/wrapper"
-          check_size "$fixtures/wrapper" 1024
-          truncate -s 1025 "$fixtures/wrapper"
-          if check_size "$fixtures/wrapper" 1024 > /dev/null 2>&1; then
-              echo '::error::Import-wrapper budget boundary self-test failed.'
-              exit 1
-          fi
-          printf '\303\251%.0s' {1..15000} > "$fixtures/utf8"
-          check_size "$fixtures/utf8" 30000
-          printf '\303\251' >> "$fixtures/utf8"
-          printf 'x' > "$fixtures/valid"
-          ln -s valid "$fixtures/symlink"
-          for path in "$fixtures/utf8" "$fixtures/missing" "$fixtures" "$fixtures/symlink"; do
-              if check_size "$path" 30000 > /dev/null 2>&1; then
-                  echo '::error::Agent-guide byte/file-kind self-test failed.'
-                  exit 1
-              fi
-          done
-
-          if ! check_size AGENTS.md 30000 || ! check_size CLAUDE.md 1024; then
-              echo '::error::Keep shared rules and a compact index in AGENTS.md; move module and command detail to docs/commands/. Keep CLAUDE.md a small import wrapper.'
-              exit 1
-          fi
-          if ! grep -qxF '@AGENTS.md' CLAUDE.md; then
-              echo '::error::CLAUDE.md must import the shared AGENTS.md instructions.'
-              exit 1
-          fi
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/guide-size.c -o "$RUNNER_TEMP/guide-size"
+          "$RUNNER_TEMP/guide-size" --self-test
+          "$RUNNER_TEMP/guide-size" check
 
       # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/
       # and tools/, against the allowlist of the functions that broke it when the check began, which only shrinks.

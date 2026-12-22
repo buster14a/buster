@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Fetch a pinned Git checkout (c-testsuite or the RAD Debugger) through a verified shallow mirror when
+// The wavefront gates' corpora (tools/wavefront/wf_gates.c, #5466) and the pins they come by:
+//
+//   fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION
+//   fetch-pinned corpus --verify DESTINATION
+//
+// `c-testsuite` and `raddebugger` are pinned Git checkouts, fetched through a verified shallow mirror when
 // BUSTER_CI_CACHE names a persistent directory. The mirror holds refs/pinned/COMMIT under a per-tool lock and is
-// repaired from the pinned URL when missing or corrupt. BUSTER_CI_OFFLINE=1 uses the prepared mirror alone or fails.
-// Git runs as argv with maintenance disabled; checkouts use no Git template, so no hooks are installed.
-// BUSTER_C_TESTSUITE_URL/COMMIT and BUSTER_RADDEBUGGER_URL/COMMIT exist for tests/ci/caches-fixtures.c alone.
+// repaired from the pinned URL when missing or corrupt. Git runs as argv with maintenance disabled; checkouts use no
+// Git template, so no hooks are installed. BUSTER_C_TESTSUITE_URL/COMMIT and BUSTER_RADDEBUGGER_URL/COMMIT exist for
+// tests/ci/caches-fixtures.c and tests/ci/hosted-offline.c alone.
+//
+// `corpus` is the frozen archive of SQLite 3.53, musl 1.2.5, its generated headers and the system headers, downloaded
+// by cached-download.c and verified file by file after it is extracted. --verify only checks an extracted one.
+//
+// `wavefront` is the layout `wf_gates --inputs` reads: corpus/ (or a link to BUSTER_WAVEFRONT_CORPUS_SOURCE, which the
+// 9700X already has), c-testsuite/, raddebugger/ and lua/ (Lua 5.4.8's release archive). Each comes through its own
+// pin: with BUSTER_CI_OFFLINE=1, from the prepared bundle in BUSTER_CI_CACHE alone (tools/ci/hosted-offline.c), so that
+// a hosted job never reaches the network.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -22,6 +35,9 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#define BUSTER_CACHED_DOWNLOAD_NO_MAIN
+#include "cached-download.c"
 
 #define BUSTER_FETCH_STREAM_INHERIT (-1)
 #define BUSTER_FETCH_STREAM_NULL (-2)
@@ -50,7 +66,7 @@ static const char* const raddebugger_required_files[] = {
 };
 
 static const PinnedProfile c_testsuite_profile = {
-    .script_name = "fetch-c-testsuite.sh",
+    .script_name = "fetch-pinned c-testsuite",
     .url_env = "BUSTER_C_TESTSUITE_URL",
     .default_url = "https://github.com/c-testsuite/c-testsuite",
     .commit_env = "BUSTER_C_TESTSUITE_COMMIT",
@@ -61,7 +77,7 @@ static const PinnedProfile c_testsuite_profile = {
 };
 
 static const PinnedProfile raddebugger_profile = {
-    .script_name = "fetch-raddebugger.sh",
+    .script_name = "fetch-pinned raddebugger",
     .url_env = "BUSTER_RADDEBUGGER_URL",
     .default_url = "https://github.com/EpicGamesExt/raddebugger",
     .commit_env = "BUSTER_RADDEBUGGER_COMMIT",
@@ -70,19 +86,6 @@ static const PinnedProfile raddebugger_profile = {
     .lock_name = "raddebugger.lock",
     .required_files = raddebugger_required_files
 };
-
-static void format_text(char* out, size_t capacity, const char* format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    int length = vsnprintf(out, capacity, format, arguments);
-    va_end(arguments);
-    if (length < 0 || (size_t)length >= capacity)
-    {
-        fputs("fetch-pinned: path or command too long\n", stderr);
-        exit(1);
-    }
-}
 
 static int remove_entry(const char* path, const struct stat* info, int kind, struct FTW* walk)
 {
@@ -102,38 +105,6 @@ static bool remove_tree(const char* path)
         removed = nftw(path, remove_entry, 32, FTW_DEPTH | FTW_PHYS) == 0;
     }
     return removed;
-}
-
-static bool make_directories(const char* path)
-{
-    char buffer[PATH_MAX];
-    struct stat info;
-    bool ok = path[0] != 0 && strlen(path) < sizeof(buffer);
-    if (ok)
-    {
-        memcpy(buffer, path, strlen(path) + 1);
-    }
-    if (ok)
-    {
-        for (char* at = buffer + 1; *at != 0; at += 1)
-        {
-            if (*at == '/')
-            {
-                *at = 0;
-                ok = (mkdir(buffer, 0777) == 0 || errno == EEXIST) && ok;
-                *at = '/';
-            }
-        }
-        ok = ok && (mkdir(buffer, 0777) == 0 || errno == EEXIST);
-        ok = ok && stat(buffer, &info) == 0 && S_ISDIR(info.st_mode);
-    }
-    return ok;
-}
-
-static int status_code(int raw)
-{
-    int result = raw < 0 ? 1 : WIFEXITED(raw) ? WEXITSTATUS(raw) : WIFSIGNALED(raw) ? 128 + WTERMSIG(raw) : 1;
-    return result;
 }
 
 static int run_argv(char** arguments, int stdout_stream, int stderr_stream)
@@ -562,57 +533,312 @@ static bool fetch_pinned(const PinnedProfile* profile, const char* url, const ch
     return ok;
 }
 
-int main(int argc, char** argv)
+static bool fetch_profile(const PinnedProfile* profile, const char* destination)
 {
-    int result = 0;
-    if (argc != 3)
+    const char* commit = env_or_default(profile->commit_env, profile->default_commit);
+    const char* url = env_or_default(profile->url_env, profile->default_url);
+    const char* cache = env_or_default("BUSTER_CI_CACHE", "");
+    const char* offline_text = env_or_default("BUSTER_CI_OFFLINE", "0");
+    bool offline = strcmp(offline_text, "1") == 0;
+    bool offline_valid = strcmp(offline_text, "0") == 0 || offline;
+    bool ok = false;
+    if (!valid_commit(commit))
     {
-        fputs("usage: fetch-pinned c-testsuite|raddebugger DESTINATION\n", stderr);
-        result = 1;
+        fprintf(stderr, "%s: %s is not a commit hash\n", profile->script_name, commit);
+    }
+    else if (!offline_valid)
+    {
+        fprintf(stderr, "%s: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n", profile->script_name, offline_text);
+    }
+    else if (offline && cache[0] == 0)
+    {
+        fprintf(stderr, "%s: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n", profile->script_name);
     }
     else
     {
-        const PinnedProfile* profile = find_profile(argv[1]);
-        const char* destination = argv[2];
-        if (profile == NULL)
+        ok = fetch_pinned(profile, url, commit, cache, offline, destination);
+    }
+    return ok;
+}
+
+// Downloads the archive `url`, verified by `digest`, and extracts it into `destination` without the first `strip`
+// directories of its names. tar finds the compression from the archive.
+static bool fetch_archive(const char* url, const char* digest, const char* strip, const char* destination)
+{
+    char archive[] = "/tmp/fetch-pinned.XXXXXX";
+    int descriptor = mkstemp(archive);
+    bool ok = descriptor >= 0;
+    if (ok)
+    {
+        close(descriptor);
+        // In a process of its own, which a failed download may end.
+        fflush(NULL);
+        pid_t child = fork();
+        if (child == 0)
         {
-            fprintf(stderr, "fetch-pinned: unknown pinned checkout %s\n", argv[1]);
-            result = 1;
+            exit(cached_download(url, digest, archive));
         }
-        else if (destination[0] == 0)
+        int raw = 0;
+        pid_t waited = -1;
+        do
         {
-            fprintf(stderr, "usage: %s DESTINATION\n", profile->script_name);
-            result = 1;
+            waited = child > 0 ? waitpid(child, &raw, 0) : -1;
         }
-        else
+        while (waited < 0 && child > 0 && errno == EINTR);
+        ok = child > 0 && waited == child && status_code(raw) == 0;
+    }
+    if (ok)
+    {
+        char option[64];
+        format_text(option, sizeof(option), "--strip-components=%s", strip);
+        char* extract[] = {
+            "tar", "--extract", "--file", archive, "--directory", (char*)destination, option, "--no-same-owner", NULL
+        };
+        ok = make_directories(destination) && run_argv(extract, BUSTER_FETCH_STREAM_INHERIT, BUSTER_FETCH_STREAM_INHERIT) == 0;
+        if (!ok)
         {
-            const char* commit = env_or_default(profile->commit_env, profile->default_commit);
-            const char* url = env_or_default(profile->url_env, profile->default_url);
-            const char* cache = env_or_default("BUSTER_CI_CACHE", "");
-            const char* offline_text = env_or_default("BUSTER_CI_OFFLINE", "0");
-            bool offline = strcmp(offline_text, "1") == 0;
-            bool offline_valid = strcmp(offline_text, "0") == 0 || offline;
-            if (!valid_commit(commit))
-            {
-                fprintf(stderr, "%s: %s is not a commit hash\n", profile->script_name, commit);
-                result = 1;
-            }
-            else if (!offline_valid)
-            {
-                fprintf(stderr, "%s: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n", profile->script_name, offline_text);
-                result = 1;
-            }
-            else if (offline && cache[0] == 0)
-            {
-                fprintf(stderr, "%s: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n",
-                        profile->script_name);
-                result = 1;
-            }
-            else if (!fetch_pinned(profile, url, commit, cache, offline, destination))
-            {
-                result = 1;
-            }
+            fprintf(stderr, "fetch-pinned: can't extract %s into %s\n", url, destination);
         }
     }
-    return result;
+    if (descriptor >= 0)
+    {
+        unlink(archive);
+    }
+    return ok;
+}
+
+typedef struct PinnedFile PinnedFile;
+struct PinnedFile
+{
+    const char* path;
+    const char* digest;
+};
+
+// A manifest names each file of a directory of the corpus, in sha256sum's format. With `complete`, the directory holds
+// those files and nothing else but directories.
+typedef struct PinnedManifest PinnedManifest;
+struct PinnedManifest
+{
+    const char* path;
+    const char* directory;
+    bool complete;
+};
+
+static size_t walk_files;
+static size_t walk_others;
+
+static int count_entry(const char* path, const struct stat* info, int kind, struct FTW* walk)
+{
+    (void)path;
+    (void)walk;
+    if (S_ISREG(info->st_mode))
+    {
+        walk_files += 1;
+    }
+    else if (kind != FTW_D)
+    {
+        walk_others += 1;
+    }
+    return 0;
+}
+
+static bool verify_manifest(const char* root, const PinnedManifest* manifest)
+{
+    char path[PATH_MAX];
+    char directory[PATH_MAX];
+    format_text(path, sizeof(path), "%s/%s", root, manifest->path);
+    format_text(directory, sizeof(directory), "%s/%s", root, manifest->directory);
+    FILE* file = fopen(path, "r");
+    bool ok = file != NULL;
+    char* line = NULL;
+    size_t capacity = 0;
+    size_t files = 0;
+    ssize_t length = ok ? getline(&line, &capacity, file) : -1;
+    while (ok && length > 0)
+    {
+        line[strcspn(line, "\n")] = 0;
+        // 64 digits, a space, and a space or an asterisk before the name.
+        ok = strlen(line) > 66 && line[64] == ' ' && (line[65] == ' ' || line[65] == '*');
+        if (ok)
+        {
+            char name[PATH_MAX];
+            line[64] = 0;
+            format_text(name, sizeof(name), "%s/%s", directory, line + 66);
+            ok = verify_digest(name, line);
+            if (!ok)
+            {
+                fprintf(stderr, "fetch-pinned corpus: %s does not match %s\n", name, path);
+            }
+        }
+        files += 1;
+        length = ok ? getline(&line, &capacity, file) : -1;
+    }
+    ok = ok && files != 0;
+    free(line);
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    if (ok && manifest->complete)
+    {
+        walk_files = 0;
+        walk_others = 0;
+        ok = nftw(directory, count_entry, 32, FTW_PHYS) == 0 && walk_files == files && walk_others == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned corpus: %s holds %zu files and %zu others, where its manifest has %zu files\n", directory, walk_files,
+                    walk_others, files);
+        }
+    }
+    return ok;
+}
+
+static bool verify_corpus(const char* root)
+{
+    // MANIFESTS.sha256 keeps historical absolute paths: its own bytes are pinned, and each manifest is verified at the
+    // actual root, never at those paths.
+    static const PinnedFile files[] = {
+        { "MANIFESTS.sha256", "391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd" },
+        { "manifests/headers.sha256", "8e6e646951cbd08c07bbc76ff46d6796a83a58e9b1c4959278b60193718cd10c" },
+        { "manifests/headers-bundle.sha256", "e307b836448ef20e603a617a4b5023831c72ff5f307f614c50f4f8833088717c" },
+        { "manifests/sqlite.sha256", "9179b7ad7db7366d12a214b562e478ac703e7ec0376f38f4516756bcf7ee0047" },
+        { "manifests/libc.sha256", "bf593a94954f3ed9431dd12e60233ec0229f7226a1fc270a701614a20f86baeb" },
+        { "manifests/musl-generated.sha256", "89dbe35f0324cf08d0cb9cf31ecf15092fc20783a9e470e80e5f41b1d48251d3" },
+        { "provenance/gnu17-pinned-predefines.txt", "a39036d8215977b5a205f7fd3c4e7dfe6576b58eaa76a7bb0b0e214a164e8d33" },
+    };
+    static const PinnedManifest manifests[] = {
+        { "manifests/headers.sha256", "headers/usr", false },
+        { "manifests/headers-bundle.sha256", "headers", true },
+        { "manifests/libc.sha256", "libc", true },
+        { "manifests/sqlite.sha256", "sqlite", true },
+        { "manifests/musl-generated.sha256", "musl-generated", true },
+    };
+    bool ok = true;
+    for (size_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        char path[PATH_MAX];
+        format_text(path, sizeof(path), "%s/%s", root, files[i].path);
+        ok = verify_digest(path, files[i].digest);
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned corpus: %s does not match its SHA-256 %s\n", path, files[i].digest);
+        }
+    }
+    for (size_t i = 0; ok && i < sizeof(manifests) / sizeof(manifests[0]); i += 1)
+    {
+        ok = verify_manifest(root, &manifests[i]);
+    }
+    return ok;
+}
+
+static bool fetch_corpus(const char* destination)
+{
+    bool ok = fetch_archive("https://github.com/buster14a/buster-performance/releases/download/ci-corpora-preprocessor-391e729af658/"
+                            "preprocessor-391e729af658-ci.tar.zst",
+                            "ceb39bf938cd7a7469bbb53646c3318d0cbfdac4d37b6d05b183c4fd0b9898c2", "0", destination);
+    return ok && verify_corpus(destination);
+}
+
+static int count_program(const char* path, const struct stat* info, int kind, struct FTW* walk)
+{
+    (void)info;
+    (void)kind;
+    size_t length = strlen(path + walk->base);
+    walk_files += length >= 2 && strcmp(path + walk->base + length - 2, ".c") == 0;
+    return 0;
+}
+
+static bool fetch_wavefront(const char* destination)
+{
+    static const char* const names[] = { "corpus", "c-testsuite", "raddebugger", "lua" };
+    char paths[4][PATH_MAX];
+    bool ok = make_directories(destination);
+    for (size_t i = 0; ok && i < 4; i += 1)
+    {
+        struct stat info;
+        format_text(paths[i], sizeof(paths[i]), "%s/%s", destination, names[i]);
+        ok = lstat(paths[i], &info) != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned wavefront: %s already exists\n", paths[i]);
+        }
+    }
+    const char* source = env_or_default("BUSTER_WAVEFRONT_CORPUS_SOURCE", "");
+    if (ok && source[0] != 0)
+    {
+        // The 9700X already has the pinned corpus: linked rather than extracted again into the campaign directory.
+        struct stat info;
+        ok = stat(source, &info) == 0 && S_ISDIR(info.st_mode) && symlink(source, paths[0]) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned wavefront: can't link the corpus source, a directory: %s\n", source);
+        }
+    }
+    else if (ok)
+    {
+        ok = fetch_corpus(paths[0]);
+    }
+    ok = ok && fetch_profile(&c_testsuite_profile, paths[1]);
+    ok = ok && fetch_profile(&raddebugger_profile, paths[2]);
+    // Lua 5.4.8, the version wf_gates' lua, tile and san gates were checked against (#4961).
+    ok = ok && fetch_archive("https://www.lua.org/ftp/lua-5.4.8.tar.gz", "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae",
+                             "1", paths[3]);
+    if (ok)
+    {
+        char path[PATH_MAX];
+        struct stat info;
+        format_text(path, sizeof(path), "%s/src/lua.c", paths[3]);
+        ok = stat(path, &info) == 0 && S_ISREG(info.st_mode);
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned wavefront: no %s\n", path);
+        }
+    }
+    if (ok)
+    {
+        char path[PATH_MAX];
+        format_text(path, sizeof(path), "%s/tests/single-exec", paths[1]);
+        walk_files = 0;
+        ok = nftw(path, count_program, 32, FTW_PHYS) == 0 && walk_files == 220;
+        if (!ok)
+        {
+            fprintf(stderr, "fetch-pinned wavefront: %s holds %zu programs, not 220\n", path, walk_files);
+        }
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    const bool verify = argc == 4 && strcmp(argv[1], "corpus") == 0 && strcmp(argv[2], "--verify") == 0;
+    const char* name = argc > 1 ? argv[1] : "";
+    const char* destination = argc > 2 ? argv[argc - 1] : "";
+    const PinnedProfile* profile = find_profile(name);
+    bool ok = false;
+    if ((argc != 3 && !verify) || destination[0] == 0)
+    {
+        fputs("usage: fetch-pinned c-testsuite|raddebugger|corpus|wavefront DESTINATION\n"
+              "       fetch-pinned corpus --verify DESTINATION\n", stderr);
+    }
+    else if (verify)
+    {
+        ok = verify_corpus(destination);
+    }
+    else if (profile != NULL)
+    {
+        ok = fetch_profile(profile, destination);
+    }
+    else if (strcmp(name, "corpus") == 0)
+    {
+        ok = fetch_corpus(destination);
+    }
+    else if (strcmp(name, "wavefront") == 0)
+    {
+        ok = fetch_wavefront(destination);
+    }
+    else
+    {
+        fprintf(stderr, "fetch-pinned: unknown pinned input %s\n", name);
+    }
+    return ok ? 0 : 1;
 }

@@ -188,7 +188,7 @@ jobs:
           key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
 
   # The wavefront gates' offline bundle (#5466; tools/ci/hosted-offline.c, BUSTER_HOSTED_SET=wavefront): the apt closure
-  # of setup-hosted.c's packages and the RAD Debugger's build packages, and fetch-wavefront.sh's corpora (the frozen
+  # of setup-hosted.c's packages and the RAD Debugger's build packages, and tools/ci/fetch-pinned.c's corpora (the frozen
   # corpus, c-testsuite, Lua and the RAD Debugger), each through its pin. A bundle of its own, beside the main job's,
   # so that no other job downloads or installs it; about 25 MB of corpora. Main's daily run seeds its caches too.
   prepare-wavefront:

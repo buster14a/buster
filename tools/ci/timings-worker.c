@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Bounded API collection and normalization wrapper for timings.c. All control flow, bounds, replay, retries,
-// pagination and accounting invocation are C; jq performs the documented JSON filters.
+// pagination, accounting invocation and the normalized facts are C; jq performs the API's small JSON filters.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +18,12 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "../performance/core.c"
+#include "../performance/json.c"
+#pragma GCC diagnostic pop
 
 typedef struct Worker Worker;
 struct Worker
@@ -128,6 +135,377 @@ static void worker_note(const char* key, const char* message)
         fprintf(file, "note\t%s\t%s\n", key, message);
         fclose(file);
     }
+}
+
+// The facts of one run attempt (timings.c reads them): JSON normalization alone. Phase classification and statistics
+// belong to timings.c. Each value is one raw TSV field, `-` where the API has none: tabs and other control characters
+// become spaces, and backslashes and Markdown's pipes stay as they are.
+
+// Whether the value is there and neither null nor false, as jq's `//` tests it.
+static bool facts_given(const PerfJson* json, uint32_t value)
+{
+    return value < json->node_count && json->nodes[value].kind != PERF_JSON_NULL &&
+           (json->nodes[value].kind != PERF_JSON_BOOLEAN || json->nodes[value].boolean);
+}
+
+static bool facts_null(const PerfJson* json, uint32_t value)
+{
+    return value < json->node_count && json->nodes[value].kind == PERF_JSON_NULL;
+}
+
+static bool facts_starts(const PerfJson* json, uint32_t value, const char* prefix)
+{
+    const PerfBytes text = perf_json_text(json, value);
+    const size_t length = strlen(prefix);
+    return value < json->node_count && json->nodes[value].kind == PERF_JSON_STRING && text.size >= length && memcmp(text.data, prefix, length) == 0;
+}
+
+static double facts_number(const PerfJson* json, uint32_t value)
+{
+    char digits[64] = "0";
+    if (value < json->node_count && json->nodes[value].kind == PERF_JSON_NUMBER)
+    {
+        const PerfBytes text = perf_json_text(json, value);
+        snprintf(digits, sizeof(digits), "%.*s", (int)text.size, (const char*)text.data);
+    }
+    return strtod(digits, NULL);
+}
+
+// A field's text, after its tab.
+static void facts_bytes(FILE* file, PerfBytes text)
+{
+    fputc('\t', file);
+    if (text.size == 0)
+    {
+        fputc('-', file);
+    }
+    for (size_t i = 0; i < text.size; i += 1)
+    {
+        fputc(text.data[i] < 0x20 || text.data[i] == 0x7f ? ' ' : text.data[i], file);
+    }
+}
+
+static void facts_text(FILE* file, const char* text)
+{
+    facts_bytes(file, perf_literal(text));
+}
+
+static void facts_value(FILE* file, const PerfJson* json, uint32_t value)
+{
+    const bool absent = value >= json->node_count || json->nodes[value].kind == PERF_JSON_NULL;
+    facts_bytes(file, absent ? (PerfBytes){ 0 } : perf_json_text(json, value));
+}
+
+static void facts_member(FILE* file, const PerfJson* json, uint32_t object, const char* name)
+{
+    facts_value(file, json, perf_json_find(json, object, name));
+}
+
+// The seconds of an API time, YYYY-MM-DDTHH:MM:SS[.FRACTION]Z, into `seconds`: whether `value` is one.
+static bool facts_seconds(const PerfJson* json, uint32_t value, long* seconds)
+{
+    bool found = false;
+    if (value < json->node_count && json->nodes[value].kind == PERF_JSON_STRING)
+    {
+        const PerfBytes text = perf_json_text(json, value);
+        char copy[64] = "";
+        if (text.size < sizeof(copy))
+        {
+            memcpy(copy, text.data, text.size);
+        }
+        struct tm fields = { 0 };
+        const char* rest = strptime(copy, "%Y-%m-%dT%H:%M:%S", &fields);
+        const size_t digits = rest != NULL && rest[0] == '.' ? strspn(rest + 1, "0123456789") : 0;
+        rest = digits != 0 ? rest + 1 + digits : rest;
+        found = rest != NULL && strcmp(rest, "Z") == 0;
+        *seconds = found ? (long)timegm(&fields) : 0;
+    }
+    return found;
+}
+
+static void facts_epoch(FILE* file, const PerfJson* json, uint32_t object, const char* name)
+{
+    long seconds = 0;
+    char text[32] = "";
+    if (facts_seconds(json, perf_json_find(json, object, name), &seconds))
+    {
+        snprintf(text, sizeof(text), "%ld", seconds);
+    }
+    facts_text(file, text);
+}
+
+static const char* facts_group(const PerfJson* run, const char* workflow)
+{
+    const uint32_t event = perf_json_find(run, 0, "event");
+    const uint32_t branch = perf_json_find(run, 0, "head_branch");
+    const char* group = "other";
+    if (strcmp(workflow, "nightly-backfill.yml") == 0 || strcmp(workflow, "ci-timings.yml") == 0 || strcmp(workflow, "rerun.yml") == 0)
+    {
+        group = "reporting";
+    }
+    else if (strcmp(workflow, "publish-hosted-inputs.yml") == 0 || strcmp(workflow, "prepare-hosted-tools.yml") == 0)
+    {
+        group = "preparation";
+    }
+    else if (perf_json_is(run, event, "pull_request") || perf_json_is(run, event, "pull_request_target"))
+    {
+        group = "pr";
+    }
+    else if (perf_json_is(run, event, "merge_group"))
+    {
+        group = facts_starts(run, branch, "gh-readonly-queue/main/") ? "queue" : "other";
+    }
+    else if (perf_json_is(run, event, "push"))
+    {
+        group = perf_json_is(run, branch, "main") ? "main" : "other";
+    }
+    else if (perf_json_is(run, event, "workflow_dispatch") && facts_starts(run, perf_json_find(run, 0, "display_title"), "Nightly backlog "))
+    {
+        group = "targeted";
+    }
+    else if (perf_json_is(run, event, "workflow_dispatch") || perf_json_is(run, event, "schedule"))
+    {
+        group = "full";
+    }
+    return group;
+}
+
+static bool facts_array(const PerfJson* json, uint32_t value)
+{
+    return value < json->node_count && json->nodes[value].kind == PERF_JSON_ARRAY;
+}
+
+// Where a job ran: `none` for one that was skipped or ended before GitHub gave it a runner.
+static const char* facts_runner(const PerfJson* jobs, uint32_t job)
+{
+    const uint32_t runner = perf_json_find(jobs, job, "runner_id");
+    const uint32_t steps = perf_json_find(jobs, job, "steps");
+    const uint32_t labels = perf_json_find(jobs, job, "labels");
+    const bool number = runner < jobs->node_count && jobs->nodes[runner].kind == PERF_JSON_NUMBER;
+    const bool unassigned = facts_null(jobs, runner) && facts_null(jobs, perf_json_find(jobs, job, "runner_name")) &&
+                            facts_null(jobs, perf_json_find(jobs, job, "runner_group_id")) && facts_array(jobs, steps) && jobs->nodes[steps].children == 0;
+    bool self_hosted = false;
+    uint32_t label = labels + 1;
+    for (uint32_t i = 0; facts_array(jobs, labels) && i < jobs->nodes[labels].children; i += 1)
+    {
+        self_hosted = self_hosted || perf_json_is(jobs, label, "self-hosted");
+        label = jobs->nodes[label].next;
+    }
+    const char* kind = "unknown";
+    if ((number && facts_number(jobs, runner) == 0) || perf_json_is(jobs, perf_json_find(jobs, job, "conclusion"), "skipped") || unassigned)
+    {
+        kind = "none";
+    }
+    else if (self_hosted)
+    {
+        kind = "self-hosted";
+    }
+    else if (number && facts_number(jobs, runner) > 0)
+    {
+        kind = "hosted";
+    }
+    return kind;
+}
+
+// The labels, joined by commas.
+static void facts_labels(FILE* file, const PerfJson* jobs, uint32_t labels)
+{
+    PerfBuffer joined = { 0 };
+    uint32_t label = labels + 1;
+    for (uint32_t i = 0; facts_array(jobs, labels) && i < jobs->nodes[labels].children; i += 1)
+    {
+        if (i != 0)
+        {
+            perf_buffer_byte(&joined, ',');
+        }
+        perf_buffer_append(&joined, perf_json_text(jobs, label));
+        label = jobs->nodes[label].next;
+    }
+    facts_bytes(file, perf_buffer_bytes(&joined));
+    free(joined.data);
+}
+
+// The evidence of job `id`, the first of the objects that `text` holds one after another with that id, parsed into
+// `evidence`, which stays empty where none is.
+static void facts_evidence(PerfBytes text, double id, PerfJson* evidence)
+{
+    bool found = false;
+    size_t begin = 0;
+    size_t depth = 0;
+    bool quoted = false;
+    for (size_t i = 0; !found && i < text.size; i += 1)
+    {
+        const unsigned char byte = text.data[i];
+        if (quoted)
+        {
+            i += byte == '\\';
+            quoted = byte != '"';
+        }
+        else if (byte == '"')
+        {
+            quoted = true;
+        }
+        else if (byte == '{')
+        {
+            begin = depth == 0 ? i : begin;
+            depth += 1;
+        }
+        else if (byte == '}' && depth != 0)
+        {
+            depth -= 1;
+            if (depth == 0)
+            {
+                found = perf_json_parse(evidence, (PerfBytes){ .data = text.data + begin, .size = i + 1 - begin }) &&
+                        facts_number(evidence, perf_json_find(evidence, 0, "id")) == id;
+                if (!found)
+                {
+                    perf_json_free(evidence);
+                    *evidence = (PerfJson){ 0 };
+                }
+            }
+        }
+    }
+}
+
+static void facts_job(FILE* file, const PerfJson* jobs, uint32_t job, PerfBytes evidence_text)
+{
+    PerfJson evidence = { 0 };
+    facts_evidence(evidence_text, facts_number(jobs, perf_json_find(jobs, job, "id")), &evidence);
+    const uint32_t steps = perf_json_find(jobs, job, "steps");
+    fputs("job", file);
+    facts_member(file, jobs, job, "id");
+    facts_member(file, jobs, job, "name");
+    facts_text(file, facts_runner(jobs, job));
+    facts_labels(file, jobs, perf_json_find(jobs, job, "labels"));
+    facts_member(file, &evidence, 0, "cpu");
+    facts_member(file, jobs, job, "status");
+    facts_member(file, jobs, job, "conclusion");
+    facts_epoch(file, jobs, job, "created_at");
+    facts_epoch(file, jobs, job, "started_at");
+    facts_epoch(file, jobs, job, "completed_at");
+    facts_text(file, facts_array(jobs, steps) ? "1" : "0");
+    fputc('\n', file);
+    uint32_t step = steps + 1;
+    for (uint32_t i = 0; facts_array(jobs, steps) && i < jobs->nodes[steps].children; i += 1)
+    {
+        const uint32_t number = perf_json_find(jobs, step, "number");
+        char position[16];
+        snprintf(position, sizeof(position), "%u", i + 1);
+        fputs("step", file);
+        facts_bytes(file, facts_given(jobs, number) ? perf_json_text(jobs, number) : perf_literal(position));
+        facts_member(file, jobs, step, "name");
+        facts_member(file, jobs, step, "status");
+        facts_member(file, jobs, step, "conclusion");
+        facts_epoch(file, jobs, step, "started_at");
+        facts_epoch(file, jobs, step, "completed_at");
+        fputc('\n', file);
+        step = jobs->nodes[step].next;
+    }
+    static const char* const lock[] = { "lock_start", "lock_acquired", "lock_released" };
+    bool locked = false;
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        const uint32_t value = perf_json_find(&evidence, 0, lock[i]);
+        locked = locked || (value < evidence.node_count && !facts_null(&evidence, value));
+    }
+    if (locked)
+    {
+        fputs("lock", file);
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            facts_member(file, &evidence, 0, lock[i]);
+        }
+        fputc('\n', file);
+    }
+    perf_json_free(&evidence);
+}
+
+// Appends the attempt's facts to worker.facts: its run, then each job with its steps and the hardware lock it held.
+// `split` is the time that parts the cohorts, or 0. False, with nothing appended, where the attempt can't be normalized.
+static bool worker_facts(const char* run_path, const char* jobs_path, long attempt, const char* workflow, long split, const char* fate, int complete)
+{
+    PerfBuffer run_text = { 0 };
+    PerfBuffer jobs_text = { 0 };
+    PerfBuffer evidence_text = { 0 };
+    PerfJson run = { 0 };
+    PerfJson jobs = { 0 };
+    const bool read = perf_read_file(run_path, &run_text) && perf_json_parse(&run, perf_buffer_bytes(&run_text)) &&
+                      perf_read_file(jobs_path, &jobs_text) && perf_json_parse(&jobs, perf_buffer_bytes(&jobs_text)) && facts_array(&jobs, 0) &&
+                      perf_read_file(worker.evidence, &evidence_text);
+    char* text = NULL;
+    size_t size = 0;
+    FILE* file = read ? open_memstream(&text, &size) : NULL;
+    if (file != NULL)
+    {
+        long created = 0;
+        const bool dated = facts_seconds(&run, perf_json_find(&run, 0, "created_at"), &created);
+        char number[32];
+        snprintf(number, sizeof(number), "%ld", attempt);
+        fputs("run", file);
+        facts_member(file, &run, 0, "id");
+        facts_text(file, number);
+        facts_text(file, workflow);
+        facts_text(file, facts_group(&run, workflow));
+        facts_text(file, split == 0 || !dated ? "all" : created < split ? "before" : "after");
+        facts_member(file, &run, 0, "head_sha");
+        facts_member(file, &run, 0, "head_branch");
+        facts_member(file, &run, 0, "status");
+        facts_member(file, &run, 0, "conclusion");
+        facts_epoch(file, &run, 0, "created_at");
+        facts_epoch(file, &run, 0, "run_started_at");
+        facts_epoch(file, &run, 0, "updated_at");
+        facts_text(file, fate);
+        facts_text(file, complete != 0 ? "1" : "0");
+        fputc('\n', file);
+        uint32_t job = 1;
+        for (uint32_t i = 0; i < jobs.nodes[0].children; i += 1)
+        {
+            facts_job(file, &jobs, job, perf_buffer_bytes(&evidence_text));
+            job = jobs.nodes[job].next;
+        }
+    }
+    bool written = file != NULL && fclose(file) == 0;
+    // The attempt's rows in one write, after all of them are made.
+    FILE* facts = written ? fopen(worker.facts, "ab") : NULL;
+    written = facts != NULL && fwrite(text, 1, size, facts) == size;
+    written = facts != NULL && fclose(facts) == 0 && written;
+    free(text);
+    if (!written)
+    {
+        fprintf(stderr, "timings-worker: can't normalize %s and %s\n", run_path, jobs_path);
+    }
+    perf_json_free(&run);
+    perf_json_free(&jobs);
+    free(run_text.data);
+    free(jobs_text.data);
+    free(evidence_text.data);
+    return written;
+}
+
+// Records one attempt of `unique` jobs: its facts, then its count and its link. One that can't be normalized gets a note
+// that it is incomplete instead, and is neither counted nor linked.
+static bool worker_record(const char* run_path, const char* jobs_path, const char* run, long attempt, const char* workflow, long split,
+                          const char* fate, int complete, long unique)
+{
+    const bool recorded = worker_facts(run_path, jobs_path, attempt, workflow, split, fate, complete);
+    FILE* links = recorded ? fopen(worker.links, "ab") : NULL;
+    if (links != NULL)
+    {
+        fprintf(links, "%s\t%ld\t%s\thttps://github.com/buster14a/buster/actions/runs/%s/attempts/%ld\n", run, attempt, workflow, run, attempt);
+        fclose(links);
+    }
+    if (recorded)
+    {
+        worker.normalized_runs += 1;
+        worker.normalized_jobs += unique;
+    }
+    else
+    {
+        char key[128];
+        snprintf(key, sizeof(key), "%s/%ld", run, attempt);
+        worker_note(key, "Attempt facts could not be normalized; attempt incomplete.");
+    }
+    return recorded;
 }
 
 static bool worker_digits(const char* text)
@@ -765,19 +1143,7 @@ static void worker_collect(const char* split_at, const char* since, const char* 
                         {
                             fclose(log_file);
                         }
-                        char split_json[64];
-                        if (split != 0)
-                        {
-                            snprintf(split_json, sizeof(split_json), "%ld", split);
-                        }
-                        else
-                        {
-                            snprintf(split_json, sizeof(split_json), "%s", "null");
-                        }
-                        worker_system("jq -nr --slurpfile run '%s' --slurpfile jobs '%s' --slurpfile evidence '%s' --argjson attempt '%ld' --arg workflow '%s' --argjson split '%s' --arg fate '%s' --argjson complete '%d' -f tools/ci/timings-facts.jq >> '%s'", attempt_path, jobs_file_path, worker.evidence, attempt, workflow, split_json, fate, complete, worker.facts);
-                        worker.normalized_runs += 1;
-                        worker.normalized_jobs += unique;
-                        worker_system("printf '%%s\\t%%s\\t%%s\\t%%s\\n' '%s' '%ld' '%s' 'https://github.com/buster14a/buster/actions/runs/%s/attempts/%ld' >> '%s'", run, attempt, workflow, run, attempt, worker.links);
+                        worker_record(attempt_path, jobs_file_path, run, attempt, workflow, split, fate, complete, unique);
                         attempt += 1;
                     }
                     free(event);
@@ -1054,16 +1420,100 @@ static bool worker_main(const char* output)
     return result;
 }
 
+static bool self_test_write(const char* path, const char* text)
+{
+    FILE* file = fopen(path, "wb");
+    const bool written = file != NULL && fputs(text, file) >= 0;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+static bool self_test_file(const char* path, const char* expected)
+{
+    PerfBuffer text = { 0 };
+    const bool read = perf_read_file(path, &text);
+    const bool same = read && perf_bytes_equal(perf_buffer_bytes(&text), perf_literal(expected));
+    free(text.data);
+    return same;
+}
+
+// An attempt's record: one that normalizes, and those that can't, which must claim nothing but a note.
+static int worker_self_test(void)
+{
+    static const char run_text[] = "{\"id\":7,\"event\":\"push\",\"head_branch\":\"main\"}";
+    static const char jobs_text[] = "[{\"id\":8,\"name\":\"a\\tb\",\"runner_id\":3,\"labels\":[\"x\"],\"steps\":[]}]";
+    static const char facts[] = "run\t7\t2\tw.yml\tmain\tall\t-\tmain\t-\t-\t-\t-\t-\tlive\t1\njob\t8\ta b\thosted\tx\t-\t-\t-\t-\t-\t-\t1\n";
+    static const char link[] = "7\t2\tw.yml\thttps://github.com/buster14a/buster/actions/runs/7/attempts/2\n";
+    static const char note[] = "note\t7/2\tAttempt facts could not be normalized; attempt incomplete.\n";
+    static const struct
+    {
+        const char* what;
+        const char* run;
+        const char* jobs;
+        // The facts can't be written: their path is a directory.
+        bool unwritable;
+        bool recorded;
+    } cases[] = {
+        { "a whole attempt", run_text, jobs_text, false, true },
+        { "a cut run", "{\"id\":7,", jobs_text, false, false },
+        { "cut jobs after a whole one", run_text, "[{\"id\":8,\"steps\":[]},{\"id\":", false, false },
+        { "jobs that are no array", run_text, "{\"message\":\"Bad Gateway\"}", false, false },
+        { "no jobs file", run_text, NULL, false, false },
+        { "facts that can't be written", run_text, jobs_text, true, false },
+    };
+    char work[] = "/tmp/timings-worker.XXXXXX";
+    unsigned failures = mkdtemp(work) == NULL;
+    char run_path[128];
+    char jobs_path[128];
+    snprintf(run_path, sizeof(run_path), "%s/run", work);
+    snprintf(jobs_path, sizeof(jobs_path), "%s/jobs", work);
+    snprintf(worker.links, sizeof(worker.links), "%s/links", work);
+    snprintf(worker.notes, sizeof(worker.notes), "%s/notes", work);
+    snprintf(worker.evidence, sizeof(worker.evidence), "%s/evidence", work);
+    for (size_t i = 0; failures == 0 && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        snprintf(worker.facts, sizeof(worker.facts), "%s%s", work, cases[i].unwritable ? "" : "/facts");
+        worker.normalized_runs = 0;
+        worker.normalized_jobs = 0;
+        unlink(jobs_path);
+        const bool ready = self_test_write(run_path, cases[i].run) && (cases[i].jobs == NULL || self_test_write(jobs_path, cases[i].jobs)) &&
+                           self_test_write(worker.evidence, "") && self_test_write(worker.links, "") && self_test_write(worker.notes, "") &&
+                           (cases[i].unwritable || self_test_write(worker.facts, ""));
+        const bool recorded = worker_record(run_path, jobs_path, "7", 2, "w.yml", 0, "live", 1, 1);
+        const long counted = cases[i].recorded ? 1 : 0;
+        const bool right = ready && recorded == cases[i].recorded && worker.normalized_runs == counted && worker.normalized_jobs == counted &&
+                           self_test_file(worker.links, recorded ? link : "") && self_test_file(worker.notes, recorded ? "" : note) &&
+                           (cases[i].unwritable || self_test_file(worker.facts, recorded ? facts : ""));
+        if (!right)
+        {
+            fprintf(stderr, "timings-worker --self-test: FAIL: %s\n", cases[i].what);
+            failures += 1;
+        }
+    }
+    snprintf(worker.facts, sizeof(worker.facts), "%s/facts", work);
+    const char* const files[] = { run_path, jobs_path, worker.facts, worker.links, worker.notes, worker.evidence };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        unlink(files[i]);
+    }
+    rmdir(work);
+    printf("timings-worker --self-test: %zu cases, %u failures\n", sizeof(cases) / sizeof(cases[0]), failures);
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     int result = 2;
-    if (argc == 2)
+    if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
+    {
+        result = worker_self_test();
+    }
+    else if (argc == 2)
     {
         result = worker_main(argv[1]) ? 0 : 1;
     }
     else
     {
-        fputs("usage: timings-worker OUTPUT_DIRECTORY\n", stderr);
+        fputs("usage: timings-worker OUTPUT_DIRECTORY | --self-test\n", stderr);
     }
     return result;
 }

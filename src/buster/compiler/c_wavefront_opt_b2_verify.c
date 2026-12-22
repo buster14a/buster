@@ -1227,7 +1227,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
             {
                 if (reg[part] != BUSTER_WF_B2_REG_NONE)
                 {
-                    WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, cls == WF_IR_ABI_VEC16 ? 16u : agg || half ? 8u : w, none, v, none, none);
+                    WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, agg ? wf_ir_abi_part_bytes(cls) : half ? 8u : w, none, v, none, none);
                     want.cc_scale = (uint8_t)(reg[part] | (with_sign ? BUSTER_WF_B2_ARG_SIGNED : 0u));
                     want.flags = agg ? BUSTER_WF_VMOP_F_HAS_MEM : 0u;
                     want.disp = agg || half ? (int32_t)(8u * part) : 0;
@@ -1340,7 +1340,7 @@ static bool wf_b2v_param_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, u
     want.flags = copied ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
     want.disp = object;
     return n == (copied ? 2u : 1u) && wf_b2v_same(c, m, want) && (ins->ty != WF_IR_TY_AGG || cls != WF_IR_ABI_NONE) &&
-           (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, 16u)));
+           (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, wf_ir_abi_copy_bytes(cls))));
 }
 
 // A return: a scalar, with its width and sign, or an aggregate, whose address the operation has, by its class.

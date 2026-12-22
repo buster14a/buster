@@ -2207,13 +2207,13 @@ int main(void)
     free(clock_path);
     char identity_step[PATH_MAX];
     format_text(identity_step, sizeof(identity_step), "%s/identity-step.sh", work);
-    if (run("awk '/^      - name: Record the host identity$/ { step = 1 } step && /^          kernel=\\$\\(uname -r/ { body = 1 }\n"
-            "    body { line = $0; sub(/^          /, \"\", line); print line } body && /^          # The identity.s end\\.$/ { exit }' '%s' | "
-            "sed 's#/proc/cpuinfo#%s/cpuinfo#' > '%s'", workflow_path, work, identity_step) != 0)
+    // The step's command, which both 9700X jobs have, on the stand-in cpuinfo.
+    if (run("test \"$(grep -cx '          \"$RUNNER_TEMP/host-identity\"' '%s')\" -eq 2 && "
+            "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o '%s/host-identity' && "
+            "printf '%%s\\n' \"'%s/host-identity' --cpuinfo '%s/cpuinfo'\" > '%s'", workflow_path, work, work, work, identity_step) != 0)
     {
-        fail("cannot extract identity step");
+        fail("the workflow records no host identity, or its tool does not build");
     }
-    expect_match(identity_step, "sw-%s", "the host identity's step is found in the workflow");
     write_file(format_alloc("%s/cpuinfo", work), "model name\t: AMD Ryzen 7 9700X\nmicrocode\t: 0xb404023\n");
     char identity_bin[PATH_MAX];
     format_text(identity_bin, sizeof(identity_bin), "%s/identity-bin", work);
@@ -2379,7 +2379,7 @@ int main(void)
         run("mkdir -p '%s/bin'", sequence);
         const char* bound = strcmp(hardware_jobs[i], "benchmark-blocks") == 0 ? "14" : "25";
         if (run("awk -v out='%s' -v key='  %s:' '$0 == key { job = 1; next } job && /^  [a-z]/ { exit }\n"
-                "    job && /^      - name: / { body = 0; steps += 1; if (steps > 3) exit; file = sprintf(\"%%s/step-%%02d.sh\", out, steps) }\n"
+                "    job && /^      - name: / { body = 0; steps += 1; if (steps > 2) exit; file = sprintf(\"%%s/step-%%02d.sh\", out, steps) }\n"
                 "    job && steps && /^        run: \\|$/ { body = 1; next }\n"
                 "    job && body && /^          / { line = $0; sub(/^          /, \"\", line); print line > file; next }\n"
                 "    job && body && /^$/ { print \"\" > file }' '%s'", sequence, hardware_jobs[i], workflow_path) != 0)
@@ -2401,9 +2401,9 @@ int main(void)
             }
             closedir(seq_dir);
         }
-        if (step_files != 3)
+        if (step_files != 2)
         {
-            fail("%s starts with the host check, the window and the host identity", hardware_jobs[i]);
+            fail("%s starts with the host check and the window", hardware_jobs[i]);
         }
         const char* wrapper_tools[] = { "pacman", "sha256sum" };
         char* old_path_value = getenv("PATH");
@@ -2430,15 +2430,10 @@ int main(void)
         {
             fail("and queries no package and hashes nothing first");
         }
-        expect_no_match(output_path, "^host=", "nor records an identity");
         epoch_num = strtoll(start_epoch, NULL, 10) + 600;
         format_text(fake_now, sizeof(fake_now), "%lld", epoch_num);
         sequence_case_run(sequence, start_epoch, deadline_epoch, bound, fake_now);
         expect_output_line("window=open", "a job inside the window is admitted");
-        char expected_host[256];
-        format_text(expected_host, sizeof(expected_host), "host=%s", changed_identity);
-        expect_output_line(expected_host, "and records the host identity after the window's check");
-        expect_match(work_log, "^pacman -Q", "by the package queries");
     }
     chmod(format_alloc("%s/crt1.o", runtime_dir), 000);
     if (getuid() != 0)

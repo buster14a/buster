@@ -15,6 +15,12 @@ the convenient front end: it configures a tree when needed, builds, publishes
 lists the sources or the flags; CI and the inventory read them from
 `./build.sh print-sources` and `print-compile-flags`.
 
+The programs that Ninja runs besides the compiler and the linker are C, in
+`tools/codegen/`, built into the tree's `codegen-tools/` with the configured
+Clang. `build_step` has the build's own steps, a subcommand each: the parts'
+`split` and `merge`, the `post-link` check, the stand-ins (`absent`), the
+`call-graph` check, the `shift-padding` and the `compile-commands` filter.
+
 Prerequisites: Linux/x86-64, Clang, CMake 3.25 or later (the presets' schema 6
 and `find_program(NO_CACHE)`), Ninja 1.10 or later (Ninja Multi-Config; 1.12
 and later start the longest compiles first from their log), Bash, `flock` and
@@ -333,7 +339,7 @@ In `build/cmake/VARIANT/` (a preset's tree is the same):
   its time puts it in the order; configuring fails for one the order doesn't
   name.
 - `compiler` (built by default): `CONFIG/compiler`, the post-link step's output
-  (`cmake/BusterPostLink.cmake`), a copy of the link's whose canary it checks.
+  (`build_step post-link`), a copy of the link's whose canary it checks.
   The step writes a new file and renames it into place, removing the old one
   first, so that a failed step leaves no executable there.
 - `compiler_compile_commands`, when `CMAKE_EXPORT_COMPILE_COMMANDS` is enabled:
@@ -609,7 +615,7 @@ part*.o --join--> native.o --link--> CONFIG/compiler.link --copy--> CONFIG/compi
 3. A job a part (`Optimizing and generating UNIT's part K`) runs clang's `-O3`
    pipeline and code generator on it, with the unit's `-march` and the
    configuration's debug information.
-4. `cmake/BusterCodegenMerge.cmake` (`Combining UNIT's parts`) joins them in
+4. `build_step merge` (`Combining UNIT's parts`) joins them in
    order with a relocatable link and makes local again everything the unit
    didn't export, before the ordinary final link. It fails when any of the
    unit's local names (the split's `locals.txt`) is still undefined. The link
@@ -1031,7 +1037,7 @@ the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`
 `run_*` function and that no test runs: the correctness inventory runs none of
 them. Their object
 libraries have no source in Develop, so Develop's executable doesn't wait for
-them, and `cmake/BusterDevelopAbsent.cmake` writes `Develop/develop/absent.o`
+them, and `build_step absent` writes `Develop/develop/absent.o`
 from their sources, a stand-in for each `run_*` entry, which says that the
 command is Release's and Debug's and fails. `floors_benchmark.c` also holds
 `test-floors-input`'s tests and stays. A test that comes to run another benchmark command needs its
@@ -1195,7 +1201,7 @@ build's parallel split, put the list's functions of that section first in it.
   relocatable link puts part 0's section, which `main.c`'s assembly starts on
   a page, those in the list's order, part 0's rest and the other parts' into
   one `.text.buster_checker` again (`sections.txt`,
-  `BusterCodegenMerge.cmake`). Every function keeps its part and its
+  `build_step merge`). Every function keeps its part and its
   instructions; a unit whose listed functions are all in `.text` moves none.
   Release's split after the optimizer (`tools/codegen/split.c --first`) puts them
   before that section's first unlisted function, in the list's order, before
@@ -1452,7 +1458,7 @@ exit helper's huge-page threshold or ask for more huge pages.
 
 `./build.sh shifts DIRECTORY SOURCE SHIFT...` builds the executable, then links
 the same objects into `DIRECTORY/compiler-SHIFT` for each SHIFT, with that many
-bytes of padding in `.text` before SOURCE's code (`cmake/BusterShiftPadding.cmake`),
+bytes of padding in `.text` before SOURCE's code (`build_step shift-padding`),
 a multiple of its `.text`'s alignment, for `time-runs` to compare builds over
 their code's placements (#509, "Comparing two versions" in
 `docs/profiling.md`): the same code ran up to 2% faster or slower so on the

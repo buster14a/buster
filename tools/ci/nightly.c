@@ -1616,7 +1616,7 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "selector", NIGHTLY_KIND_SHA, NULL },
     { "inventory", NIGHTLY_KIND_SHA, NULL },
     { "toolchain", NIGHTLY_KIND_SHA, NULL },
-    // The frozen corpus's fetcher (fetch-corpus.sh), `-` since #5156 deleted the corpus with the C path.
+    // The frozen corpus's fetcher (fetch-corpus.sh, now fetch-pinned.c's), `-` since #5156 deleted the corpus with the C path.
     { "corpus", NIGHTLY_KIND_SHA_OR_DASH, NULL },
     { "mode", NIGHTLY_KIND_ENUM, "on off" },
     { "code", NIGHTLY_KIND_ENUM, "true false -" },
@@ -6977,7 +6977,7 @@ static void nightly_test_unreadable_records(NightlyTest* test)
 
 static void nightly_test_metadata(NightlyTest* test, const char* root)
 {
-    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterPostLink.cmake", "cmake/BusterPrint.cmake", "cmake/BusterCallGraph.cmake", "cmake/BusterCompileCommands.cmake", "cmake/BusterShiftPadding.cmake", "tools/ci/correctness.tests" };
+    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterCodegen.cmake", "cmake/BusterPrint.cmake", "tools/codegen/build_step.c", "tools/ci/correctness.tests" };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(files); i += 1)
     {
         char path[4096];
@@ -7057,7 +7057,7 @@ static void nightly_test_workflow(NightlyTest* test, const char* root)
         const char* stage = job != NULL ? strstr(job, index == 0 ? "      - name: Stage official Clang 23.1.4 in the private runner cache\n" : "      - name: Stage the pinned toolchain from its verified cache\n") : NULL;
         const char* first = job != NULL ? strstr(job, "      - name: ") : NULL;
         const char* after_verify = verify != NULL ? strstr(verify + 8, "\n      - name: ") : NULL;
-        nightly_expect(test, end != NULL && verify != NULL && identity != NULL && checkout != NULL && stage != NULL && first == verify && after_verify != NULL && after_verify + 1 == window && window < identity && identity < checkout && identity < stage && stage < end, "each 9700X preparation/block job checks the window right after the host, before the host identity and any setup");
+        nightly_expect(test, end != NULL && verify != NULL && identity != NULL && checkout != NULL && stage != NULL && first == verify && after_verify != NULL && after_verify + 1 == window && window < checkout && checkout < identity && identity < stage && stage < end, "each 9700X preparation/block job checks the window right after the host, and records the host identity after the checkout and before the toolchain");
         // The host's own check, before the window, does none of the identity's work.
         bool light = verify != NULL;
         const char* const heavy[] = { "pacman", "sha256sum", "xargs", "ldd", "gcc", "kernel=" };

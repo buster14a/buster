@@ -75,7 +75,7 @@ struct WfGateCfg
     WfDriverFlags wf_flags;
     WfDriverFlags cc_flags;
     // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
-    // fetch-raddebugger.sh's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
+    // tools/ci/fetch-pinned.c's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
     // with --rad-system-headers (taken when rad_root/headers/gui is absent) this host's, as on a hosted Ubuntu runner.
     char rad_tree[PATH_MAX];
     char rad_build[PATH_MAX];
@@ -4782,6 +4782,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
+                                "double_vector_callee",
+                                "double_vector_caller",
                                 "elide",
                                 "fn_declarators",
                                 "fold64",
@@ -4883,7 +4885,7 @@ static bool wf_skip_census_run(const WfGateCfg* cfg, const char* tag, char* cons
 }
 
 // Gate 9: C3 skip census (#5715). The four corpora with frozen or self-contained headers must match their reviewed
-// TSV lists exactly; RAD's host/GUI headers are not pinned by fetch-wavefront.sh, so its counts are a record
+// TSV lists exactly; RAD's host/GUI headers are not pinned by tools/ci/fetch-pinned.c, so its counts are a record
 // observation, not a gate input.
 static bool wf_gate_skip(const WfGateCfg* cfg)
 {
@@ -5911,7 +5913,7 @@ static int wf_gates_main(int argc, char** argv)
     {
         if (strcmp(argv[i], "--inputs") == 0 && i + 1 < argc)
         {
-            // tools/ci/fetch-wavefront.sh's layout (#5466): every corpus under one directory.
+            // tools/ci/fetch-pinned.c's `wavefront` layout (#5466): every corpus under one directory.
             const char* const root = argv[++i];
             snprintf(cfg.corpus, sizeof(cfg.corpus), "%s/corpus", root);
             snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/c-testsuite/tests/single-exec", root);
