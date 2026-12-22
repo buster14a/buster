@@ -1891,11 +1891,20 @@ struct WfGotoLabel
 #define BUSTER_WF_GOTO_LABEL_PLACED UINT32_C(0x80000000)
 
 typedef struct WfLabelDataFixup WfLabelDataFixup;
+// A static initializer element that names labels (#5857), completed when its function's labels have offsets: the
+// addend of the element's relocation for `&&a + add`, or the constant `&&a - &&b + add`, which has no relocation.
 struct WfLabelDataFixup
 {
-    uint32_t data_reloc_idx;
-    uint32_t label_id;
+    int64_t add;
+    uint32_t data_off;
+    uint32_t data_reloc_idx; // the relocation of an address, or UINT32_MAX for a difference
+    uint16_t label_a;
+    uint16_t label_b;
+    uint8_t width;    // the element's bytes: 4 or 8
+    bool is_unsigned; // a negative difference wraps
+    bool is_tls;      // data_off is in .tdata
 };
+_Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;
@@ -2261,6 +2270,7 @@ struct WfEngine
     // Cold per-function ctrl/goto/switch/variadic/sret state (the arrays are with the large ones at the end)
     uint32_t goto_label_count;
     uint32_t label_data_fixup_count;
+    uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
     uint32_t decl_vec_size;

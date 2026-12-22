@@ -1451,6 +1451,9 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pre_pool->map_raw, (size_t)eng->pre_pool->map_sz);
         eng->pre_pool = NULL;
     }
+    free(eng->f128_lit_pool);
+    eng->f128_lit_pool = NULL;
+    eng->f128_lit_cap = 0u;
     if (eng->pp_sys_dirs_inited)
     {
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
