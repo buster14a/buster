@@ -617,6 +617,60 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+// #5928: what an attribute list does is remembered by its names' numbers, which a warm reset outside a batch gives anew.
+// The second unit's `weak` then has the number of the first unit's unknown attribute.
+static bool wf_test_attr_memo_renumbered(void)
+{
+    static const char* const units[2] = {
+        "int f(int) __attribute__((none)); int g(void) { return f(1); }\n",
+        "int f(int) __attribute__((weak)); int g(void) { return f(1); }\n",
+    };
+    bool ok = false;
+    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_UNITY))
+    {
+        uint32_t ids[2] = { 0u, 0u };
+        uint8_t binds[2] = { 0u, 0u };
+        bool compiled = true;
+        for (uint32_t u = 0u; u < 2u && compiled; u += 1u)
+        {
+            const uint64_t len = strlen(units[u]);
+            if (u != 0u)
+            {
+                wf_engine_reset_warm(&eng);
+            }
+            memcpy(eng.src_arena, units[u], len);
+            memset(eng.src_arena + len, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = len;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = 8192u;
+            wf_init_src_frame_0(&eng, "<attr_memo>", len);
+            compiled = wf_compile_memory(&eng, false);
+            for (uint32_t i = 1u; compiled && i < eng.sym_count; i += 1u)
+            {
+                const uint32_t id = eng.syms[i].name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+                if ((eng.syms[i].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u && eng.ident_str_len[id] == 1u && wf_ident_ptr(&eng, id)[0] == 'f')
+                {
+                    ids[u] = id;
+                    binds[u] = eng.syms[i].bind;
+                }
+            }
+        }
+        ok = compiled && ids[0] != 0u && ids[0] == ids[1] && binds[0] == STB_GLOBAL && binds[1] == STB_WEAK;
+        if (ok)
+        {
+            printf("wf_test_attr_memo_renumbered: f is number %u in both units, global in the first and weak in the second\n", ids[0]);
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: attribute lists across a warm reset (compiled=%d ids=%u,%u binds=%u,%u)\n",
+                    (int)compiled, ids[0], ids[1], binds[0], binds[1]);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -1365,6 +1419,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_attr_memo_renumbered())
                                             {
                                                 result = 1;
                                                 done = true;

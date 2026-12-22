@@ -213,6 +213,9 @@
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
+# decl_phrase.c covers #5928: prototypes, typedefs, `extern` objects and inline functions with types, pointers,
+# qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
+# their calls; also checked at every tile target.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
 # (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
 # conditional address initializers, using defined non-crashing checks only.
@@ -318,6 +321,7 @@ cl_elide
 compact_encode
 cond
 decl_list
+decl_phrase
 counter_args
 counter_if
 def_burst
@@ -432,6 +436,7 @@ compact_encode
 counter_args
 counter_if
 decl_list
+decl_phrase
 def_burst
 def_burst_crlf
 declarator_types

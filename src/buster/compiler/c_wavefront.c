@@ -1155,8 +1155,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
-        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
-        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
+        // wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097.
+        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4098u * sizeof(uint32_t), 64u);
+        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4098u * sizeof(uint32_t), 64u);
         eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
         if (eng->lazy_tile != NULL)
         {
@@ -1795,6 +1796,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
                                 eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) &&
                                 eng->t1_gen < 0x7ff0u;
+    if (!persist_idents)
+    {
+        eng->attr_memo_gen[0] += 1u;
+    }
     if (!persist_idents || eng->failed || eng->snap_arenas_ptr != snap)
     {
         eng->last_pre_ent = NULL;
