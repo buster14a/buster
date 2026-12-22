@@ -273,95 +273,165 @@ static uint32_t wf_oc_number(const char* line, const char* field)
     return at != NULL ? (uint32_t)strtoul(at + strlen(field), NULL, 10) : UINT32_MAX;
 }
 
-// Joins the records of the RUNS runs' -O2 objects, which buster-wf-opt wrote, with wf_objcheck's on the objects' hashes: every
-// object has one, the two count the same functions, and each function was checked or has a reason why not.
-static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
+// One record of an -O2 object.
+typedef struct WfOcRow WfOcRow;
+struct WfOcRow
 {
-    enum
+    char* object;
+    char hash[65];
+    uint32_t functions;
+    uint32_t checked;
+    bool sound; // a pass that accounts for every function
+};
+
+// Adds the records of PATH to ROWS, of which there are COUNT. Returns how many there are then.
+static uint32_t wf_oc_rows(const char* path, WfOcRow* rows, uint32_t count)
+{
+    static const char hash[] = "\"object_sha256\":\"";
+    static const char object[] = "\"object\":\"";
+    static char line[1u << 16];
+    FILE* const fp = fopen(path, "r");
+    while (fp != NULL && count < BUSTER_WF_OC_UNITS && fgets(line, sizeof(line), fp) != NULL)
     {
-        AT = sizeof("{\"format\":\"buster-object-check/1\",\"object_sha256\":\"") - 1u,
-        HASH = 64,
-        LINE = 1 << 14,
-    };
-    typedef struct WfOcSeen WfOcSeen;
-    struct WfOcSeen
-    {
-        char hash[HASH];
-        uint32_t functions;
-    };
-    char path[PATH_MAX];
-    char* const line = (char*)malloc(LINE);
-    WfOcSeen* const seen = (WfOcSeen*)malloc(BUSTER_WF_OC_UNITS * sizeof(*seen));
-    uint32_t seen_count = 0u;
-    uint32_t units = 0u;
-    uint32_t records = 0u;
-    uint32_t functions = 0u;
-    uint32_t checked = 0u;
-    bool ok = line != NULL && seen != NULL;
-    snprintf(path, sizeof(path), "%.3000s/%s.jsonl", pool->dir, wf_oc_modes[1]);
-    FILE* fp = ok ? fopen(path, "r") : NULL;
-    while (fp != NULL && seen_count < BUSTER_WF_OC_UNITS && fgets(line, LINE, fp) != NULL)
-    {
-        if (strlen(line) > AT + HASH)
+        const char* const h = strstr(line, hash);
+        const char* const o = strstr(line, object);
+        uint32_t left = 0u;
+        for (const char* at = strstr(line, "{\"count\":"); at != NULL; at = strstr(at + 1, "{\"count\":"))
         {
-            memcpy(seen[seen_count].hash, line + AT, HASH);
-            seen[seen_count].functions = wf_oc_number(line, ",\"functions\":");
-            seen_count += 1u;
+            left += wf_oc_number(at, "{\"count\":");
         }
+        WfOcRow* const row = &rows[count];
+        *row = (WfOcRow){ .functions = wf_oc_number(line, ",\"functions\":"), .checked = wf_oc_number(line, ",\"checked\":") };
+        snprintf(row->hash, sizeof(row->hash), "%.64s", h != NULL ? h + sizeof(hash) - 1u : "");
+        row->object = o != NULL ? strndup(o + sizeof(object) - 1u, strcspn(o + sizeof(object) - 1u, "\"")) : strdup("");
+        row->sound = row->functions != UINT32_MAX && row->checked + left == row->functions && strstr(line, "\"verdict\":\"pass\"") != NULL;
+        count += 1u;
     }
     if (fp != NULL)
     {
         fclose(fp);
     }
+    return count;
+}
+
+// Whether PATH is NAME or ends with it, after a slash.
+static bool wf_oc_ends(const char* path, const char* name)
+{
+    const size_t n = strlen(path);
+    const size_t m = strlen(name);
+    return n >= m && strcmp(path + n - m, name) == 0 && (n == m || path[n - m - 1u] == '/');
+}
+
+// Whether MADE, buster-wf-opt's records, and SEEN, wf_objcheck's, are one of each -O2 unit, in the units' order: the lists are
+// read side by side, so a record twice in the place of another one doesn't fit, nor do two equal objects' with one of them
+// missing. WHY says what is wrong.
+static bool wf_oc_rows_fit(const WfOcRow* made, uint32_t made_count, const WfOcRow* seen, uint32_t seen_count, char why[512])
+{
+    uint32_t at = 0u;
+    why[0] = '\0';
+    for (uint32_t i = 0u; i < wf_oc_count && why[0] == '\0'; i += 1u)
+    {
+        if (((wf_oc_units[i].modes >> 1) & 1u) != 0u)
+        {
+            char name[256], place[320];
+            wf_oc_object(wf_oc_units[i].source, name);
+            snprintf(place, sizeof(place), "%s/%s/%s", wf_oc_modes[1], wf_oc_groups[wf_oc_units[i].group], name);
+            if (at >= made_count || !wf_oc_ends(made[at].object, name))
+            {
+                snprintf(why, 512u, "%s has no record from buster-wf-opt in its place", place);
+            }
+            else if (at >= seen_count || !wf_oc_ends(seen[at].object, place))
+            {
+                snprintf(why, 512u, "%s has no record from wf_objcheck in its place", place);
+            }
+            else if (strcmp(made[at].hash, seen[at].hash) != 0 || strlen(made[at].hash) != 64u || made[at].functions != seen[at].functions)
+            {
+                snprintf(why, 512u, "%s: buster-wf-opt's record has %s and %u functions, wf_objcheck's %s and %u", place, made[at].hash, made[at].functions,
+                         seen[at].hash, seen[at].functions);
+            }
+            else if (!made[at].sound)
+            {
+                snprintf(why, 512u, "%s: buster-wf-opt's record is no pass that accounts for its %u functions", place, made[at].functions);
+            }
+            at += 1u;
+        }
+    }
+    if (why[0] == '\0' && (made_count != at || seen_count != at))
+    {
+        snprintf(why, 512u, "%u -O2 objects have %u records from buster-wf-opt and %u from wf_objcheck", at, made_count, seen_count);
+    }
+    return why[0] == '\0';
+}
+
+// Whether wf_oc_rows_fit misses a record, with COUNT of them that fit: each one in turn is replaced by a copy of the next one,
+// in buster-wf-opt's list and in wf_objcheck's.
+static bool wf_oc_rows_control(WfOcRow* made, WfOcRow* seen, uint32_t count)
+{
+    char why[512];
+    bool ok = count > 1u;
+    for (uint32_t i = 0u; i < 2u * count && ok; i += 1u)
+    {
+        WfOcRow* const rows = i < count ? made : seen;
+        const uint32_t at = i % count;
+        const WfOcRow gone = rows[at];
+        rows[at] = rows[(at + 1u) % count];
+        ok = !wf_oc_rows_fit(made, count, seen, count, why);
+        rows[at] = gone;
+        if (!ok)
+        {
+            fprintf(stderr, "[objcheck] FAIL: the join accepts another object's record twice in the place of %s's\n", gone.object);
+        }
+    }
+    return ok;
+}
+
+// Joins the records of the RUNS runs' -O2 objects, which buster-wf-opt wrote, with wf_objcheck's.
+static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
+{
+    char path[PATH_MAX], why[512];
+    WfOcRow* const made = (WfOcRow*)calloc(2u * BUSTER_WF_OC_UNITS, sizeof(*made));
+    WfOcRow* const seen = made + BUSTER_WF_OC_UNITS;
+    uint32_t made_count = 0u;
+    uint32_t seen_count = 0u;
+    uint32_t functions = 0u;
+    uint32_t checked = 0u;
+    bool ok = made != NULL;
     for (uint32_t r = 0u; ok && r < runs; r += 1u)
     {
         if (wf_oc_runs[r].mode == 1u)
         {
-            units += wf_oc_runs[r].count;
             wf_oc_run_record(pool, r, path);
-            fp = fopen(path, "r");
-            while (ok && fp != NULL && fgets(line, LINE, fp) != NULL)
-            {
-                const uint32_t have = wf_oc_number(line, ",\"functions\":");
-                const uint32_t good = wf_oc_number(line, ",\"checked\":");
-                uint32_t left = 0u;
-                for (const char* at = strstr(line, "{\"count\":"); at != NULL; at = strstr(at + 1, "{\"count\":"))
-                {
-                    left += wf_oc_number(at, "{\"count\":");
-                }
-                uint32_t s = 0u;
-                while (strlen(line) > AT + HASH && s < seen_count && memcmp(seen[s].hash, line + AT, HASH) != 0)
-                {
-                    s += 1u;
-                }
-                ok = s < seen_count && seen[s].functions == have && good + left == have && strstr(line, "\"verdict\":\"pass\"") != NULL;
-                if (!ok)
-                {
-                    fprintf(stderr, "[objcheck] FAIL: buster-wf-opt's record doesn't fit %s:\n%s",
-                            s < seen_count ? "its own numbers or wf_objcheck's" : "any object that wf_objcheck saw", line);
-                }
-                records += 1u;
-                functions += have;
-                checked += good;
-            }
-            if (fp != NULL)
-            {
-                fclose(fp);
-            }
+            made_count = wf_oc_rows(path, made, made_count);
         }
-    }
-    if (ok && (records != units || seen_count != units))
-    {
-        fprintf(stderr, "[objcheck] FAIL: %u -O2 objects have %u records from buster-wf-opt and %u from wf_objcheck\n", units, records, seen_count);
-        ok = false;
     }
     if (ok)
     {
-        printf("  [objcheck] buster-wf-opt --opt-verify=FILE (#6014): %u records fit wf_objcheck's by hash and functions; %u of %u functions verified PASS\n", records, checked,
-               functions);
+        snprintf(path, sizeof(path), "%.3000s/%s.jsonl", pool->dir, wf_oc_modes[1]);
+        seen_count = wf_oc_rows(path, seen, 0u);
+        ok = wf_oc_rows_fit(made, made_count, seen, seen_count, why);
+        if (!ok)
+        {
+            fprintf(stderr, "[objcheck] FAIL: %s\n", why);
+        }
     }
-    free(seen);
-    free(line);
+    ok = ok && wf_oc_rows_control(made, seen, made_count);
+    for (uint32_t i = 0u; i < made_count; i += 1u)
+    {
+        functions += made[i].functions;
+        checked += made[i].checked;
+        free(made[i].object);
+    }
+    for (uint32_t i = 0u; i < seen_count; i += 1u)
+    {
+        free(seen[i].object);
+    }
+    if (ok)
+    {
+        printf("  [objcheck] buster-wf-opt --opt-verify=FILE (#6014): %u objects have its record and wf_objcheck's, with one hash and one count of functions; %u of %u "
+               "functions verified; one missing with another there twice is rejected PASS\n",
+               made_count, checked, functions);
+    }
+    free(made);
     return ok;
 }
 

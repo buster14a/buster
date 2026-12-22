@@ -47,8 +47,55 @@ BUSTER_WF_COLD static bool wf_opt_record_hash(const char* path, char out[65])
     return ok;
 }
 
-// Empties the record file before anything is compiled, so that a failed compile leaves no older run's records in it.
-BUSTER_WF_COLD static bool wf_opt_record_open(const WfOptCfg* cfg)
+// The name of IN_FILE's object without -o, at BUF, as wf_cli_remove_failed_input has it.
+static const char* wf_opt_default_object(const char* in_file, char buf[1024])
+{
+    const char* const slash = strrchr(in_file, '/');
+    const char* const base = slash != NULL ? slash + 1 : in_file;
+    size_t blen = strlen(base);
+    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+    {
+        blen -= 2u;
+    }
+    (void)wf_str_put(buf, 1024u, wf_str_put(buf, 1024u, 0u, base, (uint32_t)blen), ".o", 2u);
+    return buf;
+}
+
+// Whether PATH is the file that RECORD describes, by whatever name.
+BUSTER_WF_COLD static bool wf_opt_record_is(const struct stat* record, const char* path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && st.st_dev == record->st_dev && st.st_ino == record->st_ino;
+}
+
+// The input, object or depfile of the command line that is the file RECORD describes too, or NULL. DEP has room for a depfile's
+// name.
+BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, const struct stat* record, char dep[BUSTER_WF_CLI_PATH_MAX + 32u])
+{
+    static char object[1024];
+    const char* found = NULL;
+    for (uint32_t i = 0u; i < cli->include_count && found == NULL; i += 1u)
+    {
+        found = wf_opt_record_is(record, cli->includes[i]) ? cli->includes[i] : NULL;
+    }
+    for (uint32_t i = 0u; i < cli->in_count && found == NULL; i += 1u)
+    {
+        const char* const out = cli->out_path != NULL ? cli->out_path : wf_opt_default_object(cli->in_files[i], object);
+        dep[0] = '\0';
+        if (cli->dep_write)
+        {
+            wf_cli_dep_path(cli, out, dep, BUSTER_WF_CLI_PATH_MAX + 32u);
+        }
+        found = wf_opt_record_is(record, cli->in_files[i]) ? cli->in_files[i] : wf_opt_record_is(record, out) ? out : dep[0] != '\0' && wf_opt_record_is(record, dep) ? dep : NULL;
+    }
+    return found;
+}
+
+// Opens the record file and empties it before anything is compiled, so that a failed compile leaves no older run's records in
+// it. False, after a message, when it can't. A file that the compile reads or writes too is refused before it is emptied: the
+// record file exists by then, so any name of it leads to the same inode. That is an error of the command line, which like the
+// others changes no file.
+BUSTER_WF_COLD static bool wf_opt_record_open(const WfCli* cli, const WfOptCfg* cfg)
 {
     static const char* const levels[] = {
         [WF_OPT_O0] = "O0", [WF_OPT_O1] = "O1", [WF_OPT_O2] = "O2", [WF_OPT_O3] = "O3", [WF_OPT_OS] = "Os", [WF_OPT_OZ] = "Oz", [WF_OPT_OG] = "Og",
@@ -61,9 +108,33 @@ BUSTER_WF_COLD static bool wf_opt_record_open(const WfOptCfg* cfg)
     r->run.mode = r->mode;
     r->run.tool = "buster-wf-opt --opt-verify";
     r->run.rules = BUSTER_WF_OPT_VERIFY_RULES;
-    r->fd = wf_opt_record_hash("/proc/self/exe", r->run.tool_sha256) ? open(cfg->record_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666) : -1;
+    const bool hashed = wf_opt_record_hash("/proc/self/exe", r->run.tool_sha256);
     memcpy(r->run.producer_sha256, r->run.tool_sha256, sizeof(r->run.producer_sha256));
-    return r->fd >= 0;
+    r->fd = hashed ? open(cfg->record_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666) : -1;
+    const bool made = r->fd >= 0;
+    if (hashed && !made)
+    {
+        r->fd = open(cfg->record_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    }
+    static char dep[BUSTER_WF_CLI_PATH_MAX + 32u];
+    struct stat st;
+    const bool opened = r->fd >= 0 && fstat(r->fd, &st) == 0;
+    const char* const other = opened ? wf_opt_record_collision(cli, &st, dep) : NULL;
+    const bool ok = opened && other == NULL && (!S_ISREG(st.st_mode) || ftruncate(r->fd, 0) == 0);
+    if (other != NULL)
+    {
+        if (made)
+        {
+            (void)unlink(cfg->record_path);
+        }
+        fprintf(stderr, "buster-wf-opt: error: --opt-verify=%s names the same file as '%s'\n", cfg->record_path, other);
+    }
+    else if (!ok)
+    {
+        wf_cli_remove_failed_input(cli, cli->in_count == 1u ? cli->in_files[0] : NULL, cli->out_path);
+        fprintf(stderr, "buster-wf-opt: error: can't write '%s'\n", cfg->record_path);
+    }
+    return ok;
 }
 
 // WfOptCtx's fell_back.

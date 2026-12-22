@@ -752,8 +752,84 @@ static bool wf_opt_isa_control(const WfGateCfg* cfg)
     return ok;
 }
 
+// --opt-verify=FILE with a FILE that the compile reads or writes too is refused before anything is changed (#6014): the
+// input by three names and a hard link, a second input, an -include file, the object with and without -o, and the depfile.
+static bool wf_opt_record_collisions(const WfGateCfg* cfg)
+{
+    static const char text[] = "int one(void) { return 1; }\n";
+    static const char* const files[] = { "one.c", "two.c", "first.h", "one.o", "out.o", "one.d" };
+    static const struct
+    {
+        const char* record;
+        const char* args[6];
+    } cases[] = {
+        { "one.c", { "one.c" } },
+        { "../opt_collide/./one.c", { "one.c" } },
+        { "symbolic", { "one.c" } },
+        { "hard", { "one.c" } },
+        { "two.c", { "one.c", "two.c" } },
+        { "first.h", { "-include", "first.h", "one.c" } },
+        { "one.o", { "one.c" } },
+        { "./out.o", { "one.c", "-o", "out.o" } },
+        { "new.o", { "one.c", "-o", "./new.o" } }, // neither is there yet
+        { "one.d", { "-MD", "one.c" } },
+        { "new.d", { "-MD", "-MF", "./new.d", "one.c" } },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    const uint32_t file_count = sizeof(files) / sizeof(files[0]);
+    char dir[PATH_MAX], path[PATH_MAX + 16], link_path[PATH_MAX + 16], log[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%.4000s/opt_collide", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%.4000s/opt_collide.log", cfg->tmp_dir);
+    bool ok = wf_mkdir_p(dir);
+    for (uint32_t f = 0u; f < file_count; f += 1u)
+    {
+        snprintf(path, sizeof(path), "%s/%s", dir, files[f]);
+        ok = ok && wf_write_text(path, text);
+    }
+    snprintf(path, sizeof(path), "%s/one.c", dir);
+    snprintf(link_path, sizeof(link_path), "%s/symbolic", dir);
+    (void)unlink(link_path);
+    ok = ok && symlink("one.c", link_path) == 0;
+    snprintf(link_path, sizeof(link_path), "%s/hard", dir);
+    (void)unlink(link_path);
+    ok = ok && link(path, link_path) == 0;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        char option[64];
+        char* av[12] = { (char*)cfg->wf_opt_cc_bin, "-O2", option, "-c" };
+        snprintf(option, sizeof(option), "--opt-verify=%s", cases[i].record);
+        for (uint32_t a = 0u; a < 6u && cases[i].args[a] != NULL; a += 1u)
+        {
+            av[4u + a] = (char*)cases[i].args[a];
+        }
+        ok = wf_run_proc(av, dir, NULL, log, log, NULL, 0u, 30u) == 1 && wf_file_has(log, "names the same file as");
+        for (uint32_t f = 0u; f < file_count; f += 1u)
+        {
+            struct stat st;
+            snprintf(path, sizeof(path), "%s/%s", dir, files[f]);
+            ok = ok && stat(path, &st) == 0 && st.st_size == (off_t)strlen(text) && wf_file_has(path, text);
+        }
+        snprintf(path, sizeof(path), "%s/new.o", dir);
+        ok = ok && !wf_path_exists(path);
+        snprintf(path, sizeof(path), "%s/new.d", dir);
+        ok = ok && !wf_path_exists(path);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s with an input or output of that name must be refused, and every file stay as it was:\n", option);
+            wf_print_file_tail(log, 1024u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] --opt-verify=FILE (#6014): the object's hash, its functions and why four of them weren't verified; a compile that fails leaves no old record, "
+               "and %u names of a file of the compile's own are refused PASS\n", count);
+    }
+    return ok;
+}
+
 // --opt-verify=FILE writes one record of each object (#6014): its hash, as sha256sum has it, how many functions it has and how
-// many were verified, and the others by reason. A unit that fails leaves no record, nor one of an earlier compile.
+// many were verified, and the others by reason. A unit that fails leaves no record, nor one of an earlier compile, and an error of
+// the command line changes no file.
 static bool wf_opt_records(const WfGateCfg* cfg)
 {
     static const char* const wanted[] = {
@@ -796,27 +872,24 @@ static bool wf_opt_records(const WfGateCfg* cfg)
         wf_print_file_tail(log, 1024u);
         wf_print_file_tail(record, 2048u);
     }
-    // In turn: a unit that doesn't compile, -O0, an output that can't be read back, and a record that can't be written.
+    // In turn: a unit that doesn't compile and an output that can't be read back, which leave the record file empty; a record that
+    // can't be written; and -O0, an error of the command line, which like the others changes no file.
+    static const char* const what[4] = { "a unit that doesn't compile", "an output that can't be read back", "a record that can't be written", "-O0" };
     for (uint32_t i = 0u; i < 4u && ok; i += 1u)
     {
         char* bad[] = {
-            (char*)cfg->wf_opt_cc_bin, i == 1u ? "-O0" : "-O2", i == 3u ? "--opt-verify=/dev/full" : option, "-c", src[i == 0u ? 1u : 0u], "-o", i == 2u ? "/dev/null" : obj[1], NULL,
+            (char*)cfg->wf_opt_cc_bin, i == 3u ? "-O0" : "-O2", i == 2u ? "--opt-verify=/dev/full" : option, "-c", src[i == 0u ? 1u : 0u], "-o", i == 1u ? "/dev/null" : obj[1], NULL,
         };
         struct stat st;
-        (void)unlink(obj[1]);
-        ok = wf_run_proc(bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 1 && !wf_path_exists(obj[1]) && stat(record, &st) == 0 && (st.st_size == 0 || i == 1u || i == 3u);
+        ok = wf_write_text(record, "old") && wf_write_text(obj[1], "old") && wf_run_proc(bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 1 && stat(record, &st) == 0 &&
+             (st.st_size == 0) == (i < 2u) && wf_path_exists(obj[1]) == (i == 1u || i == 3u);
         if (!ok)
         {
-            static const char* const what[4] = { "a unit that doesn't compile", "-O0", "an output that can't be read back", "a record that can't be written" };
-            fprintf(stderr, "[self] FAIL: --opt-verify=FILE with %s must fail, and leave neither an object nor an old record:\n", what[i]);
+            fprintf(stderr, "[self] FAIL: --opt-verify=FILE with %s must fail, and leave %s:\n", what[i], i < 2u ? "no old record" : i == 2u ? "no object" : "every file as it was");
             wf_print_file_tail(log, 1024u);
         }
     }
-    if (ok)
-    {
-        printf("  [self] --opt-verify=FILE (#6014): the object's hash, its functions and why four of them weren't verified; a compile that fails leaves no record PASS\n");
-    }
-    return ok;
+    return ok && wf_opt_record_collisions(cfg);
 }
 
 // --opt-verify runs its checkers on each optimized function, and says so, and without it nothing runs them (#5524). That they

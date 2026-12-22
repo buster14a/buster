@@ -137,10 +137,8 @@ static int wf_cc_main(int argc, char** argv)
         fprintf(stderr, "buster-wf-opt: error: --opt-verify=%s needs -O1 or higher: at -O0 there is nothing to check\n", cfg.record_path);
         result = 1;
     }
-    else if (cfg.record_path != NULL && !wf_opt_record_open(&cfg))
+    else if (cfg.record_path != NULL && !wf_opt_record_open(cli, &cfg))
     {
-        wf_cli_remove_failed_input(cli, in_count == 1u ? in_files[0] : NULL, out_path);
-        fprintf(stderr, "buster-wf-opt: error: can't write '%s'\n", cfg.record_path);
         result = 1;
     }
     else
@@ -323,20 +321,7 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         wf_engine_reset_warm(&eng);
                     }
-                    const char* dst_o = out_path;
-                    if (dst_o == NULL)
-                    {
-                        const char* const slash = strrchr(in_files[fi], '/');
-                        const char* const base = slash != NULL ? slash + 1 : in_files[fi];
-                        size_t blen = strlen(base);
-                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
-                        {
-                            blen -= 2u;
-                        }
-                        (void)wf_str_put(obuf, (uint32_t)sizeof(obuf),
-                                         wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
-                        dst_o = obuf;
-                    }
+                    const char* const dst_o = out_path != NULL ? out_path : wf_opt_default_object(in_files[fi], obuf);
                     if (fi == 0u && try_direct_elf)
                     {
                         const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;

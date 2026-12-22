@@ -1755,10 +1755,13 @@ does and writes the same line for each object it writes, a batch's in order (`wf
 - The hash is of the file, read back after it was written, so an output that isn't a regular file fails the unit.
 - The verdict is always `pass`. A rejection fails the unit, which leaves no object to have a record. The file is emptied before
   the first unit is compiled, so it has no older run's records, and a batch that fails has those of the units before.
-- `-O0` with it is an error. Hashing `sqlite3.c`'s object and the compiler takes about 25 ms; no other compile runs any of this.
+- An error of the command line changes no file, so an older record stays, as an older object does. `-O0` with a file is one, and
+  so is a `FILE` that is also an input, an `-include` file, an object or a depfile of the compile, by whatever name. A header
+  that the source includes isn't known yet, and isn't looked for.
+- Hashing `sqlite3.c`'s object and the compiler takes about 25 ms; no other compile runs any of this.
 
-`wf_gates --only objcheck` compiles its `-O2` objects so, and joins them: each has both records, with the same count of
-functions, each of them checked or with a reason.
+`wf_gates --only objcheck` compiles its `-O2` objects so, and reads the two lists of records side by side in the units' order:
+each object has its own record in both, with the same hash and count of functions, each of them checked or with a reason.
 
 ## Scalar encoder (`wf_opt_enc_test`, #5829)
 
