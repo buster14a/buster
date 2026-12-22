@@ -2,7 +2,7 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_token.c (LF and CRLF), t1l_pp.c and
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, hash_line.c, splice_token.c (LF and CRLF), t1l_pp.c and
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
@@ -64,9 +64,9 @@
 # lists (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them, including discarded, stringized and
 # expanded macro arguments and a '\' in a replacement list; each stray refusal row (printf %b, so \\n ends a line) puts
-# one in active code, a used macro's body, a macro argument that survives, or a #if line, clang refuses it, and the
-# engine must fail with its stray diagnostic; a non-ASCII byte in an identifier or a used macro argument must fail with
-# the engine's own (#5450).
+# one, or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument that
+# survives, or a #if line, clang refuses it, and the engine must fail with its stray diagnostic; a non-ASCII byte in an
+# identifier or a used macro argument must fail with the engine's own (#5450).
 # addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
 # engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
@@ -139,6 +139,8 @@
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 # array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
 # out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
+# hash_line.c (LF and CRLF, #5912) puts a '#' behind white space, comments and splices, where it starts a directive, and
+# behind tokens, in macro arguments and in object-like bodies, where it is a punctuator that `#` spells.
 # splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
 # bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
@@ -373,6 +375,8 @@ splice_skip
 splice_skip_crlf
 splice_escape
 splice_escape_crlf
+hash_line
+hash_line_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -471,6 +475,8 @@ splice_skip
 splice_skip_crlf
 splice_escape
 splice_escape_crlf
+hash_line
+hash_line_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -1751,7 +1757,7 @@ while IFS= read -r body; do
     fi
     status=0
     "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
-    if [ "$status" -eq 0 ] || ! grep -q "stray '.' in program" "$out/stray.txt"; then
+    if [ "$status" -eq 0 ] || ! grep -Eq "stray '(.|%:)' in program" "$out/stray.txt"; then
         echo "stray row $nstray: not refused with the stray diagnostic (exit $status): $body"
         stray_bad=$((stray_bad + 1))
     fi
@@ -1778,6 +1784,21 @@ int x = 1;\n\\ int y;
 #define ID(x) x\n#if ID(1 @ 2)\n#endif
 #define C(a,b) a##b\nint x = C(1, @);
 #line 1 @\nint x;
+int g(void) { return 1 # 2\n; }
+int g(void) { return 1 %: 2\n; }
+int x = 1 ## 2;
+int t = 2; #define Q 7\nint q = Q;
+int t = 2; %:define Q 7\nint q = Q;
+int t = 2; #if 0\nint q;
+int t; /* c\n */ #define Q 7\nint q = Q;
+int t; \\\n #define Q 7\nint q = Q;
+int t; \\\n /* c */ \\\n #define Q 7\nint q = Q;
+#define E\nE #define Q 7\nint q = Q;
+#define H #\nint x = H;
+#define H # ## #\nint x = H;
+#define H %:\nint f(void) { return H 1; }
+#define ID(x) x\nint x = ID(#) 1;
+#define H #\n#if H\n#endif
 UNITS
 if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
 printf 'int caf\303\251 = 1;\n' > "$out/stray.c"

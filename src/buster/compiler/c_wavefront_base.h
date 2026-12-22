@@ -441,7 +441,15 @@ static inline uint32_t wf_source_bom_len(const uint8_t* p, uint64_t len)
     return result;
 }
 
-// The diagnostic for a stray byte that begins no C token (#5450).
+// Whether a token of this kind has no meaning after macro expansion: a stray byte (#5450), or a macro body's '#' or '##'
+// that no operand took (#5912).
+static inline bool wf_tok_is_stray(uint8_t k)
+{
+    return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
+}
+
+// The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
+// (#5912).
 static inline const char* wf_stray_reason(uint8_t c)
 {
     const char* reason = "non-ASCII character outside a literal or comment is not supported";
@@ -456,6 +464,14 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '\\')
     {
         reason = "stray '\\' in program";
+    }
+    else if (c == '#')
+    {
+        reason = "stray '#' in program";
+    }
+    else if (c == '%')
+    {
+        reason = "stray '%:' in program";
     }
     return reason;
 }
@@ -2820,8 +2836,9 @@ struct WfEngine
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
-    // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
-    // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
+    // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
+    // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
+    // check to one predicted branch per tile.
     bool saw_stray;
     // Nonzero while lowering a function body (file-scope declarations and lazy file-scope struct materialization
     // see zero): local enumeration constants and tags then shadow outer bindings through the undo log.
@@ -2909,6 +2926,9 @@ struct WfEngine
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
+    // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
+    uint32_t lex_hash_pos;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

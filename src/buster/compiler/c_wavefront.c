@@ -2233,6 +2233,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->failed = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
+    eng->lex_hash_pos = 0u;
     memset(&eng->stats, 0, sizeof(eng->stats));
 
     eng->pp_hs_used = 0u;
@@ -3469,6 +3470,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
+    eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
