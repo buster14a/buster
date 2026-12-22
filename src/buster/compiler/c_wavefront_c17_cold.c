@@ -4062,222 +4062,32 @@ static inline uint32_t wf_ty_adjust_param(const WfEngine* eng, uint32_t t)
     return wf_ty_is_fn_type(t) ? wf_ty_ptr(t, 0u) : wf_ty_decay_array(eng, t);
 }
 
-// The suffix of an abstract declarator `( stars ... ) SUFFIX` at p: array dimensions, a parameter list or nothing,
-// applied to *io_ty with the parenthesized stars. Moves p past it.
-BUSTER_WF_PRESERVE_TAIL_COLD
-static uint32_t wf_abstract_suffix_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t nstars, WfTyEx group_ex, uint32_t* io_ty, WfTyEx* io_ex)
+// The type and extras that a declarator read by wf_parse_decl_item_cold gives a typedef or a type name. A function's is the
+// function type (#5598), whose extras are one level up, so that a `*` behind it gives the pointer its result's.
+static inline void wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t limit, uint32_t* out_ty, WfTyEx* out_ex)
 {
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const uint8_t* const pdepths = tile->paren_depth;
-    uint32_t ty = *io_ty;
-    *io_ex = wf_star_group_ex(*io_ex, p < end && kinds[p] == WF_TOK_LPAREN, nstars - 1u, group_ex);
-    if (p < end && kinds[p] == WF_TOK_LBRACKET)
-    {
-        uint32_t dims[8];
-        uint32_t nd = 0u;
-        while (p < end && kinds[p] == WF_TOK_LBRACKET)
-        {
-            p += 1u;
-            uint32_t d = 0u;
-            if (p < end && kinds[p] != WF_TOK_RBRACKET)
-            {
-                const int64_t dv = wf_eval_const_expr_cold(eng, p, end, &p);
-                if (dv > 0)
-                {
-                    d = wf_array_dim(eng, dv);
-                }
-            }
-            if (p < end && kinds[p] == WF_TOK_RBRACKET)
-            {
-                p += 1u;
-            }
-            if (nd < 8u)
-            {
-                dims[nd++] = d;
-            }
-        }
-        for (int di = (int)nd - 1; di >= 0; di -= 1)
-        {
-            ty = wf_make_array_type_cold(eng, ty, dims[di]);
-        }
-        ty = (ty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
-        for (uint32_t s = 1u; s < nstars; s += 1u)
-        {
-            ty = wf_ty_ptr(ty, 0u);
-        }
-    }
-    else if (p < end && kinds[p] == WF_TOK_LPAREN)
-    {
-        ty = wf_parse_fnptr_type_cold(eng, ty, p, end, &p);
-        while (p < end && kinds[p] == WF_TOK_LPAREN)
-        {
-            const uint8_t pd2 = pdepths[p];
-            p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, end, pd2);
-            if (p < end && kinds[p] == WF_TOK_RPAREN)
-            {
-                p += 1u;
-            }
-        }
-        wf_skip_attr_cold(eng, &p, end, NULL);
-        for (uint32_t s = 1u; s < nstars; s += 1u)
-        {
-            ty = wf_ty_ptr(ty, 0u);
-        }
-    }
-    else
-    {
-        for (uint32_t s = 0u; s < nstars; s += 1u)
-        {
-            ty = wf_ty_ptr(ty, 0u);
-        }
-    }
-    *io_ty = ty;
-    return p;
+    uint32_t ignored = item->fn_lparen;
+    *out_ty = item->is_function ? wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, item->ty, item->fn_lparen, limit, &ignored)) : item->ty;
+    *out_ex = item->is_function ? wf_tyex_deref(item->decl_ex) : item->decl_ex;
 }
 
-// Parses the abstract declarator suffix after a parsed base type: `(*)[N]`, `(*)(params)`, arrays, or pointers.
-// Updates *pos_io, *io_ty and *io_ex when a suffix is present; leaves them alone otherwise. Kept in the cold tail
-// section, out of the hot sections; only cold type-name and `_Generic` paths reach it.
+// Parses the abstract declarator behind a parsed base type and its stars: `(*)[N]`, `(*(*)(int))[N]`, `[N]` or `(int)`.
+// Updates *pos_io, *io_ty and *io_ex when there is one; leaves them alone otherwise. Kept in the cold tail section, out
+// of the hot sections; only cold type-name and `_Generic` paths reach it.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, uint32_t* io_ty, WfTyEx* io_ex)
 {
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const uint8_t* const pdepths = tile->paren_depth;
-    uint32_t p = *pos_io;
-    uint32_t ty = *io_ty;
-    WfTyEx ex = *io_ex;
-    bool handled = false;
-    if (p < end && kinds[p] == WF_TOK_LPAREN && !(p + 1u < end && kinds[p + 1u] == WF_TOK_LBRACE))
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t p = *pos_io;
+    if (p + 1u < end && (kinds[p] == WF_TOK_LBRACKET || (kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] != WF_TOK_LBRACE)))
     {
-        uint32_t q = p + 1u;
-        uint32_t nstars = 0u;
-        WfTyEx group_ex = 0u;
-        while (q < end && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
-                           kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_ATTRIBUTE ||
-                           wf_tok_is_atomic_kw(kinds[q], tile->data[q])))
+        WfDeclItem item;
+        const uint32_t next = wf_parse_decl_item_cold(eng, p, end, *io_ty, *io_ex, WF_DECL_MODE_TYPE_NAME, &item);
+        if (item.ok)
         {
-            if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
-            {
-                wf_skip_attr_cold(eng, &q, end, NULL);
-                continue;
-            }
-            nstars += kinds[q] == WF_TOK_STAR ? 1u : 0u;
-            group_ex = kinds[q] == WF_TOK_STAR ? wf_tyex_ptr(group_ex) : (WfTyEx)(group_ex | wf_tyex_qual(kinds[q]));
-            q += 1u;
+            wf_decl_item_type(eng, &item, end, io_ty, io_ex);
+            *pos_io = next;
         }
-        if (nstars != 0u && q < end && kinds[q] == WF_TOK_RPAREN)
-        {
-            handled = true;
-            p = wf_abstract_suffix_cold(eng, q + 1u, end, nstars, group_ex, &ty, &ex);
-        }
-        else if (nstars != 0u && q < end && kinds[q] == WF_TOK_LPAREN)
-        {
-            // Nested declarators, `( * ( * ... ) SUFFIX ) SUFFIX` as in `void (*(*)(void *, const char *))(void)`
-            // (#5794). Each level is a `(`, its stars and, past its `)`, its suffix; the outermost level's suffix
-            // applies to the base type first, and each inner level's whole extent must end at the enclosing `)`.
-            uint32_t lv_stars[8];
-            WfTyEx lv_ex[8];
-            uint32_t lv_suffix[8];
-            uint32_t lv_close[8];
-            uint32_t nlv = 0u;
-            uint32_t at = p;
-            uint32_t stars_at = nstars;
-            WfTyEx ex_at = group_ex;
-            uint32_t inner_q = q;
-            bool shaped = true;
-            bool more = true;
-            while (shaped && more)
-            {
-                const uint32_t close = wf_find_rparen_depth(tile->rparen_mask, pdepths, at + 1u, end, pdepths[at]);
-                shaped = nlv < 8u && close < end && kinds[close] == WF_TOK_RPAREN;
-                if (shaped)
-                {
-                    lv_stars[nlv] = stars_at;
-                    lv_ex[nlv] = ex_at;
-                    lv_suffix[nlv] = close + 1u;
-                    lv_close[nlv] = close;
-                    nlv += 1u;
-                    more = kinds[inner_q] == WF_TOK_LPAREN;
-                    if (more)
-                    {
-                        at = inner_q;
-                        inner_q = at + 1u;
-                        stars_at = 0u;
-                        ex_at = 0u;
-                        while (inner_q < end && (kinds[inner_q] == WF_TOK_STAR || kinds[inner_q] == WF_TOK_KW_CONST ||
-                                                 kinds[inner_q] == WF_TOK_KW_RESTRICT || kinds[inner_q] == WF_TOK_KW_VOLATILE))
-                        {
-                            stars_at += kinds[inner_q] == WF_TOK_STAR ? 1u : 0u;
-                            ex_at = kinds[inner_q] == WF_TOK_STAR ? wf_tyex_ptr(ex_at) : (WfTyEx)(ex_at | wf_tyex_qual(kinds[inner_q]));
-                            inner_q += 1u;
-                        }
-                        shaped = stars_at != 0u && inner_q < end && (kinds[inner_q] == WF_TOK_LPAREN || kinds[inner_q] == WF_TOK_RPAREN);
-                    }
-                    else
-                    {
-                        shaped = kinds[inner_q] == WF_TOK_RPAREN && inner_q == close;
-                    }
-                }
-            }
-            if (shaped && nlv >= 2u)
-            {
-                uint32_t lvl_ty = ty;
-                WfTyEx lvl_ex = ex;
-                uint32_t outer_after = 0u;
-                for (uint32_t l = 0u; l < nlv && shaped; l += 1u)
-                {
-                    const uint32_t after = wf_abstract_suffix_cold(eng, lv_suffix[l], end, lv_stars[l], lv_ex[l], &lvl_ty, &lvl_ex);
-                    outer_after = l == 0u ? after : outer_after;
-                    shaped = l == 0u || after == lv_close[l - 1u];
-                }
-                if (shaped)
-                {
-                    handled = true;
-                    p = outer_after;
-                    ty = lvl_ty;
-                    ex = lvl_ex;
-                }
-            }
-        }
-    }
-    else if (p < end && kinds[p] == WF_TOK_LBRACKET)
-    {
-        handled = true;
-        uint32_t dims[8];
-        uint32_t nd = 0u;
-        while (p < end && kinds[p] == WF_TOK_LBRACKET)
-        {
-            p += 1u;
-            uint32_t d = 0u;
-            if (p < end && kinds[p] != WF_TOK_RBRACKET)
-            {
-                const int64_t dv = wf_eval_const_expr_cold(eng, p, end, &p);
-                if (dv > 0)
-                {
-                    d = wf_array_dim(eng, dv);
-                }
-            }
-            if (p < end && kinds[p] == WF_TOK_RBRACKET)
-            {
-                p += 1u;
-            }
-            if (nd < 8u)
-            {
-                dims[nd++] = d;
-            }
-        }
-        for (int di = (int)nd - 1; di >= 0; di -= 1)
-        {
-            ty = wf_make_array_type_cold(eng, ty, dims[di]);
-        }
-    }
-    if (handled)
-    {
-        *pos_io = p;
-        *io_ty = ty;
-        *io_ex = ex;
     }
 }
 
@@ -4680,15 +4490,16 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
     return total_off;
 }
 
-// Whether two function pointer types have the same return type and, when their descriptors carry signatures, the same
-// parameter list, the qualifiers behind its pointers included, and variadic state. Fully prototyped function pointers with
-// different parameter types are incompatible even when their return types match.
+// Whether two pointers to functions, with as many pointers to them (the word's low two bits, #6042), have the same return
+// type and, when their descriptors carry signatures, the same parameter list, the qualifiers behind its pointers included,
+// and variadic state. Fully prototyped function pointers with different parameter types are incompatible even when their
+// return types match.
 static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint32_t b)
 {
     bool result = false;
     const uint32_t aid = wf_ty_fnptr_desc_id(a);
     const uint32_t bid = wf_ty_fnptr_desc_id(b);
-    if (aid != 0u && bid != 0u && aid <= eng->arr_count && bid <= eng->arr_count &&
+    if (aid != 0u && bid != 0u && ((a ^ b) & 3u) == 0u && aid <= eng->arr_count && bid <= eng->arr_count &&
         eng->arr_info[aid].elem_count == BUSTER_WF_FN_TYPE_MARK &&
         eng->arr_info[bid].elem_count == BUSTER_WF_FN_TYPE_MARK)
     {
@@ -8519,7 +8330,9 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 res_ty = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes, &ex);
                 if (BUSTER_UNLIKELY((ex & BUSTER_WF_TYEX_FUNC_DESIGNATOR) != 0u))
                 {
-                    eng->decl_link_attrs |= BUSTER_WF_LINK_TYPEOF_FN;
+                    // A function's type, which the expression typer gives as the pointer's (#6042).
+                    res_ty = wf_ty_fn_type_of_fnptr(res_ty);
+                    ex = wf_tyex_deref((WfTyEx)(ex & ~BUSTER_WF_TYEX_FUNC_DESIGNATOR));
                 }
                 if (str_bytes != 0u && (res_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
                 {
@@ -8532,7 +8345,7 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 }
                 if (out_ex != NULL)
                 {
-                    *out_ex = (WfTyEx)(ex & ~BUSTER_WF_TYEX_FUNC_DESIGNATOR);
+                    *out_ex = ex;
                 }
             }
         }

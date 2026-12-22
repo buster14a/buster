@@ -1318,9 +1318,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     F(int);`) names a function type, the direct function pointer word without its pointer level
     (`wf_ty_is_fn_type`: `STRUCT` and `VOID` with no `ptr_depth`), so `wf_ty_ptr` makes `F*` exactly `int (*)(int)`:
     `*p` on it is a function designator, as for a spelled pointer, in tables, members and `**p`. A parameter `F f`
-    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size and alignment are 1, as GNU C gives them. A
-    name declared `F f;` is still made an object
-    ([#5740](https://github.com/buster14a/buster/issues/5740)). Verified against clang and at every tile target from
+    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size is 1 and its alignment 4, as clang gives them
+    (`wf_sizeof_struct_cold`). `F f;` declares a function
+    ([#5740](https://github.com/buster14a/buster/issues/5740)). `__typeof__(f)` and the type name `int(int)` give the same
+    type ([#6042](https://github.com/buster14a/buster/issues/6042)). Verified against clang and at every tile target from
     16 to 80.
   - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
     [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
@@ -1413,13 +1414,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `wf_fn_typedef_sig_cold`), so a block that shadows a typedef the parameter list names does not change it.
     `wf_lower_tile`'s fast path and the body's statement dispatcher leave `F name` to the slow and cold declaration
     paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_fn_typedef_decls_cold` and
-    `wf_lower_local_fn_typedef_decls_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
-    spelled-out prototype is bound. Those paths look for a function typedef among their specifiers only once one has
-    been bound (`eng->seen_fn_typedef`, set in `wf_bind_typedef_cold`, never cleared), and `F *p` keeps its paths and
-    objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
+    `wf_lower_local_decl_loop_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
+    spelled-out prototype is bound. `F *p` keeps its paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
     object after the functions, attributes, `asm` labels, an aligned function typedef, `(*f)(x)`, a block declaration
     hiding a local object, shadowed parameter typedefs, and a typedef'd struct with an `F*` member (still a struct).
     Verified against clang and gcc and at every tile target from 16 to 80.
+  - `fn_declarators.c` ([#6041](https://github.com/buster14a/buster/issues/6041),
+    [#6042](https://github.com/buster14a/buster/issues/6042), [#5960](https://github.com/buster14a/buster/issues/5960)): a
+    function inside another declarator, `short (*(*p)(int))[5]`, as an object, member, local, parameter, typedef and type
+    name, and a function whose result points to one, `long (*(*f(int))(int))(void) { ... }`. The readers of members,
+    locals, typedefs and file-scope objects read only a plain `(*name)(...)` or `(*name)[...]` themselves
+    (`wf_group_is_plain_cold`). Every other parenthesized declarator, a type name's (`WF_DECL_MODE_TYPE_NAME`) and those of
+    a statement expression's block are `wf_parse_decl_item_cold`'s, which reads all of it and then builds the type from
+    the outermost level in. A new form belongs there, not in another reader. The fixture also declares pointers,
+    functions, aliases and parameters through `__typeof__(f)`, and asks `_Generic` for each type with its pointer levels.
+    Verified against clang and at every tile target from 16 to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
@@ -2883,7 +2892,8 @@ clang's object or stop the compile with a diagnostic naming them:
   message: a target the unit does not define under that assembler name (a target with an `asm` label included, which
   clang accepts by its label), a cycle, a function as the target, a thread-local mismatch, a name that is also defined
   or initialized, and one name with two targets. `extern __typeof(f) g __attribute__((alias("f")))` (musl's
-  `weak_alias`) declares a function and takes the function path (`BUSTER_WF_LINK_TYPEOF_FN`). On a block-scope
+  `weak_alias`) declares a function, as a function typedef does, and the name takes its target's signature
+  (`wf_bind_fn_typedef_decl_cold`). On a block-scope
   declaration `alias` is ignored, as in clang.
 - **`ifunc("resolver")`** is an alias entry (`WfSymAlias.is_ifunc`) materialized as an `STT_GNU_IFUNC` symbol at the
   resolver's address; the object then says `ELFOSABI_GNU`, as LLVM's does. A resolver not defined in the unit fails.
@@ -3138,16 +3148,14 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
   definitions or a variadic call's missing fixed arguments on its own path.
 - **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
-  `_Alignof` of one (`wf_sizeof_incomplete_check_cold`); a function definition at block scope, prototype or old-style
+  `_Alignof` of one (`wf_sizeof_struct_cold`); a function definition at block scope, prototype or old-style
   (`wf_local_fn_def_check_cold`, #5858): GNU C's nested functions aren't supported.
 
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
 `wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
-registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` now takes
-nested declarators level by level, without recursion (the call-graph check refuses cycles): the outermost level's
-stars and suffix (`wf_abstract_suffix_cold`) apply to the base type first, and each inner level must end at the
-enclosing `)`.
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
+nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
 
 Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
@@ -3196,8 +3204,8 @@ What is never read is held to the pairs alone: the body of a struct that nothing
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
-- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 275 invalid one-line units, each refused by clang and gcc, and
-  `tokens-ok.txt` 106 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
+- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 288 invalid one-line units, each refused by clang and gcc, and
+  `tokens-ok.txt` 108 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
 - **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
   Lua, 0.61% on musl and 0.09% on a hello. Mispredicts are level, but for 0.7% more on Lua. Wall time by `wf_bench

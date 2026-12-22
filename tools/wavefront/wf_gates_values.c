@@ -135,6 +135,9 @@ struct WfVlUnit
 // fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 // function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 // function, at every tile target too.
+// fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
+// `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
+// type; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -430,6 +433,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_types", true },
     { "float128", true },
     { "float_init", true },
+    { "fn_declarators", true },
     { "fn_designator", true },
     { "fn_typedef", true },
     { "fnptr_result", true },
@@ -1503,6 +1507,22 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
+// A declarator that wf_parse_decl_item_cold reads whole has eight levels of up to eight array dimensions each (#6041). A
+// dimension past them was dropped, and the type's size with it.
+static const WfVlRow wf_vl_declarator[] = {
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
+    { "int (*f(void))[2][1][1][1][1][1][1][3] { return 0; } _Static_assert(sizeof *f() == 24, \"\");", NULL, true },
+    { "int (*f(void))[2][1][1][1][1][1][1][1][3] { return 0; }", "more than eight array dimensions", false },
+    { "_Static_assert(sizeof(int[2][1][1][1][1][1][1][3]) == 24, \"\");", NULL, true },
+    { "int s = sizeof(int[2][1][1][1][1][1][1][1][3]);", "more than eight array dimensions", false },
+    { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
+    { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
+    { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
+    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+};
+
 static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = '\351'; break;\n    case 1: r = '\200' + 1; break;\n    case 2: r='\377'; break;\n    case 3: r = ('\351' < 0); break;\n    case 4: r = 'a\351'; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case '\351': r = 1; break;\n    case '\200': r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { '\351', '\200', 1 };\nconst int cr_raw_int[] = { '\351', '\377' };\nconst signed char cr_raw_schar = '\351';\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if '\351' == -23\n    r |= 1u;\n#endif\n#if '\200' < 0\n    r |= 2u;\n#endif\n    return r;\n}\n";
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
@@ -1583,6 +1603,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // function or in one with over 96 bytes of stack arguments, compile under clang; a request that is not a power of two
     // fails under both. wf_vl_align_edge runs the largest supported cases.
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
+    { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
