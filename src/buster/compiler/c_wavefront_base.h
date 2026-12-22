@@ -1902,9 +1902,22 @@ struct WfLabelDataFixup
     uint16_t label_b;
     uint8_t width;    // the element's bytes: 4 or 8
     bool is_unsigned; // a negative difference wraps
-    bool is_tls;      // data_off is in .tdata
+    bool is_tls;      // data_off is in .tdata and data_reloc_idx in its table
 };
 _Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
+
+// What a static initializer writes to: a section's bytes and its relocation table (#5850).
+typedef struct WfInitSection WfInitSection;
+struct WfInitSection
+{
+    uint8_t* sec;
+    WfObjReloc* relocs;
+    uint32_t used;
+    uint32_t cap;
+    uint32_t reloc_count;
+    uint32_t reloc_cap;
+    uint32_t reloc_max_off;
+};
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;
@@ -1944,6 +1957,8 @@ struct WfSymAlias
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
 #define BUSTER_WF_MAX_CLEANUPS 32u
+// Declarations of one unit that gave a function `aligned` or raised its value (#5861).
+#define BUSTER_WF_MAX_FN_ALIGNS 1024u
 
 typedef struct WfInitFn WfInitFn;
 struct WfInitFn
@@ -2095,6 +2110,7 @@ struct WfGlobalLit
     uint32_t target_ty;
     uint32_t expr_p;
     uint32_t lbrace;
+    bool in_tls; // ptr_off is in .tdata
 };
 
 // A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
@@ -2560,7 +2576,6 @@ struct WfEngine
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
-    const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     uint32_t tile_target;
     bool pipe_mode;
@@ -2592,7 +2607,6 @@ struct WfEngine
     WfPhase2State pp_p2_state;
     bool hdr_rec_active;
     bool batch_mode;
-    bool hdr_cache_enabled;
     // A driver writes a depfile from hdr_cache and dep_extra, which then must hold every file the unit lists: under
     // dep_track variants keep the files their guard effects would not recreate, and replays add them (#5368).
     bool dep_track;
@@ -2911,6 +2925,17 @@ struct WfEngine
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
+    // largest entry of a name is its alignment and dropping a unit's entries restores the preamble's (the count is in
+    // WfPreScalars and both lists are captured fields); and the largest alignment a function in .text asked for.
+    uint32_t fn_align_count;
+    uint32_t text_align;
+    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
+    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
+    // The section data_sec and data_relocs do not name (#5850): .tdata, except while a thread-local object's
+    // initializer is being evaluated (wf_tls_init_swap_cold), when it is .data. Its relocation table is allocated by the
+    // first relocation. At the tail so no hot field moves.
+    WfInitSection init_other;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -3013,7 +3038,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only);
+    bool c99_inline_only, uint64_t kr_float_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -3982,9 +4007,8 @@ struct WfHdrInoSlot
     uint64_t ino;
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
-    uint8_t disk_loaded;
     uint8_t cond_state; // 0 = untried, 255 = ineligible, 1..BUSTER_WF_CH_MAX = conds[cond_state - 1]
-    uint8_t pad[2];
+    uint8_t pad[3];
 };
 
 typedef struct WfCondItem WfCondItem;
@@ -4075,18 +4099,6 @@ struct WfHdrRecorder
     uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
-
-typedef struct WfHdrStatOk WfHdrStatOk;
-struct WfHdrStatOk
-{
-    uint64_t dev;
-    uint64_t ino;
-    uint64_t size;
-    uint64_t mtime_sec;
-    uint64_t mtime_nsec;
-};
-
-#define BUSTER_WF_HR_STAT_CACHE 128u
 
 typedef struct WfBatchTok WfBatchTok;
 struct WfBatchTok
@@ -4231,7 +4243,6 @@ struct WfHdrReplayPool
     uint32_t baked_val_dw_used;
     uint32_t baked_val_k1_used;
     uint32_t baked_val_sw_used;
-    WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfCondHeader conds[BUSTER_WF_CH_MAX];
@@ -4365,6 +4376,7 @@ struct WfPreScalars
     uint32_t attr_weak_count;
     uint32_t init_fn_count;
     uint32_t sec_obj_count;
+    uint32_t fn_align_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
@@ -4768,6 +4780,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
+#define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

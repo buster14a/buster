@@ -85,6 +85,8 @@ struct WfB1ModuleCtx
     uint32_t data_span_count;
     WfB1DataSymSpan* bss_spans;
     uint32_t bss_span_count;
+    WfB1DataSymSpan* tdata_spans;
+    uint32_t tdata_span_count;
 
     // Persistent O(1) ident_id -> local binding arrays (reset in O(touched) via loc_dirty[] per function!).
     uint32_t* loc_var;
@@ -502,7 +504,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     const uint32_t scap = eng->sym_count + 256u;
     const uint32_t fcap = (eng->opt != NULL ? eng->opt->store.fn_count : 0u) + 64u;
     const size_t need_bytes = (size_t)icap * (sizeof(uint32_t) * 7u + 1u) + (size_t)scap * sizeof(uint32_t) * 4u +
-                              (size_t)fcap * (sizeof(uint32_t) * 2u + 1u) + (size_t)scap * sizeof(WfB1DataSymSpan) * 2u +
+                              (size_t)fcap * (sizeof(uint32_t) * 2u + 1u) + (size_t)scap * sizeof(WfB1DataSymSpan) * 3u +
                               (UINT64_C(8) << 20);
     if (wf_opt_ir_arena_init(&mc->map_arena, need_bytes))
     {
@@ -517,6 +519,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->fn_desc_queued = (uint8_t*)wf_opt_ir_arena_zalloc(&mc->map_arena, (size_t)fcap, 64u);
         mc->data_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         mc->bss_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
+        mc->tdata_spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         mc->loc_var = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)icap * sizeof(uint32_t), 64u);
         mc->loc_wf_ty = (uint32_t*)wf_opt_ir_arena_zalloc(&mc->map_arena, (size_t)icap * sizeof(uint32_t), 64u);
         mc->loc_opt_ty = (uint32_t*)wf_opt_ir_arena_zalloc(&mc->map_arena, (size_t)icap * sizeof(uint32_t), 64u);
@@ -531,7 +534,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->fn_loc_dirty = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)mc->fn_loc_cap * sizeof(uint32_t), 64u);
         if (mc->ident_to_sym != NULL && mc->objsym_to_sym != NULL && mc->fn_desc_to_sym != NULL &&
             mc->ident_to_fn_desc != NULL && mc->fn_worklist != NULL && mc->fn_desc_queued != NULL &&
-            mc->data_spans != NULL && mc->bss_spans != NULL && mc->loc_var != NULL && mc->loc_wf_ty != NULL &&
+            mc->data_spans != NULL && mc->bss_spans != NULL && mc->tdata_spans != NULL && mc->loc_var != NULL && mc->loc_wf_ty != NULL &&
             mc->loc_opt_ty != NULL && mc->loc_sym != NULL && mc->loc_flags != NULL &&
             mc->fn_lbl_ident != NULL && mc->fn_lbl_bb != NULL && mc->fn_lbl_defined != NULL &&
             mc->fn_lbl_addr_taken != NULL && mc->fn_loc_undo != NULL && mc->fn_loc_dirty != NULL)
@@ -749,6 +752,14 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                         .ir_sym = ir_sym,
                     };
                 }
+                else if (sh == BUSTER_WF_SH_TDATA && s->size != 0u)
+                {
+                    mc->tdata_spans[mc->tdata_span_count++] = (WfB1DataSymSpan){
+                        .off = s->value,
+                        .end = s->value + s->size,
+                        .ir_sym = ir_sym,
+                    };
+                }
                 else if (sh == BUSTER_WF_SH_BSS && s->size != 0u)
                 {
                     mc->bss_spans[mc->bss_span_count++] = (WfB1DataSymSpan){
@@ -846,8 +857,21 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         mc->bss_spans[j] = key;
     }
 
-    // 5. Import all .data relocations grouped contiguously per owning global symbol in O(N + R)!
-    const uint32_t ndrel = eng->data_reloc_count;
+    for (uint32_t i = 1u; i < mc->tdata_span_count; i += 1u)
+    {
+        const WfB1DataSymSpan key = mc->tdata_spans[i];
+        uint32_t j = i;
+        while (j > 0u && mc->tdata_spans[j - 1u].off > key.off)
+        {
+            mc->tdata_spans[j] = mc->tdata_spans[j - 1u];
+            j -= 1u;
+        }
+        mc->tdata_spans[j] = key;
+    }
+
+    // 5. Import all .data relocations, then .tdata's (#5850), grouped contiguously per owning global symbol in O(N + R)!
+    const uint32_t ndata_rel = eng->data_reloc_count;
+    const uint32_t ndrel = ndata_rel + eng->init_other.reloc_count;
     if (ok && ndrel != 0u)
     {
         const size_t mark = mc->map_arena.used;
@@ -863,10 +887,12 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             uint32_t valid_rels = 0u;
             for (uint32_t i = 0u; i < ndrel; i += 1u)
             {
-                const WfObjReloc* const r = &eng->data_relocs[i];
+                const bool in_tdata = i >= ndata_rel;
+                const WfObjReloc* const r = in_tdata ? &eng->init_other.relocs[i - ndata_rel] : &eng->data_relocs[i];
                 uint32_t base_off = 0u;
-                uint32_t owner = wf_b1_find_span(mc->data_spans, mc->data_span_count, r->offset, &base_off);
-                if (owner == BUSTER_WF_IR_SYM_NONE && eng->data_used != 0u)
+                uint32_t owner = wf_b1_find_span(in_tdata ? mc->tdata_spans : mc->data_spans,
+                                                 in_tdata ? mc->tdata_span_count : mc->data_span_count, r->offset, &base_off);
+                if (owner == BUSTER_WF_IR_SYM_NONE && !in_tdata && eng->data_used != 0u)
                 {
                     if (mc->sym_data_anon == BUSTER_WF_IR_SYM_NONE)
                     {
