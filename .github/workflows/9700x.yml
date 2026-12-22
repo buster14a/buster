@@ -932,115 +932,6 @@ jobs:
               exit 1
           fi
 
-      - name: Record the host identity
-        id: host
-        run: |
-          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
-          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
-          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
-          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
-          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
-          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
-          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
-          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
-          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
-          # lines from here to the identity's end against stand-in tools.
-          kernel=$(uname -r 2> /dev/null || true)
-          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
-          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
-          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
-          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
-          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
-          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
-          # answer completely, which is not the same as an unowned file: there is no identity.
-          errors=$(mktemp)
-          software=''
-          incomplete=''
-          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
-          if [ -z "$packages" ]; then
-              incomplete='no package database'
-          else
-              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
-              for program in cc1 cc1plus collect2; do
-                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
-              done
-              files=()
-              listing=''
-              for tool in "${tools[@]}"; do
-                  path=$(command -v "$tool" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="tool $tool $real"$'\n'
-                      files+=("$real")
-                      while IFS= read -r library; do
-                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
-                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
-                  else
-                      listing+="tool $tool absent"$'\n'
-                  fi
-              done
-              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
-                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="runtime $runtime $real"$'\n'
-                      files+=("$real")
-                  else
-                      listing+="runtime $runtime absent"$'\n'
-                  fi
-              done
-              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
-              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
-              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
-              answered=$(grep -c . <<< "$ownership" || true)
-              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
-              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
-              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
-                  incomplete+='the ownership query did not account for every file; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
-                  incomplete+='an owner at another version than -Q lists; '
-              fi
-              installed=$(cut -d ' ' -f 1 <<< "$packages")
-              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
-                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
-                  done
-                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
-              listing+="packages $(printf '%s ' $owners)"$'\n'
-              listed=''
-              if [ -n "$owners" ]; then
-                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
-                  incomplete+='the owners file listing omits files attributed to them; '
-              fi
-              while IFS= read -r owned; do
-                  if [ -L "$owned" ]; then
-                      listing+="link $owned $(readlink "$owned")"$'\n'
-                  elif [ -f "$owned" ]; then
-                      files+=("$owned")
-                  fi
-              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
-              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
-              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
-              if [[ "$hashes" == *unhashable* ]]; then
-                  incomplete+="a file that can't be hashed; "
-              fi
-              if [ -z "$incomplete" ]; then
-                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
-              fi
-          fi
-          rm -f "$errors"
-          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
-              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
-              printf 'Host identity: %s\n' "$host"
-              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
-          else
-              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
-          fi
-          # The identity's end.
-
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -1073,6 +964,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Record the host identity
+        id: host
+        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
+        # toolchain is staged, since it records the host's own tools.
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
@@ -1307,115 +1206,6 @@ jobs:
               exit 1
           fi
 
-      - name: Record the host identity
-        id: host
-        run: |
-          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
-          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
-          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
-          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
-          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
-          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
-          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
-          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
-          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
-          # lines from here to the identity's end against stand-in tools.
-          kernel=$(uname -r 2> /dev/null || true)
-          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
-          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
-          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
-          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
-          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
-          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
-          # answer completely, which is not the same as an unowned file: there is no identity.
-          errors=$(mktemp)
-          software=''
-          incomplete=''
-          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
-          if [ -z "$packages" ]; then
-              incomplete='no package database'
-          else
-              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
-              for program in cc1 cc1plus collect2; do
-                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
-              done
-              files=()
-              listing=''
-              for tool in "${tools[@]}"; do
-                  path=$(command -v "$tool" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="tool $tool $real"$'\n'
-                      files+=("$real")
-                      while IFS= read -r library; do
-                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
-                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
-                  else
-                      listing+="tool $tool absent"$'\n'
-                  fi
-              done
-              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
-                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
-                  if [ -n "$path" ] && [ -f "$path" ]; then
-                      real=$(readlink -f "$path")
-                      listing+="runtime $runtime $real"$'\n'
-                      files+=("$real")
-                  else
-                      listing+="runtime $runtime absent"$'\n'
-                  fi
-              done
-              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
-              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
-              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
-              answered=$(grep -c . <<< "$ownership" || true)
-              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
-              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
-              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
-                  incomplete+='the ownership query did not account for every file; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
-                  incomplete+='an owner at another version than -Q lists; '
-              fi
-              installed=$(cut -d ' ' -f 1 <<< "$packages")
-              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
-                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
-                  done
-                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
-              listing+="packages $(printf '%s ' $owners)"$'\n'
-              listed=''
-              if [ -n "$owners" ]; then
-                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
-              fi
-              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
-                  incomplete+='the owners file listing omits files attributed to them; '
-              fi
-              while IFS= read -r owned; do
-                  if [ -L "$owned" ]; then
-                      listing+="link $owned $(readlink "$owned")"$'\n'
-                  elif [ -f "$owned" ]; then
-                      files+=("$owned")
-                  fi
-              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
-              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
-              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
-              if [[ "$hashes" == *unhashable* ]]; then
-                  incomplete+="a file that can't be hashed; "
-              fi
-              if [ -z "$incomplete" ]; then
-                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
-              fi
-          fi
-          rm -f "$errors"
-          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
-              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
-              printf 'Host identity: %s\n' "$host"
-              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
-          else
-              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
-          fi
-          # The identity's end.
-
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -1444,6 +1234,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Record the host identity
+        id: host
+        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
+        # toolchain is staged, since it records the host's own tools.
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
