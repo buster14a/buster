@@ -3,8 +3,13 @@
 This is a design. A standalone prototype of its two lower layers is validated against clang and measured; nothing in
 the engine is built. It is tracked in [#5717](https://github.com/buster14a/buster/issues/5717), under the wavefront
 engine ([#4961](https://github.com/buster14a/buster/issues/4961)), and it amends the first pass of
-[#5265](https://github.com/buster14a/buster/issues/5265) ("run the directives first"). [The wavefront
-guide](commands/wavefront.md) describes the engine as it is.
+[#5265](https://github.com/buster14a/buster/issues/5265) ("run the directives first"), which is closed into it with
+[#5231](https://github.com/buster14a/buster/issues/5231). [The wavefront guide](commands/wavefront.md) describes the
+engine as it is.
+
+**Status: parked.** It waits for bodies that lower from a fixed snapshot
+([#5863](https://github.com/buster14a/buster/issues/5863)) and for a census of the order file scope needs
+([#5865](https://github.com/buster14a/buster/issues/5865)).
 
 **What is measured and what is planned.** Every count and cycle figure here is from the 9700X, from the prototype's
 record
@@ -20,8 +25,10 @@ workloads are `sqlite3.c`, the three RAD units (`raddbg`, `radbin`, `lnk`), Lua'
 preprocessing that has an order shrinks from a pass over the unit's bytes (#5265: 12.21 M cycles on `sqlite3.c`) to a
 step per directive event (5.16 M in the prototype, 2.56 M when operand tokens are kept with the file), everything that
 reads bytes becomes a pure function of one file, and text between directives is independent in every workload
-measured. Eight ideal workers then cap at 3.6 to 4.8 times one thread on the large units instead of #5265's 2.5 to
-3.3. Three other ways to parallelize were measured and do not hold.
+measured. With eight ideal workers, by arithmetic, the large units then run 3.6 to 4.8 times as fast as one thread
+instead of #5265's 2.5 to 3.3; with file scope and the object writer in order 2.9 to 3.3 times warm, and 2.2 to 2.8
+cold, before a worker costs anything ([below](#eight-ideal-workers-warm)). Three other ways to parallelize were
+measured and do not hold.
 
 ## What a C preprocessor orders
 
@@ -180,8 +187,8 @@ against the store as of the run's clock.
 - **`__LINE__`, `__FILE__` and `__INCLUDE_LEVEL__`** need the run's instance and offset, which it has.
 - **Tasks.** Runs are small (925 bytes on average in `sqlite3.c`, 31 in musl's units), so a task is a stretch of
   consecutive runs, each expanded under its own clock. Cutting inside a run, for `raddbg`'s two generated tables, is
-  [#5231](https://github.com/buster14a/buster/issues/5231)'s problem and its census; this design supplies the cuts
-  that are free.
+  not designed here; [#5231](https://github.com/buster14a/buster/issues/5231) has the census. This design supplies the
+  cuts that are free.
 
 **Runs are independent in every workload measured.** Of 6,878 (`sqlite3.c`) to 584,416 (musl) runs, none ends inside
 a macro invocation, and none ends on a function-like macro's name.
@@ -308,7 +315,7 @@ offsets inside one. Every diagnostic carries that key; the stitch merges by it.
 | diagnostics | a merge by key | |
 
 On a cold start the files' opens, reads and page faults leave the ordered path with the digests. #5265's serial pass
-held them (263 to 775 faults and 2.5 to 11.9 M kernel cycles in their record), which is why its cold ceiling is lower
+held them (263 to 775 faults and 2.5 to 11.9 M kernel cycles in their record), which is why its cold figure is lower
 than its warm one.
 
 ## What does not, and the measurement that says so
@@ -365,11 +372,24 @@ digest `D` as added work, shared out. #5265's column is their `T0_8x`.
 | `radbin` | 43.57 | 4.46 | 7.22 | 6.20 | 2.53 | **3.63** | 2.92 (2.16) |
 | `lnk` | 55.80 | 4.48 | 7.67 | 6.59 | 2.88 | **4.00** | 3.19 (2.43) |
 
-These are ceilings: ideal workers, free threads, and nothing else serial. Eight independent `sqlite3.c` compiles on
-this host are 6.84 of 8 in cycles, the clock caps time near 7.1 of 8
-([#5710](https://github.com/buster14a/buster/issues/5710)), and a second thread has a kernel cost of its own (6.6 M
-cycles on `sqlite3.c` for `--wf-pipe`'s, #5265). On `raddbg` file scope and the object writer (18.22 M) are already a
-larger serial part than the spine.
+**These are one schedule, not ceilings.** The spine runs alone and everything else follows on free, ideal workers. A
+run can start once the spine has passed it, so the order alone does not hold a unit to these figures: the work of the
+two passes and the rest over eight is 6.4 to 6.9 times. What makes them optimistic is what they leave out:
+
+- **File scope and the object writer in order:** the last column. On `raddbg` they are 18.22 M cycles, more than the
+  spine; [#5865](https://github.com/buster14a/buster/issues/5865) asks which of it needs an order.
+- **Bodies are taken as independent.** They write shared tables today
+  ([#5863](https://github.com/buster14a/buster/issues/5863)). Where a function is found only when its caller has been
+  lowered, the last column falls from 3.21 to 2.67 on `raddbg` and from 2.92 to 2.71 on `radbin`, by the recorded
+  schedules of [#5226](https://github.com/buster14a/buster/issues/5226).
+- **A cold process.** With its start and kernel cycles in order (the moonshot B record's cold rows), the last column
+  becomes 2.84, 2.31, 2.20 and 2.37 times for `sqlite3`, `raddbg`, `radbin` and `lnk`. All of this is arithmetic.
+- **The workers themselves.** Their cost is not known. `--wf-pipe`'s second thread takes 6.6 M kernel cycles on
+  `sqlite3.c`, but that pipe grows every table to its maximum and maps a second engine;
+  [#5864](https://github.com/buster14a/buster/issues/5864) prices a worker with small memory that is already faulted in.
+- **The host.** Eight independent warm `sqlite3.c` engines are 6.75 of 8 in cycles and 6.01 times one in time, as the
+  cores run at 4.93 GHz together and 5.55 alone
+  ([record](https://github.com/buster14a/buster-performance/tree/d7c1bf9dc/docs/measurements/wavefront-5709-warm-reset-page-policy-2026-12-21)).
 
 ## Gates before anything is built
 
@@ -379,8 +399,9 @@ larger serial part than the spine.
 2. **The digest in pieces on eight workers**, `raddbg`'s files: wall time within 1.25 times an eighth of the
    single-thread digest, tables byte for byte the serial ones. Refuted if handing out and joining pieces costs more
    than a fifth of the digest's own cycles.
-3. **Batches.** The spine with replay under facts at or under the engine's directive handling on `musl1336` (17.56 M).
-   Refuted if probing 76 facts a replay costs more than interpreting the subtree.
+3. **Batches: dropped.** This stays off in a batch. Its units can be divided among processes without it, and the
+   engine's own header replay handles their directives in 17.56 M cycles on `musl1336`, where the prototype's spine
+   takes 354 M without a replay.
 4. **Text in any order** gives the serial engine's tokens on every corpus of `wf_gates` and under shuffled schedules.
    This is expanded-text parity, which the prototype does not have. Fixtures force each rule:
    - a `__COUNTER__` read by `#if` after uses in text, and an invocation that spans a directive;
@@ -395,7 +416,12 @@ larger serial part than the spine.
    worker that checks its generation before the rollback and stages its result after it. No multi-thread run exists
    yet.
 
-Gates 1 to 6 are all open. The prototype passes none of them: it checks final macro tables and entered headers.
+7. **One thread and the object.** With one worker the build is within 0.5% of `main`'s cold time, and in no case more
+   than 1% slower on any of the seven corpora. Objects are the one-thread engine's at 1, 2, 4 and 8 workers. The gain
+   is cold elapsed time against the same build with one worker, with total core time and peak memory beside it.
+
+All of them but the dropped one are open. The prototype passes none of them: it checks final macro tables and entered
+headers.
 
 ## What the prototype is, and its limits
 
