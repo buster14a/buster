@@ -7,6 +7,7 @@ extern int c9_total;
 double c9_va(int n, ...);
 int c9_ints(int x);
 double c9_values(int x);
+int c9_blocks(int x, int y);
 int c9_cleanup(int x);
 
 void c9_note(int x)
@@ -20,7 +21,7 @@ int main(void)
     for (int x = -2; x < 6; x += 1)
     {
         printf("%d: %d %.17g %d", x, c9_ints(x), c9_values(x), c9_cleanup(x));
-        printf(" %d\n", c9_total);
+        printf(" %d %d\n", c9_blocks(x, 5 - x), c9_total);
     }
     return 0;
 }

@@ -35,6 +35,7 @@ enum WfAlwaysInlineFlags
     WF_AI_NEW_TAGS = 0x80u, // it may define one
     WF_AI_ONE = 0x100u,     // one statement
     WF_AI_BUSY = 0x200u,    // it is being read: a function that reaches itself
+    WF_AI_BLOCKS = 0x400u,  // a statement expression, which a `return` may leave
 };
 
 typedef struct WfAlwaysInlineFn WfAlwaysInlineFn;
@@ -295,6 +296,11 @@ static void wf_ai_read_body_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInli
         flags |= amp != 0u ? WF_AI_WRITES | WF_AI_ADDRESS : 0u;
         semis += (uint32_t)_mm_popcnt_u64(_mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_SEMI)));
         braces += (uint32_t)_mm_popcnt_u64(_mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_LBRACE)));
+        const __m512i next = _mm512_loadu_si512((const void*)(kinds + i + 1u));
+        flags |= (_mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_LPAREN)) &
+                  _mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8(WF_TOK_LBRACE))) != 0u
+                     ? WF_AI_BLOCKS
+                     : 0u;
         const uint64_t ret = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_RETURN));
         returns += (uint32_t)_mm_popcnt_u64(ret);
         last_return = ret != 0u ? i + 63u - (uint32_t)_lzcnt_u64(ret) : last_return;
@@ -692,14 +698,15 @@ static void wf_ai_statements_cold(WfEngine* eng, uint32_t s, uint32_t e)
 }
 
 // A body that returns early: its returns leave their value as a called function's do and jump behind the body, where
-// the value is taken as a call's is.
+// the value is taken as a call's is. A return from a statement expression (blocks) leaves the registers that it pushed on
+// the stack, where a function's own `leave` drops them, so rsp is put back.
 BUSTER_WF_COLD
-static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t end, uint32_t ty, uint8_t dst)
+static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t end, uint32_t ty, bool blocks, uint8_t dst)
 {
     const uint32_t saved_ret = eng->fn_ret_type;
     const uint32_t saved_label = eng->fn_epilogue_label;
     const int32_t saved_sret = eng->fn_sret_slot;
-    const bool saved_main = eng->fn_is_main;
+    const bool saved_jumps = eng->fn_return_jumps;
     const uint32_t saved_cleanups = eng->cleanup_count;
     const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
     const uint32_t cls = is_struct ? wf_sysv_struct_class(eng, ty) : 0u;
@@ -714,16 +721,25 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
         wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, eng->fn_sret_slot);
     }
+    const int32_t rsp_slot = blocks ? wf_frame_sub(eng, 8u) : 0;
+    if (blocks)
+    {
+        wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RSP, WF_REG_RBP, rsp_slot);
+    }
     eng->fn_ret_type = ty;
     eng->fn_epilogue_label = label;
-    eng->fn_is_main = false;
+    eng->fn_return_jumps = false;
     eng->cleanup_count = 0u;
     wf_ai_statements_cold(eng, base + 1u, end);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)label));
+    if (blocks)
+    {
+        wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_RSP, WF_REG_RBP, rsp_slot);
+    }
     eng->fn_ret_type = saved_ret;
     eng->fn_epilogue_label = saved_label;
     eng->fn_sret_slot = saved_sret;
-    eng->fn_is_main = saved_main;
+    eng->fn_return_jumps = saved_jumps;
     eng->cleanup_count = saved_cleanups;
     WfVal result;
     if (is_struct && cls == WF_SYSV_MEMORY)
@@ -814,7 +830,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
     WfVal result;
     if ((f->flags & WF_AI_EARLY) != 0u)
     {
-        result = wf_ai_returning_body_cold(eng, base, end, d->ret_ty, dst);
+        result = wf_ai_returning_body_cold(eng, base, end, d->ret_ty, (f->flags & WF_AI_BLOCKS) != 0u, dst);
     }
     else
     {

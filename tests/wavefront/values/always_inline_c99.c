@@ -30,6 +30,8 @@ AI unsigned char byte(int x) { if (x > 1) return x * 200; return x; }
 AI _Bool flag(int x) { if (x > 1) return x & 4; return 1; }
 AI const char* text(int x) { if (x > 1) return "more"; return "less"; }
 AI int chain(int x) { if (early(x) == 100) return loop(x / 10); return find((const int[]){ 3, 1, 2 }, 3, early(x)) + 10; }
+AI int from_block(int x, int y) { return (y | 1) * ((x | 2) + (y | 4) * ({ if (x > 1) return x + y; x * 5; })) + ({ if (y > 3) return -y; y; }); }
+AI Big big_from_block(int x) { Big b = big(x); b.a[1] += (x | 1) * ({ if (x > 2) return b; x; }); return b; }
 
 double c9_va(int n, ...)
 {
@@ -60,6 +62,17 @@ double c9_values(int x)
 {
     const Big b = big(x);
     return b.a[0] + big(x + 1).a[3] + pair(x).a * pair(x + 1).b + point(x).x * point(x).y + vec(x)[0] + vec(x)[3] + flt(x) + x * flt(x + 1);
+}
+
+// Values wait in registers around calls whose bodies return from statement expressions.
+int c9_blocks(int x, int y)
+{
+    int r = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        r = r * 3 + (x | 1) * ((y | 2) + ((x | 4) * (from_block(x + i, y) + (y | 8) * from_block(y, x + i)))) + (int)big_from_block(x + i).a[1];
+    }
+    return r + (x | 1) * ({ const int k = from_block(x, x); k + 1; });
 }
 
 // The caller's cleanup runs at its own end, not at a return of the body.
