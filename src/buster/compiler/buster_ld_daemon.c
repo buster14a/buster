@@ -4869,6 +4869,22 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
             {
                 continue;
             }
+            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+            {
+                // The atom of a pruned frame isn't the section's bytes, nor will one be whose new relocations leave an
+                // orphan to prune: a full link takes both.
+                const ForeignLinkUnwind* frame = foreign_link_unwind(&entry->converted, obj_id, s);
+                valid = frame == 0 || frame->plan.bytes.length == frame->plan.old_length;
+                if (valid && !rela_unchanged)
+                {
+                    const Elf64_Shdr rhdr = daemon_plan_new_shdr(plan, rela_sec);
+                    valid = !foreign_unwind_orphans(daemon_plan_new_sec_bytes(plan, rela_sec, &rhdr));
+                }
+                if (!valid)
+                {
+                    continue;
+                }
+            }
 
             bool reused = false;
             uint32_t fbegin = 1u;

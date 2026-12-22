@@ -1605,7 +1605,8 @@ static void foreign_link_lane(void* argument)
     {
         foreign_link_build_start(build);
         // The objects' costs, by which the lanes share them: an object's sections and local symbols are what its
-        // import reads. Also build unwind costs for COMDAT/excluded unwind pruning.
+        // import reads. The unwind plans' costs: an object with discarded or excluded sections is pruned, and
+        // another's .eh_frame relocations are only looked through for an orphan.
         const Foreign* foreign = build->foreign;
         const uint32_t object_count = foreign->object_count;
         const uint32_t unwind_count = object_count > 1 ? object_count - 1 : 0;
@@ -1625,7 +1626,7 @@ static void foreign_link_lane(void* argument)
         {
             const ForeignObject* input = &foreign->objects[at + 1];
             const bool prune = input->library == 0 && (input->discarded != 0 || input->excluded_allocated);
-            unwind_cost += prune ? input->relocation_bytes + 64 : 0;
+            unwind_cost += prune ? input->relocation_bytes + 64 : input->library == 0 && input->eh_frame_section != 0 ? input->relocation_bytes / 64 + 4 : 0;
             state->unwind_costs[at] = unwind_cost;
         }
     }

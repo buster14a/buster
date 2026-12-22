@@ -3803,7 +3803,9 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_stack_test(directory, &arena) && passed;
         passed = foreign_section_flags_test(directory, &arena, cross_check) && passed;
         passed = foreign_unwind_test() && passed;
-        passed = foreign_unwind_runtime_test(directory, &arena, cross_check, &system) && passed;
+        passed = foreign_unwind_runtime_test(directory, &arena, cross_check, false, &system) && passed;
+        // ld.lld makes this one's object.
+        passed = (!cross_check || foreign_unwind_runtime_test(directory, &arena, cross_check, true, &system)) && passed;
         passed = foreign_gc_test() && passed;
         passed = foreign_gc_link_test(directory, &arena, cross_check) && passed;
         passed = foreign_strings_test(seed) && passed;
