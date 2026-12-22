@@ -2847,11 +2847,12 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
     const uint32_t cpus = foreign_driver_cpus();
     // The large object's link on its lanes by default, which its link on one lane must write again.
     String8 chosen_bytes = { 0 };
-    for (uint32_t way = 0; built && way < 7; way += 1)
+    // Ways 7 and 8 give --threads, lld's most rather than a count (#5848): 1 for the large object, 3 for the small one.
+    for (uint32_t way = 0; built && way < 9; way += 1)
     {
         const uint64_t saved = arena->length;
         const bool chosen = way == 4 || way == 5;
-        const bool on_large = way == 5 || way == 6;
+        const bool on_large = way == 5 || way == 6 || way == 7;
         const uint32_t most = BUSTER_FOREIGN_DRIVER_LANES < cpus ? BUSTER_FOREIGN_DRIVER_LANES : cpus;
         // Without --lanes, small links pick 1 lane before any worker starts (0 threads); large links start only what their bytes pay for (#4273).
         uint32_t paid = 1;
@@ -2866,7 +2867,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         const uint32_t listed = chosen && on_large ? lane_test_process_cores() : 0;
         const uint32_t cores = listed != 0 ? listed : lane_core_count();
         const uint32_t per_core = cores < paid ? cores : paid;
-        const uint32_t lanes = way == 0 || way == 6 ? 1 : chosen ? (on_large ? per_core : 1) : cpus < 3 ? cpus : 3;
+        const uint32_t lanes = way == 0 || way >= 6 ? 1 : chosen ? (on_large ? per_core : 1) : cpus < 3 ? cpus : 3;
         const uint32_t threads = chosen && on_large && paid > 1 && per_core < 2 ? 1 : lanes - 1;
         ForeignTestPath executable;
         ForeignTestPath counted;
@@ -2886,7 +2887,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         arguments[count++] = (char*)"link-foreign";
         if (!chosen)
         {
-            arguments[count++] = way == 0 || way == 6 ? (char*)"--lanes=1" : (char*)"--lanes=3";
+            arguments[count++] = way == 7 ? (char*)"--threads=1" : way == 8 ? (char*)"--threads=3" : way == 0 || way == 6 ? (char*)"--lanes=1" : (char*)"--lanes=3";
         }
         arguments[count++] = (char*)"-o";
         arguments[count++] = executable;
@@ -3008,7 +3009,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         {
             chosen_bytes = foreign_test_read(arena, executable);
         }
-        if (way == 6 && ran)
+        if ((way == 6 || way == 7) && ran)
         {
             const uint64_t mark = arena->length;
             const String8 one = foreign_test_read(arena, executable);
@@ -3586,6 +3587,34 @@ static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descr
 
 // -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
 // PF_X under execstack (last of the two counts), and links NX under noexecstack, overriding the request.
+// Whether the symbol table of the ELF file `bytes` defines `name`.
+static bool foreign_driver_test_defines(String8 bytes, const char* name)
+{
+    ForeignDriverSymbolsTable symbols = foreign_driver_symbols_table(bytes);
+    Elf64_Sym symbol = { 0 };
+    const uint32_t found = foreign_driver_symbols_find(&symbols, name, &symbol);
+    return found != 0 && symbol.st_shndx != SHN_UNDEF;
+}
+
+// The program headers of `type` in `bytes`, UINT32_MAX for bytes that aren't an ELF file's.
+static uint32_t foreign_driver_test_segments(String8 bytes, uint32_t type)
+{
+    Elf64_Ehdr header = { 0 };
+    uint32_t count = UINT32_MAX;
+    if (bytes.pointer != 0 && bytes.length >= sizeof(header))
+    {
+        memcpy(&header, bytes.pointer, sizeof(header));
+        count = header.e_phoff <= bytes.length && header.e_phnum <= (bytes.length - header.e_phoff) / sizeof(Elf64_Phdr) ? 0 : UINT32_MAX;
+    }
+    for (uint32_t i = 0; count != UINT32_MAX && i < header.e_phnum; i += 1)
+    {
+        Elf64_Phdr program;
+        memcpy(&program, bytes.pointer + header.e_phoff + i * sizeof(program), sizeof(program));
+        count += program.p_type == type ? 1 : 0;
+    }
+    return count;
+}
+
 static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     {
@@ -4447,7 +4476,7 @@ static void foreign_driver_test_gnu_property(String8 bytes, bool* has_section, u
 // checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
 // unchecked libraries (#4947); --no-undefined and -z defs/-z undefs are the separate own-references check
 // (#5043), refusing a shared library's own unresolved references while leaving needed libraries' alone. The kernel link's other options (#4962) are taken as what the output already
-// is, except --build-id=none and a malformed max-page-size, which are refused by name.
+// is, except a malformed max-page-size, which is refused by name.
 static void foreign_driver_test_link_options(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
 {
     ForeignTestPath poison;
@@ -6926,12 +6955,92 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
         {
             char* arguments[] = {
+                (char*)"--build-id=sha1",
                 (char*)"--build-id=none",
                 files->objects[FOREIGN_DRIVER_TEST_START],
             };
-            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "build_id_none", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--build-id=none'"),
-                                "--build-id=none is refused by name", diagnostic.pointer);
+            // --build-id=none (#5848), last of them: no note, no section of it and no PT_NOTE, as GNU ld and lld write.
+            const String8 without = foreign_driver_test_invoke(tally, directory, "build_id_none", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            uint32_t descriptor = 0;
+            foreign_test_expect(tally, without.pointer != 0 && foreign_driver_test_note_id(without, &descriptor) == 0 && foreign_driver_test_segments(without, PT_NOTE) == 0,
+                                "--build-id=none writes no build ID and no PT_NOTE", 0);
+            char* again[] = {
+                (char*)"--build-id=none",
+                (char*)"--build-id",
+                files->objects[FOREIGN_DRIVER_TEST_START],
+            };
+            const String8 with = foreign_driver_test_invoke(tally, directory, "build_id_again", "-o", again, BUSTER_ARRAY_LENGTH(again), true, 42, arena);
+            foreign_test_expect(tally, with.pointer != 0 && foreign_driver_test_note_id(with, &descriptor) != 0 && foreign_driver_test_segments(with, PT_NOTE) == 1,
+                                "a --build-id after --build-id=none writes the note", 0);
+        }
+        {
+            // A link of its own hash style and one that says nothing write the same file under every spelling of lld's
+            // --color-diagnostics (#5848); a value lld refuses is refused.
+            static const char* const spellings[] = { "--color-diagnostics", "--color-diagnostics=always", "--color-diagnostics=auto", "--color-diagnostics=never", "--no-color-diagnostics", "-color-diagnostics" };
+            char* plain[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+            };
+            const String8 expected = foreign_driver_test_invoke(tally, directory, "color_plain", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(spellings); i += 1)
+            {
+                char* arguments[] = {
+                    (char*)spellings[i],
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                };
+                const String8 linked = foreign_driver_test_invoke(tally, directory, "color", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+                foreign_test_expect(tally, foreign_driver_test_same(expected, linked), "--color-diagnostics changes no output byte", spellings[i]);
+            }
+            static const char* const refused[] = { "--color-diagnostics=sometimes", "--threads=0", "--threads=two", "--threads=" };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
+            {
+                char* arguments[] = {
+                    (char*)refused[i],
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                };
+                const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "option_value", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, refused[i]), "a value lld refuses is refused by name", diagnostic.pointer);
+            }
+        }
+        {
+            // --start-lib and --end-lib (#5848): an object between them is loaded only for a name something needs, as
+            // lld and gold load it, whatever --whole-archive says, and one that isn't clashes with nothing.
+            char* unneeded[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                (char*)"--whole-archive",
+                (char*)"--start-lib",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_LIB],
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+                (char*)"--end-lib",
+            };
+            const String8 left_out = foreign_driver_test_invoke(tally, directory, "start_lib_unneeded", "-o", unneeded, BUSTER_ARRAY_LENGTH(unneeded), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_defines(left_out, "_start") && !foreign_driver_test_defines(left_out, "driver_defsymmed"),
+                                "an unneeded object between --start-lib and --end-lib isn't linked", 0);
+            char* needed[] = {
+                (char*)"-u",
+                (char*)"driver_defsymmed",
+                (char*)"--start-lib",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_LIB],
+                (char*)"--end-lib",
+                files->objects[FOREIGN_DRIVER_TEST_START],
+            };
+            const String8 loaded = foreign_driver_test_invoke(tally, directory, "start_lib_needed", "-o", needed, BUSTER_ARRAY_LENGTH(needed), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_defines(loaded, "driver_defsymmed"), "a needed object between --start-lib and --end-lib is linked", 0);
+            static const char* const pairs[][4] = {
+                { "--start-lib", "--start-lib", "--end-lib", "it is inside another --start-lib" },
+                { "--start-lib", "--end-lib", "--end-lib", "no --start-lib is before it" },
+                { "--start-lib", "--end-lib", "--start-lib", "no --end-lib is after it" },
+            };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pairs); i += 1)
+            {
+                char* arguments[] = {
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    (char*)pairs[i][0],
+                    (char*)pairs[i][1],
+                    (char*)pairs[i][2],
+                };
+                const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "start_lib_pairs", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, pairs[i][3]), "an unpaired --start-lib or --end-lib is refused, saying why", diagnostic.pointer);
+            }
         }
         {
             char* arguments[] = {

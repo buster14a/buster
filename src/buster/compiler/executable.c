@@ -241,6 +241,7 @@
 // The build ID's hash, and its note: Elf64_Nhdr, "GNU" and its NUL, and the hash. BUSTER_EXECUTABLE_NOTE_BYTES is
 // the default style's note; a --build-id style's descriptor may be longer (#5044), up to the max the note buffer holds.
 #define BUSTER_EXECUTABLE_BUILD_ID_BYTES 16
+#define BUSTER_EXECUTABLE_BUILD_ID_NONE 5
 #define BUSTER_EXECUTABLE_BUILD_ID_MAX_BYTES 1024
 #define BUSTER_EXECUTABLE_NOTE_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES)
 #define BUSTER_EXECUTABLE_NOTE_MAX_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_MAX_BYTES)
@@ -795,7 +796,8 @@ struct ExecutableOptions
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
-    // bytes), 4 build_id's build_id_length bytes exactly. The fixed layout only; a scripted layout keeps its own.
+    // bytes), 4 build_id's build_id_length bytes exactly, BUSTER_EXECUTABLE_BUILD_ID_NONE no note (#5848). A scripted
+    // layout writes its own hash for every style but the last.
     uint32_t build_id_style;
     const uint8_t* build_id;
     uint32_t build_id_length;

@@ -9,7 +9,7 @@ link order. It does not invoke a system linker to produce its output.
 ```text
 build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared]
     [-soname NAME] [--dynamic-linker PATH] [--no-dynamic-linker]
-    [--lanes N] [-s|--strip-all] [-S|--strip-debug] [--time]
+    [--lanes N|--threads N] [-s|--strip-all] [-S|--strip-debug] [--time]
     [--gc-sections|--no-gc-sections]
     [--merge-strings|--no-merge-strings]
     [--merge-debug-strings|--no-merge-debug-strings]
@@ -40,7 +40,8 @@ dynamic symbol table and runtime dependencies, and `-S` and `--strip-debug`
 omit the DWARF alone. `--lanes N` runs the resolution,
 the conversion and the writer on N lanes, at most one per CPU the process
 may run on: lanes past those share CPUs, and each of their syncs waits for a
-lane the scheduler has set aside. Without it, a link runs on the lanes its
+lane the scheduler has set aside. `--threads N` is lld's: at most N of the lanes
+the link would take without either (#5848). Without `--lanes`, a link runs on the lanes its
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
 its objects and of the archives under `--whole-archive`
 (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
@@ -139,8 +140,8 @@ the output for them. `-z max-page-size=N` sets a scripted layout's segment
 alignment and `--orphan-handling=` is recorded for its orphans;
 `--fatal-warnings`, `--no-warn-rwx-segments` and `--discard-none` are taken as
 what the output already is (#4962); `--build-id=<kind>` selects `sha1`, `md5`,
-`uuid` or `0xHEX` (`none` is refused; an unrecognized style warns and keeps
-the writer's own hash, #5044).
+`uuid` or `0xHEX`, or with `none` no note (#5848); an unrecognized style warns
+and keeps the writer's own hash (#5044).
 
 Runtime search paths use `-rpath PATH`, `--rpath PATH`, either equals form,
 or `-R PATH` / `-RPATH`. `-R` follows lld's alias for `--rpath`; an existing
