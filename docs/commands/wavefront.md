@@ -582,7 +582,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     rounding mode and 2^63 correction, and width-matched `fld`/`fstp` for float and double), never through a
     `double` intermediate; `__int128` uses libgcc's x87 helpers. Every integer width/signedness, 2^53+1, 2^63,
     2^64-1 and 128-bit values round trip, fractional truncation, `_Bool` and truth in `!`, `&&`, `||`, `?:` and
-    statements, bit-fields, assignments, arguments, returns and conditional arms; checked at every tile target too.
+    statements, bit-fields (including automatic positional, designated and compound-literal initialization and
+    compound assignment), `__int128` compound assignment from floating values, floating-to-integer casts in integer
+    constant expressions (enums, array bounds, case labels and `_Static_assert`), assignments, arguments, returns
+    and conditional arms; checked at every tile target too and compiled under ASan+UBSan in `san`.
   - `i128_array.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): one-dimensional signed and unsigned
     `__int128` array subscripts have 16-byte width and match `__int128`/`unsigned __int128` in `_Generic` for
     file-scope and local arrays; values with nonzero high 64 bits round-trip through array stores and loads with both
