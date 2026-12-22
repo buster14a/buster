@@ -8,6 +8,8 @@
 //   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
 //   - Loop transform T1's report-only recognizer (#4967 T1.1, c_wavefront_opt_t1.c): --t1-self-test runs its shape
 //     fixtures; --t1-report (with --t1-list for one line a sum) counts strict floating sums in nests over --file/--batch.
+//   - --run-b2: --ctest's and --op-families' programs also run as B2's machine operations, which must do what the IR does
+//     (#5833, wf_opt_b2_exec.c).
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
@@ -25,6 +27,7 @@
 #include <buster/compiler/c_wavefront_opt_t1.c>
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
+#include "wf_opt_b2_exec.c"
 
 static WfEngine b1_eng;
 static WfOptCtx b1_opt;
@@ -215,7 +218,95 @@ static bool b1_find_func_by_name(const WfOptModule* mod, const char* name, uint3
     return found;
 }
 
-static bool b1_run_interp_main(const WfOptModule* mod, WfOptInterpResult* out_res)
+// Programs that B2's machine operations cannot run, and why (#5833): each must be refused with this message, and every
+// other program must do in them what it does in the IR.
+typedef struct B1B2Refusal B1B2Refusal;
+struct B1B2Refusal
+{
+    const char* name;
+    const char* why;
+};
+
+#define BUSTER_B1_ABI_REFUSAL "call passes or returns a type that B2 does not pass as the ABI does"
+#define BUSTER_B1_TLS_REFUSAL "RIP-relative address of a thread-local object"
+#define BUSTER_B1_SHORT_REFUSAL "no conversion from an 8- or 16-bit integer to floating point"
+static const B1B2Refusal b1_b2_refusals[] = {
+    { "00204.c", BUSTER_B1_ABI_REFUSAL },                         // long double (#5829)
+    { "static_inline_proto_narrow_args", BUSTER_B1_ABI_REFUSAL }, // __int128 (#5829)
+    { "i128_helpers_not_leaf", BUSTER_B1_ABI_REFUSAL },           // __int128 (#5829)
+    { "static_tls_initializers", BUSTER_B1_TLS_REFUSAL },         // #5829
+    { "tls_addr", BUSTER_B1_TLS_REFUSAL },                        // #5829
+    { "function_pointer_calls", BUSTER_B1_SHORT_REFUSAL },        // #5947
+};
+
+typedef struct B1B2Tally B1B2Tally;
+struct B1B2Tally
+{
+    uint32_t matched;
+    uint32_t refused;
+    uint32_t stopped; // refused by the IR interpreter first
+    uint64_t steps;
+    uint64_t ir_ns;
+    uint64_t machine_ns;
+};
+
+static bool b1_run_b2 = false;
+static B1B2Tally b1_b2_tally;
+
+// Runs main as IR and as B2's machine operations, and leaves the IR's result in OUT_RES. False, after saying why, when
+// the operations do something else.
+static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterpVal* args, uint32_t argc, WfOptInterpResult* out_res)
+{
+    const char* why = NULL;
+    for (size_t i = 0u; i < sizeof(b1_b2_refusals) / sizeof(b1_b2_refusals[0]); i += 1u)
+    {
+        why = strcmp(name, b1_b2_refusals[i].name) == 0 ? b1_b2_refusals[i].why : why;
+    }
+    B2xPair* const pair = (B2xPair*)malloc(sizeof(B2xPair));
+    B2xCode code;
+    const bool compiled = b2x_compile(&code, mod);
+    bool ok = pair != NULL && code.outs != NULL;
+    if (ok)
+    {
+        b2x_open(pair, mod, &code, UINT64_C(1000000000));
+        const enum B2xVerdict v = b2x_run_program(pair, wf_opt_mod_find_sym(mod, "main", 4u), args, argc);
+        const bool refused = why != NULL && v == B2X_REFUSED && strstr(pair->why, why) != NULL;
+        ok = v == B2X_IR_STOPPED || (compiled && (why != NULL ? refused : v == B2X_MATCH));
+        if (!ok)
+        {
+            fprintf(stderr, "  FAIL [%s]: as B2's machine operations it %s%s: %s\n", name, compiled ? "" : "has a function that is not compiled, and ", b2x_verdict_names[v], pair->why);
+        }
+        b1_b2_tally.matched += v == B2X_MATCH ? 1u : 0u;
+        b1_b2_tally.refused += refused ? 1u : 0u;
+        b1_b2_tally.stopped += v == B2X_IR_STOPPED ? 1u : 0u;
+        b1_b2_tally.steps += pair->machine_res.steps;
+        b1_b2_tally.ir_ns += pair->ir_ns;
+        b1_b2_tally.machine_ns += pair->machine_ns;
+        *out_res = pair->ir_res;
+        memset(&pair->ir_res, 0, sizeof(pair->ir_res));
+        b2x_close(pair);
+    }
+    else
+    {
+        fprintf(stderr, "  FAIL [%s]: out of memory for its machine operations\n", name);
+    }
+    b2x_free(&code);
+    free(pair);
+    return ok;
+}
+
+static void b1_print_b2(const char* what)
+{
+    if (b1_run_b2)
+    {
+        printf("%s as B2's machine operations: %u match the IR, %u refused as expected, %u stopped in the IR (%llu operations, %.0f ms beside the IR's %.0f ms)\n", what,
+               b1_b2_tally.matched, b1_b2_tally.refused, b1_b2_tally.stopped, (unsigned long long)b1_b2_tally.steps, (double)b1_b2_tally.machine_ns / 1e6, (double)b1_b2_tally.ir_ns / 1e6);
+        memset(&b1_b2_tally, 0, sizeof(b1_b2_tally));
+    }
+}
+
+// NAME is the program's, for --run-b2's messages.
+static bool b1_run_interp_main(const WfOptModule* mod, const char* name, WfOptInterpResult* out_res)
 {
     bool ok = false;
     memset(out_res, 0, sizeof(*out_res));
@@ -238,7 +329,19 @@ static bool b1_run_interp_main(const WfOptModule* mod, WfOptInterpResult* out_re
             args[1].v.u64 = 0u;
             argc = 2u;
         }
-        ok = wf_opt_interp_run(mod, "main", args, argc, UINT64_C(1000000000), out_res);
+        if (b1_run_b2)
+        {
+            const bool same = b1_run_both(mod, name, args, argc, out_res);
+            ok = same && out_res->ok;
+            if (!same && out_res->ok)
+            {
+                snprintf(out_res->msg, sizeof(out_res->msg), "its machine operations do something else");
+            }
+        }
+        else
+        {
+            ok = wf_opt_interp_run(mod, "main", args, argc, UINT64_C(1000000000), out_res);
+        }
     }
     else
     {
@@ -1129,7 +1232,7 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             WfOptInterpResult ir;
-            if (!b1_run_interp_main(&mod, &ir))
+            if (!b1_run_interp_main(&mod, tc->name, &ir))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: interp err=%u (%s)\n", tc->name, (unsigned)ir.err, ir.msg);
                 wf_opt_interp_result_destroy(&ir);
@@ -1151,6 +1254,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_interp_result_destroy(&ir);
         }
         printf("[op_families] %u/%u PASS\n", passed, ncases);
+        b1_print_b2("op_families");
         wf_opt_ir_arena_destroy(&vscratch);
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -1572,7 +1676,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                 if (tc_ok && expected_refusal != WF_INTERP_OK)
                 {
                     WfOptInterpResult ir;
-                    if (b1_run_interp_main(&mod, &ir) || ir.err != expected_refusal)
+                    if (b1_run_interp_main(&mod, base, &ir) || ir.err != expected_refusal)
                     {
                         fprintf(stderr, "  FAIL [%s]: expected interp refusal err=%u, got ok=%d err=%u (%s)\n",
                                 base, (unsigned)expected_refusal, ir.ok ? 1 : 0, (unsigned)ir.err, ir.msg);
@@ -1587,7 +1691,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                 else if (tc_ok)
                 {
                     WfOptInterpResult ir;
-                    if (!b1_run_interp_main(&mod, &ir))
+                    if (!b1_run_interp_main(&mod, base, &ir))
                     {
                         const char* const ob = ir.stdout_buf != NULL ? ir.stdout_buf : "";
                         const uint32_t tail_off = ir.stdout_len > 140u ? (ir.stdout_len - 140u) : 0u;
@@ -1636,6 +1740,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
             printf("[ctest] %u/%u PASS (failed=%u, expected UB refusals=%u, insts=%llu, interp_steps=%llu, b1_ms=%.2f)\n",
                    passed, cnt, failed, refused, (unsigned long long)total_insts,
                    (unsigned long long)total_steps, (double)total_b1_ns / 1e6);
+            b1_print_b2("ctest");
             ok = (failed == 0u && (only_test != NULL || passed >= 220u));
             wf_opt_ir_arena_destroy(&vscratch);
             wf_opt_ssa_destroy(&ssa);
@@ -2158,6 +2263,10 @@ int main(int argc, char** argv)
         if (strcmp(argv[i], "--op-families") == 0)
         {
             run_op_fam = true;
+        }
+        else if (strcmp(argv[i], "--run-b2") == 0)
+        {
+            b1_run_b2 = true;
         }
         else if (strcmp(argv[i], "--ctest") == 0 && i + 1 < argc)
         {
