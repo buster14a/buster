@@ -2696,7 +2696,6 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
         {
             wf_check_fn_aligns_cold(eng);
-            ok = !eng->failed;
         }
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
@@ -2721,7 +2720,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             uint32_t measured_size = 0u;
             uint32_t measured_fdes = 0u;
-            ok = wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
+            // A unit that the checks above refused builds no output.
+            ok = !eng->failed && wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
             eh_layout.frame_size = measured_size;
             eh_layout.fdes = measured_fdes;
         }
