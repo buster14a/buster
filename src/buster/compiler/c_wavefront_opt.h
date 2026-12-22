@@ -454,6 +454,15 @@ struct WfOptUnitStore
     uint32_t fallback_ref_cap;
 };
 
+#define BUSTER_WF_OPT_MAX_WIDE_FNS 256u
+
+typedef struct WfOptWideFn WfOptWideFn;
+struct WfOptWideFn
+{
+    uint32_t ident_id;
+    uint32_t ty;
+};
+
 typedef struct WfOptCtx WfOptCtx;
 struct WfOptCtx
 {
@@ -525,6 +534,12 @@ struct WfOptCtx
     bool emitting_fallback;
     bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
     char fallback_diag[160];
+    // Functions that take or return a wide vector (#5849): called ones whose linkage the end of the unit decides, and
+    // old-style definitions with internal linkage, whose bindings have no parameter types.
+    WfOptWideFn wide_calls[BUSTER_WF_OPT_MAX_WIDE_FNS];
+    WfOptWideFn wide_old_style[BUSTER_WF_OPT_MAX_WIDE_FNS];
+    uint32_t wide_call_count;
+    uint32_t wide_old_style_count;
     // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
     void (*fell_back)(const char* name, uint32_t length, const char* why);
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK

@@ -44,9 +44,17 @@ into the text after a flush at the function's end, so a long function whose prol
 same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
-variadic function or with over 96 bytes of stack arguments. `tests/wavefront/values/request_align.c` compares
-layouts and placements with clang, and `unwind.c`'s
+variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+`tests/wavefront/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
+
+**Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
+area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
+(`wf_call_align_stack_cold`), and loads the slot after the call; other calls keep their `sub` and `add`. `va_arg` rounds
+the overflow area's pointer to the type's alignment. In the callee the arguments start 16 bytes above rbp, so rbp is 16
+below a multiple of the largest parameter alignment, and `wf_local_align_slot_cold` places over-aligned locals from
+there. Only a local that needs more than the parameters do realigns the frame, whose record then goes 16 below such a
+multiple too, so that the copied arguments keep their alignment.
 
 ## Drivers and tools
 
@@ -731,6 +739,14 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
     clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
     under ASan+UBSan in `san`.
+  - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
+    the two sides of calls with arguments aligned to 32, 64 and 4,096 bytes, by `_Alignas`, `aligned`, a nested member,
+    a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
+    area, with calls among the arguments, and in callees whose own locals need more, less or as much. Every callee prints
+    its parameters' misalignment. `aligned_args_main.c` calls at eight stack depths 16 bytes apart. The fixture is paired,
+    checked at every tile target and compiled in `san` as `variadic_long_double`'s is. Every pairing names
+    `-march=x86-64`: a gcc whose default target has AVX passes the vector in a register. No call is in a function with a
+    variable length array: clang `-O0` itself doesn't align the area there, though gcc does.
   - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
     soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
     subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,
@@ -1887,6 +1903,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
 - `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
+  against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -1922,6 +1940,27 @@ ones it has (`c_wavefront_c17_cold.c`):
 - With `buster-wf-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
   operations have one sequence for every target.
 - The value fixture `baseline_isa.c` compares all of them with clang.
+
+## Vectors wider than 16 bytes with an AVX target (#5849)
+
+With AVX the x86-64 psABI passes and returns a 32-byte vector in `ymm` registers, with AVX-512 a 64-byte one in `zmm`, and so
+too most structs and unions that hold just one. `--wf-opt` turns `-march` into `__AVX2__` and `__AVX512F__`, but its functions
+pass all of these in memory. Clang's and gcc's code also expects such memory to have the vector's own alignment, and the
+lowering gives it 16 bytes ([#6029](https://github.com/buster14a/buster/issues/6029)). So with an AVX `-march` or `-mavx`,
+at every level, a type that is or holds a vector wider than 16 bytes is refused by name where it could cross to another
+object by value:
+
+- the definition of a function with external linkage, `weak` and `hidden` ones too, and a global alias of a static function;
+- a call of a function that the unit doesn't define with internal linkage, an unnamed or unprototyped argument included;
+- a call through a pointer, also when it is spelled `(f)(x)` or `(*f)(x)`;
+- `va_arg`;
+- a static function whose address is taken, since other code may call it.
+
+A call that stays in the unit keeps both sides on one convention and compiles: `<immintrin.h>`'s functions are static inline.
+So does passing a pointer to such a type. Without AVX nothing is refused, and 8- and 16-byte vectors follow the psABI on every
+target. `buster-wf-cc` ignores `-march` and has none of this code. `wf_opt_check_wide_functions_cold` (`c_wavefront_opt.c`)
+decides linkage and address-taking from the finished unit's symbols and relocations. `wf_opt_test`'s `wide_vector_abi` cases
+cover each refusal and each accepted form, on four targets and at two levels, and `opt_exec/wide_local.c` runs what is accepted.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 

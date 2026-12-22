@@ -221,9 +221,9 @@ __asm__(
 #define BUSTER_WF_MOP_MID_FLUSH_AT (BUSTER_WF_MOP_RING_CAP - 256u)
 #define BUSTER_WF_PROLOG_TRIM_MAX_MOPS (BUSTER_WF_MOP_MID_FLUSH_AT - BUSTER_WF_MOP_FLUSH_AT)
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
-// The longest frame realignment stub wf_realign_frame_cold writes: 40 bytes and 14 per copied stack argument qword, up
+// The longest frame realignment stub wf_realign_frame_cold writes: 44 bytes and 14 per copied stack argument qword, up
 // to 12.
-#define BUSTER_WF_REALIGN_BYTES_MAX 208u
+#define BUSTER_WF_REALIGN_BYTES_MAX 212u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
 #define BUSTER_WF_MAX_MACROS 32768u
@@ -2464,7 +2464,6 @@ struct WfEngine
     bool fn_is_main;
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
-    uint8_t fn_n_stack_params;
     uint8_t fn_peak_callee;
     uint16_t fn_nparams; // of cur_param_ids, for the function being lowered
     int32_t fn_va_save_slot;
@@ -3035,6 +3034,10 @@ struct WfEngine
     uint32_t decl_req_align;
     uint32_t spec_td_align;
     uint32_t fn_local_align;
+    // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
+    // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
+    uint32_t fn_n_stack_params;
+    uint32_t fn_param_align;
     uint32_t rodata_align;
     uint32_t data_align;
     uint32_t bss_align;
@@ -3183,6 +3186,10 @@ static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfB
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
+static inline bool wf_opt_avx_target(const WfEngine* eng);
+BUSTER_WF_COLD static void wf_opt_wide_call_cold(WfEngine* eng, uint32_t fn_id, WfBind fn_bind, uint32_t ty);
+BUSTER_WF_COLD static void wf_opt_wide_va_arg_cold(WfEngine* eng, uint32_t ty);
+BUSTER_WF_COLD static void wf_opt_wide_definition_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_type, uint32_t nparams, bool is_static);
 BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
 static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);

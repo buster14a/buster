@@ -237,6 +237,10 @@ struct WfVlUnit
 // and va_arg long doubles (mixed with int, double and __int128 arguments and va_copy). Each file is built by
 // wavefront, clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's main, must print the
 // same values; both files are checked at every tile target too.
+// aligned_args_callee.c and aligned_args_caller.c are the two sides of calls with arguments whose types are aligned to more
+// than 16 bytes (#6029): named and variadic, first in the argument area, after eightbytes that leave a gap and more than 255
+// eightbytes into it, at eight depths of the stack, and in the callee beside locals that need more, less and as much. Every
+// pairing must print the same values, and each parameter's address must be a multiple of its alignment.
 // bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 // pointer target or bit-field to 0 or 1 (#5563, #5593).
 // expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -2490,7 +2494,8 @@ static void wf_vl_long_double_header(WfFx* fx)
 // The caller and callee sides of calls, NAME_callee.c and NAME_caller.c. Each side is built by wavefront, clang at -O0 and -O2 and,
 // where installed, gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with
 // clang -O0 prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
-// default is C23, where () declares no parameters).
+// default is C23, where () declares no parameters). -march=x86-64 is wavefront's target: Ubuntu 26.04's amd64v3 gcc has AVX2 by
+// default and passes a 32-byte vector in a register.
 static void wf_vl_pairs(WfFx* fx, const char* name)
 {
     static const char* const sides[2] = { "callee", "caller" };
@@ -2507,7 +2512,7 @@ static void wf_vl_pairs(WfFx* fx, const char* name)
     {
         const char* const build = builds[b / 2u];
         const char* const program = b / 2u == 1u ? fx->cc : b / 2u >= 3u ? "gcc" : fx->clang;
-        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s -c '%s_%s.c' -o %s-%s.o", b / 2u == 1u ? "" : strchr(build, '-'), where, sides[b % 2u], sides[b % 2u], build) && ok;
+        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s -c '%s_%s.c' -o %s-%s.o", b / 2u == 1u ? "" : wf_vl_path("-march=x86-64 %s", strchr(build, '-')), where, sides[b % 2u], sides[b % 2u], build) && ok;
     }
     for (uint32_t p = 0u; p < count * count && ok; p += 1u)
     {
@@ -2532,6 +2537,11 @@ static void wf_vl_pairs(WfFx* fx, const char* name)
 static void wf_vl_variadic_long_double(WfFx* fx)
 {
     wf_vl_pairs(fx, "variadic_long_double");
+}
+
+static void wf_vl_aligned_arguments(WfFx* fx)
+{
+    wf_vl_pairs(fx, "aligned_args");
 }
 
 static void wf_vl_prototype_declarators(WfFx* fx)
@@ -2985,6 +2995,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_old_declarators,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
+    wf_vl_aligned_arguments,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,

@@ -1973,17 +1973,27 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     eng->data_reloc_max_off = next.reloc_max_off;
 }
 
-// Moves the frame's next slot, just taken for a local that needs alignment al, down to a multiple of al when al is
-// above the 16 the frame keeps anyway, and has the function realign its frame to al (#5571).
+// Moves the frame's next slot, just taken for a local that needs alignment al above 16, down to an address that has it,
+// and has the function realign its frame to al (#5571). Slots count from rbp, which a realigned frame has at a multiple
+// of al. With a stack parameter aligned above 16 (#6029) the arguments, 16 above rbp, are at that multiple instead, and
+// a local that asks for no more than the parameters do needs no realigned frame.
+BUSTER_WF_PRESERVE_COLD
+static void wf_local_align_slot_cold(WfEngine* eng, uint32_t al)
+{
+    const uint32_t param_align = eng->fn_n_stack_params != 0u ? eng->fn_param_align : 0u;
+    const uint32_t bias = param_align != 0u ? 16u : 0u;
+    eng->fn_next_slot = (int32_t)((((uint32_t)eng->fn_next_slot - bias) & ~(al - 1u)) + bias);
+    if (al > param_align && al > eng->fn_local_align)
+    {
+        eng->fn_local_align = al;
+    }
+}
+
 static inline __attribute__((always_inline)) void wf_local_align_slot(WfEngine* eng, uint32_t al)
 {
     if (BUSTER_UNLIKELY(al > 16u))
     {
-        eng->fn_next_slot = (int32_t)((uint32_t)eng->fn_next_slot & ~(al - 1u));
-        if (al > eng->fn_local_align)
-        {
-            eng->fn_local_align = al;
-        }
+        wf_local_align_slot_cold(eng, al);
     }
 }
 
@@ -30499,6 +30509,8 @@ static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile,
 //
 //     lea  r11, [rbp - (8 * pushes + 16 + 8 * stack qwords)]
 //     and  r11, -align
+//     sub  r11, 16                         ; only with a stack parameter aligned above 16 (#6029): the copied
+//                                          ; arguments, not the record, are at the multiple
 //     lea  rsp, [r11 - frame]              ; the body's frame, below the new record
 //     mov  [r11], rbp                      ; the new record: the prologue's rbp ...
 //     mov  r10, [rbp + 8]
@@ -30557,6 +30569,7 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
         const int32_t neg_frame = -(int32_t)frame;
         static const uint8_t lea_r11[3] = { 0x4Cu, 0x8Du, 0x9Du };
         static const uint8_t and_r11[3] = { 0x49u, 0x81u, 0xE3u };
+        static const uint8_t sub_r11_16[4] = { 0x49u, 0x83u, 0xEBu, 0x10u };
         static const uint8_t lea_rsp[3] = { 0x49u, 0x8Du, 0xA3u };
         static const uint8_t record[11] = { 0x49u, 0x89u, 0x2Bu, 0x4Cu, 0x8Bu, 0x55u, 0x08u, 0x4Du, 0x89u, 0x53u, 0x08u };
         static const uint8_t tail[8] = { 0x4Cu, 0x89u, 0xDDu, 0xE9u, 0x00u, 0x00u, 0x00u, 0x00u };
@@ -30566,6 +30579,11 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
         memcpy(b + n, and_r11, 3u);
         memcpy(b + n + 3u, &neg_align, 4u);
         n += 7u;
+        if (stack_qwords != 0u && eng->fn_param_align != 0u)
+        {
+            memcpy(b + n, sub_r11_16, 4u);
+            n += 4u;
+        }
         memcpy(b + n, lea_rsp, 3u);
         memcpy(b + n + 3u, &neg_frame, 4u);
         n += 7u;
@@ -30649,6 +30667,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     uint32_t n_gp = 0u;
     uint32_t n_fp = 0u;
     uint32_t n_stack = 0u;
+    uint32_t param_align = 0u;
     const bool ret_is_st = (ret_type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
     if (ret_is_st && wf_sysv_struct_class(eng, ret_type) == WF_SYSV_MEMORY)
     {
@@ -30803,9 +30822,11 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             else
             {
                 const uint32_t qws = (ssz + 7u) >> 3;
-                if (wf_type_align(eng, pty) >= 16u)
+                const uint32_t al = wf_type_align(eng, pty);
+                if (al >= 16u)
                 {
-                    n_stack = (n_stack + 1u) & ~1u;
+                    n_stack = (n_stack + al / 8u - 1u) & ~(al / 8u - 1u);
+                    param_align = al > 16u && al > param_align ? al : param_align;
                 }
                 const int32_t in_disp = 16 + (int32_t)(n_stack * 8u);
                 n_stack += (qws > 0u ? qws : 1u);
@@ -30866,7 +30887,8 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     }
     eng->fn_n_gp_params = (uint8_t)n_gp;
     eng->fn_n_fp_params = (uint8_t)n_fp;
-    eng->fn_n_stack_params = (uint8_t)n_stack;
+    eng->fn_n_stack_params = n_stack;
+    eng->fn_param_align = param_align;
     eng->undo_count = uc;
     eng->fn_next_callee = (uint8_t)next_callee;
     return (uint64_t)eng->mop_count;
@@ -30936,6 +30958,12 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->cur_fn_name_id = fn_id;
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
+#if BUSTER_WF_OPT
+    if (has_special_params && wf_opt_avx_target(eng))
+    {
+        wf_opt_wide_definition_cold(eng, fn_id, ret_type, nparams, is_static);
+    }
+#endif
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
         eng->goto_label_count = 0u;
