@@ -5,7 +5,7 @@
 //   2. K-Match SSA value-flow, side-effect ordering, and fold legality (single-use + mem-epoch barrier safety).
 //   3. K-RA formal physical-register & spill-slot non-interference certificate + parallel phi-edge simulation.
 //   4. Loop-depth-weighted (10^depth) static spill & machine-instruction quality accumulator.
-//   5. Deterministic WFMOP1 + CRC32C binary exporter for #5525 (Opt-10 / B4 Machine Encoder Bake-Off).
+//   5. Deterministic WFMOP1 + CRC32C binary exporter of the allocator's output.
 // Zero recursion, single return per function, zero goto.
 #pragma once
 
@@ -1574,7 +1574,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
 }
 
 // ---------------------------------------------------------------------------
-// WFMOP1 Binary Dump Writer (Handoff to #5525 Opt-10 / B4 Machine Encoder Bake-Off)
+// WFMOP1 Binary Dump Writer
 // ---------------------------------------------------------------------------
 
 typedef struct WfOptMopDumpWriter WfOptMopDumpWriter;

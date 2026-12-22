@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <buster/compiler/c_wavefront.c>
 #include "wf_cli.c"
+#include "wf_mops.c"
 #include <stdarg.h>
 #include <buster/compiler/host_tier.h>
 #include <limits.h>
@@ -4362,6 +4363,8 @@ int main(int argc, char** argv)
                                                         const char* census_skip_tsv_path = NULL;
                                                         const char* census_skip_expect_path = NULL;
                                                         const char* record_path = NULL;
+                                                        const char* dump_mops_path = NULL;
+                                                        const char* replay_mops_path = NULL;
                                                         cli->tool = "buster-wf";
                                                         for (int i = 1; i < argc; i += 1)
                                                         {
@@ -4401,6 +4404,14 @@ int main(int argc, char** argv)
                                                             else if (strcmp(a, "--record") == 0 && i + 1 < argc)
                                                             {
                                                                 record_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--dump-mops") == 0 && i + 1 < argc)
+                                                            {
+                                                                dump_mops_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--replay-mops") == 0 && i + 1 < argc)
+                                                            {
+                                                                replay_mops_path = argv[++i];
                                                             }
                                                             else if (strcmp(a, "--no-write") == 0)
                                                             {
@@ -4445,9 +4456,21 @@ int main(int argc, char** argv)
                                                         const uint32_t in_count = cli->in_count;
                                                         char* const* const in_files = cli->in_files;
                                                         const char* const out_path = cli->out_path;
-                                                        if (!wf_cli_check(cli))
+                                                        if (replay_mops_path != NULL)
                                                         {
-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n");
+                                                            result = wf_mop_replay(replay_mops_path, &eng) ? 0 : 1;
+                                                        }
+                                                        else if (!wf_cli_check(cli))
+                                                        {
+                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--dump-mops out.wfo0] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n"
+                                                                            "       buster-wf --replay-mops in.wfo0\n");
+                                                            result = 1;
+                                                        }
+                                                        else if (dump_mops_path != NULL &&
+                                                                 (no_write || in_count != 1u || cli->manifest_path != NULL || do_census ||
+                                                                  record_path != NULL || dump_mops_path[0] == '\0'))
+                                                        {
+                                                            fprintf(stderr, "buster-wf: error: --dump-mops needs one input, an object output, and no manifest/census/record/no-write\n");
                                                             result = 1;
                                                         }
                                                         else if (cli->manifest_path != NULL)
@@ -4497,7 +4520,7 @@ int main(int argc, char** argv)
                                                             eng.batch_mode = in_count > 1u;
                                                             eng.batch_large = in_count >= 256u;
                                                             // The census and the recorder observe header processing, which a restored unit skips.
-                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL;
+                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL || dump_mops_path != NULL;
                                                             if (do_census)
                                                             {
                                                                 memset(&g_census, 0, sizeof(g_census));
@@ -4516,6 +4539,12 @@ int main(int argc, char** argv)
                                                                         g_census.fn_tsv_fp = tsv_fp;
                                                                     }
                                                                 }
+                                                                eng.census = &g_census;
+                                                            }
+                                                            else if (dump_mops_path != NULL)
+                                                            {
+                                                                memset(&g_census, 0, sizeof(g_census));
+                                                                g_census.mop_sink = wf_mop_rec_sink;
                                                                 eng.census = &g_census;
                                                             }
                                                             if (record_path != NULL)
@@ -4556,7 +4585,8 @@ int main(int argc, char** argv)
                                                                     snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
                                                                     dst_o = obuf;
                                                                 }
-                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL
+                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL &&
+                                                                    dump_mops_path == NULL && dst_o != NULL
 #if BUSTER_WF_ENABLE_TRACE
                                                                     && wf_test_short_write == 0u
 #endif
@@ -4565,6 +4595,7 @@ int main(int argc, char** argv)
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }
                                                                 if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
+                                                                    (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                                                                 {

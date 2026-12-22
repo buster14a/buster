@@ -618,6 +618,7 @@ static const char fake_gh[] =
     "                campaign-rerun-missing-finish) jq '(.jobs[] | select(.name == \"Native measurement block (machine)\")) |= del(.completed_at)' \"$FIXTURES/campaign-rerun-jobs-1.json\" ;;\n"
     "                campaign-rerun-*) cat \"$FIXTURES/campaign-rerun-jobs-1.json\" ;;\n"
     "                campaign-missing) jq 'del(.jobs[-1]) | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
+    "                campaign-historical) jq '.jobs |= map(select(.name != \"Native measurement block (wavefront)\")) | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                campaign-late) jq '.jobs[-1].completed_at=\"2026-11-26T07:00:01Z\"' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                campaign-skipped) jq '.jobs[-1].conclusion=\"skipped\"' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                campaign-null-finish) jq '(.jobs[] | select(.name == \"Native measurement block (machine)\").completed_at)=null' \"$FIXTURES/campaign-jobs.json\" ;;\n"
@@ -656,10 +657,51 @@ static const char fake_gh[] =
     "    repos/buster14a/buster/actions/artifacts/702/zip)\n"
     "        if [[ \"$CASE\" == campaign-rerun-* ]]; then cat \"$FIXTURES/campaign-rerun-record-2.zip\"; else cat \"$FIXTURES/record-2.zip\"; fi ;;\n"
     "    repos/buster14a/buster/contents/tools/ci/nightly.c*)\n"
-    "        if [[ \"$CASE\" == wrong-worker ]]; then jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker.json\"; else cat \"$FIXTURES/worker.json\"; fi ;;\n"
+    "        if [[ \"$CASE\" == wrong-worker ]]; then jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker.json\"; elif [[ \"$CASE\" == campaign-historical* ]]; then cat \"$FIXTURES/worker-historical.json\"; elif [[ \"$CASE\" == campaign-undeclared ]]; then cat \"$FIXTURES/worker-undeclared.json\"; else cat \"$FIXTURES/worker.json\"; fi ;;\n"
     "    *) printf 'unexpected endpoint: %s\\n' \"$endpoint\" >&2; exit 1 ;;\n"
     "esac\n"
     ;
+
+// NAME.json: the contents API's answer for a commit's nightly.c, its campaign blocks' lines `blocks` (NULL: none declared).
+static void write_worker(const char* name, const char* blocks)
+{
+    char source_path[PATH_MAX];
+    char base64_path[PATH_MAX];
+    char hash_path[PATH_MAX];
+    char json_path[PATH_MAX];
+    snprintf(source_path, sizeof(source_path), "%s/%s.c", fixtures, name);
+    snprintf(base64_path, sizeof(base64_path), "%s/%s.b64", fixtures, name);
+    snprintf(hash_path, sizeof(hash_path), "%s/%s.sha", fixtures, name);
+    snprintf(json_path, sizeof(json_path), "%s/%s.json", fixtures, name);
+    char* source = NULL;
+    if (asprintf(&source, "#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n%s%s%s",
+                 blocks != NULL ? "static const char* const nightly_campaign_blocks[] = {\n" : "", blocks != NULL ? blocks : "",
+                 blocks != NULL ? "};\n" : "") < 0)
+    {
+        fail("out of memory");
+    }
+    write_file(source_path, source);
+    run_checked("base64 -w0 '%s' > '%s'", source_path, base64_path);
+    run_checked("git hash-object '%s' > '%s'", source_path, hash_path);
+    char* content = slurp(base64_path);
+    char* blob_sha = slurp(hash_path);
+    if (content == NULL || blob_sha == NULL)
+    {
+        fail("cannot read worker hashes");
+    }
+    blob_sha[strcspn(blob_sha, "\n")] = 0;
+    char* json = NULL;
+    if (asprintf(&json, "{\"type\":\"file\",\"encoding\":\"base64\",\"path\":\"tools/ci/nightly.c\",\"content\":\"%s\",\"sha\":\"%s\",\"size\":%zu}\n",
+                 content, blob_sha, strlen(source)) < 0)
+    {
+        fail("out of memory");
+    }
+    write_file(json_path, json);
+    free(json);
+    free(content);
+    free(blob_sha);
+    free(source);
+}
 
 static void run_case(const char* name, int expected)
 {
@@ -752,34 +794,9 @@ int main(int argc, char** argv)
     inside_fixtures_zip(fixtures, "ledger.zip", "ledger.tsv");
     write_file(path, "# buster-nightly-ledger 1\n");
     inside_fixtures_zip(fixtures, "empty-ledger.zip", "ledger.tsv");
-    char worker_c[PATH_MAX];
-    char base64_path[PATH_MAX];
-    char hash_path[PATH_MAX];
-    snprintf(worker_c, sizeof(worker_c), "%s/worker.c", fixtures);
-    snprintf(base64_path, sizeof(base64_path), "%s/worker.b64", fixtures);
-    snprintf(hash_path, sizeof(hash_path), "%s/worker.sha", fixtures);
-    const char worker_source[] = "#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n";
-    write_file(worker_c, worker_source);
-    run_checked("base64 -w0 '%s' > '%s'", worker_c, base64_path);
-    run_checked("git hash-object '%s' > '%s'", worker_c, hash_path);
-    char* content = slurp(base64_path);
-    char* blob_sha = slurp(hash_path);
-    if (content == NULL || blob_sha == NULL)
-    {
-        fail("cannot read worker hashes");
-    }
-    blob_sha[strcspn(blob_sha, "\n")] = 0;
-    snprintf(path, sizeof(path), "%s/worker.json", fixtures);
-    char* worker_json = NULL;
-    if (asprintf(&worker_json, "{\"type\":\"file\",\"encoding\":\"base64\",\"path\":\"tools/ci/nightly.c\",\"content\":\"%s\",\"sha\":\"%s\",\"size\":%zu}\n",
-                 content, blob_sha, strlen(worker_source)) < 0)
-    {
-        fail("out of memory");
-    }
-    write_file(path, worker_json);
-    free(worker_json);
-    free(content);
-    free(blob_sha);
+    write_worker("worker", "    \"machine\",\n    \"object\",\n    \"backend\",\n    \"wavefront\",\n");
+    write_worker("worker-historical", "    \"machine\",\n    \"object\",\n    \"backend\",\n");
+    write_worker("worker-undeclared", NULL);
     char* run1 = NULL;
     if (asprintf(&run1,
         "{\"id\":700,\"run_attempt\":1,\"event\":\"workflow_dispatch\",\"status\":\"completed\",\"conclusion\":\"success\","
@@ -901,8 +918,8 @@ int main(int argc, char** argv)
     snprintf(expected_path, sizeof(expected_path), "%s/complete/report.md", work);
     expect_file(expected_path, "complete-at-pin", "exact full native record completes at the pin");
     snprintf(expected_path, sizeof(expected_path), "%s/complete/observations.tsv", work);
-    expect_file(expected_path, "^attempt\t700\t1\t[0-9]+\t1001\t[0-9]+\t[0-9]+\tcomplete\tpresent\t[0-9]+\t2\t8$",
-        "attempt, native timestamps and worker window retained");
+    expect_file(expected_path, "^attempt\t700\t1\t[0-9]+\t1001\t[0-9]+\t[0-9]+\tcomplete\tpresent\t[0-9]+\t2\t8\tmachine,object,backend,wavefront$",
+        "attempt, native timestamps, worker window and campaign blocks retained");
     expect_file_contains(calls_path, "/attempts/1/jobs", "collection asks for the exact attempt jobs");
     snprintf(expected_path, sizeof(expected_path), "%s/complete/records/700-1.tsv", work);
     if (!nonempty_file(expected_path))
@@ -987,6 +1004,13 @@ int main(int argc, char** argv)
     run_case("campaign-missing", 2);
     run_case("campaign-skipped", 2);
     run_case("campaign-summary-only", 2);
+    // The measured commit's own block set decides (#5838): a commit from before `wavefront` completes with its three,
+    // and neither set passes for the other.
+    run_case("campaign-historical", 0);
+    snprintf(expected_path, sizeof(expected_path), "%s/campaign-historical/report.md", work);
+    expect_file(expected_path, "complete-at-pin", "a historical campaign completes with its own commit's blocks");
+    run_case("campaign-historical-extra", 2);
+    run_case("campaign-undeclared", 2);
     run_case("campaign-late", 1);
     snprintf(expected_path, sizeof(expected_path), "%s/campaign-late/report.md", work);
     expect_file(expected_path, "hardware outside the original window", "a late block cannot use the hosted reporting grace");
