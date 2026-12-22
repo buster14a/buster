@@ -1101,6 +1101,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[0][k++] = "-Werror";
     av[0][k++] = "-mllvm";
     av[0][k++] = "-enable-ipra";
+    av[0][k++] = "-fno-pie";
+    av[0][k++] = "-no-pie";
     av[0][k++] = src_inc;
     av[0][k++] = drv_c;
     av[0][k++] = "-o";
@@ -1117,6 +1119,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[1][k++] = "-Werror";
     av[1][k++] = "-mllvm";
     av[1][k++] = "-enable-ipra";
+    av[1][k++] = "-fno-pie";
     av[1][k++] = src_inc;
     av[1][k++] = "-c";
     av[1][k++] = cc_c;
@@ -1197,6 +1200,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[6][k++] = "-Werror";
     av[6][k++] = "-mllvm";
     av[6][k++] = "-enable-ipra";
+    av[6][k++] = "-fno-pie";
     av[6][k++] = src_inc;
     av[6][k++] = "-c";
     av[6][k++] = opt_cc_c;
