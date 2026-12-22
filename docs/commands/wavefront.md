@@ -679,6 +679,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
     keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
     address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+    A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
+    relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
+    folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
+    initializer that is one literal alone skips the evaluator.
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -724,6 +728,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     initializers to clang's exact 0/1 values. `check.sh` also checks that undeclared unknown `__builtin_*` names are
     refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
     while dormant macro bodies, skipped groups and declared functions keep compiling.
+  - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
+    `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
+    emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
+    subscript and a member access are always evaluated, since the engine does not record whether they are `volatile`.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
@@ -941,6 +949,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
     Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
     sets (#5308).
+  - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
+    backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
+    bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
+    that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
+    from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
+    and the strings that must be refused (`"p\\⏎\"q"`).
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -1067,6 +1081,20 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
     to 80.
+  - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
+    old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
+    `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
+    `[n]`, `[const 3]`), and adjusts arrays and functions to pointers; before, it read stars and a name alone, so
+    `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` passes over the declarators' parentheses when it
+    looks for the definition a `;` belongs to, so a tile never ends inside the declaration list. A malformed declaration in the list fails the compile. Rows: pointers to
+    functions (prototyped, unprototyped, variadic) and to arrays, arrays of function pointers, function and array
+    parameters and their typedefs, lists of declarators, an order other than the identifier list's, promoted `char`,
+    `short` and `float` parameters, and calls past six integer and eight floating arguments, made without a prototype.
+    All 25 pairings of a callee build with a caller build (wavefront, clang `-O0`/`-O2`, gcc `-O0`/`-O2`; 9 without
+    gcc), linked with clang's `kr_declarator_main.c`, must print what clang `-O0` with clang `-O0` prints. Both files
+    are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`. Beside them, six malformed
+    lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
+    of 60 function pointers (about 720 tokens) must give the same object at tile targets from 100 to 900.
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
     declares a function with no storage, at file and block scope, with the signature the typedef's function type
@@ -1288,8 +1316,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
   K-LiveDCE's block order, live set and live-in sets are checked against the CFG. Each group of K-Match's operations is
-  checked against the IR row it names: opcode, condition, width, address, symbol, immediate, ABI argument registers and
-  operands. Each of K-RA's is checked against the selected operation its certificate (`WfOptPhysCert`) names, by
+  checked against the IR row it names: opcode, condition, width, address, symbol, immediate, branch and jump targets, ABI
+  argument registers and operands. Each of K-RA's is checked against the selected operation its certificate (`WfOptPhysCert`) names, by
   simulating which value every register and spill slot holds, across every edge; offsets, fixed registers and
   `callee_saved_mask` are checked too, and a selected operation without an allocated one fails. The certificate only
   names things: the checker takes no value or opcode from it. The checker shares the layout header
@@ -1855,11 +1883,11 @@ test whether it joins the bytes around it (`wf_splice_joins`):
   `wf_splice_line_cold` finds the line's splices 64 bytes at a time;
 - the flat `#if` evaluator (`wf_if_skip_cmt_cold` refuses a joining splice, and `wf_pp_eval_if_cold` already reads
   the line with its splices removed);
-- a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`).
+- a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`);
+- a string literal with a newline in it (`wf_splice_string_cold`, #5775; below).
 
-Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) and `wf_warp_directive_line` are
-unchanged. On the 9700X `sqlite3.c` (581 splices, none joining) and the gated corpora compile to the same bytes,
-and LEX reads the same cycles as on `main`
+Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) is unchanged. On the 9700X `sqlite3.c`
+(581 splices, none joining) and the gated corpora compile to the same bytes, and LEX reads the same cycles as on `main`
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5312-splice-token-2026-12-17)).
 
 A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite_cold`, scalar): each splice inside
@@ -1868,6 +1896,17 @@ a token moves to that token's end, and one between a directive's `#` and the end
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
 source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
 that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+
+A splice inside a string literal stays where it is, since the literal's readers skip a backslash-newline, unless it
+stands inside an escape: `"a\\⏎b"` is `"a\b"`, and `"\1\⏎1"` is `"\11"` (#5775). Every later stage reads the literal's
+text from the source and pairs raw backslashes, so the lexer has such a literal rewritten before it emits the token: all
+its splices move past its closing quote. `wf_scan_string_src` reports a newline before the closing quote,
+`wf_spl_literal` reads that literal through its splices and says whether one cuts an escape, and only then does
+`wf_splice_rewrite_cold` run. If the escaped character was a quote (`"p\\⏎\"q"`), the line's last quote opens a string
+that never closes, and the rewrite fails with `missing terminating '"' character`. A directive's line isn't rewritten
+for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
+where a string stops at a newline behind an escaped backslash, it reads the string again with `wf_spl_literal`. The
+include-guard scan (`wf_pp_detect_guard_cold`) does the same.
 
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
 tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
