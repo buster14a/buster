@@ -3644,6 +3644,11 @@ static int run_foreign_link(int argc, char** argv)
             const bool all_opened = run.foreign.input_count == 0 ||
                                     run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
                                     run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
+            if (all_opened && run.object_bytes >= BUSTER_FOREIGN_DRIVER_LANE_BYTES)
+            {
+                // Every input is open, but only one lane's bytes were asked for: the whole sum chooses the session.
+                run.object_bytes = foreign_open_first(&run.foreign, (uint64_t)(run.most - 1) * BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            }
             session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
                           all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
         }

@@ -990,8 +990,10 @@ qualified by [the successful PR-head hardware job](https://github.com/buster14a/
 
 A `-gz` object is smaller in the file and more work: its streams are read,
 decompressed and written, so the sum above counts each `SHF_COMPRESSED`
-section at its `ch_size` (`foreign_object_weight`, #5847), read from the
-section headers of each first input as lane 0 opens it. A header may say
+section at its `ch_size` (`foreign_object_weight`, #5847), which lane 0 reads
+from the opened objects' section headers. It does so only where their stored
+bytes don't already pay for the most lanes, so that a larger link reads none
+there. A header may say
 anything there: a section adds at most 4 GB, DWARF32's reach, a stream outside
 the file nothing, and the sum chooses the lanes and nothing else. Archives
 under `--whole-archive` and ELF32 objects count as stored.

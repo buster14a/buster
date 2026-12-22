@@ -928,11 +928,12 @@ static BUSTER_MAYBE_UNUSED ForeignFailure foreign_run(Foreign* foreign, const Fo
 // BUSTER_LANE_MAX_COUNT or the arena can't hold them; release `foreign` either way.
 static BUSTER_MAYBE_UNUSED bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
 // Opens the command line's inputs on the calling thread, as lane 0 (foreign_open_input), in link order, until the
-// objects among them (their compressed sections at their decompressed size, foreign_object_weight), and the archives
-// under --whole-archive, as stored, come to `enough` bytes, or every one is open; returns those bytes, or 0 once one
-// fails (lane 0's failure, as in the open phase, which the link then fails in on any number of lanes). The lanes open
-// the others, and the scripts' inputs, in their open phase. A caller decides from the bytes how many lanes the link
-// pays for (link-foreign's default, #594): one lane's link then opens each input once, as on one lane it would.
+// objects among them, and the archives under --whole-archive, come to `enough` bytes as stored, or every one is open;
+// returns those bytes, the objects' compressed sections counted at their decompressed size (foreign_object_weight) as
+// far as it takes to come to `enough`, or 0 once one fails (lane 0's failure, as in the open phase, which the link then
+// fails in on any number of lanes). The lanes open the others, and the scripts' inputs, in their open phase. A caller
+// decides from the bytes how many lanes the link pays for (link-foreign's default, #594): one lane's link then opens
+// each input once, as on one lane it would.
 static BUSTER_MAYBE_UNUSED uint64_t foreign_open_first(Foreign* foreign, uint64_t enough);
 // Resolves what foreign_begin set up on a group of `lanes` lanes, at most its capacity (pinned to `cpus`, if given).
 // Returns the first failure by position (also foreign->failure); release `foreign` either way.
@@ -8701,20 +8702,29 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     // Without its arena, lane 0 fails in foreign_lane_main, which reserves it again.
     bool going = lane != 0 && lane->arena.base != 0 && lane->failed_at == UINT32_MAX;
     uint64_t bytes = 0;
+    uint32_t opened = 0;
     for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
     {
-        ForeignInput* input = &foreign->inputs[i];
+        const ForeignInput* input = &foreign->inputs[i];
         if (!foreign_input_opened(input))
         {
             foreign_open_input(foreign, i, lane);
         }
-        if (input->kind == FOREIGN_KIND_OBJECT && input->weight == 0)
-        {
-            input->weight = foreign_object_weight(input->bytes);
-        }
         const bool whole = input->kind == FOREIGN_KIND_ARCHIVE && (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
-        bytes += input->kind == FOREIGN_KIND_OBJECT ? input->weight : whole ? input->bytes.length : 0;
+        bytes += input->kind == FOREIGN_KIND_OBJECT || whole ? input->bytes.length : 0;
         going = lane->failed_at == UINT32_MAX;
+        opened = i + 1;
+    }
+    // Only where the stored bytes don't come to `enough` does what compression hides matter: a larger link's section
+    // headers, which its lanes read, are not read here.
+    for (uint32_t i = 0; going && i < opened && bytes < enough; i += 1)
+    {
+        ForeignInput* input = &foreign->inputs[i];
+        if (input->kind == FOREIGN_KIND_OBJECT)
+        {
+            input->weight = input->weight != 0 ? input->weight : foreign_object_weight(input->bytes);
+            bytes += input->weight - input->bytes.length;
+        }
     }
     return lane != 0 && lane->failed_at == UINT32_MAX ? bytes : 0;
 }

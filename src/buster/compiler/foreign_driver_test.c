@@ -2829,23 +2829,31 @@ static void foreign_driver_test_weight(ForeignTestTally* tally)
 }
 
 // The default lanes of an object whose bytes in the file pay for one lane and whose .debug_abbrev, decompressed, pays
-// for three (#5847): it links on those, into its link on one lane's bytes; and a copy whose ch_size is 2^64 - 1 is
+// for three (#5847), and of one whose stored bytes pay for two and all of them for four: each links on those, into its
+// link on one lane's bytes; and a copy of the first whose ch_size is 2^64 - 1 is
 // refused on its default lanes with the diagnostic of its link on one.
 static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     static const char text[] = ".globl _start\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n.section .debug_abbrev,\"\",@progbits\n.fill 7000000,1,1\n";
     const uint64_t mark = arena->length;
     ForeignTestPath source;
-    ForeignTestPath objects[2];
+    static const char stored[] = ".data\n.fill 3300000,1,1\n";
+    ForeignTestPath large_source;
+    ForeignTestPath objects[3];
     ForeignTestPath output;
     ForeignTestPath errors;
     snprintf(source, sizeof(source), "%s/fdriver_compressed.s", directory);
+    snprintf(large_source, sizeof(large_source), "%s/fdriver_compressed_stored.s", directory);
+    snprintf(objects[2], sizeof(objects[2]), "%s/fdriver_compressed_stored.o", directory);
     snprintf(objects[0], sizeof(objects[0]), "%s/fdriver_compressed.o", directory);
     snprintf(objects[1], sizeof(objects[1]), "%s/fdriver_compressed_huge.o", directory);
     snprintf(output, sizeof(output), "%s/fdriver_compressed.out", directory);
     snprintf(errors, sizeof(errors), "%s/fdriver_compressed.err", directory);
     char* assemble[] = { (char*)"as", (char*)"--compress-debug-sections=zlib", source, (char*)"-o", objects[0], 0 };
-    const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && test_run(assemble, output, errors) == 0;
+    // The assembler reads its files one after another, as one source.
+    char* assemble_large[] = { (char*)"as", (char*)"--compress-debug-sections=zlib", source, large_source, (char*)"-o", objects[2], 0 };
+    const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && test_run(assemble, output, errors) == 0 &&
+                           foreign_test_write(large_source, stored, sizeof(stored) - 1) && test_run(assemble_large, output, errors) == 0;
     const String8 bytes = assembled ? foreign_test_read(arena, objects[0]) : (String8){ 0 };
     ImportElf elf = { 0 };
     bool ready = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
@@ -2866,9 +2874,11 @@ static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* 
     const uint32_t listed = lane_test_process_cores();
     const uint32_t cores = listed != 0 ? listed : lane_core_count();
     const uint32_t most = cpus < cores ? cpus : cores;
-    const uint32_t lanes = most < 3 ? most : 3;
-    for (uint32_t object = 0; ready && object < 2; object += 1)
+    for (uint32_t object = 0; ready && object < 3; object += 1)
     {
+        const bool refused = object == 1;
+        const uint32_t paid = object == 2 ? 4 : 3;
+        const uint32_t lanes = most < paid ? most : paid;
         String8 written[2] = { 0 };
         String8 said[2] = { 0 };
         int status[2] = { 0 };
@@ -2891,13 +2901,13 @@ static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* 
             arguments[count] = 0;
             status[way] = test_run(arguments, output, errors);
             said[way] = foreign_test_read(arena, errors);
-            if (object == 0)
+            if (!refused)
             {
                 foreign_driver_test_expect_runs(tally, status[way] == 0, "a link of compressed sections runs", executable, directory, executable, output, errors, arena);
                 written[way] = foreign_test_read(arena, executable);
             }
         }
-        if (object == 0)
+        if (!refused)
         {
             char header[64];
             snprintf(header, sizeof(header), " ms on %u lane%s\n", lanes, lanes == 1 ? "" : "s");
