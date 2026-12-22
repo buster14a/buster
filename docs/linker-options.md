@@ -23,6 +23,8 @@ driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 | `--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` | Taken with no effect: the writer prints none of the warnings they govern and discards no section `--discard-none` would keep. |
 | `--orphan-handling=warn`, `--orphan-handling=place`, `--orphan-handling=error` | Recorded for a scripted layout's orphan sections: placed (at `warn`/`place`, without the warning), or refused at `error`. The fixed layout places every section by class. |
 | `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu` | Request metadata already emitted by the writer (bare `--build-id` uses the writer's own hash). Other hash-style modes are not implied. |
+| `--version` | Print the version line and exit with 0, whatever else the line holds (#5033). |
+| `-v`, `-V` | Print the version line, `-V` with the supported emulations after it, then link; a line that names no input exits with 0 (#5844). |
 
 GNU ld gives `-R FILE` the `--just-symbols` meaning and only treats a directory
 as `--rpath`; lld treats `-R` as an alias for `--rpath`. Buster accepts `-R` for

@@ -43,8 +43,12 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
-    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    // --version (#5033): print the version line and exit, whatever else the line holds.
     bool version;
+    // -v/-V (#5844): print the version line, then link the line's inputs; without inputs exit 0, as GNU ld does.
+    bool print_version;
+    // -V: the supported emulations after the version line.
+    bool print_emulations;
     // -z pack-relative-relocs / nopack-relative-relocs, last of them: RELATIVE relocations packed into DT_RELR.
     bool pack_relative_relocs;
     // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic, last of them (#5033): 0 none,
@@ -139,6 +143,13 @@ static const char* linker_options_single_dash(const char* argument, Arena* arena
     }
     return result;
 }
+
+// The options that print the version: --version, -v and -V. buster-ld's daemon reads the spellings too (#5844).
+static bool linker_options_prints_version(const char* argument)
+{
+    return strcmp(argument, "--version") == 0 || strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0;
+}
+
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
 static bool linker_options_size(const char* text, uint64_t* size)
 {
@@ -384,11 +395,13 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     {
         options->old_dtags = strcmp(argument, "--disable-new-dtags") == 0;
     }
-    else if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0 || strcmp(argument, "--version") == 0)
+    else if (linker_options_prints_version(argument))
     {
-        // The identification probes (libtool, Autoconf, Meson, CMake): the callers print the version line and
-        // exit before any link, as GNU ld's -v/--version do (#5033).
-        options->version = true;
+        // --version, the identification probes' (libtool, Autoconf, Meson, CMake): the callers print the version line
+        // and exit before any link (#5033). After -v and -V they go on to the link, as GNU ld and lld do (#5844).
+        options->version = options->version || argument[1] == '-';
+        options->print_version = options->print_version || argument[1] != '-';
+        options->print_emulations = options->print_emulations || argument[1] == 'V';
     }
     else if (argument[0] == '-' && argument[1] == 'O' && (argument[2] == 0 || (argument[2] >= '0' && argument[2] <= '9' && argument[3] == 0)))
     {

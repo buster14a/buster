@@ -1097,7 +1097,7 @@ int main(void)
     {
         fail("cannot link clang");
     }
-    const char* llvm_tools[] = { "lld", "llvm-dwarfdump", "llvm-readobj", "llvm-symbolizer", "llvm-split", "llvm-nm", "llvm-objcopy" };
+    const char* llvm_tools[] = { "lld", "llvm-dwarfdump", "llvm-objdump", "llvm-readobj", "llvm-symbolizer", "llvm-split", "llvm-nm", "llvm-objcopy" };
     for (size_t i = 0; i < sizeof(llvm_tools) / sizeof(llvm_tools[0]); i += 1)
     {
         char tool[PATH_MAX];

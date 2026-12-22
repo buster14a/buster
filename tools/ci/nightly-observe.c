@@ -52,6 +52,7 @@ static long long ledger_published;
 static long long ledger_fetched;
 static long long worker_start;
 static long long worker_end;
+static char worker_blocks[256];
 static bool finishing_called;
 
 static const char* const run_schema_filter =
@@ -1460,6 +1461,7 @@ static void worker_window(const char* sha)
 {
     worker_start = 0;
     worker_end = 0;
+    format_text(worker_blocks, sizeof(worker_blocks), "-");
     char worker_path[PATH_MAX];
     format_text(worker_path, sizeof(worker_path), "%s/workers/%s.tsv", output_directory, sha);
     if (!regular_file(worker_path))
@@ -1557,6 +1559,16 @@ static void worker_window(const char* sha)
             found += 1;
         }
         valid = valid && found == 3;
+        // The commit's own campaign blocks (#5838), after its window and probes; `-` where they aren't known.
+        static const char prefix[] = "\nworker-blocks\t";
+        const char* line = strstr(content, prefix);
+        const char* value = line != NULL ? line + sizeof(prefix) - 1 : "";
+        const size_t value_length = strcspn(value, "\n");
+        if (value_length != 0 && value_length < sizeof(worker_blocks))
+        {
+            memcpy(worker_blocks, value, value_length);
+            worker_blocks[value_length] = 0;
+        }
     }
     free(content);
     valid = valid && strcmp(declared, "worker-window") == 0 &&
@@ -1989,9 +2001,9 @@ static void load_attempts(const char* run_text)
             format_text(jobs_status, sizeof(jobs_status), "unavailable");
             unavailable(jobs_key, "More than one native job in an attempt.");
         }
-        append_line(observations_path, "attempt\t%s\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%lld\n",
+        append_line(observations_path, "attempt\t%s\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%lld\t%s\n",
                     run_text, attempt, run_started, job_id, native_started, native_finished, jobs_status,
-                    record_status, published, worker_start_value, worker_end_value);
+                    record_status, published, worker_start_value, worker_end_value, worker_blocks);
         free(run_started);
     }
     char final_key[256];
@@ -2526,7 +2538,7 @@ int main(int argc, char** argv)
     format_text(ledger_status, sizeof(ledger_status), "missing");
     ledger_published = 0;
     ledger_fetched = snapshot_seconds;
-    write_text(ledger_path, "# buster-nightly-ledger 2\n", false);
+    write_text(ledger_path, "# buster-nightly-ledger 3\n", false);
     truncate_file(observations_path);
     truncate_file(notes_path);
     truncate_file(requests_path);

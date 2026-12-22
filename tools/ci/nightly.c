@@ -7,7 +7,8 @@
 //   nightly window --now EPOCH --bound SECONDS [--override REASON]   02:00-08:00 Europe/Madrid admission
 //   nightly window-times --now EPOCH                                  the cycle's date, window start and deadline
 //   nightly worker-window < SOURCE                                   immutable worker's declared window, or unknown,
-//                                                                     and whether it measures probes
+//                                                                     whether it measures probes, and its campaign's
+//                                                                     blocks, or unknown
 //   nightly hosted --commit SHA [--exclude RUN] < FACTS               reusable plain-row hosted qualification
 //   nightly coverage --run RUN --auxiliary LIST < FACTS               a merge-queue candidate's full coverage, job by job
 //   nightly stale --run RUN < CANDIDATES                              the invalidated merge-queue candidates' runs to cancel
@@ -95,9 +96,13 @@
 // Version 2 ended before `moves` (#4428), version 1 before `hardware_protocol`.
 #define BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL "buster-coverage-record-2"
 #define BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE "buster-coverage-record-1"
-#define BUSTER_NIGHTLY_LEDGER_FORMAT "# buster-nightly-ledger 2"
+#define BUSTER_NIGHTLY_LEDGER_FORMAT "# buster-nightly-ledger 3"
+// Version 2's `invalid` rows of dispatched runs that ran on the 9700X judged a campaign by the coordinator's block set,
+// not the run's own commit's (#5838): the upgrade to version 3 drops them, once, so that the next harvest judges those
+// runs again.
+#define BUSTER_NIGHTLY_LEDGER_FORMAT_JUDGED "# buster-nightly-ledger 2"
 // Version 1's run rows end before their moves and paired base (#4428); a reader takes them as moving nothing against
-// no recorded base, and the next write is version 2.
+// no recorded base, and the next write is the current version.
 #define BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE "# buster-nightly-ledger 1"
 // The window, in Europe/Madrid local time: hardware work starts at or after 02:00 and ends by 08:00 (the owner's choice
 // on 2026-11-05, widened from 04:00-07:00). Spain changes its clocks at 02:00 local time, so the window opens at the
@@ -110,6 +115,12 @@
 // coordinator reads this literal line from each state's own nightly.c (nightly_worker_probes) and probes no state whose
 // worker lacks it: an older worker pairs a backlog run with its first parent alone.
 #define BUSTER_NIGHTLY_WORKER_PROBES 1
+// main's first state without the C compile path: #5160's merge, which brought #5156's deletion. The owner's decision on
+// #5838: no state before it is measured again. What it measured was mostly that path.
+#define BUSTER_NIGHTLY_RETIRED_BEFORE "e3964a7a9caab10c81bdb8d8af0820eca40af152"
+// A campaign's declared blocks: at most this many, their names joined with commas in at most this many bytes.
+#define BUSTER_NIGHTLY_BLOCKS 16
+#define BUSTER_NIGHTLY_BLOCKS_TEXT 256
 // A cycle's snapshot is pinned no earlier than this hour of the evening before its window, Europe/Madrid local time
 // whatever the clocks do that night, so that the coordinator's earlier schedules, there for GitHub's hours-late
 // scheduled starts, pin nothing hours ahead.
@@ -210,7 +221,7 @@ enum NightlyOutcome
     NIGHTLY_OUTCOME_FAILED,
     NIGHTLY_OUTCOME_INTERRUPTED,
     NIGHTLY_OUTCOME_REJECTED,
-    // A row whose record disagreed with the API's facts: counted as nothing.
+    // A row whose record disagreed with the API's facts: no coverage, but an admitted run's is an attempt (#5838).
     NIGHTLY_OUTCOME_INVALID,
     NIGHTLY_OUTCOME_COUNT
 };
@@ -608,6 +619,94 @@ static bool nightly_worker_probes(NightlyText text)
     return found;
 }
 
+// A campaign's block set as the states and observations carry it: 1 to BUSTER_NIGHTLY_BLOCKS distinct names of lowercase
+// letters and dashes, separated by commas. Returns how many there are, 0 for anything else. With `name`, also stores in
+// *index which of them it is, or their count where it is none.
+static uint32_t nightly_blocks_count(const char* blocks, const char* name, size_t name_length, uint32_t* index)
+{
+    const char* names[BUSTER_NIGHTLY_BLOCKS];
+    size_t lengths[BUSTER_NIGHTLY_BLOCKS];
+    uint32_t count = 0;
+    bool valid = strlen(blocks) < BUSTER_NIGHTLY_BLOCKS_TEXT;
+    for (const char* entry = blocks; valid && entry != NULL;)
+    {
+        const char* comma = strchr(entry, ',');
+        const size_t length = comma != NULL ? (size_t)(comma - entry) : strlen(entry);
+        valid = length != 0 && count < BUSTER_NIGHTLY_BLOCKS && strspn(entry, "abcdefghijklmnopqrstuvwxyz-") == length;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            valid = lengths[i] != length || memcmp(names[i], entry, length) != 0;
+        }
+        if (valid)
+        {
+            names[count] = entry;
+            lengths[count] = length;
+            count += 1;
+        }
+        entry = comma != NULL ? comma + 1 : NULL;
+    }
+    count = valid ? count : 0;
+    if (name != NULL)
+    {
+        *index = count;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            *index = lengths[i] == name_length && memcmp(names[i], name, name_length) == 0 ? i : *index;
+        }
+    }
+    return count;
+}
+
+// The block set the immutable worker's nightly.c declares (#5838), as data: the one nightly_campaign_blocks array in its
+// literal form, one quoted name a line, joined with commas in their order. False, and empty, where there is none (a
+// worker from before the campaigns) or it has any other form: the set is unknown, never today's.
+static bool nightly_worker_blocks(NightlyText text, char* blocks, size_t capacity)
+{
+    static const char open[] = "static const char* const nightly_campaign_blocks[] = {";
+    size_t used = 0;
+    uint32_t arrays = 0;
+    bool inside = false;
+    bool valid = true;
+    for (size_t offset = 0; valid && offset < text.length;)
+    {
+        const char* line = text.data + offset;
+        const char* newline = memchr(line, '\n', text.length - offset);
+        const size_t length = newline != NULL ? (size_t)(newline - line) : text.length - offset;
+        if (inside && length == 2 && memcmp(line, "};", 2) == 0)
+        {
+            inside = false;
+        }
+        else if (inside)
+        {
+            // `    "NAME",`: the names' own characters are nightly_blocks_count's to check.
+            valid = length > 7 && memcmp(line, "    \"", 5) == 0 && memcmp(line + length - 2, "\",", 2) == 0 && memchr(line + 5, ',', length - 7) == NULL && memchr(line, 0, length) == NULL;
+            const size_t name = valid ? length - 7 : 0;
+            valid = valid && used + name + 2 <= capacity;
+            if (valid)
+            {
+                if (used != 0)
+                {
+                    blocks[used] = ',';
+                    used += 1;
+                }
+                memcpy(blocks + used, line + 5, name);
+                used += name;
+            }
+        }
+        else if (length == sizeof(open) - 1 && memcmp(line, open, length) == 0)
+        {
+            arrays += 1;
+            inside = true;
+            valid = arrays == 1;
+        }
+        offset += length + (newline != NULL ? 1 : 0);
+    }
+    blocks[valid ? used : 0] = 0;
+    valid = valid && !inside && nightly_blocks_count(blocks, NULL, 0, NULL) != 0;
+    blocks[0] = valid ? blocks[0] : 0;
+    return valid;
+}
+
 // The civil date of a day count since 1970-01-01 (H. Hinnant's algorithm), for the self-test's independent rule.
 static void nightly_civil(int64_t days, int* year, int* month, int* day)
 {
@@ -868,8 +967,11 @@ static const NightlyJob* nightly_find_job(const NightlyFacts* facts, uint64_t ru
     return found;
 }
 
-// The v2 worker's declared block set. Historical v1 workers retain their single-job evidence. The inventory and
-// selector fixtures pin these names: a hosted summary alone, a skipped member, or an unexpected member is no proof.
+// This commit's campaign: the blocks its workflow runs. The inventory and selector fixtures pin these names. A run is
+// judged by its own commit's declaration, not this one (#5838): the coordinator and the observer read these literal
+// lines from each state's own nightly.c (nightly_worker_blocks), so keep the array's form, one quoted name a line.
+// main's history has three sets: ten blocks from #3842, `machine`, `object` and `backend` from #5156, and `wavefront`
+// with them since #5469.
 static const char* const nightly_campaign_blocks[] = {
     "machine",
     "object",
@@ -894,33 +996,39 @@ static bool nightly_campaign_present(const NightlyFacts* facts, uint64_t run, bo
     return present;
 }
 
-static bool nightly_campaign_complete(const NightlyFacts* facts, uint64_t run)
+// Whether a run's campaign completed: its preparation, its hosted collector and exactly the blocks its own commit
+// declares (`blocks`, nightly_worker_blocks), once each. A hosted summary alone, a missing, repeated, failed, unfinished
+// or skipped member, an undeclared one, or an unknown set (an empty `blocks`) is no proof.
+static bool nightly_campaign_complete(const NightlyFacts* facts, uint64_t run, const char* blocks)
 {
     const NightlyJob* prepare = nightly_find_job(facts, run, BUSTER_NIGHTLY_PREPARE_JOB);
     const NightlyJob* aggregate = nightly_find_job(facts, run, BUSTER_NIGHTLY_HARDWARE_JOB);
-    bool valid = prepare != NULL && prepare->completed && prepare->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+    const uint32_t declared = nightly_blocks_count(blocks, NULL, 0, NULL);
+    bool valid = declared != 0 && prepare != NULL && prepare->completed && prepare->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
     valid = valid && aggregate != NULL && aggregate->completed && aggregate->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
-    uint32_t seen[BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks)] = { 0 };
+    uint32_t seen[BUSTER_NIGHTLY_BLOCKS] = { 0 };
+    const size_t prefix = sizeof(BUSTER_NIGHTLY_BLOCK_PREFIX) - 1;
     for (uint32_t i = 0; i < facts->job_count; i += 1)
     {
         const NightlyJob* job = &facts->jobs[i];
-        if (job->run == run && strncmp(job->name, BUSTER_NIGHTLY_BLOCK_PREFIX, sizeof(BUSTER_NIGHTLY_BLOCK_PREFIX) - 1) == 0)
+        if (job->run == run && strncmp(job->name, BUSTER_NIGHTLY_BLOCK_PREFIX, prefix) == 0)
         {
-            bool known = false;
-            for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); j += 1)
+            const char* name = job->name + prefix;
+            const size_t length = strlen(name);
+            uint32_t block = declared;
+            if (length != 0 && name[length - 1] == ')')
             {
-                char name[128];
-                snprintf(name, sizeof(name), "%s%s)", BUSTER_NIGHTLY_BLOCK_PREFIX, nightly_campaign_blocks[j]);
-                if (strcmp(job->name, name) == 0)
-                {
-                    seen[j] += 1;
-                    known = true;
-                }
+                nightly_blocks_count(blocks, name, length - 1, &block);
+            }
+            const bool known = block < declared;
+            if (known)
+            {
+                seen[block] += 1;
             }
             valid = valid && known && job->completed && job->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
         }
     }
-    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); i += 1)
+    for (uint32_t i = 0; i < declared; i += 1)
     {
         valid = valid && seen[i] == 1;
     }
@@ -2013,7 +2121,7 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
         if (number == 1)
         {
             const bool before = line_valid && strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE) == 0;
-            header = before || (line_valid && strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT) == 0);
+            header = before || (line_valid && (strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT) == 0 || strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT_JUDGED) == 0));
             run_fields = before ? BUSTER_NIGHTLY_FIELDS - 2 : BUSTER_NIGHTLY_FIELDS;
             valid = header;
             continue;
@@ -2088,18 +2196,23 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
     return valid && header;
 }
 
-// A valid ledger written again in the current format, its lines in their order: a version 1 ledger's run rows get
-// their moves and paired base, none (#4428). False, writing nothing, for an invalid ledger.
+// A valid ledger written again in the current format, its lines in their order. A version 1 ledger's run rows get
+// their moves and paired base, none (#4428). An earlier version's admitted `invalid` rows of dispatched runs are dropped
+// (#5838): they counted as nothing, and the harvest, which skips the runs the ledger has, judges those runs again by
+// their own commits' blocks. A merge-queue candidate's stays: no block set decides it (November's five
+// were cancelled before their 9700X jobs started). The current version keeps every row, so no run is judged again
+// twice. False, writing nothing, for an invalid ledger.
 static bool nightly_ledger_upgrade(NightlyText text, FILE* output)
 {
     NightlyLedger ledger = nightly_ledger_new();
     const bool valid = nightly_ledger_parse(&ledger, text);
-    nightly_ledger_free(&ledger);
     size_t offset = 0;
     char line[BUSTER_NIGHTLY_LINE];
     bool line_valid = true;
     bool before = false;
+    bool judged = false;
     uint32_t number = 0;
+    uint32_t rows = 0;
     if (valid)
     {
         fprintf(output, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
@@ -2110,12 +2223,21 @@ static bool nightly_ledger_upgrade(NightlyText text, FILE* output)
         if (number == 1)
         {
             before = strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE) == 0;
+            judged = strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT) == 0;
         }
         else
         {
-            fprintf(output, "%s%s\n", line, before && strncmp(line, "run\t", 4) == 0 ? "\t-\t-" : "");
+            const bool run = strncmp(line, "run\t", 4) == 0;
+            const NightlyRow* row = run ? &ledger.rows[rows] : NULL;
+            rows += run;
+            const bool again = !judged && row != NULL && row->event == NIGHTLY_EVENT_DISPATCH && row->outcome == NIGHTLY_OUTCOME_INVALID && row->hardware == NIGHTLY_HARDWARE_ADMIT;
+            if (!again)
+            {
+                fprintf(output, "%s%s\n", line, before && run ? "\t-\t-" : "");
+            }
         }
     }
+    nightly_ledger_free(&ledger);
     return valid;
 }
 
@@ -2124,8 +2246,10 @@ static bool nightly_ledger_upgrade(NightlyText text, FILE* output)
 // coverage then was: a push's every plain run, a scheduled or full run's everything; a merge-queue candidate's
 // (#1430) measures nothing, and only the required aggregate's success passes it. A record that disagrees with the
 // facts on its run, commit or event, or claims a completion the 9700X job's conclusion doesn't support, or a
-// candidate's pass the aggregate's doesn't, makes the row invalid, which counts as nothing.
-static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRun* run, const NightlyRecord* record)
+// candidate's pass the aggregate's doesn't, makes the row invalid: it covers nothing, and an admitted nightly run's
+// counts toward its state's attempts (nightly_fold). A campaign's completion needs exactly `blocks`, the set the run's
+// own commit declares (empty: unknown).
+static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRun* run, const NightlyRecord* record, const char* blocks)
 {
     NightlyRow row = {
         .run = run->id,
@@ -2141,7 +2265,7 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
     const bool campaign_present = nightly_campaign_present(facts, run->id, false);
     const bool hardware_ran = campaign || campaign_present ? nightly_campaign_present(facts, run->id, true) : hardware != NULL && hardware->completed && hardware->conclusion != NIGHTLY_CONCLUSION_SKIPPED;
     const bool summary_success = hardware != NULL && hardware->completed && hardware->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
-    const bool hardware_success = summary_success && (campaign ? nightly_campaign_complete(facts, run->id) : !campaign_present);
+    const bool hardware_success = summary_success && (campaign ? nightly_campaign_complete(facts, run->id, blocks) : !campaign_present);
     const NightlyJob* renamed = nightly_find_job(facts, run->id, BUSTER_NIGHTLY_AGGREGATE_JOB);
     const NightlyJob* aggregate = renamed != NULL ? renamed : nightly_find_job(facts, run->id, BUSTER_NIGHTLY_AGGREGATE_JOB_BEFORE);
     const bool aggregate_success = aggregate != NULL && aggregate->completed && aggregate->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
@@ -2170,7 +2294,8 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
         // A completion: the 9700X job succeeded, or a push reused its pull request's measurement by evidence.
         agrees = agrees && ((NightlyOutcome)outcome != NIGHTLY_OUTCOME_COMPLETE || (admitted && hardware_success) || reused);
         agrees = agrees && (admitted == hardware_ran || !hardware_ran);
-        row.purpose = purpose < NIGHTLY_PURPOSE_COUNT ? (NightlyPurpose)purpose : row.purpose;
+        // A record that disagrees doesn't say what the run was for either: its event and run name do.
+        row.purpose = agrees ? (NightlyPurpose)purpose : row.purpose;
         row.coverage = agrees ? (NightlyCoverage)coverage : NIGHTLY_COVERAGE_NONE;
         row.outcome = agrees ? (NightlyOutcome)outcome : NIGHTLY_OUTCOME_INVALID;
         row.source = agrees && (NightlyOutcome)outcome == NIGHTLY_OUTCOME_COMPLETE && reused ? source : 0;
@@ -2207,8 +2332,10 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
 // Every completed workflow run of a state (a push, a scheduled run, a dispatch or a merge-queue candidate whose commit
 // main was fast-forwarded to: a pull request's run tests a merge commit, not a state) that the ledger doesn't have, as
 // rows. A candidate whose commit main doesn't have is no state's, so nothing credits it. The record of run R is DIRECTORY/R.tsv where the glue
-// found the run's coverage-record artifact for its attempt; an unreadable or invalid one counts as none.
-static uint32_t nightly_harvest(const NightlyLedger* ledger, const NightlyFacts* facts, const char* directory, const char* const* states, uint32_t state_count, bool list, FILE* output)
+// found the run's coverage-record artifact for its attempt. An unreadable or invalid one, unlike one that isn't there,
+// makes an admitted nightly run's row invalid, whatever its jobs did, so that it counts toward its state's attempts
+// (nightly_fold); for any other run it counts as none. `blocks` has each state's own campaign blocks.
+static uint32_t nightly_harvest(const NightlyLedger* ledger, const NightlyFacts* facts, const char* directory, const char* const* states, const char* const* blocks, uint32_t state_count, bool list, FILE* output)
 {
     uint32_t added = 0;
     NightlyRecord* record = nightly_allocate(1, sizeof(NightlyRecord));
@@ -2216,9 +2343,11 @@ static uint32_t nightly_harvest(const NightlyLedger* ledger, const NightlyFacts*
     {
         const NightlyRun* run = &facts->runs[i];
         bool state = false;
+        const char* declared = "";
         for (uint32_t j = 0; j < state_count && !state; j += 1)
         {
             state = strcmp(states[j], run->head) == 0;
+            declared = state ? blocks[j] : declared;
         }
         const bool eligible = state && run->workflow && run->completed && run->event != NIGHTLY_EVENT_PR && run->event != NIGHTLY_EVENT_OTHER;
         if (eligible && !nightly_has_row(ledger, run->id, run->attempt) && list)
@@ -2233,7 +2362,8 @@ static uint32_t nightly_harvest(const NightlyLedger* ledger, const NightlyFacts*
             snprintf(path, sizeof(path), "%s/%llu.tsv", directory, (unsigned long long)run->id);
             FILE* file = fopen(path, "rb");
             bool recorded = false;
-            if (file != NULL)
+            const bool present = file != NULL;
+            if (present)
             {
                 fclose(file);
                 NightlyText text = nightly_read(path);
@@ -2241,10 +2371,15 @@ static uint32_t nightly_harvest(const NightlyLedger* ledger, const NightlyFacts*
                 free(text.data);
                 if (!recorded)
                 {
-                    fprintf(stderr, "nightly: run %llu's record is invalid; its row has the API's facts alone\n", (unsigned long long)run->id);
+                    fprintf(stderr, "nightly: run %llu's record is invalid; its row has the API's facts alone, and is invalid if the run was admitted\n", (unsigned long long)run->id);
                 }
             }
-            const NightlyRow row = nightly_harvest_row(facts, run, recorded ? record : NULL);
+            NightlyRow row = nightly_harvest_row(facts, run, recorded ? record : NULL, declared);
+            if (present && !recorded && run->nightly && run->admit)
+            {
+                row.coverage = NIGHTLY_COVERAGE_NONE;
+                row.outcome = NIGHTLY_OUTCOME_INVALID;
+            }
             nightly_row_write(output, &row);
             added += 1;
         }
@@ -2295,6 +2430,12 @@ struct NightlyState
     // Its worker measures probes (BUSTER_NIGHTLY_WORKER_PROBES): from its own nightly.c too.
     bool worker_probes;
     bool worker_probes_recorded;
+    // The campaign blocks its own nightly.c declares (nightly_worker_blocks), or empty: unknown, so no campaign of it
+    // completes.
+    char worker_blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
+    bool worker_blocks_recorded;
+    // It precedes the C path's deletion (#5838): legacy unless something measured it, and no probe.
+    bool retired;
     // Folded from the ledger, the runs in flight and the pending dispatches.
     bool targeted;
     bool full;
@@ -2355,8 +2496,9 @@ struct NightlyStates
 };
 
 // `state SHA PARENT EPOCH` lines, oldest first, each followed by `worker-window START END` (hours, or - - for unknown),
-// `worker-probes 1|0` and its first-parent change's `path PATH` lines. Older input without the window remains
-// readable, but can't admit; without the probes line, the state is never probed.
+// `worker-probes 1|0`, `worker-blocks NAME,NAME...` (or -) and its first-parent change's `path PATH` lines. Older input
+// without the window remains readable, but can't admit; without the probes line, the state is never probed, and without
+// the blocks line no campaign of it completes.
 static bool nightly_states_parse(NightlyStates* states, NightlyText text)
 {
     size_t offset = 0;
@@ -2408,6 +2550,16 @@ static bool nightly_states_parse(NightlyStates* states, NightlyText text)
             {
                 states->items[states->count - 1].worker_probes_recorded = true;
                 states->items[states->count - 1].worker_probes = probes;
+            }
+        }
+        else if (valid && strcmp(fields[0], "worker-blocks") == 0)
+        {
+            const bool unknown = count == 2 && strcmp(fields[1], "-") == 0;
+            valid = count == 2 && (unknown || nightly_blocks_count(fields[1], NULL, 0, NULL) != 0) && states->count != 0 && !states->items[states->count - 1].worker_blocks_recorded;
+            if (valid)
+            {
+                states->items[states->count - 1].worker_blocks_recorded = true;
+                nightly_copy(states->items[states->count - 1].worker_blocks, BUSTER_NIGHTLY_BLOCKS_TEXT, unknown ? "" : fields[1]);
             }
         }
         else if (valid && strcmp(fields[0], "path") == 0)
@@ -2573,6 +2725,9 @@ struct NightlyPlanInput
     uint32_t refused_count;
     int64_t now;
     const char* main;
+    // The first state after the C path's deletion (BUSTER_NIGHTLY_RETIRED_BEFORE): those before it are legacy. NULL, or a
+    // commit that is no state, retires none.
+    const char* retired_before;
     bool run;
     uint64_t coordinator;
     uint32_t sequence;
@@ -2748,12 +2903,13 @@ static void nightly_move_names(const char* moves, const char* filter, bool keep,
 }
 
 // Whether a probe can measure the state (#4428): a code state whose worker measures probes and that nothing has ruled out
-// (failed plain rows, failed native correctness, measurements or preparations that failed every attempt). Its readiness
+// (the C path's deletion after it, failed plain rows, failed native correctness, measurements or preparations that
+// failed every attempt). Its readiness
 // and its branch are the plan's.
 static bool nightly_probe_capable(const NightlyPlanInput* input, const NightlyState* state)
 {
     const bool unpreparable = state->plain == NIGHTLY_PLAIN_NONE && state->unprepared >= input->attempts;
-    return state->code && state->worker_probes && state->plain != NIGHTLY_PLAIN_FAILED && !state->blocked_native && state->failures < input->attempts && !unpreparable;
+    return state->code && !state->retired && state->worker_probes && state->plain != NIGHTLY_PLAIN_FAILED && !state->blocked_native && state->failures < input->attempts && !unpreparable;
 }
 
 // The middle of the states a probe can measure strictly between `low` and `high` (the earlier of two), or -1 where there
@@ -3012,8 +3168,9 @@ static int64_t nightly_resolve(const NightlyPlanInput* input, NightlySpan* spans
 
 // Folds the rows, the runs in flight and the pending dispatches into each state, and into the cycle's bookkeeping.
 // A state's verdicts are its latest run's latest attempt's, whatever order the ledger holds them in. Each failed or
-// interrupted attempt counts toward the state's failures, as each one occupied the 9700X; the cycle counts each run
-// once, by its latest attempt.
+// interrupted attempt counts toward the state's failures, as each one occupied the 9700X, and so does an admission's
+// invalid one, which would otherwise be dispatched again all night (#5838); the cycle counts each run once, by its
+// latest attempt.
 static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle)
 {
     NightlyStates* states = (NightlyStates*)input->states;
@@ -3051,12 +3208,16 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
                 state->blocked_run = state->blocked_native ? row->run : state->blocked_run;
             }
             const bool nightly = row->purpose == NIGHTLY_PURPOSE_BACKLOG || row->purpose == NIGHTLY_PURPOSE_SNAPSHOT;
-            state->failures += nightly && admitted && (row->outcome == NIGHTLY_OUTCOME_FAILED || row->outcome == NIGHTLY_OUTCOME_INTERRUPTED);
             // A preparation that ended with no plain verdict: a job its plain rows need failed, or they were cancelled
             // or skipped. Each attempt counts, as an admitted failure's does.
             bool requested_admit = true;
             char requested[11] = { 0 };
-            const bool preparation = nightly && nightly_request(row->request, requested, &requested_admit) && !requested_admit;
+            const bool requests = nightly && nightly_request(row->request, requested, &requested_admit);
+            const bool preparation = requests && !requested_admit;
+            // An invalid row counts wherever the coordinator asked for the 9700X, its jobs there or not: either way the
+            // state would be measured again. A merge-queue candidate's is neither a nightly run nor an admission.
+            const bool invalid = row->outcome == NIGHTLY_OUTCOME_INVALID && nightly && (admitted || (requests && requested_admit));
+            state->failures += invalid || (nightly && admitted && (row->outcome == NIGHTLY_OUTCOME_FAILED || row->outcome == NIGHTLY_OUTCOME_INTERRUPTED));
             const bool unprepared = preparation && !admitted && row->plain == NIGHTLY_PLAIN_NONE;
             state->unprepared += unprepared;
             if (unprepared && nightly_later(row->run, row->attempt, state->unprepared_run, state->unprepared_attempt))
@@ -3081,7 +3242,7 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         {
             cycle->selected += 1;
             cycle->completed += row->outcome == NIGHTLY_OUTCOME_COMPLETE;
-            cycle->failed += row->outcome == NIGHTLY_OUTCOME_FAILED || row->outcome == NIGHTLY_OUTCOME_INTERRUPTED || row->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE || row->outcome == NIGHTLY_OUTCOME_BLOCKED_HOSTED;
+            cycle->failed += row->outcome == NIGHTLY_OUTCOME_FAILED || row->outcome == NIGHTLY_OUTCOME_INVALID || row->outcome == NIGHTLY_OUTCOME_INTERRUPTED || row->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE || row->outcome == NIGHTLY_OUTCOME_BLOCKED_HOSTED;
             cycle->deferred += row->outcome == NIGHTLY_OUTCOME_DEFERRED;
         }
     }
@@ -3134,6 +3295,11 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         cycle->preparations_this_cycle += this_cycle && purpose == NIGHTLY_PURPOSE_BACKLOG && !admit;
         cycle->selected += this_cycle && admit;
     }
+    const int64_t retired = input->retired_before != NULL ? nightly_state_index(states, input->retired_before) : -1;
+    for (int64_t i = 0; i < retired; i += 1)
+    {
+        states->items[i].retired = true;
+    }
     // The pairs, and the bisection of those that moved (#4428), from the folded verdicts.
     cycle->legacy = nightly_resolve(input, cycle->spans, &cycle->span_count);
     const int64_t latest = nightly_latest_full(states);
@@ -3160,6 +3326,12 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         else if (state->admit_in_flight)
         {
             status = NIGHTLY_STATUS_IN_FLIGHT;
+        }
+        else if (state->retired)
+        {
+            // Before the C path's deletion (#5838), whatever stopped it and whatever span holds it: that span's probes
+            // are the states after the deletion.
+            status = NIGHTLY_STATUS_LEGACY;
         }
         else if (state->bisecting && !state->blocked_native)
         {
@@ -3563,6 +3735,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     uint32_t reused = 0;
     uint32_t unknown_windows = 0;
     uint32_t outstanding = 0;
+    uint32_t retired = 0;
     int64_t oldest_outstanding = -1;
     int64_t oldest = -1;
     for (int64_t i = 0; i <= scope; i += 1)
@@ -3574,6 +3747,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         unknown_windows += nightly_pending_status(state->status) && !state->worker_window_valid;
         const bool unmeasured = state->code && !state->targeted && !state->covered && !state->moved && state->status != NIGHTLY_STATUS_LEGACY;
         outstanding += unmeasured;
+        retired += state->status == NIGHTLY_STATUS_LEGACY && state->retired;
         oldest_outstanding = oldest_outstanding < 0 && unmeasured ? i : oldest_outstanding;
     }
     uint32_t pending = counts[NIGHTLY_STATUS_IN_FLIGHT] + counts[NIGHTLY_STATUS_READY] + counts[NIGHTLY_STATUS_PREPARING] + counts[NIGHTLY_STATUS_NEEDS_PREPARATION] + counts[NIGHTLY_STATUS_BISECTING];
@@ -3631,9 +3805,13 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         const int64_t latest = nightly_latest_full(states);
         fprintf(report, "Awaiting the next snapshot's pair: %u states after `%.12s`, the latest comprehensively measured state; a pair that records no moves covers them, and none is measured alone.\n", awaiting, states->items[latest].sha);
     }
-    if (counts[NIGHTLY_STATUS_LEGACY] != 0)
+    if (retired != 0)
     {
-        fprintf(report, "Legacy: %u code states at or before `%.12s`, the first snapshot pair's base, that no run measured; they are counted here, not retried and not outstanding, since the pairs measure every state after it.\n", counts[NIGHTLY_STATUS_LEGACY], states->items[cycle->legacy].sha);
+        fprintf(report, "Legacy: %u code states before `%.12s`, main's first without the C compile path, that no run measured; they are counted here, not retried, probed or outstanding.\n", retired, input->retired_before);
+    }
+    if (counts[NIGHTLY_STATUS_LEGACY] != retired)
+    {
+        fprintf(report, "Legacy: %u code states at or before `%.12s`, the first snapshot pair's base, that no run measured; they are counted here, not retried and not outstanding, since the pairs measure every state after it.\n", counts[NIGHTLY_STATUS_LEGACY] - retired, states->items[cycle->legacy].sha);
     }
     if (oldest_outstanding >= 0)
     {
@@ -3740,7 +3918,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
             }
             else if (state->status == NIGHTLY_STATUS_FAILED)
             {
-                snprintf(why, sizeof(why), " (%u failed or interrupted admitted attempts)", state->failures);
+                snprintf(why, sizeof(why), " (%u failed, interrupted or invalid admitted attempts)", state->failures);
             }
             fprintf(report, "- `%.12s` %s%s%s: %s\n", state->sha, nightly_status_names[state->status], state->source != 0 && state->status == NIGHTLY_STATUS_COMPLETE ? " (its pull request's run)" : "", why, url);
             listed += 1;
@@ -4857,8 +5035,8 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_expect(test, strstr(buffer->data, data) != NULL, "a row is written as it was read");
     free(data);
     nightly_ledger_free(&ledger);
-    // A version 1 ledger's rows end before their moves and paired base, and moved nothing; it is written again as
-    // version 2.
+    // A version 1 ledger's rows end before their moves and paired base, and moved nothing; it is written again in the
+    // current version.
     buffer->length = 0;
     nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE);
     nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\n", a, b);
@@ -4906,6 +5084,37 @@ static void nightly_test_ledger(NightlyTest* test)
     ledger = nightly_ledger_new();
     before = before && !nightly_ledger_parse(&ledger, nightly_buffer_text(buffer));
     nightly_ledger_free(&ledger);
+    // A version 2 ledger's admitted invalid rows of dispatched runs are judged again (#5838): dropped once, and
+    // the rest, a merge-queue candidate's included, kept in order. The current version keeps them.
+    buffer->length = 0;
+    nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT_JUDGED);
+    upgraded = nightly_allocate(1, sizeof(NightlyBuffer));
+    nightly_append(upgraded, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
+    for (uint32_t i = 0; i < 6; i += 1)
+    {
+        const bool invalid_row = i == 1 || i == 2 || i == 4 || i == 5;
+        const bool admitted = i != 4;
+        const bool queue = i == 5;
+        char row[512];
+        snprintf(row, sizeof(row), "run\t%u\t1\t%s\t%s\t1\t2\tnone\t%s\tnone\t%s\t-\t-\t%s\t-\t-\n", 20 + i, a, queue ? "merge_group\tqueue\t-" : "workflow_dispatch\tbacklog\t20261222.900.1.admit", admitted ? "admit" : "skip", invalid_row ? "invalid" : "failed", b);
+        nightly_append(buffer, "%s%s", row, i == 2 ? "cycle\t2026-12-22\t0000000000000000000000000000000000000000\t9\t3\n" : "");
+        nightly_append(upgraded, "%s%s", invalid_row && admitted && !queue ? "" : row, i == 2 ? "cycle\t2026-12-22\t0000000000000000000000000000000000000000\t9\t3\n" : "");
+    }
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    bool judged = nightly_ledger_upgrade(nightly_buffer_text(buffer), stream);
+    fclose(stream);
+    judged = judged && strcmp(data, upgraded->data) == 0;
+    free(data);
+    nightly_expect(test, judged, "a version 2 ledger's admitted invalid rows of dispatched runs are dropped for the harvest to judge again, and no other row");
+    nightly_append(upgraded, "run\t40\t1\t%s\tworkflow_dispatch\tbacklog\t20261222.900.9.admit\t1\t2\tnone\tadmit\tnone\tinvalid\t-\t-\t%s\t-\t-\n", a, b);
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    judged = nightly_ledger_upgrade(nightly_buffer_text(upgraded), stream);
+    fclose(stream);
+    nightly_expect(test, judged && strcmp(data, upgraded->data) == 0, "the current version keeps its invalid rows, which count: a run is judged again once");
+    free(data);
+    free(upgraded);
     nightly_expect(test, before, "a version 1 ledger's rows have no moves or paired base, and are written with them; a ledger is upgraded in order");
     static const char* const invalid[] = {
         "run\t7\t1\tAAAA\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\t-\n",
@@ -4945,24 +5154,24 @@ static void nightly_test_ledger(NightlyTest* test)
     char tree[41];
     nightly_test_sha(3, tree);
     nightly_test_record(record, 30, "push", "push", a, tree, tree, "-");
-    NightlyRow row = nightly_harvest_row(&facts, &facts.runs[0], record);
+    NightlyRow row = nightly_harvest_row(&facts, &facts.runs[0], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a record can't claim a completion its failed 9700X job didn't make");
     nightly_test_record(record, 31, "push", "push", a, tree, tree, "-");
-    row = nightly_harvest_row(&facts, &facts.runs[1], record);
+    row = nightly_harvest_row(&facts, &facts.runs[1], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a record of another commit is invalid");
     nightly_test_record(record, 31, "push", "push", b, tree, tree, "-");
-    row = nightly_harvest_row(&facts, &facts.runs[1], record);
+    row = nightly_harvest_row(&facts, &facts.runs[1], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_TARGETED && row.plain == NIGHTLY_PLAIN_OK && row.moves[0] == 0, "an agreeing record is the row");
     nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c028:link-foreign:+0.61%");
     nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, a);
-    row = nightly_harvest_row(&facts, &facts.runs[1], record);
+    row = nightly_harvest_row(&facts, &facts.runs[1], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && strcmp(row.moves, "c028:link-foreign:+0.61%") == 0 && strcmp(row.base, a) == 0, "an agreeing record's moves and paired base are the row's, and it completes");
     nightly_copy(record->values[NIGHTLY_FIELD_EVENT], BUSTER_NIGHTLY_VALUE, "workflow_dispatch");
-    row = nightly_harvest_row(&facts, &facts.runs[1], record);
+    row = nightly_harvest_row(&facts, &facts.runs[1], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID && row.moves[0] == 0 && row.base[0] == 0, "a record of another event is invalid, moved nothing and names no base");
-    row = nightly_harvest_row(&facts, &facts.runs[1], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[1], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_PLAIN, "an older push without a record measured every plain run");
-    row = nightly_harvest_row(&facts, &facts.runs[0], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[0], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_FAILED, "a failed 9700X job without a record failed");
     nightly_facts_free(&facts);
     // Older pushes without records whose 9700X job never ran: a sanitizer row's failure stopped it (their gate), or a
@@ -4974,18 +5183,39 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_test_run(buffer, 42, "push", "completed", "success", a, 1, 2, "x");
     facts = nightly_facts_new();
     nightly_expect(test, nightly_facts_parse(&facts, nightly_buffer_text(buffer)), "record-less facts parse");
-    row = nightly_harvest_row(&facts, &facts.runs[0], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[0], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_BLOCKED_HOSTED && row.plain == NIGHTLY_PLAIN_OK, "a failed sanitizer row blocked that run, not the state's plain rows");
-    row = nightly_harvest_row(&facts, &facts.runs[1], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[1], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INTERRUPTED, "a cancelled run was interrupted");
-    row = nightly_harvest_row(&facts, &facts.runs[2], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[2], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_DEFERRED, "a run whose 9700X job didn't run, with nothing failed, deferred");
     nightly_facts_free(&facts);
     free(record);
     free(buffer);
 }
 
-static void nightly_test_campaign(NightlyTest* test)
+// The block sets in main's history, by the commits that declared them (#5838).
+static const char* const nightly_test_block_sets[] = {
+    // #3842, 1 December 2026.
+    "machine,object,frontend,paired,checker-compare,compiler,backend,programs,vectors,helpers",
+    // #5156, 15 December 2026.
+    "machine,object,backend",
+    // #5469, 19 December 2026.
+    "machine,object,backend,wavefront",
+};
+
+static void nightly_test_block_jobs(NightlyBuffer* buffer, uint64_t run, const char* blocks)
+{
+    for (const char* entry = blocks; entry != NULL;)
+    {
+        const char* comma = strchr(entry, ',');
+        nightly_append(buffer, "job\t%llu\tcompleted\tsuccess\t%s%.*s)\n", (unsigned long long)run, BUSTER_NIGHTLY_BLOCK_PREFIX, comma != NULL ? (int)(comma - entry) : (int)strlen(entry), entry);
+        entry = comma != NULL ? comma + 1 : NULL;
+    }
+}
+
+// A campaign of the block set its commit declares: accepted whole, refused for each way a job can be wrong.
+static void nightly_test_campaign(NightlyTest* test, const char* declared)
 {
     char source[41];
     char tree[41];
@@ -4995,17 +5225,14 @@ static void nightly_test_campaign(NightlyTest* test)
     nightly_test_run(buffer, 90, "workflow_dispatch", "completed", "success", source, 1, 2, "full campaign");
     nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_HARDWARE_JOB);
     nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_PREPARE_JOB);
-    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); i += 1)
-    {
-        nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s%s)\n", BUSTER_NIGHTLY_BLOCK_PREFIX, nightly_campaign_blocks[i]);
-    }
+    nightly_test_block_jobs(buffer, 90, declared);
     NightlyFacts facts = nightly_facts_new();
     nightly_expect(test, nightly_facts_parse(&facts, nightly_buffer_text(buffer)), "campaign job facts parse");
     NightlyRecord* record = nightly_allocate(1, sizeof(NightlyRecord));
     nightly_test_record(record, 90, "workflow_dispatch", "full", source, tree, tree, "-");
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
-    nightly_expect(test, nightly_campaign_complete(&facts, 90), "every declared block and preparation completed");
-    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome == NIGHTLY_OUTCOME_COMPLETE, "a complete campaign can credit its state");
+    nightly_expect(test, nightly_campaign_complete(&facts, 90, declared), "every declared block and preparation completed");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome == NIGHTLY_OUTCOME_COMPLETE, "a complete campaign can credit its state");
     const uint32_t count = facts.job_count;
     const NightlyConclusion outcomes[] = { NIGHTLY_CONCLUSION_FAILURE, NIGHTLY_CONCLUSION_CANCELLED, NIGHTLY_CONCLUSION_TIMED_OUT, NIGHTLY_CONCLUSION_SKIPPED };
     for (uint32_t i = 0; i < count; i += 1)
@@ -5013,33 +5240,117 @@ static void nightly_test_campaign(NightlyTest* test)
         for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(outcomes); j += 1)
         {
             facts.jobs[i].conclusion = outcomes[j];
-            nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "each unsuccessful campaign job independently prevents coverage");
+            nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome != NIGHTLY_OUTCOME_COMPLETE, "each unsuccessful campaign job independently prevents coverage");
         }
         facts.jobs[i].conclusion = NIGHTLY_CONCLUSION_SUCCESS;
         facts.jobs[i].completed = false;
-        nightly_expect(test, !nightly_campaign_complete(&facts, 90), "an unfinished block is not complete");
+        nightly_expect(test, !nightly_campaign_complete(&facts, 90, declared), "an unfinished block is not complete");
         facts.jobs[i].completed = true;
     }
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const NightlyJob job = facts.jobs[i];
+        facts.jobs[i] = facts.jobs[count - 1];
+        facts.job_count = count - 1;
+        nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome == NIGHTLY_OUTCOME_INVALID, "each missing job, preparation and collector included, refuses a claimed completion");
+        facts.job_count = count;
+        facts.jobs[i] = job;
+    }
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_test_block_sets); i += 1)
+    {
+        const bool own = strcmp(nightly_test_block_sets[i], declared) == 0;
+        const NightlyOutcome outcome = nightly_harvest_row(&facts, &facts.runs[0], record, nightly_test_block_sets[i]).outcome;
+        nightly_expect(test, outcome == (own ? NIGHTLY_OUTCOME_COMPLETE : NIGHTLY_OUTCOME_INVALID), "a whole set completes its own commit's campaign and no other's, a larger or a smaller one");
+    }
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, "").outcome == NIGHTLY_OUTCOME_INVALID, "a campaign whose commit's set is unknown completes nothing");
     facts.job_count = count - 1;
-    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "a missing matrix member cannot hide behind a successful summary");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome != NIGHTLY_OUTCOME_COMPLETE, "a missing matrix member cannot hide behind a successful summary");
     facts.job_count = count;
     facts.jobs[count] = facts.jobs[count - 1];
     facts.job_count += 1;
-    nightly_expect(test, !nightly_campaign_complete(&facts, 90), "a duplicate block is not counted twice");
+    nightly_expect(test, !nightly_campaign_complete(&facts, 90, declared), "a duplicate block is not counted twice");
     nightly_copy(facts.jobs[count].name, sizeof(facts.jobs[count].name), BUSTER_NIGHTLY_BLOCK_PREFIX "undeclared)");
-    nightly_expect(test, !nightly_campaign_complete(&facts, 90), "an undeclared block is not silently admitted");
+    nightly_expect(test, !nightly_campaign_complete(&facts, 90, declared), "an undeclared block is not silently admitted");
     facts.job_count = count;
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
-    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "campaign jobs cannot masquerade as historical single-job evidence");
-    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], NULL).outcome == NIGHTLY_OUTCOME_INTERRUPTED, "missing campaign record leaves incomplete coverage");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome != NIGHTLY_OUTCOME_COMPLETE, "campaign jobs cannot masquerade as historical single-job evidence");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], NULL, declared).outcome == NIGHTLY_OUTCOME_INTERRUPTED, "missing campaign record leaves incomplete coverage");
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
     nightly_copy(record->values[NIGHTLY_FIELD_BENCHMARK_RESULT], BUSTER_NIGHTLY_VALUE, "failure");
     nightly_copy(record->values[NIGHTLY_FIELD_WINDOW], BUSTER_NIGHTLY_VALUE, "closed");
     nightly_copy(record->values[NIGHTLY_FIELD_OUTCOME], BUSTER_NIGHTLY_VALUE, "deferred");
-    nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_DEFERRED && nightly_harvest_row(&facts, &facts.runs[0], record).outcome == NIGHTLY_OUTCOME_DEFERRED, "a campaign whose next block no longer fits stays deferred");
+    nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_DEFERRED && nightly_harvest_row(&facts, &facts.runs[0], record, declared).outcome == NIGHTLY_OUTCOME_DEFERRED, "a campaign whose next block no longer fits stays deferred");
     nightly_facts_free(&facts);
     free(record);
     free(buffer);
+}
+
+// The reader takes the declaration's one literal form, and any other as an unknown set.
+static void nightly_test_worker_blocks(NightlyTest* test)
+{
+    char blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
+    const char* const array = "static const char* const nightly_campaign_blocks[] = {\n";
+    NightlyBuffer* source = nightly_allocate(1, sizeof(NightlyBuffer));
+    nightly_append(source, "// source\n%s    \"checker-compare\",\n    \"object\",\n};\n#define X 2\n", array);
+    nightly_expect(test, nightly_worker_blocks(nightly_buffer_text(source), blocks, sizeof(blocks)) && strcmp(blocks, "checker-compare,object") == 0, "a worker's declared campaign blocks are read in their order");
+    nightly_append(source, "%s    \"object\",\n};\n", array);
+    nightly_expect(test, !nightly_worker_blocks(nightly_buffer_text(source), blocks, sizeof(blocks)) && blocks[0] == 0, "two declarations are an unknown set");
+    static const char* const unknown_blocks[] = {
+        "};\n",
+        "",
+        "    \"object\",\n",
+        "    \"object\"\n};\n",
+        "    \"object\",\n    \"object\",\n};\n",
+        "    \"object\", // later\n};\n",
+        "    \"object\", \"machine\",\n};\n",
+        "    OBJECT,\n};\n",
+        "    \"Object\",\n};\n",
+        "    \"\",\n};\n",
+        "    \"object\",\n\n};\n",
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(unknown_blocks); i += 1)
+    {
+        source->length = 0;
+        nightly_append(source, "%s%s", array, unknown_blocks[i]);
+        nightly_expect(test, !nightly_worker_blocks(nightly_buffer_text(source), blocks, sizeof(blocks)) && blocks[0] == 0, "any other form of the declaration is an unknown set, not today's");
+    }
+    nightly_expect(test, !nightly_worker_blocks(nightly_test_text("#define X 2\n"), blocks, sizeof(blocks)), "a worker from before the campaigns declares no blocks");
+    source->length = 0;
+    nightly_append(source, "%s", array);
+    for (uint32_t i = 0; i <= BUSTER_NIGHTLY_BLOCKS; i += 1)
+    {
+        nightly_append(source, "    \"b%c\",\n", (char)('a' + i));
+    }
+    nightly_append(source, "};\n");
+    nightly_expect(test, !nightly_worker_blocks(nightly_buffer_text(source), blocks, sizeof(blocks)), "too many blocks are an unknown set");
+    free(source);
+}
+
+// One block of a campaign replaced by one of another set's: the count is right, the set is neither.
+static void nightly_test_campaign_mixes(NightlyTest* test)
+{
+    char source[41];
+    nightly_test_sha(1, source);
+    static const char* const mixes[][2] = {
+        { "machine,object,backend", "machine,object,wavefront" },
+        { "machine,object,backend", "machine,object,frontend" },
+        { "machine,object,backend,wavefront", "machine,object,backend,frontend" },
+        { "machine,object,backend,wavefront", "machine,object,frontend,wavefront" },
+        { "machine,object,frontend,paired,checker-compare,compiler,backend,programs,vectors,helpers", "machine,object,frontend,paired,checker-compare,compiler,backend,programs,vectors,wavefront" },
+        { "machine,object,frontend,paired,checker-compare,compiler,backend,programs,vectors,helpers", "machine,object,frontend,paired,checker-compare,compiler,backend,programs,vectors,helpers,wavefront" },
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(mixes); i += 1)
+    {
+        NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
+        nightly_test_run(buffer, 90, "workflow_dispatch", "completed", "success", source, 1, 2, "full campaign");
+        nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_HARDWARE_JOB);
+        nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_PREPARE_JOB);
+        nightly_test_block_jobs(buffer, 90, mixes[i][1]);
+        NightlyFacts facts = nightly_facts_new();
+        nightly_expect(test, nightly_facts_parse(&facts, nightly_buffer_text(buffer)) && !nightly_campaign_complete(&facts, 90, mixes[i][0]), "a mix of two sets completes neither");
+        nightly_facts_free(&facts);
+        free(buffer);
+    }
 }
 
 static void nightly_test_states(NightlyTest* test)
@@ -5051,8 +5362,8 @@ static void nightly_test_states(NightlyTest* test)
     nightly_test_sha(2, b);
     nightly_test_sha(3, c);
     NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
-    nightly_append(buffer, "state\t%s\t-\t1\nworker-window\t4\t7\nworker-probes\t1\npath\tsrc/buster/compiler/main.c\n", a);
-    nightly_append(buffer, "state\t%s\t%s\t2\nworker-window\t2\t8\nworker-probes\t0\npath\tdocs/ci.md\npath\tREADME.md\npath\tdocs/performance/schema.json\n", b, a);
+    nightly_append(buffer, "state\t%s\t-\t1\nworker-window\t4\t7\nworker-probes\t1\nworker-blocks\tmachine,object\npath\tsrc/buster/compiler/main.c\n", a);
+    nightly_append(buffer, "state\t%s\t%s\t2\nworker-window\t2\t8\nworker-probes\t0\nworker-blocks\t-\npath\tdocs/ci.md\npath\tREADME.md\npath\tdocs/performance/schema.json\n", b, a);
     nightly_append(buffer, "state\t%s\t%s\t3\n", c, b);
     NightlyStates states = {
         .items = nightly_allocate(BUSTER_NIGHTLY_STATES, sizeof(NightlyState)),
@@ -5061,13 +5372,14 @@ static void nightly_test_states(NightlyTest* test)
     nightly_expect(test, states.items[0].code && !states.items[1].code && !states.items[2].code, "documentation alone (as push's paths-ignore) and an empty change need no measurement");
     nightly_expect(test, states.items[0].worker_start_hour == 4 && states.items[0].worker_end_hour == 7 && states.items[1].worker_start_hour == 2 && states.items[1].worker_end_hour == 8 && !states.items[2].worker_window_recorded, "state windows remain distinct; an omitted window stays unknown");
     nightly_expect(test, states.items[0].worker_probes && !states.items[1].worker_probes && !states.items[2].worker_probes, "a state's worker measures probes where its metadata says so, and an omitted line says not");
+    nightly_expect(test, strcmp(states.items[0].worker_blocks, "machine,object") == 0 && states.items[1].worker_blocks[0] == 0 && states.items[1].worker_blocks_recorded && states.items[2].worker_blocks[0] == 0, "a state keeps its own campaign's blocks; `-` or an omitted line is an unknown set");
     states.count = 0;
     nightly_expect(test, !nightly_states_parse(&states, nightly_test_text("path\tsrc/x.c\n")), "a path before any state is refused");
     states.count = 0;
     buffer->length = 0;
     nightly_append(buffer, "state\t%s\t-\t1\nstate\t%s\t-\t1\n", a, a);
     nightly_expect(test, !nightly_states_parse(&states, nightly_buffer_text(buffer)), "a repeated state is refused");
-    static const char* const invalid_windows[] = { "worker-window\t4\t7\nworker-window\t4\t7\n", "worker-window\t4\t8\n", "worker-window\t-\t7\n", "worker-window\t2\t8\textra\n", "worker-probes\t1\nworker-probes\t1\n", "worker-probes\tyes\n", "worker-probes\t1\t1\n" };
+    static const char* const invalid_windows[] = { "worker-window\t4\t7\nworker-window\t4\t7\n", "worker-window\t4\t8\n", "worker-window\t-\t7\n", "worker-window\t2\t8\textra\n", "worker-probes\t1\nworker-probes\t1\n", "worker-probes\tyes\n", "worker-probes\t1\t1\n", "worker-blocks\tobject\nworker-blocks\tobject\n", "worker-blocks\tobject,\n", "worker-blocks\tobject,object\n", "worker-blocks\tObject\n", "worker-blocks\t\n", "worker-blocks\tobject\t1\n" };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(invalid_windows); i += 1)
     {
         states.count = 0;
@@ -5097,6 +5409,8 @@ struct NightlyScenario
     uint32_t ref_count;
     char refused[8][41];
     uint32_t refused_count;
+    // The first state after the C path's deletion, or 0: none retired.
+    uint32_t retired;
     bool dry_run;
     bool prepare_only;
     const char* override;
@@ -5194,6 +5508,7 @@ static void nightly_scenario_plan(NightlyScenario* scenario, int64_t now)
         .refused_count = scenario->refused_count,
         .now = now,
         .main = scenario->states.items[scenario->states.count - 1].sha,
+        .retired_before = scenario->retired != 0 ? scenario->states.items[scenario->retired].sha : NULL,
         .run = !scenario->dry_run,
         .coordinator = 900,
         .sequence = 1,
@@ -5816,7 +6131,7 @@ static void nightly_test_capacity(NightlyTest* test)
     char expected[256];
     snprintf(expected, sizeof(expected), "the oldest is `%s`, committed", scenario->states.items[0].sha);
     nightly_expect(test, strstr(scenario->report, expected) != NULL && nightly_has(scenario, "alert\t2 code states unmeasured;"), "the oldest terminal coverage gap still raises the age alert");
-    nightly_expect(test, strstr(scenario->report, "failed (3 failed or interrupted admitted attempts): https://github.com/buster14a/buster/actions/runs/202") != NULL, "the report links an exhausted measurement's admitted-run evidence");
+    nightly_expect(test, strstr(scenario->report, "failed (3 failed, interrupted or invalid admitted attempts): https://github.com/buster14a/buster/actions/runs/202") != NULL, "the report links an exhausted measurement's admitted-run evidence");
     nightly_scenario_free(scenario);
 }
 
@@ -6464,6 +6779,202 @@ static void nightly_test_worker_plan(NightlyTest* test)
 // The reuse of a run by tree identity holds only while the build and the inventory read no Git metadata: a commit's
 // hash or date there would make two runs of one tree differ. Any `git` in them makes this fail, for a person to
 // decide what the reuse must then compare (docs/ci.md).
+// An invalid admission counts as an attempt (#5838): at three its state stops, whatever made the rows invalid, instead
+// of being dispatched again all night. A merge-queue candidate's or a preparation's invalid row is no attempt.
+static void nightly_test_invalid_attempts(NightlyTest* test)
+{
+    const int64_t night = nightly_test_madrid(2026, 11, 4, 2, 30);
+    char line[256];
+    // The snapshot is measured, so the backlog's older states are next.
+    NightlyScenario* scenario = nightly_scenario(3, nightly_test_madrid(2026, 11, 1, 9, 0));
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 2);
+    nightly_scenario_row(scenario, 200, 2, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    for (uint32_t i = 0; i < 6; i += 1)
+    {
+        // Neither a candidate's invalid row, its cancelled 9700X job read as one that ran, nor a preparation's counts.
+        nightly_scenario_row(scenario, 210 + i, 0, i < 3 ? NIGHTLY_PURPOSE_QUEUE : NIGHTLY_PURPOSE_BACKLOG, i < 3 ? "" : "20261104.900.2.defer", NIGHTLY_PLAIN_OK, i < 3 ? NIGHTLY_HARDWARE_ADMIT : NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_INVALID);
+    }
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        nightly_scenario_plan(scenario, night);
+        snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", scenario->states.items[0].sha);
+        nightly_expect(test, scenario->states.items[0].failures == i && nightly_has(scenario, line), "a state is measured again while its invalid admissions are fewer than the limit");
+        // The second one's jobs never ran the 9700X, yet the coordinator asked for it.
+        nightly_scenario_row(scenario, 220 + i, 0, NIGHTLY_PURPOSE_BACKLOG, "20261104.900.3.admit", NIGHTLY_PLAIN_OK, i == 1 ? NIGHTLY_HARDWARE_SKIP : NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_INVALID);
+    }
+    nightly_scenario_plan(scenario, night);
+    nightly_expect(test, scenario->states.items[0].status == NIGHTLY_STATUS_FAILED && !nightly_has(scenario, line), "three invalid admissions stop a state");
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", scenario->states.items[1].sha);
+    nightly_expect(test, nightly_has(scenario, line), "and the backlog goes on to the next one");
+    nightly_expect(test, strstr(scenario->report, "failed (3 failed, interrupted or invalid admitted attempts)") != NULL, "and the report says why");
+    nightly_expect(test, strstr(scenario->report, "5 hardware runs selected, 1 completed, 3 failed or blocked") != NULL, "the cycle counts invalid admissions with the failed ones, beside its dispatch");
+    // Mixed with the other failures, each counts once.
+    scenario->ledger.rows[scenario->ledger.row_count - 1].outcome = NIGHTLY_OUTCOME_FAILED;
+    scenario->ledger.rows[scenario->ledger.row_count - 3].outcome = NIGHTLY_OUTCOME_INTERRUPTED;
+    nightly_scenario_plan(scenario, night);
+    nightly_expect(test, scenario->states.items[0].failures == 3 && scenario->states.items[0].status == NIGHTLY_STATUS_FAILED, "failed, interrupted and invalid admissions share one limit");
+    nightly_scenario_free(scenario);
+
+    // A moved pair's probes stop too: the bisection goes on to another state, or ends, but doesn't repeat one.
+    scenario = nightly_scenario(5, nightly_test_madrid(2026, 11, 1, 9, 0));
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 4);
+    nightly_scenario_row(scenario, 300, 0, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_row(scenario, 301, 4, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    NightlyRow* pair = &scenario->ledger.rows[scenario->ledger.row_count - 1];
+    nightly_copy(pair->base, sizeof(pair->base), scenario->states.items[0].sha);
+    nightly_copy(pair->moves, sizeof(pair->moves), "c077:paired-instructions:+4.017%");
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", scenario->states.items[2].sha);
+    nightly_scenario_plan(scenario, night);
+    nightly_expect(test, nightly_has(scenario, line), "a moved pair's first probe is its span's middle");
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        nightly_scenario_row(scenario, 310 + i, 2, NIGHTLY_PURPOSE_BACKLOG, "20261104.900.2.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_INVALID);
+    }
+    nightly_scenario_plan(scenario, night);
+    nightly_expect(test, !nightly_has(scenario, line) && nightly_count(scenario, "dispatch\tbacklog\tadmit") == 1, "after three invalid probes of it, another state is probed");
+    nightly_scenario_free(scenario);
+}
+
+// The states before the C path's deletion are legacy (#5838): neither prepared, measured nor probed again, whatever span
+// holds them, and what measured them stays.
+static void nightly_test_retired(NightlyTest* test)
+{
+    const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
+    const int64_t night = nightly_test_madrid(2026, 11, 4, 2, 30);
+    char line[256];
+    // Before any comprehensive run, every state is the backlog's: 0 was measured, 1 and 2 weren't, 3 is the first after.
+    NightlyScenario* scenario = nightly_scenario(5, committed);
+    const NightlyState* items = scenario->states.items;
+    scenario->retired = 3;
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_row(scenario, 200, 0, NIGHTLY_PURPOSE_BACKLOG, "20261102.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_plan(scenario, night);
+    nightly_expect(test, items[0].status == NIGHTLY_STATUS_COMPLETE && items[1].status == NIGHTLY_STATUS_LEGACY && items[2].status == NIGHTLY_STATUS_LEGACY && items[3].status == NIGHTLY_STATUS_READY, "the unmeasured states before the deletion are legacy, and the first after it is not");
+    snprintf(line, sizeof(line), "Legacy: 2 code states before `%.12s`, main's first without the C compile path", items[3].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL && strstr(scenario->report, "the first snapshot pair's base, that no run") == NULL && strstr(scenario->report, "Outstanding code coverage: 2 unmeasured states") != NULL, "the report counts them apart, and not as outstanding");
+    nightly_scenario_free(scenario);
+
+    // A moved pair across the deletion, 0..8 with 5 the first after it: the span's middle, 4, isn't probed; the middle of
+    // those after the deletion is. The states before it are legacy, not bisecting.
+    scenario = nightly_scenario(9, committed);
+    items = scenario->states.items;
+    scenario->retired = 5;
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 8);
+    nightly_scenario_row(scenario, 300, 0, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_row(scenario, 301, 8, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    NightlyRow* pair = &scenario->ledger.rows[scenario->ledger.row_count - 1];
+    nightly_copy(pair->base, sizeof(pair->base), items[0].sha);
+    nightly_copy(pair->moves, sizeof(pair->moves), "c077:paired-instructions:+4.017%");
+    nightly_scenario_plan(scenario, night);
+    bool before = false;
+    for (uint32_t i = 0; i < 5; i += 1)
+    {
+        snprintf(line, sizeof(line), "\t%s\t2026", items[i].sha);
+        before = before || nightly_has(scenario, line);
+    }
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", items[6].sha);
+    nightly_expect(test, !before && nightly_has(scenario, line), "a span across the deletion probes only the states after it");
+    nightly_expect(test, items[4].status == NIGHTLY_STATUS_LEGACY && items[5].status == NIGHTLY_STATUS_BISECTING, "and holds the states before it as legacy");
+    nightly_scenario_free(scenario);
+}
+
+// Three completed runs of state 0 whose native jobs were all skipped, through the harvest itself: their records are
+// `record` (NULL: none), and the state's failures after a plan are returned, with whether the plan measures it again.
+static uint32_t nightly_test_unreadable(const char* record, const char* hardware, bool* again)
+{
+    const int64_t night = nightly_test_madrid(2026, 11, 4, 2, 30);
+    NightlyScenario* scenario = nightly_scenario(3, nightly_test_madrid(2026, 11, 1, 9, 0));
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 2);
+    nightly_scenario_row(scenario, 200, 2, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    char directory[] = "/tmp/nightly-self-test.XXXXXX";
+    if (mkdtemp(directory) == NULL)
+    {
+        nightly_fatal("self-test: no temporary directory", NULL);
+    }
+    NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
+    const char* sha = scenario->states.items[0].sha;
+    char paths[3][64];
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        char title[BUSTER_NIGHTLY_NAME];
+        snprintf(title, sizeof(title), "Nightly backlog (%s) of %s [20261104.900.%u.%s]", hardware, sha, 2 + i, hardware);
+        nightly_test_run(buffer, 400 + i, "workflow_dispatch", "completed", "success", sha, 1, 2, title);
+        nightly_append(buffer, "job\t%u\tcompleted\tskipped\t%s\n", 400 + i, BUSTER_NIGHTLY_PREPARE_JOB);
+        nightly_append(buffer, "job\t%u\tcompleted\tskipped\t%s\n", 400 + i, BUSTER_NIGHTLY_HARDWARE_JOB);
+        snprintf(paths[i], sizeof(paths[i]), "%s/%u.tsv", directory, 400 + i);
+        FILE* file = record != NULL ? fopen(paths[i], "wb") : NULL;
+        if (record != NULL && (file == NULL || fputs(record, file) < 0 || fclose(file) != 0))
+        {
+            nightly_fatal("self-test: cannot write a record", NULL);
+        }
+    }
+    NightlyFacts facts = nightly_facts_new();
+    if (!nightly_facts_parse(&facts, nightly_buffer_text(buffer)))
+    {
+        nightly_fatal("self-test: unreadable records' facts", NULL);
+    }
+    char* data = NULL;
+    size_t size = 0;
+    FILE* stream = open_memstream(&data, &size);
+    fprintf(stream, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
+    const char* const blocks = nightly_test_block_sets[0];
+    nightly_harvest(&scenario->ledger, &facts, directory, &sha, &blocks, 1, false, stream);
+    fclose(stream);
+    if (!nightly_ledger_parse(&scenario->ledger, (NightlyText){ .data = data, .length = size }))
+    {
+        nightly_fatal("self-test: harvested rows", NULL);
+    }
+    nightly_scenario_plan(scenario, night);
+    char line[256];
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", sha);
+    *again = nightly_has(scenario, line);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", scenario->states.items[1].sha);
+    const uint32_t failures = scenario->states.items[0].failures;
+    if (!*again && !nightly_has(scenario, line))
+    {
+        nightly_fatal("self-test: the plan stopped at an exhausted state", NULL);
+    }
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        unlink(paths[i]);
+    }
+    rmdir(directory);
+    free(data);
+    nightly_facts_free(&facts);
+    free(buffer);
+    nightly_scenario_free(scenario);
+    return failures;
+}
+
+static void nightly_test_unreadable_records(NightlyTest* test)
+{
+    static const char* const malformed[] = { "", "not a record\n", "format\tbuster-coverage-record-3\nrun\t400\n" };
+    bool again = false;
+    // The harvest reports each unreadable record on stderr; these are expected.
+    fflush(stderr);
+    const int kept = dup(STDERR_FILENO);
+    FILE* null = freopen("/dev/null", "w", stderr);
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(malformed); i += 1)
+    {
+        const uint32_t failures = nightly_test_unreadable(malformed[i], "admit", &again);
+        nightly_expect(test, failures == 3 && !again, "three admissions with unreadable records and no native work exhaust their state, and the planner goes on");
+    }
+    const uint32_t absent = nightly_test_unreadable(NULL, "admit", &again);
+    nightly_expect(test, absent == 0 && again, "an admission whose record isn't there and whose native jobs were skipped is deferred, not failed");
+    const uint32_t deferred = nightly_test_unreadable(malformed[1], "defer", &again);
+    nightly_expect(test, deferred == 0 && again, "a preparation's unreadable record is no measurement failure");
+    fflush(stderr);
+    if (null != NULL && kept >= 0)
+    {
+        dup2(kept, STDERR_FILENO);
+        close(kept);
+    }
+}
+
 static void nightly_test_metadata(NightlyTest* test, const char* root)
 {
     static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterPostLink.cmake", "cmake/BusterPrint.cmake", "cmake/BusterCallGraph.cmake", "cmake/BusterCompileCommands.cmake", "cmake/BusterShiftPadding.cmake", "tools/ci/correctness.tests" };
@@ -6502,6 +7013,25 @@ static const char* nightly_step(const char* job, const char* name, const char** 
 // The 9700X job's window step must come right after the host's own check (the operating system and the CPU model,
 // nothing more) and before the host identity's package queries and hashing and any setup (the checkout, the
 // toolchain's staging), so that a job that took the lock too late does nothing but refuse.
+// This nightly.c's campaign blocks are in the form the coordinator reads from it once it is a state, and are main's
+// latest set.
+static void nightly_test_declared_blocks(NightlyTest* test, const char* root)
+{
+    char path[4096];
+    char blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
+    char declared[BUSTER_NIGHTLY_BLOCKS_TEXT] = { 0 };
+    snprintf(path, sizeof(path), "%s/tools/ci/nightly.c", root);
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); i += 1)
+    {
+        const size_t used = strlen(declared);
+        snprintf(declared + used, sizeof(declared) - used, "%s%s", i != 0 ? "," : "", nightly_campaign_blocks[i]);
+    }
+    NightlyText source = nightly_read(path);
+    nightly_expect(test, nightly_worker_blocks(source, blocks, sizeof(blocks)) && strcmp(blocks, declared) == 0, "the reader finds this worker's own campaign blocks");
+    nightly_expect(test, strcmp(declared, nightly_test_block_sets[BUSTER_NIGHTLY_COUNT(nightly_test_block_sets) - 1]) == 0, "a new campaign block set is added to the tested ones");
+    free(source.data);
+}
+
 static void nightly_test_workflow(NightlyTest* test, const char* root)
 {
     char path[4096];
@@ -6816,7 +7346,7 @@ static void nightly_test_queue(NightlyTest* test)
     nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_DEFERRED && nightly_record_coverage(record) == NIGHTLY_COVERAGE_NONE, "a candidate the aggregate passed is deferred to the window, measuring nothing");
     nightly_copy(record->values[NIGHTLY_FIELD_COVERAGE], BUSTER_NIGHTLY_VALUE, "none");
     nightly_copy(record->values[NIGHTLY_FIELD_OUTCOME], BUSTER_NIGHTLY_VALUE, "deferred");
-    NightlyRow row = nightly_harvest_row(&facts, &facts.runs[0], record);
+    NightlyRow row = nightly_harvest_row(&facts, &facts.runs[0], record, "");
     nightly_expect(test, row.purpose == NIGHTLY_PURPOSE_QUEUE && row.event == NIGHTLY_EVENT_MERGE_GROUP && row.outcome == NIGHTLY_OUTCOME_DEFERRED && row.coverage == NIGHTLY_COVERAGE_NONE && row.plain == NIGHTLY_PLAIN_OK, "an agreeing queue record is the row");
     nightly_copy(record->values[NIGHTLY_FIELD_CODE], BUSTER_NIGHTLY_VALUE, "false");
     nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_DEFERRED, "a candidate has no documentation exemption");
@@ -6831,18 +7361,21 @@ static void nightly_test_queue(NightlyTest* test)
     nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_REJECTED, "a candidate admitted to the 9700X is rejected");
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE], BUSTER_NIGHTLY_VALUE, "skip");
     nightly_copy(record->values[NIGHTLY_FIELD_PURPOSE], BUSTER_NIGHTLY_VALUE, "push");
-    row = nightly_harvest_row(&facts, &facts.runs[0], record);
+    row = nightly_harvest_row(&facts, &facts.runs[0], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a candidate's record must be a queue record");
+    nightly_copy(record->values[NIGHTLY_FIELD_PURPOSE], BUSTER_NIGHTLY_VALUE, "backlog");
+    row = nightly_harvest_row(&facts, &facts.runs[0], record, "");
+    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID && row.purpose == NIGHTLY_PURPOSE_QUEUE, "an invalid row keeps its event's purpose, not the record's: a candidate's never counts as a nightly attempt");
     nightly_test_record(record, 62, "merge_group", "queue", b, tree, tree, a);
     nightly_copy(record->values[NIGHTLY_FIELD_COVERAGE], BUSTER_NIGHTLY_VALUE, "none");
     nightly_copy(record->values[NIGHTLY_FIELD_OUTCOME], BUSTER_NIGHTLY_VALUE, "deferred");
-    row = nightly_harvest_row(&facts, &facts.runs[2], record);
+    row = nightly_harvest_row(&facts, &facts.runs[2], record, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a queue record can't claim a pass its failed aggregate didn't make");
-    row = nightly_harvest_row(&facts, &facts.runs[0], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[0], NULL, "");
     nightly_expect(test, row.purpose == NIGHTLY_PURPOSE_QUEUE && row.outcome == NIGHTLY_OUTCOME_DEFERRED && row.coverage == NIGHTLY_COVERAGE_NONE, "without a record, the aggregate's success passes a candidate");
-    row = nightly_harvest_row(&facts, &facts.runs[2], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[2], NULL, "");
     nightly_expect(test, row.outcome != NIGHTLY_OUTCOME_DEFERRED, "without a record, a failed aggregate is no pass");
-    row = nightly_harvest_row(&facts, &facts.runs[1], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[1], NULL, "");
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_BLOCKED_HOSTED, "without a record, a failed shard blocks it");
     // The aggregate's name before #1430 renamed it, in an earlier run's jobs, and the alias that reports it during
     // the move: the renamed aggregate decides wherever it ran.
@@ -6857,13 +7390,13 @@ static void nightly_test_queue(NightlyTest* test)
         nightly_append(named, "job\t64\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_AGGREGATE_JOB_BEFORE);
         NightlyFacts earlier = nightly_facts_new();
         const bool parsed = nightly_facts_parse(&earlier, nightly_buffer_text(named));
-        nightly_expect(test, parsed && nightly_harvest_row(&earlier, &earlier.runs[0], NULL).outcome == NIGHTLY_OUTCOME_DEFERRED, "an earlier run's aggregate under its old name passes a candidate");
-        nightly_expect(test, parsed && nightly_harvest_row(&earlier, &earlier.runs[1], NULL).outcome != NIGHTLY_OUTCOME_DEFERRED, "the renamed aggregate decides over its alias");
+        nightly_expect(test, parsed && nightly_harvest_row(&earlier, &earlier.runs[0], NULL, "").outcome == NIGHTLY_OUTCOME_DEFERRED, "an earlier run's aggregate under its old name passes a candidate");
+        nightly_expect(test, parsed && nightly_harvest_row(&earlier, &earlier.runs[1], NULL, "").outcome != NIGHTLY_OUTCOME_DEFERRED, "the renamed aggregate decides over its alias");
         nightly_facts_free(&earlier);
         free(named);
     }
     // Its ledger line reads back as written.
-    row = nightly_harvest_row(&facts, &facts.runs[0], NULL);
+    row = nightly_harvest_row(&facts, &facts.runs[0], NULL, "");
     char* data = NULL;
     size_t size = 0;
     FILE* stream = open_memstream(&data, &size);
@@ -6911,7 +7444,15 @@ static int nightly_self_test(const char* root)
     nightly_test_facts(&test);
     nightly_test_records(&test);
     nightly_test_ledger(&test);
-    nightly_test_campaign(&test);
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_test_block_sets); i += 1)
+    {
+        nightly_test_campaign(&test, nightly_test_block_sets[i]);
+    }
+    nightly_test_campaign_mixes(&test);
+    nightly_test_worker_blocks(&test);
+    nightly_test_invalid_attempts(&test);
+    nightly_test_unreadable_records(&test);
+    nightly_test_retired(&test);
     nightly_test_queue(&test);
     nightly_test_states(&test);
     nightly_test_plan(&test);
@@ -6923,6 +7464,7 @@ static int nightly_self_test(const char* root)
     nightly_test_observe(&test);
     nightly_test_worker_plan(&test);
     nightly_test_metadata(&test, root);
+    nightly_test_declared_blocks(&test, root);
     nightly_test_workflow(&test, root);
     printf("nightly --self-test: %u checks, %u failures\n", test.checks, test.failures);
     return test.failures != 0;
@@ -7140,6 +7682,7 @@ static int nightly_command_plan(int argc, char** argv)
         .refused_count = refused_count,
         .now = now,
         .main = main_head,
+        .retired_before = BUSTER_NIGHTLY_RETIRED_BEFORE,
         .run = strcmp(mode, "run") == 0,
         .coordinator = coordinator,
         .sequence = (uint32_t)nightly_option_number(argc, argv, "--sequence", 1, UINT32_MAX),
@@ -7216,6 +7759,8 @@ int main(int argc, char** argv)
             printf("worker-window\t-\t-\n");
         }
         printf("worker-probes\t%d\n", nightly_worker_probes(source) ? 1 : 0);
+        char blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
+        printf("worker-blocks\t%s\n", nightly_worker_blocks(source, blocks, sizeof(blocks)) ? blocks : "-");
         free(source.data);
         status = 0;
     }
@@ -7276,9 +7821,11 @@ int main(int argc, char** argv)
         NightlyFacts facts = nightly_load_facts(nightly_required(argc, argv, "--facts"));
         NightlyStates states = nightly_load_states(nightly_required(argc, argv, "--states"));
         const char** shas = nightly_allocate(states.count, sizeof(char*));
+        const char** blocks = nightly_allocate(states.count, sizeof(char*));
         for (uint32_t i = 0; i < states.count; i += 1)
         {
             shas[i] = states.items[i].sha;
+            blocks[i] = states.items[i].worker_blocks;
         }
         const char* records = nightly_option(argc, argv, "--records");
         const bool list = argc >= 3 && strcmp(argv[argc - 1], "--list") == 0;
@@ -7286,8 +7833,9 @@ int main(int argc, char** argv)
         {
             nightly_fatal("harvest needs --records DIR, or --list", NULL);
         }
-        nightly_harvest(&ledger, &facts, records != NULL ? records : "", shas, states.count, list, stdout);
+        nightly_harvest(&ledger, &facts, records != NULL ? records : "", shas, blocks, states.count, list, stdout);
         free(shas);
+        free(blocks);
         free(states.items);
         nightly_facts_free(&facts);
         nightly_ledger_free(&ledger);

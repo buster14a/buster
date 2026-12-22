@@ -426,7 +426,7 @@ static int manifest_write(const char* directory)
 static bool tree_tools_ready(const char* tree)
 {
     static const char* const tools[] = {
-        "clang", "clang++", "lld", "ld.lld", "llvm-config", "llvm-dwarfdump", "llvm-readobj",
+        "clang", "clang++", "lld", "ld.lld", "llvm-config", "llvm-dwarfdump", "llvm-objdump", "llvm-readobj",
         "llvm-split", "llvm-nm", "llvm-objcopy"
     };
     bool ok = true;
@@ -611,6 +611,7 @@ static void extract_archive(const char* archive, const char* tree)
     char member_ldlld[PATH_MAX];
     char member_config[PATH_MAX];
     char member_dwarf[PATH_MAX];
+    char member_objdump[PATH_MAX];
     char member_readobj[PATH_MAX];
     char member_split[PATH_MAX];
     char member_nm[PATH_MAX];
@@ -621,6 +622,7 @@ static void extract_archive(const char* archive, const char* tree)
     format_text(member_ldlld, sizeof(member_ldlld), "%s/bin/ld.lld", BUSTER_SETUP_ARCHIVE);
     format_text(member_config, sizeof(member_config), "%s/bin/llvm-config", BUSTER_SETUP_ARCHIVE);
     format_text(member_dwarf, sizeof(member_dwarf), "%s/bin/llvm-dwarfdump", BUSTER_SETUP_ARCHIVE);
+    format_text(member_objdump, sizeof(member_objdump), "%s/bin/llvm-objdump", BUSTER_SETUP_ARCHIVE);
     format_text(member_readobj, sizeof(member_readobj), "%s/bin/llvm-readobj", BUSTER_SETUP_ARCHIVE);
     format_text(member_split, sizeof(member_split), "%s/bin/llvm-split", BUSTER_SETUP_ARCHIVE);
     format_text(member_nm, sizeof(member_nm), "%s/bin/llvm-nm", BUSTER_SETUP_ARCHIVE);
@@ -629,7 +631,7 @@ static void extract_archive(const char* archive, const char* tree)
         "tar", "-I", "zstd -d --long=30", "--extract", "--file", (char*)archive, "--directory", (char*)tree,
         "--strip-components=1", "--no-same-owner", "--wildcards",
         member_bin, member_clang, member_clangxx, member_lld, member_ldlld, member_config,
-        member_dwarf, member_readobj, member_split, member_nm, member_objcopy,
+        member_dwarf, member_objdump, member_readobj, member_split, member_nm, member_objcopy,
         member_include, member_runtime, member_library, member_archives, NULL
     };
     int status = run_simple(arguments);
@@ -712,7 +714,7 @@ static bool cached_tree_usable(void)
     format_text(second, sizeof(second), "%s/LICENSE.TXT", destination_directory);
     format_text(third, sizeof(third), "%s/.manifest-complete", destination_directory);
     bool usable = regular_file(first) && regular_file(second) && regular_file(third);
-    static const char* const binaries[] = { "llvm-split", "llvm-nm", "llvm-objcopy" };
+    static const char* const binaries[] = { "llvm-objdump", "llvm-split", "llvm-nm", "llvm-objcopy" };
     for (size_t i = 0; usable && i < sizeof(binaries) / sizeof(binaries[0]); i += 1)
     {
         char path[PATH_MAX];
