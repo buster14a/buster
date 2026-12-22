@@ -2234,13 +2234,15 @@ struct ForeignDriverWarning
     uint32_t symbol_length;
     String8 text;
     uint32_t object;
+    // Whether the link has a symbol of a tied warning's name, which a reference may still print it for.
+    bool found;
     bool printed;
 };
 
 // Sets in `marked` the bit of each symbol whose name is a tied warning's (`count` of them), 16 symbols at a time: a gather
 // of their names' lengths against the warnings', then the bytes of the few that are as long. The first and the last marked
 // go in *lowest and *highest, or 0, which is no symbol.
-static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest, SymbolId* highest)
+static void foreign_driver_warned_symbols(const Link* link, ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest, SymbolId* highest)
 {
     *lowest = 0;
     *highest = 0;
@@ -2261,6 +2263,7 @@ static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverW
                 const SymbolId symbol = first + (SymbolId)__builtin_ctz(same);
                 const bool equal = memcmp(warnings[w].symbol, link->names.bytes[link->symbols.name[symbol]], length) == 0;
                 marked[symbol / 32] |= (uint32_t)equal << (symbol % 32);
+                warnings[w].found = warnings[w].found || equal;
                 *lowest = equal && *lowest == 0 ? symbol : *lowest;
                 *highest = equal && symbol > *highest ? symbol : *highest;
             }
@@ -2365,7 +2368,13 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
         {
             foreign_driver_warned_symbols(link, warnings, at, marked, &lowest, &highest);
         }
-        for (FixupId fixup = highest != 0 ? foreign_driver_next_warned(&link->fixups, marked, lowest, highest, 0) : link->fixups.count; fixup < link->fixups.count;
+        // The search ends with the last warning that a reference can print, not with the last fixup.
+        uint32_t waiting = 0;
+        for (uint32_t w = 0; w < at; w += 1)
+        {
+            waiting += warnings[w].found ? 1 : 0;
+        }
+        for (FixupId fixup = highest != 0 ? foreign_driver_next_warned(&link->fixups, marked, lowest, highest, 0) : link->fixups.count; waiting != 0 && fixup < link->fixups.count;
              fixup = foreign_driver_next_warned(&link->fixups, marked, lowest, highest, fixup + 1))
         {
             const SymbolId target = link->fixups.target[fixup];
@@ -2448,6 +2457,7 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
                     }
                 }
                 warning->printed = true;
+                waiting -= 1;
                 warned += 1;
                 if (func_found)
                 {
