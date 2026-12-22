@@ -1,6 +1,6 @@
 # A correctness architecture: what is checked while compiling, and what is qualified offline
 
-This is a design; nothing in it is built. It combines six techniques (translation validation, independently checked
+This is a design; of what it proposes, the skip census (C3) and the object validator ([layer 2](#layer-2-the-object-validator)) are built. It combines six techniques (translation validation, independently checked
 certificates, differential testing, metamorphic testing, generated C programs and self-hosting) into one structure for
 the wavefront compiler ([#4961](https://github.com/buster14a/buster/issues/4961)), its optimizing path
 ([#5520](https://github.com/buster14a/buster/issues/5520)) and the linker, and it decides, transformation by
@@ -268,17 +268,17 @@ linker's closure and table checks are the same idea at link time.
 
 ### Layer 2: the object validator
 
-One tool, `wf_objcheck` (a C file in `tools/wavefront/`), reads any object the compiler wrote and nothing else:
+*Built* in [#5837](https://github.com/buster14a/buster/issues/5837); [the guide](commands/wavefront.md#the-object-checker-wf_objcheck-5837)
+has its rules, its record and its limits. One tool, `wf_objcheck` (a C file in `tools/wavefront/`), reads any object the
+compiler wrote and nothing else:
 
-- decodes `.text` with a decoder that knows only the encodings the engine may emit, and fails on any other byte
-  sequence;
+- decodes `.text` with `llvm-objdump`, so that the decoder is not ours, and fails on bytes that are no instruction;
 - rebuilds each function's control flow and checks stack balance, alignment at calls, frame bounds, callee-saved
   registers, branch targets on instruction boundaries, relocations inside operand fields, symbols, section layout and
   `.eh_frame` coverage.
 
-It generalizes #5524's `wf_opt_cert` to both paths. It costs a production compile nothing: gates run it on every
-corpus object and every fuzz output, and a build can run it as a deferred job beside the link. Its decoder is written
-from the instruction set's definition, not from the encoder's tables.
+It generalizes #5524's `wf_opt_cert` to both paths. It costs a production compile nothing: `wf_gates` runs it on every
+corpus object. Fuzz outputs and a deferred job beside the link are still open.
 
 ### Layer 3: offline qualification
 

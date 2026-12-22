@@ -274,7 +274,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "" },
     { "prefetch", 7u, "" },
     { "request_align", 5u, "" },
-    { "string_value", 3u, "" },
+    { "string_value", 2u, "" },
     { "tls_addr", 5u, "" },
     { "tls_label", 3u, "" },
     { "type_quals", 1u, "" },
