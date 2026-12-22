@@ -90,6 +90,10 @@
 # arrays and functions adjusted to pointers, several declarators in one declaration, any declaration order, promoted
 # char, short and float parameters, and more than six integer and eight floating arguments. Every pairing of the two
 # built by wavefront, clang and gcc must print the same, and both are checked at every tile target too.
+# proto_declarator_callee.c and proto_declarator_caller.c are the same for prototyped definitions (#5880, #5881): named
+# and abstract declarators, functions and arrays adjusted to pointers, names in parentheses, typedef names in a list
+# and as a parameter's name, and block-scope prototypes, members and pointers to functions with such lists. Lists that
+# can't be read must fail the compile, each with its diagnostic and no object.
 # fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
 # declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
 # with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
@@ -2329,52 +2333,56 @@ else
     echo "variadic_long_double: a build or the reference run failed"
     vld_bad=$((vld_bad + 1))
 fi
-# kr_declarator (#5859): the caller and callee sides of calls to old-style definitions, paired as variadic_long_double.
-krd="$out/kr_declarator"
-mkdir -p "$krd"
+# kr_declarator (#5859) and proto_declarator (#5880, #5881): the caller and callee sides of calls to old-style and to
+# prototyped definitions whose parameters have full declarators, paired as variadic_long_double.
 krd_bad=0
 krd_pairs=0
 krd_builds="wf clang-O0 clang-O2"
 if command -v gcc > /dev/null 2>&1; then krd_builds="$krd_builds gcc-O0 gcc-O2"; fi
-krd_ready=1
-"$clang" -std=c17 -w -c "$here/kr_declarator_main.c" -o "$krd/main.o" || krd_ready=0
-for krd_side in callee caller; do
-    for krd_b in $krd_builds; do
-        case "$krd_b" in
-            wf) "$cc" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-            clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-            gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
-        esac
+for krd_name in kr_declarator proto_declarator; do
+    krd="$out/$krd_name"
+    mkdir -p "$krd"
+    krd_ready=1
+    "$clang" -std=c17 -w -c "$here/${krd_name}_main.c" -o "$krd/main.o" || krd_ready=0
+    for krd_side in callee caller; do
+        for krd_b in $krd_builds; do
+            case "$krd_b" in
+                wf) "$cc" -std=c17 -c -w "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+                clang-*) "$clang" -std=c17 -w "-${krd_b#clang-}" -c "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+                gcc-*) gcc -std=c17 -w "-${krd_b#gcc-}" -c "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$krd_b.o" || krd_ready=0 ;;
+            esac
+        done
     done
+    if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
+        for krd_callee in $krd_builds; do
+            for krd_caller in $krd_builds; do
+                krd_pairs=$((krd_pairs + 1))
+                krd_run="$krd/run-$krd_callee-$krd_caller"
+                if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
+                    echo "$krd_name: callee $krd_callee with caller $krd_caller does not link"
+                    head -5 "$krd_run.log"
+                    krd_bad=$((krd_bad + 1))
+                elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
+                    echo "$krd_name: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                    diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
+                    krd_bad=$((krd_bad + 1))
+                fi
+            done
+        done
+        t=16
+        while [ "$t" -le 80 ]; do
+            for krd_side in callee caller; do
+                "$cc" --tile-target "$t" -std=c17 -c -w "$here/${krd_name}_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
+                if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "${krd_name}_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+            done
+            t=$((t + 1))
+        done
+    else
+        echo "$krd_name: a build or the reference run failed"
+        krd_bad=$((krd_bad + 1))
+    fi
 done
-if [ "$krd_ready" -eq 1 ] && "$clang" "$krd/main.o" "$krd/callee-clang-O0.o" "$krd/caller-clang-O0.o" -o "$krd/run-ref" && "$krd/run-ref" > "$krd/ref.txt"; then
-    for krd_callee in $krd_builds; do
-        for krd_caller in $krd_builds; do
-            krd_pairs=$((krd_pairs + 1))
-            krd_run="$krd/run-$krd_callee-$krd_caller"
-            if ! "$clang" "$krd/main.o" "$krd/callee-$krd_callee.o" "$krd/caller-$krd_caller.o" -o "$krd_run" 2> "$krd_run.log"; then
-                echo "kr_declarator: callee $krd_callee with caller $krd_caller does not link"
-                head -5 "$krd_run.log"
-                krd_bad=$((krd_bad + 1))
-            elif ! "$krd_run" > "$krd_run.txt" 2> /dev/null || ! cmp -s "$krd/ref.txt" "$krd_run.txt"; then
-                echo "kr_declarator: callee $krd_callee with caller $krd_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
-                diff "$krd/ref.txt" "$krd_run.txt" | head -10 || true
-                krd_bad=$((krd_bad + 1))
-            fi
-        done
-    done
-    t=16
-    while [ "$t" -le 80 ]; do
-        for krd_side in callee caller; do
-            "$cc" --tile-target "$t" -std=c17 -c -w "$here/kr_declarator_$krd_side.c" -o "$krd/$krd_side-$t.o" 2> /dev/null || true
-            if ! cmp -s "$krd/$krd_side-$t.o" "$krd/$krd_side-wf.o"; then echo "kr_declarator_$krd_side.c: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
-        done
-        t=$((t + 1))
-    done
-else
-    echo "kr_declarator: a build or the reference run failed"
-    krd_bad=$((krd_bad + 1))
-fi
+krd="$out/kr_declarator"
 # Malformed declarations in an old-style definition's list (#5859): clang refuses each, and wavefront must fail with the
 # given diagnostic and leave no object. The same definition with a valid list compiles.
 while IFS='|' read -r krd_decl krd_want; do
@@ -2422,6 +2430,55 @@ while [ "$t" -le 900 ]; do
     if ! cmp -s "$krd/long-t.o" "$krd/long-wf.o"; then echo "kr_declarator: long declaration list: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
     t=$((t + 10))
 done
+# Prototype parameter lists (#5880, #5881). Each definition with a list that can't be read must fail with the given
+# diagnostic and leave no object, as clang refuses it; one with no diagnostic must compile and define f.
+while IFS='|' read -r pd_unit pd_want; do
+    pd_dir="$out/proto_declarator"
+    printf 'typedef int T; typedef int F(int); typedef int A[3];\n%s\n' "$pd_unit" > "$pd_dir/refuse.c"
+    rm -f "$pd_dir/refuse.o"
+    if "$clang" -std=c17 -w -c "$pd_dir/refuse.c" -o "$pd_dir/refuse.o" 2> /dev/null; then pd_clang=ok; else pd_clang=refused; fi
+    rm -f "$pd_dir/refuse.o"
+    pd_status=0
+    "$cc" -std=c17 -w -c "$pd_dir/refuse.c" -o "$pd_dir/refuse.o" > "$pd_dir/refuse.txt" 2>&1 || pd_status=$?
+    if [ -z "$pd_want" ]; then
+        if [ "$pd_clang" != ok ] || [ "$pd_status" -ne 0 ] || ! nm "$pd_dir/refuse.o" 2> /dev/null | grep -q ' T f$'; then
+            echo "proto_declarator: valid control not compiled (clang $pd_clang, wavefront exit $pd_status): $pd_unit"
+            krd_bad=$((krd_bad + 1))
+        fi
+    elif [ "$pd_clang" != refused ] || [ "$pd_status" -eq 0 ] || [ -e "$pd_dir/refuse.o" ] || ! grep -qF "$pd_want" "$pd_dir/refuse.txt"; then
+        echo "proto_declarator: not refused with [$pd_want] (clang $pd_clang, wavefront exit $pd_status): $pd_unit"
+        cat "$pd_dir/refuse.txt"
+        krd_bad=$((krd_bad + 1))
+    fi
+done <<'EOF'
+int f(int (*g)(int), int k) { return g(k); }|
+int f(int g(T), int (k)) { return g(k); }|
+int f(a, b) int a, b; { return a + b; }|
+int f(int (*(*(*g)(int (*)(int (int))))[2])(int), int k) { return (*g(0))[1](k); }|
+int f(int k k2) { return k; }|malformed parameter declaration
+int f(int (*g)(int) k) { return 1; }|malformed parameter declaration
+int f(int k = 3) { return k; }|malformed parameter declaration
+int f(int 3) { return 1; }|malformed parameter declaration
+int f(int k; int j) { return k; }|malformed parameter declaration
+int f(int (g[3])(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int)(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int)[3], int k) { return k; }|malformed parameter declaration
+int f(int (g(int))[3], int k) { return k; }|malformed parameter declaration
+int f(F g[3], int k) { return k; }|malformed parameter declaration
+int f(F g(int), int k) { return k; }|malformed parameter declaration
+int f(A g(int), int k) { return k; }|malformed parameter declaration
+int f(int g(int (*)(int 3)), int k) { return k; }|malformed parameter declaration
+int f(int g[3, int k) { return k; }|array parameter has no closing ']'
+int f(unknown *p, int k) { return k; }|parameter has no known type
+int f(unknown p, int k) { return k; }|parameter has no known type
+int f(int k, unknown) { return k; }|parameter has no known type
+int f(unknown, int k) { return k; }|parameter has no known type
+int f(, int k) { return k; }|parameter has no known type
+int f(int (*g)(unknown *), int k) { return k; }|parameter has no known type
+int f(int k,) { return k; }|parameter list ends in a comma
+int f(int k, ..., int j) { return k; }|'...' does not end
+int f(int k) + { return k; }|expected a function body
+EOF
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -2627,5 +2684,5 @@ if ! "$cc" -w -c "$out/align_edge.c" -o "$out/align_edge-wf.o" 2> "$out/align_ed
     cat "$out/align_edge.txt"
     align_bad=$((align_bad + 1))
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $krd_bad kr_declarator and proto_declarator checks of $krd_pairs pairings fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$krd_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

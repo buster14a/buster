@@ -1095,6 +1095,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`. Beside them, six malformed
     lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
     of 60 function pointers (about 720 tokens) must give the same object at tile targets from 100 to 900.
+  - `proto_declarator_callee.c`, `proto_declarator_caller.c`
+    ([#5880](https://github.com/buster14a/buster/issues/5880), [#5881](https://github.com/buster14a/buster/issues/5881)):
+    prototyped definitions whose parameters have full declarators. `wf_parse_fn_params_cold`'s fast path reads a type,
+    stars and a name; `wf_parse_fn_param_slow_cold` reads every other parameter with `wf_parse_decl_item_cold` in
+    `WF_DECL_MODE_PROTOTYPE_PARAM`, which also takes abstract declarators, and adjusts arrays and functions to
+    pointers. Before, it read `(*name` and passed over the rest, so `int (*t[])(int)` and `int (*p)` became pointers to
+    functions, and `int g(int)` or `int (k)` lost the parser's place and the definition was missing from the object with
+    exit 0. A `(` where the name may stand opens a parameter list when `)`, `...` or a type follows it, a typedef name
+    included (`int (T)` takes a `T`, C17 6.7.6.3p11). The same reader serves parameter lists of function pointers,
+    members and block-scope prototypes.
+    A list that can't be read (no known type, a malformed declarator, an array of functions, a function returning an
+    array or a function, a trailing comma, `...` before the end) and anything but a body, `,` or `;` after a function
+    declarator fail the compile. A prototype nothing names, and a static inline function nothing calls, keep their
+    lists unread, so theirs are not diagnosed.
+    The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
+    lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.
+    Extents that are not constant (`int (*p)[n]`) are read, but have no size
+    ([#5560](https://github.com/buster14a/buster/issues/5560)).
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
     declares a function with no storage, at file and block scope, with the signature the typedef's function type

@@ -4418,6 +4418,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "paren_depth",
                                 "pointee_addr",
                                 "pp_tmpl",
+                                "proto_declarator_callee",
+                                "proto_declarator_caller",
                                 "scalar_excess",
                                 "splice_skip",
                                 "splice_token",

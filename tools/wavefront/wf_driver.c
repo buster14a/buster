@@ -2244,7 +2244,7 @@ static const char* const g_wf_skip_names[WF_CSKIP_COUNT] = {
     "stmt_pragma_pack", "stmt_expr_stall",
     "local_bad_type", "local_decl_stall", "local_typedef_stall",
     "struct_semi", "struct_bad_type", "struct_member_stall", "struct_nested_stall", "enum_stall",
-    "param_bad_type", "param_stall", "kr_param_stall", "call_arg_stall",
+    "kr_param_stall", "call_arg_stall",
     "extension_tok", "attr_tok", "asm_tok",
     "init_excess_array", "init_excess_struct", "init_excess_scalar", "init_local_stall", "init_global_stall",
 };
