@@ -1886,7 +1886,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   - A list's lanes are put together in registers, not stored one by one and then loaded as a whole. Constant lanes are one
     constant.
   - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
-    an object, and so has one whose address is taken.
+    an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
   - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts

@@ -171,6 +171,31 @@ EACH_REAL(REAL)
         all[LANES(name) - 1] += 1;                                                                                           \
         return v;                                                                                                            \
     }                                                                                                                        \
+    /* The same through parentheses, in functions that take no address: a parameter's lanes and then a variable's. */        \
+    static name name##_grouped(name v, int i, lane x)                                                                        \
+    {                                                                                                                        \
+        name w = v + v;                                                                                                      \
+        (v)[i & (LANES(name) - 1)] = x;                                                                                      \
+        ((v))[0] += 3;                                                                                                       \
+        (w)[LANES(name) - 1] = (v)[i & (LANES(name) - 1)];                                                                   \
+        ((w)[i & (LANES(name) - 1)]) -= x;                                                                                   \
+        ++(w)[(i + 1) & (LANES(name) - 1)];                                                                                  \
+        _Generic(0, int: (w), default: 0)[0]--;                                                                              \
+        return v + w * 3;                                                                                                    \
+    }                                                                                                                        \
+    /* Each form of a write on a variable of its own: only that form says that the variable needs an object. */              \
+    static name name##_written(name v, lane x)                                                                               \
+    {                                                                                                                        \
+        name a = v, b = v, c = v, d = v, e = v, f = v;                                                                       \
+        (v)[0] = x;                                                                                                          \
+        ((a)[0]) -= x;                                                                                                       \
+        ++(b)[0];                                                                                                            \
+        (c)[0]--;                                                                                                            \
+        --_Generic(0, int: d)[0];                                                                                            \
+        (_Generic(0, int: (e), default: 0)[0]) *= x;                                                                         \
+        f[0]++;                                                                                                              \
+        return v + a * 3 + b * 5 + c * 7 + d * 9 + e * 11 + f * 13;                                                          \
+    }                                                                                                                        \
     static void name##_lists(void)                                                                                           \
     {                                                                                                                        \
         name v = name##_repeat((lane)-7);                                                                                    \
@@ -180,6 +205,8 @@ EACH_REAL(REAL)
         for (int i = 0; i < 9; i++)                                                                                          \
         {                                                                                                                    \
             v = name##_change(v, i, (lane)(i * 31));                                                                         \
+            const name grouped = name##_grouped(v, i, (lane)(i * 5)) + name##_written(v, (lane)i);                           \
+            mix(&grouped, sizeof(grouped));                                                                                  \
             const lane x = v[i % LANES(name)];                                                                               \
             const lane y = name##_change(v, i, 1)[0];                                                                        \
             const lane z = (v + v)[LANES(name) - 1];                                                                         \
@@ -260,6 +287,32 @@ static void large(struct Large* to, const struct Large* in, int k)
     out.rows[k & 1] -= in->rows[1];
     out.small *= in->small;
     *to = out;
+}
+
+// More names written by subscript than the compiler lists, and the vector's after them.
+static int crowded(int x)
+{
+    int a[2], b[2], c[2], d[2], e[2], f[2], g[2], h[2], i[2], j[2], k[2], l[2], m[2], n[2], o[2], p[2], q[2];
+    si16 v = { 1, 2, 3, 4 };
+    a[x & 1] = x + 0;
+    b[x & 1] = x + 1;
+    c[x & 1] = x + 2;
+    d[x & 1] = x + 3;
+    e[x & 1] = x + 4;
+    f[x & 1] = x + 5;
+    g[x & 1] = x + 6;
+    h[x & 1] = x + 7;
+    i[x & 1] = x + 8;
+    j[x & 1] = x + 9;
+    k[x & 1] = x + 10;
+    l[x & 1] = x + 11;
+    m[x & 1] = x + 12;
+    n[x & 1] = x + 13;
+    o[x & 1] = x + 14;
+    p[x & 1] = x + 15;
+    q[x & 1] = x + 16;
+    (v)[x & 3] = x;
+    return a[x & 1] + b[x & 1] + c[x & 1] + d[x & 1] + e[x & 1] + f[x & 1] + g[x & 1] + h[x & 1] + i[x & 1] + j[x & 1] + k[x & 1] + l[x & 1] + m[x & 1] + n[x & 1] + o[x & 1] + p[x & 1] + q[x & 1] + v[0] * 100 + v[1] * 1000;
 }
 
 // Casts keep the bits: between lanes of other types, and between a vector and a scalar of its size.
@@ -420,6 +473,8 @@ int main(void)
         const si32 f = choose_wide(i, global_wide, global_wide * i);
         const ul16 g = turns((ul16)a, (ul16)b, i + 9);
         const si16 h = crowd(a, e, table);
+        const int many = crowded(i);
+        mix(&many, sizeof(many));
         mix(&a, sizeof(a));
         mix(&b, sizeof(b));
         mix(&c, sizeof(c));

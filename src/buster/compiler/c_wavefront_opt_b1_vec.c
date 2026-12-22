@@ -910,22 +910,49 @@ static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t*
     return wf_b1_vec_close(ptr, r, t->wty);
 }
 
+// Notes that the function may write a lane of the variable NAME.
+BUSTER_WF_COLD
+static void wf_b1_vec_note_written(WfB1FnCtx* fc, uint32_t name)
+{
+    const uint32_t cap = (uint32_t)(sizeof(fc->vec_written) / sizeof(fc->vec_written[0]));
+    bool known = fc->vec_written_count > cap;
+    for (uint32_t k = 0u; k < fc->vec_written_count && !known; k += 1u)
+    {
+        known = fc->vec_written[k] == name;
+    }
+    if (!known && fc->vec_written_count < cap)
+    {
+        fc->vec_written[fc->vec_written_count] = name;
+    }
+    fc->vec_written_count += known ? 0u : 1u;
+}
+
 // Whether the function may assign to a lane of the vector variable IDENT_ID, or take one's address, by a subscript: `v[i] = x`,
-// `v[i]++`, `&v[i]`. Such a variable gets an object. The first call finds every name that this is done to; more than fit count
-// as all of them.
+// `(v)[i]++`, `&v[i]`. Such a variable gets an object. The first call finds every name that this is done to; more than fit count
+// as all of them. What is subscripted is a name or a group in parentheses, whose names all count: `_Generic(0, int: v)[i] = x`.
+// The scan doesn't see `v` in `_Generic(0, int: v[0], default: w[0]) = x`, where a comma follows its lane: B1 refuses that write
+// and the function takes `-O0`'s code.
 BUSTER_WF_COLD
 static bool wf_b1_vec_ident_is_written(WfB1FnCtx* fc, uint32_t ident_id)
 {
     const uint8_t* const kinds = fc->eng->tok_kind;
     const uint32_t count = fc->fn_desc->tok_count;
     const uint32_t cap = (uint32_t)(sizeof(fc->vec_written) / sizeof(fc->vec_written[0]));
-    for (uint32_t p = 1u; p + 2u < count && !fc->vec_scanned; p += 1u)
+    for (uint32_t p = 2u; p + 1u < count && !fc->vec_scanned; p += 1u)
     {
-        if (kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_LBRACKET)
+        if (kinds[p] == WF_TOK_LBRACKET && (kinds[p - 1u] == WF_TOK_IDENT || kinds[p - 1u] == WF_TOK_RPAREN))
         {
-            uint32_t before = p - 1u;
-            uint32_t after = wf_b1d_skip_balanced(kinds, p + 1u, count, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
-            while (before != 0u && kinds[before] == WF_TOK_LPAREN)
+            uint32_t first = p - 1u;
+            uint32_t depth = kinds[first] == WF_TOK_RPAREN ? 1u : 0u;
+            while (depth != 0u && first > 1u)
+            {
+                first -= 1u;
+                depth += kinds[first] == WF_TOK_RPAREN ? 1u : 0u;
+                depth -= kinds[first] == WF_TOK_LPAREN ? 1u : 0u;
+            }
+            uint32_t before = first - 1u;
+            uint32_t after = wf_b1d_skip_balanced(kinds, p, count, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
+            while (before != 0u && (kinds[before] == WF_TOK_LPAREN || kinds[before] == WF_TOK_KW_GENERIC))
             {
                 before -= 1u;
             }
@@ -937,11 +964,13 @@ static bool wf_b1_vec_ident_is_written(WfB1FnCtx* fc, uint32_t ident_id)
             const uint8_t a = after < count ? kinds[after] : (uint8_t)WF_TOK_EOF;
             const bool written = b == WF_TOK_AMP || b == WF_TOK_INC || b == WF_TOK_DEC || a == WF_TOK_INC || a == WF_TOK_DEC ||
                                  (a >= WF_TOK_ASSIGN && a <= WF_TOK_SHR_ASSIGN);
-            if (written && fc->vec_written_count < cap)
+            for (uint32_t n = first; n < p && written; n += 1u)
             {
-                fc->vec_written[fc->vec_written_count] = fc->eng->tok_data[p];
+                if (kinds[n] == WF_TOK_IDENT)
+                {
+                    wf_b1_vec_note_written(fc, fc->eng->tok_data[n]);
+                }
             }
-            fc->vec_written_count += written ? 1u : 0u;
         }
     }
     fc->vec_scanned = true;

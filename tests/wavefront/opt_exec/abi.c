@@ -123,6 +123,16 @@ int MINE(aligned)(Int4x8 a, Int4x16 b, long c, Int4x8 d, struct Aligned32 e, int
     }
     return r;
 }
+// Qualified parameters among the vectors, in declarations that say them differently.
+int THEIRS(qualified)(const int* restrict, Int4x4, const char*, Int4x8, const int* restrict, const char* const*);
+int THEIRS(qualified)(const int* p, const Int4x4 v, const char* const s, const Int4x8 w, const int* restrict q, const char* const* const t);
+int MINE(qualified)(const int* restrict, Int4x4, const char*, Int4x8, const int* restrict, const char* const*);
+int MINE(qualified)(const int* restrict p, const Int4x4 v, const char* const s, const Int4x8 w, const int* restrict q, const char* const* t)
+{
+    Int4x4 r = v * *p;
+    (r)[*p & 3] = s[2];
+    return (int)((unsigned long)&w & 31) * 100000 + r[0] + r[1] * 3 + r[3] * 5 + (w)[*q] * 7 + w[7] * 11 + *q * 13 + t[0][3];
+}
 int THEIRS(variable_wide)(long n, ...);
 int MINE(variable_wide)(long n, ...)
 {
@@ -277,6 +287,12 @@ int MINE(run)(void)
         expected = expected * 3 + wide[x] * 9 + wider[x] * 12 - wider[x + 8] * 12;
     }
     CHECK(THEIRS(aligned)(wide, wider, 3, wide * 2, far, 1, 2, 3, 4, 5, 6, 7, wider + 1, 8, wide, far) == expected);
+    const char* text = "text";
+    const int five = 5;
+    int (*const qualified)(const int*, Int4x4, const char*, Int4x8, const int*, const char* const*) = THEIRS(qualified);
+    expected = (1 * 5) + 'x' * 3 + (4 * 5) * 5 + 6 * 7 + 8 * 11 + 5 * 13 + 't';
+    CHECK(THEIRS(qualified)(&five, (Int4x4){ 1, 2, 3, 4 }, text, loose.v, &five, &text) == expected);
+    CHECK(qualified(&five, (Int4x4){ 1, 2, 3, 4 }, text, loose.v, &five, &text) == expected);
     expected = 0;
     for (int i = 0; i < 4; i++)
     {
