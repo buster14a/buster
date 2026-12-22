@@ -762,7 +762,20 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
     return err->ok;
 }
 
-// Verify K-Match value-flow equivalence, side-effect ordering, and fold legality against B1's IR.
+// A JMP names its block's only successor in disp; a JCC names the taken one in disp and the other in aux.
+static bool wf_b2v_branch_targets_ok(const WfOptFunc* fn, uint32_t b, const WfOptMop* m)
+{
+    bool ok = true;
+    if (m->op == WF_MOP2_JMP || m->op == WF_MOP2_JCC)
+    {
+        const uint32_t want = m->op == WF_MOP2_JMP ? 1u : 2u;
+        ok = wf_opt_term_succ_count(fn, b) == want && (uint32_t)m->disp == wf_opt_term_succ_at(fn, b, 0u, NULL) &&
+             (m->op == WF_MOP2_JMP || m->aux == wf_opt_term_succ_at(fn, b, 1u, NULL));
+    }
+    return ok;
+}
+
+// Verify K-Match value-flow equivalence, side-effect ordering, fold legality and branch targets against B1's IR.
 static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out,
                                WfOptB2VerifyErr* err)
 {
@@ -914,6 +927,10 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                 {
                     wf_b2v_fail(err, fi, b, mi, "K-Match", "invalid virtual MOP opcode");
                     break;
+                }
+                if (!wf_b2v_branch_targets_ok(fn, b, m))
+                {
+                    wf_b2v_fail(err, fi, b, mi, "K-Match", "branch MOP targets differ from the IR terminator's");
                 }
                 const uint32_t srcs[3] = { m->v_src0, m->v_src1, m->v_src2 };
                 for (uint32_t k = 0u; k < 3u && err->ok; k += 1u)
