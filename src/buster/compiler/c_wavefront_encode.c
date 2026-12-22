@@ -1360,6 +1360,39 @@ static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
 }
 #endif
 
+// Completes the static initializer elements that name labels, whose offsets are now known (#5857).
+BUSTER_WF_COLD
+static void wf_label_data_resolve_cold(WfEngine* eng)
+{
+    const uint32_t* const labels = eng->label_off;
+    for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
+    {
+        const WfLabelDataFixup lf = eng->label_data_fixups[i];
+        const int64_t a = (int64_t)labels[lf.label_a];
+        if (lf.data_reloc_idx == UINT32_MAX)
+        {
+            const int64_t v = (int64_t)((uint64_t)(a - (int64_t)labels[lf.label_b]) + (uint64_t)lf.add);
+            if (lf.width == 8u || (v >= INT32_MIN && v <= (lf.is_unsigned ? (int64_t)UINT32_MAX : INT32_MAX)))
+            {
+                memcpy((lf.is_tls ? eng->tdata : eng->data_sec) + lf.data_off, &v, lf.width);
+            }
+            else
+            {
+                wf_fail_cold(eng, "a difference of two label addresses does not fit its initializer element");
+            }
+        }
+        else if (a + lf.add <= INT32_MAX)
+        {
+            eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)(a + lf.add);
+        }
+        else
+        {
+            wf_fail_cold(eng, "initializer element is not a compile-time constant: an address offset outside 32 bits");
+        }
+    }
+    eng->label_data_fixup_count = 0u;
+}
+
 // Deferred per-tile flush + branch patching + function symbol offset/size fixup!
 // Eliminates per-function wf_encode_flush calls and per-function 16-lane NOP padding waste!
 BUSTER_WF_PRESERVE_MOST
@@ -1388,7 +1421,8 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     }
     for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
     {
-        if (labels[eng->label_data_fixups[i].label_id] == UINT32_MAX)
+        const WfLabelDataFixup* const lf = &eng->label_data_fixups[i];
+        if (labels[lf->label_a] == UINT32_MAX || labels[lf->label_b] == UINT32_MAX)
         {
             wf_check_label_fail_cold(eng, UINT32_MAX);
         }
@@ -1410,14 +1444,9 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
         eng->syms[f.sym_idx].value = st;
         eng->syms[f.sym_idx].size = en - st;
     }
-    const uint32_t nld = eng->label_data_fixup_count;
-    for (uint32_t i = 0u; i < nld; i += 1u)
+    if (BUSTER_UNLIKELY(eng->label_data_fixup_count != 0u))
     {
-        const WfLabelDataFixup lf = eng->label_data_fixups[i];
-        if (lf.data_reloc_idx < eng->data_reloc_count)
-        {
-            eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
-        }
+        wf_label_data_resolve_cold(eng);
     }
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
@@ -1431,7 +1460,6 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     eng->patch_count = 0u;
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;
-    eng->label_data_fixup_count = 0u;
     wf_perf_pop(eng, prev_stg);
 }
 
@@ -1569,9 +1597,60 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
             if (eng->data_relocs[i - 1u].offset == data_off)
             {
                 eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
+                for (uint32_t f = 0u; f < eng->label_data_fixup_count; f += 1u)
+                {
+                    WfLabelDataFixup* const lf = &eng->label_data_fixups[f];
+                    lf->data_reloc_idx = lf->data_reloc_idx == eng->data_reloc_count ? i - 1u : lf->data_reloc_idx;
+                }
                 break;
             }
         }
+    }
+}
+
+// Whether an element at or past `off` still waits for its labels, so that a write from `off` on may replace it.
+static inline bool wf_label_data_ahead(const WfEngine* eng, uint32_t off)
+{
+    return eng->label_data_fixup_count != 0u && off < eng->label_data_end;
+}
+
+// Forgets the elements that name labels in the `size` bytes at `off`, which a later initializer of the same object
+// replaces (C17 6.7.9p19): a designator that goes back, or another member of a union.
+BUSTER_WF_PRESERVE_MOST
+BUSTER_WF_COLD
+static void wf_label_data_drop_cold(WfEngine* eng, uint32_t off, uint32_t size)
+{
+    const bool is_tls = eng->data_sec == eng->tdata;
+    for (uint32_t i = eng->label_data_fixup_count; i > 0u; i -= 1u)
+    {
+        const WfLabelDataFixup lf = eng->label_data_fixups[i - 1u];
+        if (lf.is_tls == is_tls && lf.data_off < off + size && off < lf.data_off + lf.width)
+        {
+            eng->label_data_fixups[i - 1u] = eng->label_data_fixups[--eng->label_data_fixup_count];
+            memset(eng->data_sec + lf.data_off, 0, lf.width);
+            if (lf.data_reloc_idx != UINT32_MAX)
+            {
+                wf_clear_data_reloc_cold(eng, lf.data_off);
+            }
+        }
+    }
+}
+
+// Records an element that names labels, or fails when the table is full.
+BUSTER_WF_COLD
+static void wf_label_data_add_cold(WfEngine* eng, WfLabelDataFixup lf)
+{
+    const uint32_t n = eng->label_data_fixup_count;
+    if (n < BUSTER_WF_MAX_LABEL_DATA_FIXUPS)
+    {
+        const uint32_t end = lf.data_off + lf.width;
+        eng->label_data_end = n == 0u || end > eng->label_data_end ? end : eng->label_data_end;
+        eng->label_data_fixups[n] = lf;
+        eng->label_data_fixup_count = n + 1u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "label data fixup table capacity exceeded");
     }
 }
 

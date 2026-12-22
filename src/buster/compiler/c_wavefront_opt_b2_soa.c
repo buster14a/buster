@@ -21,7 +21,7 @@
 
 #include <buster/compiler/c_wavefront_opt_b2.h>
 #include <buster/compiler/c_wavefront_opt_b2_edge.c>
-#include <buster/compiler/c_wavefront_opt_b2_verify.c>
+#include <buster/compiler/c_wavefront_opt_b2_order.c>
 #include <immintrin.h>
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
@@ -3371,8 +3371,7 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint
 }
 
 // Cold shared SPILL_STORE helper (removes 3 duplicated SPILL_STORE blocks from emit_slow/emit_div/emit_call_slow!).
-static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_t mw, uint8_t src_r, uint32_t val,
-                                                      uint16_t slot)
+static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_t mw, uint8_t src_r, uint16_t slot)
 {
     WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
                         mw,
@@ -3385,8 +3384,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_
                         BUSTER_WF_B2_REG_NONE,
                         wf_b2_slot_disp(slot, ec->ctx->static_alloca_bytes),
                         0 };
-    WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, val, BUSTER_WF_IR_VAL_NONE, slot, WF_CERT_SPILL_STORE, 0u };
-    wf_b2_emit_pmop(ec->mbuf, sp, sc);
+    wf_b2_emit_pmop(ec->mbuf, sp, wf_b2_cert_move(slot));
 }
 
 // Cold scratch-register spill fallback (only when ALL 14 allocatable regs are live simultaneously!).
@@ -3413,9 +3411,7 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_save_scratch(WfB2SoaEmitCtx* ec, ui
                             BUSTER_WF_B2_REG_NONE,
                             wf_b2_slot_disp(sslot, ec->ctx->static_alloca_bytes),
                             0 };
-        WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, sslot,
-                             WF_CERT_SCRATCH_SAVE, 0u };
-        wf_b2_emit_pmop(ec->mbuf, sp, sc);
+        wf_b2_emit_pmop(ec->mbuf, sp, wf_b2_cert_move(sslot));
     }
     return tr;
 }
@@ -3437,9 +3433,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_restore_scratch(WfB2SoaEmitCtx* ec, co
                             BUSTER_WF_B2_REG_NONE,
                             wf_b2_slot_disp(ss->saved_slot[k - 1u], ec->ctx->static_alloca_bytes),
                             0 };
-        WfOptPhysCert rc2 = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                              ss->saved_slot[k - 1u], WF_CERT_SCRATCH_RESTORE, 0u };
-        wf_b2_emit_pmop(ec->mbuf, rp, rc2);
+        wf_b2_emit_pmop(ec->mbuf, rp, wf_b2_cert_move(ss->saved_slot[k - 1u]));
     }
 }
 
@@ -3497,6 +3491,8 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_pick_scratch_cold(WfB2SoaEmitCtx* e
     {
         tr = wf_b2_soa_emit_pick_scratch_slow(ec, pos, br, am, pinned, ss);
     }
+    // This one may be a callee-saved register that no value was allocated to (#5834).
+    ec->mbuf->scratch_rmask |= UINT64_C(1) << tr;
     return tr;
 }
 
@@ -3524,45 +3520,58 @@ static inline uint8_t wf_b2_soa_emit_pick_scratch(WfB2SoaEmitCtx* ec, uint32_t j
 
 // Cold IDIV/UDIV/IREM/UREM emitter (shrinks wf_b2_soa_emit_slow ~1.8 KiB for L1I!).
 static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint8_t mop, uint8_t mw,
-                                              uint8_t ld, uint16_t sd_slot, uint8_t lr0, uint8_t lr1, uint32_t c_vd,
-                                              uint32_t c_s0, uint32_t c_s1, uint64_t pinned, WfB2SoaScratchState* ss)
+                                              uint8_t ld, uint16_t sd_slot, uint8_t lr0, uint8_t lr1, uint64_t pinned,
+                                              WfB2SoaScratchState* ss)
 {
     if (lr1 == BUSTER_WF_B2_GPR_RAX || lr1 == BUSTER_WF_B2_GPR_RDX)
     {
         const uint8_t nr = wf_b2_soa_emit_pick_scratch(ec, j, pos, WF_B2_RC_GPR, pinned, ss);
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, nr, lr1, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
-        WfOptPhysCert cc = { c_s1, c_s1, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
-        wf_b2_emit_pmop(ec->mbuf, cp, cc);
+        wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
         lr1 = nr;
     }
     if (lr0 != BUSTER_WF_B2_GPR_RAX)
     {
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, BUSTER_WF_B2_GPR_RAX, lr0, BUSTER_WF_B2_REG_NONE,
                             BUSTER_WF_B2_REG_NONE, 0, 0 };
-        WfOptPhysCert cc = { c_s0, c_s0, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
-        wf_b2_emit_pmop(ec->mbuf, cp, cc);
+        wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
     }
     const uint8_t res_r =
         (mop == WF_MOP2_IREM || mop == WF_MOP2_UREM) ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
     WfOptPhysMop pm = { mop, mw, 0u, 0u, res_r, BUSTER_WF_B2_GPR_RAX, lr1, BUSTER_WF_B2_REG_NONE, 0, 0 };
-    WfOptPhysCert pc = { c_vd, c_s0, c_s1, BUSTER_WF_B2_SLOT_NONE, WF_CERT_IDIV, 0u };
-    wf_b2_emit_pmop(ec->mbuf, pm, pc);
+    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, BUSTER_WF_B2_SLOT_NONE));
     if (ld != BUSTER_WF_B2_REG_NONE && ld != res_r)
     {
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, ld, res_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
-        WfOptPhysCert cc = { c_vd, c_vd, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
-        wf_b2_emit_pmop(ec->mbuf, cp, cc);
+        wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
     }
     else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
     {
-        wf_b2_soa_emit_spill_store(ec, mw, res_r, c_vd, sd_slot);
+        wf_b2_soa_emit_spill_store(ec, mw, res_r, sd_slot);
     }
 }
 
+// cmpxchg compares with rax, so the encoder overwrites it with the expected value: an address or a new value that lives
+// there moves to a scratch register first (#5834). Returns REG, or the register it moved to.
+static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_cas_out_of_rax(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint8_t reg,
+                                                            uint32_t val, uint64_t* pinned, WfB2SoaScratchState* ss)
+{
+    uint8_t out = reg;
+    if (reg == BUSTER_WF_B2_GPR_RAX)
+    {
+        out = wf_b2_soa_emit_pick_scratch(ec, j, pos, WF_B2_RC_GPR, *pinned, ss);
+        *pinned |= UINT64_C(1) << out;
+        const uint8_t w = wf_b2_type_width(ec->sf->ty[val]);
+        WfOptPhysMop cp = { WF_MOP2_MOV_RR, w, 0u, 0u, out, reg, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
+        wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+    }
+    return out;
+}
+
 // Cold CALL_IND / spilled-ret CALL_REL emitter (shrinks wf_b2_soa_emit_slow L1I!).
-static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint8_t mop, uint8_t mw, uint32_t m_aux,
-                                                    uint8_t ld, uint16_t sd_slot, uint8_t lr0, uint32_t c_vd,
-                                                    uint32_t c_s0)
+static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint32_t j, uint8_t mop, uint8_t mw,
+                                                    uint32_t m_aux, uint8_t ld, uint16_t sd_slot, uint8_t lr0,
+                                                    uint32_t c_vd)
 {
     const WfOptSoAFunc* const sf = ec->sf;
     const uint32_t ni = sf->inst_count;
@@ -3575,20 +3584,18 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint8_t 
                                                          : (uint8_t)BUSTER_WF_B2_GPR_RAX);
     }
     WfOptPhysMop pm = { mop, mw, 0u, 0u, ret_r, lr0, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, (int32_t)m_aux };
-    WfOptPhysCert pc = { c_vd, c_s0, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_CALL, 0u };
-    wf_b2_emit_pmop(ec->mbuf, pm, pc);
+    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, BUSTER_WF_B2_SLOT_NONE));
     if (c_vd < ni)
     {
         if (ld != BUSTER_WF_B2_REG_NONE && ld != ret_r)
         {
             WfOptPhysMop cp = { WF_MOP2_MOV_RR,        mw, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE,
                                 BUSTER_WF_B2_REG_NONE, 0,  0 };
-            WfOptPhysCert cc = { c_vd, c_vd, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
-            wf_b2_emit_pmop(ec->mbuf, cp, cc);
+            wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
         }
         else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
         {
-            wf_b2_soa_emit_spill_store(ec, mw, ret_r, c_vd, sd_slot);
+            wf_b2_soa_emit_spill_store(ec, mw, ret_r, sd_slot);
         }
     }
 }
@@ -3605,7 +3612,6 @@ struct WfB2SoaSpillFold
     uint8_t lr0;
     uint8_t lr1;
     uint8_t pflags;
-    uint8_t ckind;
 };
 
 // Cold spilled-operand memory-folding probe (0.30% of vmops; shrinks wf_b2_soa_emit_slow L1I!).
@@ -3622,7 +3628,6 @@ static BUSTER_B2_COLD bool wf_b2_soa_emit_try_spill_fold(const WfOptSoAFunc* sf,
         f->pflags |=
             (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
         f->pdisp = wf_b2_slot_disp(f->folded_slot, ctx->static_alloca_bytes);
-        f->ckind = WF_CERT_FOLDED_SPILL_SRC1;
     }
     else if ((mfl & BUSTER_WF_VMOP_F_COMMUT) != 0u && f->c_s0 < ni && f->lr0 == BUSTER_WF_B2_REG_NONE &&
              f->s0_slot != BUSTER_WF_B2_SLOT_NONE && !wf_b2_soa_is_remat(sf, f->c_s0))
@@ -3641,7 +3646,6 @@ static BUSTER_B2_COLD bool wf_b2_soa_emit_try_spill_fold(const WfOptSoAFunc* sf,
         f->pflags |=
             (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
         f->pdisp = wf_b2_slot_disp(f->folded_slot, ctx->static_alloca_bytes);
-        f->ckind = WF_CERT_FOLDED_SPILL_SRC1;
     }
     return folded;
 }
@@ -3710,7 +3714,6 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
 
         bool s1_folded_spill = false;
         uint16_t folded_slot = BUSTER_WF_B2_SLOT_NONE;
-        uint8_t ckind = WF_CERT_NORMAL;
         uint8_t pflags = (uint8_t)(mfl & BUSTER_WF_PMOP_F_COPY_MASK);
         int32_t pdisp = m->disp;
 
@@ -3728,7 +3731,6 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
             f.lr0 = lr0;
             f.lr1 = lr1;
             f.pflags = pflags;
-            f.ckind = ckind;
             if (wf_b2_soa_emit_try_spill_fold(sf, ctx, mfl, &f))
             {
                 s1_folded_spill = true;
@@ -3741,7 +3743,6 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 lr0 = f.lr0;
                 lr1 = f.lr1;
                 pflags = f.pflags;
-                ckind = f.ckind;
             }
         }
 
@@ -3787,9 +3788,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                                             BUSTER_WF_B2_REG_NONE,
                                             wf_b2_slot_disp(ss_arr[k], ctx->static_alloca_bytes),
                                             0 };
-                        WfOptPhysCert rc2 = { sv, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, ss_arr[k],
-                                              WF_CERT_RELOAD_LOAD, 0u };
-                        wf_b2_emit_pmop(ec->mbuf, rp, rc2);
+                        wf_b2_emit_pmop(ec->mbuf, rp, wf_b2_cert_move(ss_arr[k]));
                     }
                     sr_arr[k] = tr;
                 }
@@ -3798,14 +3797,19 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         lr0 = sr_arr[0];
         lr1 = sr_arr[1];
         lr2 = sr_arr[2];
+        if (mop == WF_MOP2_ATOMIC_CAS)
+        {
+            lr0 = wf_b2_soa_emit_cas_out_of_rax(ec, j, pos, lr0, c_s0, &pinned, &ss);
+            lr2 = wf_b2_soa_emit_cas_out_of_rax(ec, j, pos, lr2, c_s2, &pinned, &ss);
+        }
 
         if (is_call)
         {
-            wf_b2_soa_emit_call_slow(ec, mop, mw, m->aux, ld, sd_slot, lr0, c_vd, c_s0);
+            wf_b2_soa_emit_call_slow(ec, j, mop, mw, m->aux, ld, sd_slot, lr0, c_vd);
         }
         else if (is_div)
         {
-            wf_b2_soa_emit_div(ec, j, pos, mop, mw, ld, sd_slot, lr0, lr1, c_vd, c_s0, c_s1, pinned, &ss);
+            wf_b2_soa_emit_div(ec, j, pos, mop, mw, ld, sd_slot, lr0, lr1, pinned, &ss);
         }
         else
         {
@@ -3822,23 +3826,16 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 {
                     WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, out_r, lr0, BUSTER_WF_B2_REG_NONE,
                                         BUSTER_WF_B2_REG_NONE, 0, 0 };
-                    WfOptPhysCert cc = { c_s0, c_s0, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR,
-                                         0u };
-                    wf_b2_emit_pmop(ec->mbuf, cp, cc);
+                    wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
                     lr0 = out_r;
-                }
-                if (ckind == WF_CERT_NORMAL)
-                {
-                    ckind = WF_CERT_TWO_ADDR;
                 }
             }
             WfOptPhysMop pm = { mop, mw, mcs, pflags, out_r, lr0, lr1, lr2, pdisp, (int32_t)m->aux };
-            WfOptPhysCert pc = { c_vd, c_s0, c_s1, folded_slot, ckind, 0u };
-            wf_b2_emit_pmop(ec->mbuf, pm, pc);
+            wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, folded_slot));
 
             if (BUSTER_UNLIKELY(need_dst_spill && sd_slot != BUSTER_WF_B2_SLOT_NONE))
             {
-                wf_b2_soa_emit_spill_store(ec, mw, out_r, c_vd, sd_slot);
+                wf_b2_soa_emit_spill_store(ec, mw, out_r, sd_slot);
             }
         }
 
@@ -4051,6 +4048,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
     ebuf.count = 0u;
     ebuf.cap = edge_cap;
     ebuf.oom = false;
+    ebuf.scratch_rmask = 0u;
 
     WfB2ParCopy copies_stk[64];
     WfB2ParCopy remats_stk[64];
@@ -4165,7 +4163,6 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
                 {
                     remats[nr].dst_loc = dst_loc;
                     remats[nr].src_loc = UINT32_MAX;
-                    remats[nr].dst_val = pi;
                     remats[nr].src_val = av;
                     remats[nr].width = wf_b2_type_width(sf_ty[pi]);
                     remats[nr].rclass = wf_b2_type_rclass(sf_ty[pi]);
@@ -4181,8 +4178,6 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
                     {
                         copies[nc].dst_loc = dst_loc;
                         copies[nc].src_loc = src_loc;
-                        copies[nc].dst_val = pi;
-                        copies[nc].src_val = av;
                         copies[nc].width = wf_b2_type_width(sf_ty[pi]);
                         copies[nc].rclass = wf_b2_type_rclass(sf_ty[pi]);
                         copies[nc].done = 0u;
@@ -4197,9 +4192,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
                     (copies[0].src_loc < BUSTER_WF_B2_PHYS_REG_COUNT ||
                      copies[0].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT))
                 {
-                    wf_b2_emit_edge_move_single(&ebuf, copies[0].dst_loc, copies[0].src_loc, copies[0].dst_val,
-                                                copies[0].src_val, copies[0].width, copies[0].rclass,
-                                                ctx->static_alloca_bytes, out->scratch_slot, 0u);
+                    wf_b2_emit_edge_move_single(&ebuf, copies[0].dst_loc, copies[0].src_loc, copies[0].width,
+                                                copies[0].rclass, ctx->static_alloca_bytes, out->scratch_slot, 0u);
                 }
                 else if (nc == 0u && nr == 1u && remats[0].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
                 {
@@ -4217,6 +4211,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
         }
     }
     out->edge_mop_count = ebuf.count;
+    out->callee_saved_mask |= (uint16_t)(ebuf.scratch_rmask & BUSTER_WF_B2_GPR_CALLEE_MASK);
     return ok && !ebuf.oom;
 }
 
@@ -5233,6 +5228,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
     mbuf.count = 0u;
     mbuf.cap = pmop_cap;
     mbuf.oom = false;
+    mbuf.scratch_rmask = 0u;
 
     uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64)));
     WfB2SoaEmitCtx ec;
@@ -5335,6 +5331,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
         bb_pmop_cnt[b] = mbuf.count - start_c;
     }
     out->pmop_count = mbuf.count;
+    out->callee_saved_mask |= (uint16_t)(mbuf.scratch_rmask & BUSTER_WF_B2_GPR_CALLEE_MASK);
     return !mbuf.oom;
 }
 
@@ -5353,6 +5350,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     mbuf.count = 0u;
     mbuf.cap = pmop_cap;
     mbuf.oom = false;
+    mbuf.scratch_rmask = 0u;
 
     uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64)));
     WfB2SoaEmitCtx ec;
@@ -5402,27 +5400,19 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
             if (sp == 0u && (((rd_loc | r0_loc | r1_loc | r2_loc) & UINT32_C(0x80000000)) == 0u) &&
                 ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u || vd >= ni || ld == lr0 || (ld != lr1 && ld != lr2)))
             {
-                uint8_t ckind = WF_CERT_NORMAL;
                 if ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && vd < ni && m->v_src0 < ni)
                 {
                     if (ld != lr0)
                     {
                         WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, lr0, BUSTER_WF_B2_REG_NONE,
                                             BUSTER_WF_B2_REG_NONE, 0, 0 };
-                        WfOptPhysCert cc = { m->v_src0, m->v_src0, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE,
-                                             WF_CERT_COPY_RR, 0u };
-                        wf_b2_emit_pmop(&mbuf, cp, cc);
+                        wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
                         lr0 = ld;
                     }
-                    ckind = WF_CERT_TWO_ADDR;
                 }
                 WfOptPhysMop pm = { mop, m->width, m->cc_scale, (uint8_t)(mfl & BUSTER_WF_PMOP_F_COPY_MASK), ld, lr0,
                                     lr1, lr2, m->disp, (int32_t)m->aux };
-                WfOptPhysCert pc = { vd < ni ? vd : BUSTER_WF_IR_VAL_NONE,
-                                     m->v_src0 < ni ? m->v_src0 : BUSTER_WF_IR_VAL_NONE,
-                                     m->v_src1 < ni ? m->v_src1 : BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, ckind,
-                                     0u };
-                wf_b2_emit_pmop(&mbuf, pm, pc);
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
             }
             else if (sp == 2u || (sp == 0u && (rd_loc & UINT32_C(0x40000000)) != 0u))
             {
@@ -5440,15 +5430,12 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                 }
                 WfOptPhysMop pm = { WF_MOP2_CALL_REL, m->width, 0u, 0u, ret_r, BUSTER_WF_B2_REG_NONE,
                                     BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, (int32_t)m->aux };
-                WfOptPhysCert pc = { vd < ni ? vd : BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                     BUSTER_WF_B2_SLOT_NONE, WF_CERT_CALL, 0u };
-                wf_b2_emit_pmop(&mbuf, pm, pc);
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
                 if (vd < ni && ld != ret_r)
                 {
                     WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE,
                                         BUSTER_WF_B2_REG_NONE, 0, 0 };
-                    WfOptPhysCert cc = { vd, vd, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
-                    wf_b2_emit_pmop(&mbuf, cp, cc);
+                    wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
                 }
             }
             else if (sp == 3u)
@@ -5456,10 +5443,8 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                 const uint16_t sd_slot = (uint16_t)((rd_loc >> 8) & 0xFFFFu);
                 WfOptPhysMop pm = { WF_MOP2_PARAM_IN, m->width, 0u, 0u, ld, BUSTER_WF_B2_REG_NONE,
                                     BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
-                WfOptPhysCert pc = { vd, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                     ld == BUSTER_WF_B2_REG_NONE ? sd_slot : BUSTER_WF_B2_SLOT_NONE, WF_CERT_PARAM,
-                                     0u };
-                wf_b2_emit_pmop(&mbuf, pm, pc);
+                const uint16_t p_slot = ld == BUSTER_WF_B2_REG_NONE ? sd_slot : BUSTER_WF_B2_SLOT_NONE;
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, p_slot));
             }
             else
             {
@@ -5469,6 +5454,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
         out->bb_pmop_cnt[b] = mbuf.count - out->bb_pmop_off[b];
     }
     out->pmop_count = mbuf.count;
+    out->callee_saved_mask |= (uint16_t)(mbuf.scratch_rmask & BUSTER_WF_B2_GPR_CALLEE_MASK);
     return !mbuf.oom;
 }
 
