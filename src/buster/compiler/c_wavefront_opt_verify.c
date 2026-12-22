@@ -329,24 +329,9 @@ static const char* wf_verify_narrow_op(const WfOptFunc* fn, const WfOptInst* ins
     return why;
 }
 
-// The class of the aggregate that FN takes as parameter NTH, which its entry block reads; WF_IR_ABI_NONE when it reads none.
-static uint32_t wf_verify_param_class(const WfOptFunc* fn, uint32_t nth)
-{
-    const uint32_t first = fn->block_count != 0u ? fn->blocks[0].inst_off : fn->inst_count;
-    const uint32_t rest = first < fn->inst_count ? fn->inst_count - first : 0u;
-    const uint32_t count = rest != 0u && fn->blocks[0].inst_count < rest ? fn->blocks[0].inst_count : rest;
-    uint32_t cls = WF_IR_ABI_NONE;
-    for (uint32_t i = first; i < first + count && cls == WF_IR_ABI_NONE; i += 1u)
-    {
-        const bool reads = fn->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(fn->aux[i].imm_u64) == nth;
-        cls = reads ? fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT : cls;
-    }
-    return cls;
-}
-
 // A call's descriptors (BUSTER_WF_IR_CALL_ABI_SHIFT) are the aggregate it returns and those it passes, in order, by size and
-// class. A callee that the module defines has the same sizes and classes, so that both sides use the same registers.
-// Classes are optional here: IR without them is valid and can be interpreted, but B2's checker refuses it (#5829).
+// class; wf_verify_module_classes compares the classes with those of a callee that the module defines. They are optional
+// here: IR without them is valid and can be interpreted, but B2's checker refuses it (#5829).
 static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn, uint32_t fi, uint32_t bb,
                                      uint32_t iid)
 {
@@ -378,10 +363,8 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
             if (fn->insts[arg].ty == WF_IR_TY_AGG)
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
-                const uint32_t takes = callee != NULL ? wf_verify_param_class(callee, k) : WF_IR_ABI_NONE;
                 classes = classes && next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
                 sizes = sizes && (size == UINT32_MAX || next->lo == size);
-                agree = agree && (takes == WF_IR_ABI_NONE || next->hi == takes);
                 next += 1u;
             }
         }
@@ -390,7 +373,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                            !classes ? "call describes an aggregate by no class it can have"
                            : !sizes ? "call describes an aggregate of another size"
-                                    : "call and callee pass or return an aggregate differently");
+                                    : "call and callee disagree on whether an aggregate comes back in memory");
         }
     }
 }
@@ -1044,6 +1027,75 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
     return res;
 }
 
+// Both sides of a call within the module pass and return each aggregate by one class, so in the same registers: INTEGER twice
+// and SSE twice have one size. RETURNED has each function's class, which its return sites share, and TAKEN each parameter's,
+// where the function reads it; WF_IR_ABI_NONE is one that the IR doesn't say. Every function has passed its own checks.
+static void wf_verify_module_classes(WfOptVerifyResult* res, const WfOptModule* mod, uint8_t* returned, uint8_t* taken)
+{
+    for (uint32_t fi = 0u; fi < mod->func_count && res->ok; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        bool first = true;
+        for (uint32_t i = 0u; i < fn->blocks[0].inst_count; i += 1u)
+        {
+            if (fn->insts[i].op == WF_IR_OP_PARAM)
+            {
+                taken[fn->param_off + wf_ir_aux_lo(fn->aux[i].imm_u64)] = (uint8_t)(fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT);
+            }
+        }
+        for (uint32_t b = 0u; b < fn->block_count && fn->ret_ty == WF_IR_TY_AGG && res->ok; b += 1u)
+        {
+            const uint32_t last = fn->blocks[b].inst_off + fn->blocks[b].inst_count - 1u;
+            if (fn->insts[last].op == WF_IR_OP_RET)
+            {
+                const uint8_t cls = (uint8_t)(fn->aux[last].meta >> BUSTER_WF_IR_ABI_SHIFT);
+                if (!first && cls != returned[fi])
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, b, last, "a function returns its aggregate by two classes");
+                }
+                returned[fi] = cls;
+                first = false;
+            }
+        }
+    }
+    for (uint32_t fi = 0u; fi < mod->func_count && res->ok; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        for (uint32_t i = 0u; i < fn->inst_count && res->ok; i += 1u)
+        {
+            const WfOptInst* const inst = &fn->insts[i];
+            const WfOptInstAux* const aux = &fn->aux[i];
+            const bool direct = inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_HELPER;
+            const uint32_t described = direct ? aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+            const WfOptFunc* const callee = described != 0u ? wf_verify_defined(mod, aux->alias_id) : NULL;
+            if (callee != NULL)
+            {
+                const WfOptConst128* next = &fn->const_pool[described - 1u];
+                bool agree = true;
+                if (inst->ty == WF_IR_TY_AGG)
+                {
+                    const uint8_t cls = returned[callee - mod->funcs];
+                    agree = cls == WF_IR_ABI_NONE || next->hi == cls;
+                    next += 1u;
+                }
+                for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
+                {
+                    if (fn->insts[fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]].ty == WF_IR_TY_AGG)
+                    {
+                        const uint8_t cls = k < callee->param_count ? taken[callee->param_off + k] : (uint8_t)WF_IR_ABI_NONE;
+                        agree = agree && (cls == WF_IR_ABI_NONE || next->hi == cls);
+                        next += 1u;
+                    }
+                }
+                if (!agree)
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, 0u, i, "call and callee pass or return an aggregate by different classes");
+                }
+            }
+        }
+    }
+}
+
 static WfOptVerifyResult wf_opt_verify_module(WfOptIrArena* scratch, const WfOptModule* mod)
 {
     WfOptVerifyResult res;
@@ -1052,6 +1104,21 @@ static WfOptVerifyResult wf_opt_verify_module(WfOptIrArena* scratch, const WfOpt
     for (uint32_t fi = 0u; fi < mod->func_count && res.ok; fi += 1u)
     {
         res = wf_opt_verify_func(scratch, mod, fi);
+    }
+    if (res.ok)
+    {
+        const size_t saved_used = scratch->used;
+        uint8_t* const returned = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)mod->func_count + 1u, 64u);
+        uint8_t* const taken = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)mod->param_used + 1u, 64u);
+        if (returned == NULL || taken == NULL)
+        {
+            wf_verify_fail(&res, WF_VERIFY_ERR_OOM, 0u, 0u, 0u, "verifier scratch arena exhausted");
+        }
+        else
+        {
+            wf_verify_module_classes(&res, mod, returned, taken);
+        }
+        scratch->used = saved_used;
     }
     return res;
 }

@@ -874,6 +874,9 @@ static bool test_verifier_negative_suite(void)
         { "abi_returns_in_memory", false, " abi 16:2", " abi 24:2", " abi 16:8, 24:2" },
         { "abi_returns_in_aligned_memory", false, " abi 16:13", " abi 24:2", " abi 16:8, 24:2" },
         { "abi_returns_in_registers", false, " abi 16:5", " abi 24:5", " abi 16:8, 24:2" },
+        { "abi_returns_in_sse_registers", false, " abi 16:7", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_in_mixed_registers", false, " abi 16:8", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_in_other_memory", false, " abi 16:5", " abi 24:13", " abi 16:8, 24:2" },
         { "abi_takes_other_size", false, " abi 16:5", " abi 24:2", " abi 16:8, 16:2" },
         { "abi_takes_other_registers", false, " abi 16:5", " abi 24:2", " abi 16:5, 24:2" },
         { "abi_takes_in_registers", false, " abi 16:5", " abi 24:2", " abi 16:2, 24:2" },
@@ -896,6 +899,30 @@ static bool test_verifier_negative_suite(void)
                        called[i].pair, called[i].triple, called[i].take);
         ok = (called[i].accepted ? wf_test_parse_verify_and_run(ir, NULL, NULL, 0u, NULL, true)
                                  : wf_test_expect_verify_err(called[i].name, ir, WF_VERIFY_ERR_CALL_SIGNATURE)) &&
+             ok;
+    }
+    // A function's return sites agree, as each of them says, and none may be silent beside one that isn't.
+    static const struct
+    {
+        const char* name;
+        bool accepted;
+        const char* first;
+        const char* second;
+    } sites[] = {
+        { "abi_return_sites_agree", true, " abi 5", " abi 5" },
+        { "abi_return_sites_differ", false, " abi 5", " abi 7" },
+        { "abi_return_site_silent", false, " abi 5", "" },
+        { "abi_return_sites_silent", true, "", "" },
+    };
+    for (uint32_t i = 0u; i < sizeof(sites) / sizeof(sites[0]); i += 1u)
+    {
+        char ir[512];
+        (void)snprintf(ir, sizeof(ir),
+                       "fn @f(ptr, i1) -> agg 16 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i1 = param 1\n"
+                       "  %%2:agg = agg.load %%0 size 16 align 8 alias 0\n  cond_br %%1, bb1, bb2\nbb1:\n  ret %%2%s\nbb2:\n  ret %%2%s\n}\n",
+                       sites[i].first, sites[i].second);
+        ok = (sites[i].accepted ? wf_test_parse_verify_and_run(ir, NULL, NULL, 0u, NULL, true)
+                                : wf_test_expect_verify_err(sites[i].name, ir, WF_VERIFY_ERR_CALL_SIGNATURE)) &&
              ok;
     }
     ok = wf_test_expect_verify_err("abi_ret_in_memory",
@@ -983,7 +1010,7 @@ static bool test_verifier_negative_suite(void)
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (65/65 negative cases caught with exact error codes, 2 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (70/70 negative cases caught with exact error codes, 4 valid neighbours accepted)\n");
     }
     return ok;
 }
