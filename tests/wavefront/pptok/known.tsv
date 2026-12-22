@@ -32,28 +32,10 @@
 #5836	...	live-function,live-static	1
 #5836	+ +	live,live-argument,live-body,live-twice,live-list	0
 #5836	+ +	live-function,live-static,live-case	1
-// #5893: white space and splices in a stringized argument.
-#5893	'''a'	str,str-nested	"'' 'a'"
-#5893	'''a'	str-variadic	"'' 'a', z"
-#5893	'''a'	str-neighbours	"( '' 'a' )"
-#5893	'\\\x0a'	str-variadic	"'' , z"
-#5893	'a\\\x0ab'	str-variadic	"'ab' , z"
-#5893	'\\x\\\x0a4'	str-variadic	"'\\x4' , z"
-#5893	1\\\x0a2	str-variadic	"12 , z"
-#5893	"a\\\x0ab"	str,str-nested	""a\\\x0ab""
-#5893	"a\\\x0ab"	str-variadic	""a\\\x0ab", z"
-#5893	"a\\\x0ab"	str-neighbours	"( "a\\\x0ab" )"
-// #5912: a `#` anywhere on a line starts a directive.
-#5912	#	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
-#5912	#	live,live-body	0
-#5912	##	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
-#5912	##	live,live-body	0
-#5912	%:	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
-#5912	%:	live,live-body	0
 // #5913: 0x1e+1 is read as three tokens.
-#5913	0x1e+1	str,str-nested	"0x1e+1+1"
-#5913	0x1e+1	str-variadic	"0x1e+1+1, z"
-#5913	0x1e+1	str-neighbours	"( 0x1e+1+1 )"
+#5913	0x1e+1	str,str-nested	"0x1e+1 +1"
+#5913	0x1e+1	str-variadic	"0x1e+1 +1, z"
+#5913	0x1e+1	str-neighbours	"( 0x1e+1 +1 )"
 #5913	0x1e+1	live,live-argument,live-list	31
 #5913	0x1e+1	live-twice	62
 #5913	0x1e+1	live-function,live-static,live-case,if	1
@@ -95,9 +77,9 @@
 #5916	u8"\\xfff"	if,if-argument,if-body	1
 #5916	L"a" u"b"	if,if-argument,if-body	1
 #5916	"a\\\x0ab"	if,if-argument,if-body	1
-#5916	#	if,if-argument,if-body	1
+#5916	#	if,if-argument	1
 #5916	##	if,if-argument,if-body	1
-#5916	%:	if,if-argument,if-body	1
+#5916	%:	if,if-argument	1
 #5916	...	if,if-argument,if-body	1
 #5916	+ +	if,if-argument,if-body	1
 #5916	a . b	if,if-argument,if-body	1
@@ -124,5 +106,6 @@
 #5921	#	unused-function	1
 #5921	##	str-body	""
 #5921	##	drop-body,drop-if-body,unused-object,unused-function	1
+#5921	##	live-body	0
 #5921	%:	str-body	"#"
 #5921	%:	unused-function	1

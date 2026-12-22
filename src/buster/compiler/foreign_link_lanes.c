@@ -1704,6 +1704,10 @@ static void foreign_link_lane(void* argument)
     if (lane == 0)
     {
         const Foreign* foreign = build->foreign;
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->output->defsym_count != 0)
+        {
+            build->result = foreign_link_defsyms(build->output, foreign);
+        }
         state->special_bits = 0;
         state->shared_func_bits = 0;
         state->reloc_obj_special = 0;

@@ -57,7 +57,7 @@ layouts and placements with clang, and `unwind.c`'s
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations run against the IR (#5833), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 70 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
-| `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 25/25 op-families (`float_literals`, `static_local_initializers` and `static_tls_initializers`: what a `float` literal and every form of static-local initializer hold (#5829, #5922); the ten from `block_scope_names` on: the C semantics that `tests/wavefront/values` found B1 to miss, with clang's output (#5829); `i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the `refusals` suite (#5829: 17 constructs that B1 can't lower are refused, and five near relatives built), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--run-b2` also runs the op-families and c-testsuite as B2's machine operations ([below](#running-b2s-operations-5833)); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
+| `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 27/27 op-families (`float_literals`, `static_local_initializers` and `static_tls_initializers`: what a `float` literal and every form of static-local initializer hold (#5829, #5922); the ten from `block_scope_names` on: the C semantics that `tests/wavefront/values` found B1 to miss, with clang's output (#5829); `paren_string_arrays` and `paren_string_members`: arrays initialized from string literals, bare and in parentheses, found with `-O0`'s `wf_init_str_pos` and `wf_init_whole_str_cold` (#5940); `i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the `refusals` suite (#5829: 17 constructs that B1 can't lower are refused, and five near relatives built), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--run-b2` also runs the op-families and c-testsuite as B2's machine operations ([below](#running-b2s-operations-5833)); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, runs what B2 makes of generated functions with `--exec` ([below](#running-b2s-operations-5833)), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it) and K-Match's 14 floating-point conditions against `ucomisd`'s own flags, NaNs included (#5832), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
@@ -1059,6 +1059,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
     from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
     and the strings that must be refused (`"p\\⏎\"q"`).
+  - `splice_stringize.c` ([#5893](https://github.com/buster14a/buster/issues/5893)): splices in the operand of `#`:
+    inside plain and prefixed strings (0 to 70 bytes before the splice, both sides of a 64-byte block edge), and beside
+    punctuators, identifiers, numbers, character constants, comments and stray bytes, with and without white space,
+    through nested and variadic macros, and brackets and digraphs of a spliced macro body. `check.sh` runs it as LF and
+    as CRLF, and at every tile target from 16 to 80.
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -1511,7 +1516,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match.
   - **Refused programs** (`b1_b2_refusals`): two op-families name a thread-local object, whose address B2 makes as if it
-    were an ordinary one (#5829). The other 23 of the 25 op-families match, and 219 of c-testsuite's 220; `00144.c` is
+    were an ordinary one (#5829). The other 25 of the 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is
     stopped by the IR interpreter.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
@@ -2164,6 +2169,16 @@ for this, because its readers copy it without its splices, but `wf_warp_directiv
 where a string stops at a newline, it reads the string again with `wf_spl_literal`. The
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
 
+`#` spells its operand after phase 2 (#5893), so the stringizers delete the splices themselves; the source isn't
+written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `wf_pp_copy_spliced_cold`.
+`wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
+(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. It knows where a
+punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
+two tokens without a known place always have one, since they can't touch. A `#define` body with
+splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
+the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
+(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
+
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
 drops them. Outside a string, a directive's line still ends at such a newline.
@@ -2232,7 +2247,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Lexer.** `<:` and `:>` are two more pairs of the vector two-byte merge: `wf_op_first`/`wf_op_second` bits (no other
   pair of those bytes matches) and two `wf_op_merge` slots, for which `&` gave up `BUSTER_WF_CLS_DUP`. `wf_lex_tile_core`
   compiles to the same instructions. `%` is a rare special (`BUSTER_WF_CLS_RARE`), so `wf_lex_percent_cold` takes it:
-  - `%:` becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
+  - `%:` that starts a directive ([below](#where-a--starts-a-directive-5912)) becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
     `wf_handle_directive` like a `#`, so every directive handler, and a lex that stops at the directive and resumes
     there, sees an ordinary `#`;
   - `%>` is `}`, `%=` and `%` are themselves, and a `%` right after a one-byte `<` token makes it `<%`, `{`;
@@ -2608,6 +2623,29 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Where a `#` starts a directive (#5912)
+
+A `#` or `%:` starts a directive only as the first token of its logical line, with splices and comments before it as
+white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #define Q 7` is an error.
+
+- **The test** is `wf_hash_starts_line`, asked wherever the lexer reaches a `#`: in `wf_lex_hash_warm`, which the vector
+  loop and the rare path call, and for a `%:`. It is there and not in the vector loop so that `wf_lex_tile_core` and the
+  hot functions behind it keep their size and places. Nearly every directive follows an unescaped newline, which two
+  byte compares settle. The directive
+  after a directive (`wf_handle_directive`'s own loop) and the one after a comment's newline are at a line's start by
+  construction. A skipped group asks its own scan (#5293), which shares `wf_lex_to_hash_cold`.
+- **`wf_hash_starts_line_cold`** takes the rest. White space back to an unescaped newline is a line start, and a token's
+  last byte is not. Only the end of a comment or a splice leaves it open: then the text is lexed forward from the last
+  token of this round or from the last `#` settled this way, whichever is later, so many such lines stay linear.
+- **Any other `#`** is a `WF_TOK_STRAY`, as a `@` is (#5450): `##` is two, and `%:` is a `%` with the `:` behind it. An
+  argument spells or drops them, and one that survives is refused (`stray '#' in program`).
+- **In an object-like macro's body** a `#` stays `WF_TOK_PP_STR`, so that `#` spells it and `# ## #` joins it (the
+  example of C17 6.10.3.3p4). A body that has one sets `saw_stray`, and the scan before lowering refuses a
+  `WF_TOK_PP_STR` or a `WF_TOK_PP_PASTE` that reached the code.
+- **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two headers it
+  includes again, for the recorded place across files, the stray refusal rows and batches of `check.sh`, and
+  `wf_pptok`'s `#`, `##` and `%:` rows.
 
 ## Preprocessing tokens by macro place (#5895)
 

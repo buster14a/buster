@@ -5870,13 +5870,13 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
     return n;
 }
 
-// Finds a WF_TOK_STRAY that survived a directive's macro expansion (#5450), fails with its byte's diagnostic, and
+// Finds a stray token (wf_tok_is_stray) that survived a directive's macro expansion (#5450), fails with its byte's diagnostic, and
 // returns whether one was found. Cold, called only after saw_stray was set.
 BUSTER_WF_COLD
 static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n)
 {
     uint32_t i = 0u;
-    while (i < n && toks[i].kind != WF_TOK_STRAY)
+    while (i < n && !wf_tok_is_stray(toks[i].kind))
     {
         i += 1u;
     }
@@ -5884,7 +5884,7 @@ static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, u
     if (found)
     {
         const uint32_t off = toks[i].data;
-        const uint8_t c = off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?';
+        const uint8_t c = toks[i].kind != WF_TOK_STRAY ? (uint8_t)'#' : (off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?');
         wf_fail_cold(eng, wf_stray_reason(c));
     }
     return found;
@@ -5894,10 +5894,10 @@ static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, u
 // 4. Token Spelling, # Stringification, and ## Token Pasting
 // ---------------------------------------------------------------------------
 
-// The spelling of the literal that starts at eng->src[off], copied to dst (#5448): a character constant, prefix and
-// escapes included, or a pp-number (C17 6.4.8), whose exponent may take a sign. Returns its length, at most cap.
+// The offset past the literal that starts at eng->src[off] (#5448): a character constant, prefix and escapes included,
+// or a pp-number (C17 6.4.8), whose exponent may take a sign.
 BUSTER_WF_COLD
-static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+static uint64_t wf_pp_lit_src_end_cold(const WfEngine* eng, uint32_t off)
 {
     const uint8_t* const src = eng->src;
     const uint64_t lim = eng->src_arena_cap;
@@ -5929,12 +5929,20 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
             end += 1u;
         }
     }
-    const uint64_t n = end - off;
+    return end;
+}
+
+// The spelling of the literal that starts at eng->src[off], copied to dst. Returns its length, at most cap.
+BUSTER_WF_COLD
+static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+{
+    const uint64_t n = wf_pp_lit_src_end_cold(eng, off) - off;
     const uint32_t cp = n < cap ? (uint32_t)n : cap;
-    wf_copy_small_16(dst, src + off, cp);
+    wf_copy_small_16(dst, eng->src + off, cp);
     return cp;
 }
 
+// Copies token t's spelling to dst, which holds at least cap + 1 bytes. Returns its length, at most cap.
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
 {
@@ -6064,11 +6072,21 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         else if (k == WF_TOK_STR)
                         {
                             const uint32_t soff = t->data;
-                            const uint64_t end = wf_scan_string(eng->src, soff, eng->src_arena_cap);
-                            const uint32_t sl = (uint32_t)(end - soff);
-                            const uint32_t cp = sl < cap ? sl : cap;
-                            memcpy(dst, eng->src + soff, cp);
-                            result = cp;
+                            bool newline = false;
+                            const uint64_t end = wf_scan_string_src(eng->src, soff, eng->src_arena_cap, &newline);
+                            if (BUSTER_UNLIKELY(newline))
+                            {
+                                // A splice that cuts no escape stays in the source; phase 2 deletes it before # spells the
+                                // string (#5893). The copy keeps 2 bytes of its capacity, one for a NUL after dst's cap.
+                                result = wf_pp_copy_spliced_cold(eng->src, soff, end, dst, cap + 2u);
+                            }
+                            else
+                            {
+                                const uint32_t sl = (uint32_t)(end - soff);
+                                const uint32_t cp = sl < cap ? sl : cap;
+                                memcpy(dst, eng->src + soff, cp);
+                                result = cp;
+                            }
                         }
                         else
                         {
@@ -6328,7 +6346,8 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                 const uint32_t l1 = wf_pp_spell_tok_cold(eng, lhs, buf, 250u);
                 const uint32_t l2 = wf_pp_spell_tok_cold(eng, rhs, buf + l1, 250u);
                 const uint32_t total = l1 + l2;
-                buf[total] = '\0';
+                // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the at most 500 bytes of text.
+                _mm512_storeu_si512((void*)(buf + total), _mm512_setzero_si512());
                 WfPpTok tmp[4];
                 const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
                 if (nt > 0u)
@@ -8417,7 +8436,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
             else
             {
                 ok = (sk != WF_TOK_INT64 && sk != WF_TOK_FLOAT && sk != WF_TOK_PP_NUMBER &&
-                      sk != WF_TOK_STRAY);
+                      !wf_tok_is_stray(sk));
             }
         }
         else if (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC)
@@ -8441,7 +8460,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
                     }
                     else if (k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_PP_NUMBER ||
                              k == WF_TOK_OTHER || k == WF_TOK_PP_EMPTY || k == WF_TOK_PP_PLACEMARKER ||
-                             k == WF_TOK_STRAY)
+                             k == WF_TOK_STRAY || k == WF_TOK_PP_STR)
                     {
                         ok = false;
                         break;
@@ -8578,6 +8597,50 @@ static __attribute__((noinline)) uint32_t wf_pp_pack_paste_pmasks_cold(
         }
     }
     return ((uint32_t)raw_pm << 16) | (uint32_t)nonraw_pm;
+}
+
+// Gives the punctuators among body tokens [i, tw) their offsets in the source, where # looks for a digraph (#5893): a
+// body with splices is lexed from a copy without them, and td counts from its start, src[p], in that copy.
+BUSTER_WF_COLD
+static void wf_pp_body_unsplice_offsets_cold(const uint8_t* src, uint64_t p, uint64_t end, const uint8_t* tk, uint32_t* td, uint32_t i, uint32_t tw)
+{
+    const __m512i vfirst = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i vspan = _mm512_set1_epi8((char)(WF_TOK_INC - WF_TOK_LPAREN));
+    // The bytes of the splices before p, the next backslash.
+    uint32_t gone = 0u;
+    for (; i < tw; i += 64u)
+    {
+        const __mmask64 lanes = (__mmask64)_bzhi_u64(~UINT64_C(0), tw - i < 64u ? tw - i : 64u);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, tk + i);
+        uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan);
+        while (punct != 0u)
+        {
+            uint32_t* const at = td + i + (uint32_t)_tzcnt_u64(punct);
+            while (p < end && p - gone <= *at)
+            {
+                const uint32_t k = wf_spl_len(src, p, end);
+                gone += k;
+                p += k != 0u ? k : 1u;
+                const uint8_t* const next = p < end ? (const uint8_t*)memchr(src + p, '\\', (size_t)(end - p)) : NULL;
+                p = next != NULL ? (uint64_t)(next - src) : end;
+            }
+            *at += gone;
+            punct = _blsr_u64(punct);
+        }
+    }
+}
+
+// Whether one of the n token kinds at kinds is k. Reads no byte past them.
+static inline bool wf_kinds_have(const uint8_t* kinds, uint32_t n, uint8_t k)
+{
+    const __m512i vk = _mm512_set1_epi8((char)k);
+    uint64_t found = 0u;
+    for (uint32_t i = 0u; i < n; i += 64u)
+    {
+        const __mmask64 m = n - i >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << (n - i)) - 1u);
+        found |= (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, _mm512_maskz_loadu_epi8(m, (const void*)(kinds + i)), vk);
+    }
+    return found != 0u;
 }
 
 BUSTER_WF_WARM_FE
@@ -9491,21 +9554,27 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             p += step;
         }
 
+        if (BUSTER_UNLIKELY(work != src + after_name))
+        {
+            wf_pp_body_unsplice_offsets_cold(src, after_name, line_end, tk, td, tstart, tw);
+        }
         if (!aborted && in_va_opt)
         {
             wf_fail_cold(eng, "missing ')' after identifier");
             aborted = true;
         }
-        if (!aborted && is_func)
+        // A '#' that took no parameter. In an object-like macro it is an ordinary token: `#` may spell it and `##` join it,
+        // but the scan for stray tokens has to see that it doesn't reach the code (#5912).
+        if (!aborted && BUSTER_UNLIKELY(wf_kinds_have(tk + tstart, tw - tstart, WF_TOK_PP_STR)))
         {
-            for (uint32_t i = tstart; i < tw; i += 1u)
+            if (is_func)
             {
-                if (tk[i] == WF_TOK_PP_STR)
-                {
-                    wf_fail_cold(eng, "function-like macro '#' is not followed by a macro parameter");
-                    aborted = true;
-                    break;
-                }
+                wf_fail_cold(eng, "function-like macro '#' is not followed by a macro parameter");
+                aborted = true;
+            }
+            else
+            {
+                eng->saw_stray = true;
             }
         }
 
@@ -16370,54 +16439,76 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_skip_balanced_parens
     return res;
 }
 
+// Whether byte b, beside a token whose neighbour's position is unknown, is white space or a comment's delimiter.
+static inline bool wf_pp_is_gap_byte(uint8_t b)
+{
+    return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/';
+}
+
+// Whether a token of kind k and data d is a number or a character constant that records where it is spelled (#5448),
+// at *off.
+static inline bool wf_pp_lit_src_off(const WfEngine* eng, uint8_t k, uint32_t d, uint32_t* off)
+{
+    *off = d;
+    return k == WF_TOK_SPELL || (k == WF_TOK_INT64 && d < eng->i64_count && wf_lit_src_get(eng, eng->i64_src, d, off)) ||
+           (k == WF_TOK_FLOAT && d < eng->f64_count && wf_lit_src_get(eng, eng->f64_src, d, off));
+}
+
+// Whether white space separates token ti from the one before it in the current file, as `#` spells it. The splices
+// between them are deleted first (phase 2, #5893), so `+\` LF `b` has none and `+\` LF ` b` has. plen is the length of
+// a string literal's encoding prefix, which stands before the quote its data names.
 static inline uint8_t wf_pp_space_flag_at(
-    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
+    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti, uint32_t plen)
 {
     const uint8_t ck = kinds[ti];
     const uint8_t pk = kinds[ti - 1u];
-    const uint32_t cur = datas[ti];
+    uint32_t cur_pos = 0u;
+    const bool cur_lit = wf_pp_lit_src_off(eng, ck, datas[ti], &cur_pos);
+    const uint32_t cur = cur_pos - plen;
     const bool cur_stray = ck == WF_TOK_STRAY;
     const bool cur_off = cur_stray ? (cur > 0u && cur < eng->src_arena_used)
-                                   : ((ck == WF_TOK_STR || (ck >= WF_TOK_LPAREN && ck <= WF_TOK_INC)) &&
+                                   : ((cur_lit || ck == WF_TOK_STR || (ck >= WF_TOK_LPAREN && ck <= WF_TOK_INC)) &&
                                       cur > eng->cur_src_start && cur < eng->cur_src_end);
-    const uint32_t prev_pos = datas[ti - 1u];
-    uint32_t prev_len = 0u;
+    uint32_t prev_pos = 0u;
+    const bool prev_lit = wf_pp_lit_src_off(eng, pk, datas[ti - 1u], &prev_pos);
+    uint64_t prev_end = 0u;
+    uint64_t prev_lim = eng->cur_src_end;
     bool prev_off = false;
     if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
     {
-        prev_len = wf_punct_tok_len(pk);
-        prev_off = prev_len != 0u && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end &&
-                   prev_pos + prev_len < eng->cur_src_end;
+        prev_end = prev_pos + wf_punct_tok_len(pk);
+        prev_off = prev_end != prev_pos && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end &&
+                   prev_end < eng->cur_src_end;
     }
     else if (pk == WF_TOK_STRAY)
     {
         // An open string (#5894) goes on to its line's newline.
         const bool open = prev_pos < eng->src_arena_cap && eng->src[prev_pos] == '"';
-        prev_len = BUSTER_UNLIKELY(open) ? (uint32_t)(wf_spl_literal(eng->src, prev_pos, eng->cur_src_end).end - prev_pos) : 1u;
+        prev_end = BUSTER_UNLIKELY(open) ? wf_spl_literal(eng->src, prev_pos, eng->cur_src_end).end : prev_pos + 1u;
+        prev_lim = eng->src_arena_used;
         prev_off = prev_pos < eng->src_arena_used && prev_pos + 1u <= eng->src_arena_used;
     }
-    else if (pk == WF_TOK_STR && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
+    else if ((prev_lit || pk == WF_TOK_STR) && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
     {
-        // Past the splices behind the literal, which join it to what follows them and may have moved there (#5775).
-        prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, prev_pos, eng->cur_src_end), eng->cur_src_end) - prev_pos);
-        prev_off = prev_len != 0u && prev_pos + prev_len < eng->cur_src_end;
+        prev_end = prev_lit ? wf_pp_lit_src_end_cold(eng, prev_pos) : wf_scan_string(eng->src, prev_pos, eng->cur_src_end);
+        prev_off = prev_end < eng->cur_src_end;
     }
-    uint8_t res = BUSTER_WF_PP_SPACE;
+    // Past the splices behind the token, which may have moved there from inside it (#5312, #5775).
+    prev_end = prev_off ? wf_spl_skip(eng->src, prev_end, prev_lim) : prev_end;
+    bool space = true;
     if (cur_off && prev_off)
     {
-        res = (prev_pos + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
+        space = prev_end != cur;
     }
     else if (cur_off)
     {
-        const uint8_t b = eng->src[cur - 1u];
-        res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        space = wf_pp_is_gap_byte(eng->src[wf_spl_skip_back(eng->src, cur, cur_stray ? 0u : eng->cur_src_start) - 1u]);
     }
     else if (prev_off)
     {
-        const uint8_t b = eng->src[prev_pos + prev_len];
-        res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        space = wf_pp_is_gap_byte(eng->src[prev_end]);
     }
-    return res;
+    return space ? BUSTER_WF_PP_SPACE : 0u;
 }
 
 // wf_pp_space_flag_at for string literal token ti, whose spelling starts at its encoding prefix, before the quote its
@@ -16426,51 +16517,7 @@ BUSTER_WF_COLD
 static uint8_t wf_pp_str_space_flag_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
 {
     uint8_t pre[2];
-    const uint32_t plen = wf_pp_str_prefix_cold(eng, datas[ti], pre);
-    uint8_t res = BUSTER_WF_PP_SPACE;
-    if (plen == 0u)
-    {
-        res = wf_pp_space_flag_at(eng, kinds, datas, ti);
-    }
-    else
-    {
-        const uint32_t cur = datas[ti] - plen;
-        const uint8_t pk = kinds[ti - 1u];
-        const bool cur_off = cur > eng->cur_src_start && datas[ti] < eng->cur_src_end;
-        uint32_t prev_len = 0u;
-        bool prev_off = false;
-        if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
-        {
-            prev_len = wf_punct_tok_len(pk);
-            prev_off = prev_len != 0u && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end &&
-                       datas[ti - 1u] + prev_len < eng->cur_src_end;
-        }
-        else if (pk == WF_TOK_STRAY)
-        {
-            prev_len = 1u;
-            prev_off = datas[ti - 1u] < eng->src_arena_used && datas[ti - 1u] + 1u <= eng->src_arena_used;
-        }
-        else if (pk == WF_TOK_STR && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end)
-        {
-            prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end), eng->cur_src_end) - datas[ti - 1u]);
-            prev_off = prev_len != 0u && datas[ti - 1u] + prev_len < eng->cur_src_end;
-        }
-        if (cur_off && prev_off)
-        {
-            res = (datas[ti - 1u] + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
-        }
-        else if (cur_off)
-        {
-            const uint8_t b = eng->src[cur - 1u];
-            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
-        }
-        else if (prev_off)
-        {
-            const uint8_t b = eng->src[datas[ti - 1u] + prev_len];
-            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
-        }
-    }
-    return res;
+    return wf_pp_space_flag_at(eng, kinds, datas, ti, wf_pp_str_prefix_cold(eng, datas[ti], pre));
 }
 
 // Out-of-line bulk 64-token AVX-512 SoA copy (keeps wf_pp_expand_subtile_cold compact in L1I!).
@@ -16727,7 +16774,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 }
                 else
                 {
-                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti);
+                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
                 }
                 if (sp_fl != 0u)
                 {
@@ -20684,7 +20731,11 @@ static uint32_t wf_pp_phase2_case_e_cold(
         {
             last_soff = soff;
         }
-        const uint8_t fl = (si > 0u) ? wf_pp_space_flag_at(eng, kinds, datas, ti) : 0u;
+        uint8_t fl = 0u;
+        if (si > 0u)
+        {
+            fl = kinds[ti] == WF_TOK_STR ? wf_pp_str_space_flag_cold(eng, kinds, datas, ti) : wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
+        }
         seg_in[si] = (WfPpTok){
             .kind = kinds[ti],
             .len = 0u,

@@ -2261,35 +2261,34 @@ static void wf_sink_zero_mem(WfB1FnCtx* fc, uint32_t ptr, uint32_t sz, uint32_t 
     }
 }
 
+// Stores the string literal at *P_IO, in parentheses or not, in the character array of type ARR_WTY at DST_PTR, and moves
+// *P_IO past it. False, with nothing done, when ARR_WTY is another type or the literal is only part of the value.
 static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t* p_io,
                                      uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty)
 {
     bool handled = false;
+    const uint32_t esz = (arr_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_elem_size(fc->eng, arr_wty) : 0u;
     uint32_t p = *p_io;
-    if ((arr_wty & BUSTER_WF_TY_ARRAY) != 0u && p < limit && kinds[p] == WF_TOK_STR)
+    if (esz != 0u && wf_init_whole_str_cold(fc->eng, *p_io, limit, arr_wty, &p))
     {
-        const uint32_t ety = wf_ty_deref_ext(fc->eng, arr_wty);
-        const uint32_t esz = wf_type_byte_size(fc->eng, ety);
-        if ((ety & BUSTER_WF_TY_PTR_MASK) == 0u && (esz == 1u || esz == 2u || esz == 4u))
+        const uint32_t parens = p - *p_io;
+        uint32_t slen = 0u;
+        const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, NULL);
+        if (sym != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc))
         {
-            uint32_t slen = 0u;
-            const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, NULL);
-            if (sym != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc))
+            const uint32_t arr_sz = wf_type_byte_size(fc->eng, arr_wty);
+            const uint32_t cp_sz = (arr_sz != 0u && arr_sz < slen) ? arr_sz : slen;
+            const uint32_t sptr = wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, wf_ir_aux_pack(sym, 0u));
+            const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)cp_sz);
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, dst_ptr, sptr, csz, 0u, 0u,
+                                     wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(esz), 0u));
+            if (arr_sz > cp_sz)
             {
-                const uint32_t arr_sz = wf_type_byte_size(fc->eng, arr_wty);
-                const uint32_t cp_sz = (arr_sz != 0u && arr_sz < slen) ? arr_sz : slen;
-                const uint32_t sptr = wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, wf_ir_aux_pack(sym, 0u));
-                const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)cp_sz);
-                (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, dst_ptr, sptr, csz, 0u, 0u,
-                                         wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(esz), 0u));
-                if (arr_sz > cp_sz)
-                {
-                    const uint32_t rem_p = wf_b1_emit_ptradd_const(fc, dst_ptr, (int64_t)cp_sz);
-                    wf_sink_zero_mem(fc, rem_p, arr_sz - cp_sz, 1u);
-                }
-                *p_io = p;
-                handled = true;
+                const uint32_t rem_p = wf_b1_emit_ptradd_const(fc, dst_ptr, (int64_t)cp_sz);
+                wf_sink_zero_mem(fc, rem_p, arr_sz - cp_sz, 1u);
             }
+            *p_io = p + parens;
+            handled = true;
         }
     }
     return handled;
@@ -2497,7 +2496,9 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
     const uint32_t end = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
+    const uint32_t elem_ty = (base_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_deref_ext(eng, base_wty) : BUSTER_WF_TY_STRUCT;
     uint32_t str = p + 1u;
+    uint32_t str_count = 0u;
     if (depth == 0u)
     {
         wf_sink_zero_mem(fc, base_ptr, wf_type_byte_size(eng, base_wty), wf_type_align(eng, base_wty));
@@ -2520,9 +2521,9 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             wf_sink_init_store(fc, base_ptr, base_wty, base_oty, v);
         }
     }
-    else if (wf_b1d_braced_str(kinds, p, end) && wf_sink_try_str_arr_init(fc, kinds, datas, &str, limit, base_ptr, base_wty))
+    else if (wf_braced_str_elems_cold(eng, elem_ty, p, end, &str_count) && wf_sink_try_str_arr_init(fc, kinds, datas, &str, limit, base_ptr, base_wty))
     {
-        // `{ "text" }` for an array of characters.
+        // `{ "text" }` or `{ ("text"), }` for an array of characters.
     }
     else
     {
@@ -2580,7 +2581,7 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                 else
                 {
                     // The value goes to the first subobject that takes it, inside the ones whose braces were left out.
-                    const bool text = kinds[p] == WF_TOK_STR && wf_b1d_str_is_whole(kinds, p, end);
+                    const bool text = wf_b1d_str_is_whole(kinds, p, end);
                     WfB1Val v = wf_b1_v_none();
                     bool evaluated = false;
                     bool stored = false;

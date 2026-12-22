@@ -708,20 +708,23 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     return amp_w;
 }
 
-// Refuses any stray byte token that survived macro argument processing into the expanded tile (#5450), with the
-// diagnostic for the byte stored at the token's arena/source offset. Clears the tile so lowering sees nothing.
+// Refuses any stray token (wf_tok_is_stray) that survived macro argument processing into the expanded tile (#5450), with
+// the diagnostic for the byte stored at the token's arena/source offset. Clears the tile so lowering sees nothing.
 BUSTER_WF_COLD
 static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t count)
 {
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const __m512i vstray = _mm512_set1_epi8((char)WF_TOK_STRAY);
+    const __m512i vstr = _mm512_set1_epi8((char)WF_TOK_PP_STR);
+    const __m512i vpaste = _mm512_set1_epi8((char)WF_TOK_PP_PASTE);
     uint32_t found = UINT32_MAX;
     for (uint32_t i = 0u; i < count && found == UINT32_MAX; i += 64u)
     {
         const uint32_t rem = count - i;
         const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-        const uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, _mm512_loadu_si512((const void*)(kinds + i)), vstray);
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+        const uint64_t m = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, k, vstray) | _mm512_mask_cmpeq_epi8_mask(rm, k, vstr) | _mm512_mask_cmpeq_epi8_mask(rm, k, vpaste));
         if (m != 0u)
         {
             found = i + (uint32_t)_tzcnt_u64(m);
@@ -730,7 +733,7 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     if (found != UINT32_MAX)
     {
         const uint32_t off = datas[found];
-        const uint8_t c = off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?';
+        const uint8_t c = kinds[found] != WF_TOK_STRAY ? (uint8_t)'#' : (off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?');
         wf_fail_cold(eng, wf_stray_reason(c));
         tile->count = 0u;
     }
