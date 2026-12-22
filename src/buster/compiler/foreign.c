@@ -346,6 +346,8 @@ struct ForeignArchive
     bool thin;
     // Its input's `lone`: members[0] is the whole file, whose header no read finds.
     bool lone;
+    // `whole` or `lone`: the members' bytes are known before any is loaded, so no read looks for a header.
+    bool direct;
     ImportArchiveIndex index;
     ImportMember* members;
     uint32_t member_count;
@@ -2156,6 +2158,7 @@ static bool foreign_list_inputs(Foreign* foreign, ForeignLane* lane)
                 .input = i,
                 .whole = (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0 && !input->lone,
                 .lone = input->lone,
+                .direct = input->lone || (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0,
             };
             foreign->archive_count += 1;
         }
@@ -2195,8 +2198,9 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
 // into the lane's arena (a thin member's file is unmapped again once read, as in foreign_member_defines_data).
 // A member that cannot be read fails the lane as its load would; a member that is no readable object defines
 // nothing. On success the archive's members, offsets and synthesized index are in place. A lone object's (#5848) is
-// made the same way, its one member the file.
-static bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput* input, ForeignLane* lane)
+// made the same way, its one member the file. Out of line: few links run it, and inside foreign_lane_main it made the
+// rounds' symbols, exchange and resolution 10 to 17% slower on 8 lanes (#5848).
+static __attribute__((noinline)) bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput* input, ForeignLane* lane)
 {
     bool result = false;
     ImportMember file = { .bytes = input->bytes };
@@ -2955,7 +2959,7 @@ static bool foreign_member_bytes(const ForeignArchive* archive, const ForeignInp
     ImportResult read = { 0 };
     bool result = true;
     *mapping = (String8){ 0 };
-    if (!archive->whole && !archive->lone)
+    if (!archive->direct)
     {
         read = import_archive_member(&archive->members[member], input->bytes, &archive->index, member);
         result = read.error == IMPORT_ERROR_NONE;
@@ -5969,7 +5973,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
 {
     const ForeignInput* input = &foreign->inputs[archive->input];
     ImportMember header = archive->members[member];
-    int error = archive->whole || archive->lone ? 0 : import_archive_member(&header, input->bytes, &archive->index, member).error == IMPORT_ERROR_NONE ? 0 : EINVAL;
+    int error = archive->direct ? 0 : import_archive_member(&header, input->bytes, &archive->index, member).error == IMPORT_ERROR_NONE ? 0 : EINVAL;
     String8 bytes = header.bytes;
     String8 mapping = { 0 };
     if (error == 0 && archive->thin)
