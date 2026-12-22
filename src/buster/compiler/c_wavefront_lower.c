@@ -730,7 +730,7 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     if (found != UINT32_MAX)
     {
         const uint32_t off = datas[found];
-        const uint8_t c = off < eng->src_arena_used ? eng->src[off] : (uint8_t)'?';
+        const uint8_t c = off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?';
         wf_fail_cold(eng, wf_stray_reason(c));
         tile->count = 0u;
     }

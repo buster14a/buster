@@ -2119,9 +2119,9 @@ test whether it joins the bytes around it (`wf_splice_joins`):
 - the flat `#if` evaluator (`wf_if_skip_cmt_cold` refuses a joining splice, and `wf_pp_eval_if_cold` already reads
   the line with its splices removed);
 - a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`);
-- a string literal with a newline in it (`wf_splice_string_cold`, #5775; below).
+- a string literal with a newline in it (`wf_lex_string_line_cold`, #5775, #5894; below).
 
-Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) is unchanged. On the 9700X `sqlite3.c`
+Each check is out of line, and #5312 left the lexer's core loop (`wf_lex_tile_core`) unchanged. On the 9700X `sqlite3.c`
 (581 splices, none joining) and the gated corpora compile to the same bytes, and LEX reads the same cycles as on `main`
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5312-splice-token-2026-12-17)).
 
@@ -2138,10 +2138,36 @@ text from the source and pairs raw backslashes, so the lexer has such a literal 
 its splices move past its closing quote. `wf_scan_string_src` reports a newline before the closing quote,
 `wf_spl_literal` reads that literal through its splices and says whether one cuts an escape, and only then does
 `wf_splice_rewrite_cold` run. If the escaped character was a quote (`"p\\⏎\"q"`), the line's last quote opens a string
-that never closes, and the rewrite fails with `missing terminating '"' character`. A directive's line isn't rewritten
+that never closes, which the lexer refuses when it reaches it (#5894, below). A directive's line isn't rewritten
 for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
-where a string stops at a newline behind an escaped backslash, it reads the string again with `wf_spl_literal`. The
+where a string stops at a newline, it reads the string again with `wf_spl_literal`. The
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
+
+clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
+way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
+drops them. Outside a string, a directive's line still ends at such a newline.
+
+### String literals left open (#5894)
+
+A string must close on its logical line. To clang an open one is a single invalid token that takes the rest of the line,
+a `)` or a comment opener included. It is an error where it survives preprocessing, and harmless in a skipped group, a
+comment, a `#pragma`, a macro body that isn't used and an argument that is discarded. Before #5894 the literal ran to the
+next quote and the lines between were lost without a message.
+
+- **In-block strings:** `wf_lex_tile_core` looks for the closing quote in the mask of special bytes and newlines, one
+  compare on that path alone. A newline found first is never a splice, since a backslash would have stopped it sooner.
+- **Other strings:** `wf_consume_special_rare` calls `wf_lex_string_line_cold` for a string with a newline in it, or one
+  that ends at the end of the file. It reads the literal through its splices and says whether it is open.
+- **An open string** becomes a `WF_TOK_STRAY` token at its quote, as a stray byte does (#5450). The expander may discard
+  or stringize it, and the same checks refuse one that survives, with `missing terminating '"' character`.
+- **Macro bodies and directives:** the body parser and `wf_pp_lex_buffer_cold` give an open string the same token
+  (`wf_pp_string_kind`), so an unused or discarded body compiles, and `#if "abc` fails even in an operand that isn't
+  evaluated, as under clang. `#include` and `#line` keep their own messages for an open file name.
+- **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
+- **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
+- **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
+  `check.sh`'s `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
+  on both sides of a 64-byte block edge.
 
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
 tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
