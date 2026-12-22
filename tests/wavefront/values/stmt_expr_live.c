@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // A return from a statement expression while other values of the expression around it are live (#6035): in registers, saved
-// on the stack, and as a call's other arguments. These functions reach their epilogue with a lower stack pointer, which it
-// doesn't read; wf_objcheck's stack-join has a line for that in expected.tsv until #6051. The rest of the returns are in
-// stmt_expr_return.c, so that the checker reads those.
+// on the stack, and as a call's other arguments. The rest of the returns are in stmt_expr_return.c, and the gotos out of
+// such an expression in stmt_expr_goto.c.
 
 typedef struct
 {
