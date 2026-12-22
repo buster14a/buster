@@ -590,7 +590,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
     sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
-    `tests/wavefront/preamble/check.sh`.
+    `wf_gates --fixture preamble`.
   - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
     24,576 / 49,152 tile targets), Lua 33u alone and RAD `raddbg_main.c`, asserting every object is byte-identical to
@@ -2201,7 +2201,8 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - a diff of the engine struct after a block's compile against reset plus restore;
   - the most used entry's reset plus restore, and its record bytes by table;
   - both batches end to end.
-- **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates`' `self` gate through `check.sh`. It
+- **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates --fixture preamble BUSTER_WF_CC CLANG BUSTER_WF` in the `self` gate, and in
+  `msan` with its driver as both. It
   asserts the pool's counts after the first pooled batch (`--expect 12,5,5`), compares pooled and
   plain batches in three orders, and compares each unit alone with the production driver's pooled
   batch.
@@ -2229,7 +2230,7 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     a full store. `-include` turns the pool off.
 
   ```sh
-  tests/wavefront/preamble/check.sh build/buster-wf build/buster-wf-cc
+  ./build/wf_gates --fixture preamble build/buster-wf-cc clang build/buster-wf
   ```
 
 ## Splices that cut a token (#5312, #5308)
@@ -2500,11 +2501,11 @@ clang's object or stop the compile with a diagnostic naming them:
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required` (EXTRA: the driver's level) or `pptok`. They are in C, in `tools/wavefront/wf_gates_fixtures.c`
+`required` (EXTRA: the driver's level), `pptok` or `preamble` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`
 ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
-`values`, `driver` and `preamble` are still `check.sh` scripts.
+`values` and `driver` are still `check.sh` scripts.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 

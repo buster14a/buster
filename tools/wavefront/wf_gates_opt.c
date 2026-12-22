@@ -608,7 +608,7 @@ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
 {
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/opt_required.log", cfg->tmp_dir);
-    const bool ok = wf_wait_proc(wf_fx_start(cfg, "required", cfg->wf_opt_cc_bin, "-O2", log, 120u)) == 0;
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "required", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
     if (ok)
     {
         printf("  [self] required diagnostics (#5564) from buster-wf-opt -O2, as from buster-wf-cc PASS\n");
