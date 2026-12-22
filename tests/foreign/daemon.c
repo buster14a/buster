@@ -12,7 +12,8 @@
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
 // edit after must still match a fresh link. Links with --merge-strings keep a literal of two objects once through the
 // daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). An edit of a unit's unwind
-// records, some of which the link drops, must match a fresh link too (#5987). Last, -v, -V and
+// records, some of which the link drops, must match a fresh link too (#5987). And one or two units of a program are edited
+// before one relink, whose output must be a fresh link's, patched or not as the edit asks (#5873). Last, -v, -V and
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
 // and link or not alike (#5844).
 //
@@ -962,6 +963,145 @@ static void daemon_test_unwind(DaemonTest* test)
     }
 }
 
+// A unit of the edits of one or two units before a relink (daemon_test_pair), as assembly: what an edit gives it.
+typedef struct DaemonTestUnit DaemonTestUnit;
+struct DaemonTestUnit
+{
+    // The no-ops in its two functions, the first of which an exception passes through.
+    uint32_t nops[2];
+};
+
+// An edit of `count` of two units of a program before one relink: `kind` is clang's -pie, -no-pie or -shared, `option` the
+// linker's, and `patched` whether the daemon patches it rather than link in full.
+typedef struct DaemonTestPair DaemonTestPair;
+struct DaemonTestPair
+{
+    const char* what;
+    const char* kind;
+    const char* option;
+    uint32_t count;
+    bool patched;
+    DaemonTestUnit before[2];
+    DaemonTestUnit after[2];
+};
+
+static const DaemonTestPair daemon_test_pairs[] = {
+    // A function moves in its section, so its unit's entries in .eh_frame_hdr change: the last unit's, or both units'.
+    { "a moved function", "-pie", "--incremental", 1, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } } } },
+    { "a moved function in both units", "-pie", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
+    { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
+    { "a moved function in both units", "-shared", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
+};
+
+#define DAEMON_TEST_PAIRS (sizeof(daemon_test_pairs) / sizeof(daemon_test_pairs[0]))
+
+// The program that the units are in: whether an exception passes through each one's first function.
+static const char daemon_test_pair_source[] =
+    "extern \"C\" int printf(const char*, ...);\n"
+    "#pragma GCC visibility push(hidden)\n"
+    "extern \"C\" { void a_first(void); void b_first(void); int a_second(void); int b_second(void); void thrower(void) { throw 1; } }\n"
+    "#pragma GCC visibility pop\n"
+    "extern \"C\" int entry(void)\n"
+    "{\n"
+    "    int caught = 0;\n"
+    "    try { a_first(); } catch (int) { caught += 1; }\n"
+    "    try { b_first(); } catch (int) { caught += 2; }\n"
+    "    printf(\"caught %d, %d %d\\n\", caught, a_second(), b_second());\n"
+    "    return caught != 3;\n"
+    "}\n"
+    "int main(void) { return entry(); }\n";
+
+// Writes unit `u` ("a" or "b") as an edit has it and assembles it to pair-a.o or pair-b.o.
+static bool daemon_test_pair_unit(const DaemonTest* test, uint32_t u, const DaemonTestUnit* unit)
+{
+    static const char* const options[] = { "-c", NULL };
+    const char name = u == 0 ? 'a' : 'b';
+    char source[DAEMON_TEST_OUTPUT_BYTES];
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char object[32];
+    const int length = snprintf(source, sizeof(source),
+                                ".text\n"
+                                ".globl %c_first\n%c_first: .cfi_startproc\n push %%rbx\n .cfi_adjust_cfa_offset 8\n .fill %u, 1, 0x90\n call thrower@PLT\n"
+                                " pop %%rbx\n .cfi_adjust_cfa_offset -8\n ret\n .cfi_endproc\n"
+                                ".globl %c_second\n%c_second: .cfi_startproc\n .fill %u, 1, 0x90\n mov $%u, %%eax\n ret\n .cfi_endproc\n"
+                                ".section .note.GNU-stack,\"\",@progbits\n",
+                                name, name, unit->nops[0], name, name, unit->nops[1], unit->nops[0]);
+    snprintf(path, sizeof(path), "%s/pair-%c.s", test->directory, name);
+    snprintf(object, sizeof(object), "pair-%c.o", name);
+    return length > 0 && (size_t)length < sizeof(source) && daemon_test_write(path, source, (uint64_t)length) && daemon_test_build(test, path, object, options);
+}
+
+// Links the program of the pairs into `output`, with --time, whose lines only a full link prints: `full` says whether it
+// did. Prints the log of a link that fails.
+static bool daemon_test_pair_link(DaemonTest* test, const DaemonTestPair* pair, bool daemon, const char* output, bool* full)
+{
+    char ld_path[PATH_MAX + 16];
+    char option[128];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(option, sizeof(option), "-Wl,--time%s%s", pair->option != NULL ? "," : "", pair->option != NULL ? pair->option : "");
+    snprintf(log, sizeof(log), "%s/pair.link", test->directory);
+    char* arguments[] = { (char*)test->clang, (char*)pair->kind, ld_path, option, "pair-a.o", "pair-b.o", "pair-main.o", "-lstdc++", "-o", (char*)output, NULL };
+    const bool result = daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log) == 0;
+    uint64_t length = 0;
+    char* text = daemon_test_read(log, &length);
+    *full = text != NULL && memmem(text, length, "write", 5) != NULL;
+    if (!result)
+    {
+        printf("  daemon: link of %s failed:\n%.*s\n", output, (int)(length < 2048 ? length : 2048), text != NULL ? text : "");
+    }
+    free(text);
+    return result;
+}
+
+// Each edit of the pairs: the program linked by the daemon, edited, and linked by it again. The output must be a fresh
+// link's bytes and run as it does, and the daemon must have patched it, or linked in full, as the edit asks.
+static void daemon_test_edits(DaemonTest* test)
+{
+    static const char* const options[] = { "-O1", "-fPIC", "-c", NULL };
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/pair-main.cc", test->directory);
+    const bool ready = daemon_test_write(path, daemon_test_pair_source, sizeof(daemon_test_pair_source) - 1) && daemon_test_build(test, "pair-main.cc", "pair-main.o", options);
+    daemon_test_expect(test, ready, "the program of the edited pairs compiles", test->directory);
+    for (uint32_t i = 0; ready && i < DAEMON_TEST_PAIRS; i += 1)
+    {
+        const DaemonTestPair* pair = &daemon_test_pairs[i];
+        const bool shared = strcmp(pair->kind, "-shared") == 0;
+        char what[256];
+        char output[64];
+        char patched[DAEMON_TEST_PATH_BYTES + 64];
+        char fresh[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(what, sizeof(what), "%s, %s %s", pair->what, pair->kind, pair->option != NULL ? pair->option : "plain");
+        snprintf(output, sizeof(output), "pair-%u", i);
+        snprintf(patched, sizeof(patched), "%s/%s", test->directory, output);
+        snprintf(fresh, sizeof(fresh), "%s/pair-fresh", test->directory);
+        bool full = false;
+        bool linked = daemon_test_pair_unit(test, 0, &pair->before[0]) && daemon_test_pair_unit(test, 1, &pair->before[1]) && daemon_test_pair_link(test, pair, true, output, &full);
+        daemon_test_expect(test, linked && full, "the pair links through the daemon in full", what);
+        DaemonTestRun before = { 0 };
+        daemon_test_resize_run(test, output, shared, &before);
+        for (uint32_t u = 0; linked && u < pair->count; u += 1)
+        {
+            linked = daemon_test_pair_unit(test, u, &pair->after[u]);
+        }
+        linked = linked && daemon_test_pair_link(test, pair, true, output, &full);
+        daemon_test_expect(test, linked, "the edited pair links through the daemon", what);
+        daemon_test_expect(test, full != pair->patched, pair->patched ? "the daemon patches the edited pair" : "the daemon links the edited pair in full", what);
+        linked = linked && daemon_test_pair_link(test, pair, false, "pair-fresh", &full);
+        daemon_test_expect(test, linked, "the edited pair links without the daemon", what);
+        if (linked)
+        {
+            DaemonTestRun after = { 0 };
+            DaemonTestRun reference = { 0 };
+            daemon_test_resize_run(test, output, shared, &after);
+            daemon_test_resize_run(test, "pair-fresh", shared, &reference);
+            daemon_test_expect(test, daemon_test_same_bytes(patched, fresh), "the edited pair's output is the fresh link's bytes", what);
+            daemon_test_expect(test, reference.status == 0 && daemon_test_same_run(&after, &reference), "the edited pair's output runs as the fresh link's", what);
+            daemon_test_expect(test, !daemon_test_same_run(&before, &after), "the pair's edit shows in the run", what);
+        }
+    }
+}
+
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
 // twice, as a kept link must not swallow the version line, and without it.
 static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
@@ -1101,6 +1241,10 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; resizing && i < 4; i += 1)
         {
             daemon_test_resize_case(&test, resize_kinds[i % 3], resize_combined[i], i % 3 == 1 ? "sections" : "whole");
+        }
+        if (resizing)
+        {
+            daemon_test_edits(&test);
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or

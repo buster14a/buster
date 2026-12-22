@@ -4014,6 +4014,82 @@ static bool daemon_atom_can_reuse_fixups(const Link* link, const ExecutableCaptu
     return valid;
 }
 
+// An .eh_frame atom's bytes that a patch has written: where they are in the file and the image, and how many.
+typedef struct DaemonFrameBytes DaemonFrameBytes;
+struct DaemonFrameBytes
+{
+    uint64_t offset;
+    uint64_t address;
+    uint64_t size;
+};
+
+// Rewrites .eh_frame_hdr's entries of the FDEs in the .eh_frame atoms that a patch has written, all of them (#5873). An
+// entry is its function's address and its FDE's, from the header's start, 4 bytes each: an atom's are those whose second
+// half is in it, 8 entries a compare, and the FDE there has the first. The entries are in the order of the functions,
+// which a fresh link would sort again where it changes: that is false, as is an entry that doesn't fit, or a read or a
+// write that fails. `changed` says whether the header was written.
+static bool daemon_patch_frame_header(DaemonState* daemon, int fd, const ExecutableCapture* cap, const DaemonFrameBytes* frames, uint32_t frame_count, Arena* tmp, bool* changed)
+{
+    const uint64_t offset = cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR];
+    const uint64_t size = cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR];
+    const int64_t address = (int64_t)(cap->image_base + cap->section_addresses[EXECUTABLE_SECTION_EH_FRAME_HDR]);
+    uint8_t* header = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, size);
+    bool result = header != 0 && daemon_pread_exact(fd, header, size, offset);
+    uint32_t count = 0;
+    if (result)
+    {
+        memcpy(&count, header + 8, sizeof(count));
+        // A header without a table has nothing to rewrite.
+        count = 12 + (uint64_t)count * 8 <= size ? count : 0;
+    }
+    uint8_t* entries = header != 0 ? header + 12 : 0;
+    *changed = false;
+    for (uint32_t f = 0; result && count != 0 && f < frame_count; f += 1)
+    {
+        const DaemonFrameBytes* frame = &frames[f];
+        const int64_t start = (int64_t)frame->address - address;
+        const uint8_t* bytes = daemon_lane_scratch_ensure(daemon, 0, frame->size, tmp);
+        result = bytes != 0 && start == (int32_t)start && daemon_pread_exact(fd, (uint8_t*)(uintptr_t)bytes, frame->size, frame->offset);
+        const __m512i starts = _mm512_set1_epi64((int64_t)((uint64_t)(uint32_t)start << 32));
+        const __m512i sizes = _mm512_set1_epi64((int64_t)frame->size);
+        for (uint32_t first = 0; result && first < count; first += 8)
+        {
+            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8);
+            const __m512i group = _mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8);
+            _Alignas(64) uint64_t record[8];
+            const __m512i records = _mm512_srli_epi64(_mm512_sub_epi32(group, starts), 32);
+            _mm512_store_si512(record, records);
+            for (uint32_t hits = _mm512_mask_cmplt_epu64_mask(lanes, records, sizes); result && hits != 0; hits &= hits - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(hits);
+                int32_t begin = 0;
+                result = record[lane] + 12 <= frame->size;
+                if (result)
+                {
+                    memcpy(&begin, bytes + record[lane] + 8, sizeof(begin));
+                }
+                const int64_t function = start + (int64_t)record[lane] + 8 + begin;
+                const int32_t entry = (int32_t)function;
+                result = result && function == entry;
+                if (result)
+                {
+                    memcpy(entries + (uint64_t)(first + lane) * 8, &entry, sizeof(entry));
+                    *changed = true;
+                }
+            }
+        }
+    }
+    for (uint32_t first = 0; result && *changed && first + 1 < count; first += 8)
+    {
+        const uint32_t left = count - 1 - first;
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, left < 8 ? left : 8);
+        const __m512i here = _mm512_slli_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8), 32);
+        const __m512i next = _mm512_slli_epi64(_mm512_maskz_loadu_epi64(lanes, entries + (uint64_t)first * 8 + 8), 32);
+        result = _mm512_mask_cmpgt_epi64_mask(lanes, here, next) == 0;
+    }
+    return result && (!*changed || daemon_pwrite_exact(fd, header, size, offset));
+}
+
 static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, DaemonChangedInput* changed_inputs, uint32_t changed_count)
 {
     const ExecutableCapture* cap = &entry->capture;
@@ -5375,11 +5451,12 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 uint32_t total_fixups = 0;
                 uint64_t total_atom_bytes = 0;
                 DaemonIdSet patched_atoms_set = { 0 };
-                DaemonAtomJob* eh_job = 0;
+                DaemonFrameBytes* frames = patch_ok && patch_atom_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonFrameBytes, patch_atom_count) : 0;
+                uint32_t frame_count = 0;
                 uint8_t* shared_buf = 0;
                 uint64_t shared_foff = 0;
                 uint64_t shared_span = 0;
-                patch_ok = patch_ok && (max_jobs == 0 || atom_jobs != 0);
+                patch_ok = patch_ok && (max_jobs == 0 || atom_jobs != 0) && (patch_atom_count == 0 || frames != 0);
 
                 for (uint32_t ai = 0; patch_ok && ai < patch_atom_count; ai += 1)
                 {
@@ -5408,9 +5485,10 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             .wide_addends = pa->wide_addends,
                             .is_eh_hdr = is_eh_hdr,
                         };
-                        if (is_eh_hdr)
+                        if (is_eh_hdr && pa->new_size != 0)
                         {
-                            eh_job = jb;
+                            frames[frame_count] = (DaemonFrameBytes){ .offset = foff, .address = cap->image_base + cap->atom_addresses[pa->atom], .size = pa->new_size };
+                            frame_count += 1;
                         }
                         total_fixups += pa->fixup_count;
                         total_atom_bytes += span;
@@ -5677,88 +5755,15 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     }
                 }
 
-                // Update .eh_frame_hdr via targeted pread/pwrite when an .eh_frame atom changed.
-                if (patch_ok && eh_job != 0 && eh_job->new_size != 0)
+                // Update .eh_frame_hdr where .eh_frame atoms changed.
+                if (patch_ok && frame_count != 0)
                 {
-                    const uint64_t hdr_off = cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                    const uint64_t hdr_addr = cap->image_base + cap->section_addresses[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                    const uint64_t hdr_size = cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                    uint8_t* eh_buf = daemon_lane_scratch_ensure(daemon, 0, eh_job->new_size, tmp);
-                    uint8_t* hdr_buf = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, hdr_size);
-                    if (eh_buf == 0 || hdr_buf == 0 || !daemon_pread_exact(fd, eh_buf, eh_job->new_size, eh_job->foff) ||
-                        !daemon_pread_exact(fd, hdr_buf, hdr_size, hdr_off))
+                    bool header_changed = false;
+                    patch_ok = daemon_patch_frame_header(daemon, fd, cap, frames, frame_count, tmp, &header_changed);
+                    if (header_changed)
                     {
-                        patch_ok = false;
-                    }
-                    else
-                    {
-                        uint32_t fde_count = 0;
-                        memcpy(&fde_count, hdr_buf + 8, 4);
-                        if (12ull + (uint64_t)fde_count * 8ull <= hdr_size)
-                        {
-                            const uint64_t eh_atom_addr = cap->image_base + cap->atom_addresses[eh_job->atom];
-                            uint64_t rec_off = 0;
-                            bool hdr_modified = false;
-                            while (rec_off + 4 <= eh_job->new_size)
-                            {
-                                uint32_t rec_len = 0;
-                                memcpy(&rec_len, eh_buf + rec_off, 4);
-                                if (rec_len == 0 || rec_len == 0xffffffffu || rec_off + 4 + rec_len > eh_job->new_size)
-                                {
-                                    break;
-                                }
-                                if (rec_off + 12 <= eh_job->new_size)
-                                {
-                                    uint32_t cie_id = 0;
-                                    memcpy(&cie_id, eh_buf + rec_off + 4, 4);
-                                    if (cie_id != 0)
-                                    {
-                                        int32_t pc_rel = 0;
-                                        memcpy(&pc_rel, eh_buf + rec_off + 8, 4);
-                                        const int64_t fde_rel_64 = (int64_t)(eh_atom_addr + rec_off) - (int64_t)hdr_addr;
-                                        const int64_t init_vaddr = (int64_t)(eh_atom_addr + rec_off + 8) + (int64_t)pc_rel;
-                                        const int64_t new_init_64 = init_vaddr - (int64_t)hdr_addr;
-                                        if (fde_rel_64 < INT32_MIN || fde_rel_64 > INT32_MAX || new_init_64 < INT32_MIN || new_init_64 > INT32_MAX)
-                                        {
-                                            patch_ok = false;
-                                            break;
-                                        }
-                                        const int32_t fde_rel = (int32_t)fde_rel_64;
-                                        const int32_t new_init_rel = (int32_t)new_init_64;
-                                        for (uint32_t ti = 0; ti < fde_count; ti += 1)
-                                        {
-                                            int32_t pair[2];
-                                            const uint64_t pair_rel = 12ull + (uint64_t)ti * 8ull;
-                                            memcpy(pair, hdr_buf + pair_rel, 8);
-                                            if (pair[1] == fde_rel)
-                                            {
-                                                pair[0] = new_init_rel;
-                                                memcpy(hdr_buf + pair_rel, pair, 8);
-                                                hdr_modified = true;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                rec_off += 4 + rec_len;
-                            }
-                            int32_t prev_init = INT32_MIN;
-                            for (uint32_t ti = 0; patch_ok && ti < fde_count; ti += 1)
-                            {
-                                int32_t pair[2];
-                                memcpy(pair, hdr_buf + 12ull + (uint64_t)ti * 8ull, 8);
-                                if (ti > 0 && pair[0] < prev_init)
-                                {
-                                    patch_ok = false;
-                                }
-                                prev_init = pair[0];
-                            }
-                            if (patch_ok && hdr_modified)
-                            {
-                                patch_ok = daemon_pwrite_exact(fd, hdr_buf, hdr_size, hdr_off);
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, hdr_off, hdr_size);
-                            }
-                        }
+                        daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR],
+                                                 cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR]);
                     }
                 }
 
