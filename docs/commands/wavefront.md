@@ -1077,7 +1077,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `short` and `float` parameters, and calls past six integer and eight floating arguments, made without a prototype.
     All 25 pairings of a callee build with a caller build (wavefront, clang `-O0`/`-O2`, gcc `-O0`/`-O2`; 9 without
     gcc), linked with clang's `kr_declarator_main.c`, must print what clang `-O0` with clang `-O0` prints. Both files
-    are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
+    are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`. Beside them, six malformed
+    lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
+    of 60 function pointers (about 720 tokens) must give the same object at tile targets from 100 to 900.
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
     declares a function with no storage, at file and block scope, with the signature the typedef's function type

@@ -2350,6 +2350,53 @@ else
     echo "kr_declarator: a build or the reference run failed"
     krd_bad=$((krd_bad + 1))
 fi
+# Malformed declarations in an old-style definition's list (#5859): clang refuses each, and wavefront must fail with the
+# given diagnostic and leave no object. The same definition with a valid list compiles.
+while IFS='|' read -r krd_decl krd_want; do
+    printf 'int f(a, b) %s { return b; }\n' "$krd_decl" > "$krd/refuse.c"
+    rm -f "$krd/refuse.o"
+    if "$clang" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" 2> /dev/null; then krd_clang=ok; else krd_clang=refused; fi
+    rm -f "$krd/refuse.o"
+    krd_status=0
+    "$cc" -std=c17 -w -c "$krd/refuse.c" -o "$krd/refuse.o" > "$krd/refuse.txt" 2>&1 || krd_status=$?
+    if [ -z "$krd_want" ]; then
+        if [ "$krd_clang" != ok ] || [ "$krd_status" -ne 0 ] || [ ! -e "$krd/refuse.o" ]; then
+            echo "kr_declarator: valid control not compiled (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+            krd_bad=$((krd_bad + 1))
+        fi
+    elif [ "$krd_clang" != refused ] || [ "$krd_status" -eq 0 ] || [ -e "$krd/refuse.o" ] || ! grep -qF "$krd_want" "$krd/refuse.txt"; then
+        echo "kr_declarator: not refused with [$krd_want] (clang $krd_clang, wavefront exit $krd_status): $krd_decl"
+        cat "$krd/refuse.txt"
+        krd_bad=$((krd_bad + 1))
+    fi
+done <<'EOF'
+int (*a)(int), b;|
+int a[3]; int b;|
+int a b; int b;|malformed parameter declaration
+int a = 3; int b;|malformed parameter declaration
+int *; int a, b;|malformed parameter declaration
+int a, ; int b;|malformed parameter declaration
+int (*a)[3] b;|malformed parameter declaration
+int a[3; int b;|array parameter has no closing ']'
+EOF
+# A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far
+# end, must not cut it from its body: every object is the default target's (#5859).
+awk 'BEGIN {
+    printf "int before;\nint krd_long("
+    for (i = 0; i < 60; i += 1) printf "%sf%d", i ? ", " : "", i
+    print ")"
+    for (i = 0; i < 60; i += 1) printf "int (*f%d)(int, int*);\n", i
+    print "{ return f59(1, 0) * 10 + (*f0)(2, 0); }"
+}' > "$krd/long.c"
+"$clang" -std=c17 -w -c "$krd/long.c" -o "$krd/long-clang.o" || krd_bad=$((krd_bad + 1))
+"$cc" -std=c17 -w -c "$krd/long.c" -o "$krd/long-wf.o" || krd_bad=$((krd_bad + 1))
+t=100
+while [ "$t" -le 900 ]; do
+    rm -f "$krd/long-t.o"
+    "$cc" --tile-target "$t" -std=c17 -w -c "$krd/long.c" -o "$krd/long-t.o" 2> /dev/null || true
+    if ! cmp -s "$krd/long-t.o" "$krd/long-wf.o"; then echo "kr_declarator: long declaration list: tile target $t gives another object"; krd_bad=$((krd_bad + 1)); fi
+    t=$((t + 10))
+done
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
