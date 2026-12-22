@@ -241,6 +241,9 @@ struct WfVlUnit
 // than 16 bytes (#6029): named and variadic, first in the argument area, after eightbytes that leave a gap and more than 255
 // eightbytes into it, at eight depths of the stack, and in the callee beside locals that need more, less and as much. Every
 // pairing must print the same values, and each parameter's address must be a multiple of its alignment.
+// double_vector_callee.c and double_vector_caller.c are the two sides of calls with vectors of one double (#6048), named,
+// variadic and in structures, unions and arrays. A pairing without gcc also returns the vector itself, which clang and
+// wavefront do in xmm0 and gcc in memory.
 // aligned_results_callee.c and aligned_results_caller.c are the two sides of calls whose result is in memory and of a type
 // aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
 // functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
@@ -2521,24 +2524,25 @@ static void wf_vl_long_double_header(WfFx* fx)
 // where installed, gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with
 // clang -O0 prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
 // default is C23, where () declares no parameters). -march=x86-64 is wavefront's target: Ubuntu 26.04's amd64v3 gcc has AVX2 by
-// default and passes a 32-byte vector in a register.
-static void wf_vl_pairs(WfFx* fx, const char* name)
+// default and passes a 32-byte vector in a register. FLAGS, at most one, goes to every compilation, and
+// takes -std=c17's place at the tile targets; WITH_GCC is false for calls that gcc makes in another way than clang.
+static void wf_vl_pairs_with(WfFx* fx, const char* name, const char* flags, bool with_gcc)
 {
     static const char* const sides[2] = { "callee", "caller" };
     static const char* const builds[5] = { "clang-O0", "wf", "clang-O2", "gcc-O0", "gcc-O2" };
-    const uint32_t count = wf_dr_run(fx, "gcc", "", "--version") == 127 ? 3u : 5u;
+    const uint32_t count = !with_gcc || wf_dr_run(fx, "gcc", "", "--version") == 127 ? 3u : 5u;
     char where[BUSTER_WF_FX_PATH];
     snprintf(where, sizeof(where), "%s", BUSTER_WF_VL_SOURCE(fx, "%s", name));
-    if (count == 3u)
+    if (with_gcc && count == 3u)
     {
         printf("gcc is not installed: %s is paired without it\n", name);
     }
-    bool ok = wf_dr_need(fx, name, fx->clang, "", "-std=c17 -w -c '%s_main.c' -o main.o", where);
+    bool ok = wf_dr_need(fx, name, fx->clang, "", "-std=c17 -w %s -c '%s_main.c' -o main.o", flags, where);
     for (uint32_t b = 0u; b < count * 2u; b += 1u)
     {
         const char* const build = builds[b / 2u];
         const char* const program = b / 2u == 1u ? fx->cc : b / 2u >= 3u ? "gcc" : fx->clang;
-        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s -c '%s_%s.c' -o %s-%s.o", b / 2u == 1u ? "" : wf_vl_path("-march=x86-64 %s", strchr(build, '-')), where, sides[b % 2u], sides[b % 2u], build) && ok;
+        ok = wf_dr_need(fx, name, program, "", "-std=c17 -w %s %s -c '%s_%s.c' -o %s-%s.o", flags, b / 2u == 1u ? "" : wf_vl_path("-march=x86-64 %s", strchr(build, '-')), where, sides[b % 2u], sides[b % 2u], build) && ok;
     }
     for (uint32_t p = 0u; p < count * count && ok; p += 1u)
     {
@@ -2556,8 +2560,13 @@ static void wf_vl_pairs(WfFx* fx, const char* name)
     {
         char what[256];
         snprintf(what, sizeof(what), "%s_%s.c", name, sides[t % 2u]);
-        wf_vl_tile(fx, what, BUSTER_WF_VL_SOURCE(fx, "%s", what), "-std=c17", BUSTER_WF_VL_FIRST_TILE + t / 2u, wf_dr_at(fx, "%s-wf.o", sides[t % 2u]));
+        wf_vl_tile(fx, what, BUSTER_WF_VL_SOURCE(fx, "%s", what), flags[0] != '\0' ? flags : "-std=c17", BUSTER_WF_VL_FIRST_TILE + t / 2u, wf_dr_at(fx, "%s-wf.o", sides[t % 2u]));
     }
+}
+
+static void wf_vl_pairs(WfFx* fx, const char* name)
+{
+    wf_vl_pairs_with(fx, name, "", true);
 }
 
 static void wf_vl_variadic_long_double(WfFx* fx)
@@ -2568,6 +2577,12 @@ static void wf_vl_variadic_long_double(WfFx* fx)
 static void wf_vl_aligned_arguments(WfFx* fx)
 {
     wf_vl_pairs(fx, "aligned_args");
+}
+
+static void wf_vl_double_vectors(WfFx* fx)
+{
+    wf_vl_pairs(fx, "double_vector");
+    wf_vl_pairs_with(fx, "double_vector", "-DDV_BARE_RETURN", false);
 }
 
 static void wf_vl_aligned_results(WfFx* fx)
@@ -3027,6 +3042,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
     wf_vl_aligned_arguments,
+    wf_vl_double_vectors,
     wf_vl_aligned_results,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
