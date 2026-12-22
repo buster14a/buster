@@ -36,6 +36,7 @@
 // the conversion, the optional passes and the writer's phases (lane 0's).
 
 #include "linker_options.c"
+#include "foreign_place.c"
 
 typedef struct ForeignDriver ForeignDriver;
 struct ForeignDriver
@@ -119,6 +120,8 @@ struct ForeignDriver
     String8 sysroot;
     // --script's parsed linker script, or null for the fixed class layout.
     const LinkerScript* script;
+    // -T's INSERT scripts and --symbol-ordering-file (#5848), which place atoms within the fixed layout.
+    ForeignPlaceRequest place;
     // -dT's INSERT AFTER .note.gnu.build-id sections' names (#5033), in script order, borrowed from the
     // default-script file's bytes; none for no -dT.
     String8 inserted_notes[BUSTER_EXECUTABLE_INSERTED_NOTES];
@@ -800,7 +803,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-dT FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-T INSERT_FILE] [--symbol-ordering-file FILE] [-dT FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
                     "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N|--threads N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
                     "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N,\n"
@@ -817,6 +820,8 @@ static void foreign_driver_usage(void)
                     "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
                     "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order. An object between\n"
                     "--start-lib and --end-lib is loaded only where something needs a name it defines, as an archive's member is.\n"
+                    "-T FILE whose SECTIONS commands end in INSERT BEFORE or AFTER .text, .data or .bss adds those sections to the\n"
+                    "layout; --symbol-ordering-file FILE puts the sections of the symbols it lists first in theirs, in its order.\n"
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
                     "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
                     "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
@@ -915,7 +920,8 @@ static bool foreign_driver_lto_plugin(const char* path)
 
 // One --script file parsed (#4963): its bytes and tree in the arena. An unreadable file is refused by path, a
 // syntax error by file and line, as GNU ld's are.
-// Whether `script` carries an INSERT placement (#5033): a -T layout script takes none; -dT's does.
+// Whether `script` carries an INSERT placement: -dT's does (#5033), and a -T script that does places sections in the
+// fixed layout rather than laying the output out (#5848).
 static bool foreign_driver_script_inserted(const LinkerScript* script)
 {
     bool result = false;
@@ -1054,6 +1060,79 @@ static bool foreign_driver_default_script(ForeignDriver* driver, const char* pat
     return result;
 }
 
+// Appends one definition of the command line's (--defsym's, or an INSERT script's label).
+static bool foreign_driver_add_defsym(ForeignDriver* driver, ForeignDefsym defsym, Arena* arena)
+{
+    bool result = true;
+    if (driver->defsym_count == driver->defsym_capacity)
+    {
+        const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
+        ForeignDefsym* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDefsym, capacity);
+        result = grown != 0;
+        if (result)
+        {
+            if (driver->defsym_count != 0)
+            {
+                memcpy(grown, driver->defsyms, (uint64_t)driver->defsym_count * sizeof(ForeignDefsym));
+            }
+            driver->defsyms = grown;
+            driver->defsym_capacity = capacity;
+        }
+    }
+    if (result)
+    {
+        driver->defsyms[driver->defsym_count] = defsym;
+        driver->defsym_count += 1;
+    }
+    return result;
+}
+
+// --symbol-ordering-file's names (#5848), a line each without its blanks; an empty line and one that starts with '#'
+// hold none. The last file given counts, as in lld.
+static bool foreign_driver_symbol_order(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    char* content = 0;
+    uint64_t length = 0;
+    bool result = foreign_driver_read_list_file(path, arena, &content, &length);
+    uint64_t lines = 1;
+    for (uint64_t i = 0; result && i < length; i += 1)
+    {
+        lines += content[i] == '\n' ? 1 : 0;
+    }
+    String8* names = result && lines < UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, lines) : 0;
+    result = names != 0;
+    if (!result)
+    {
+        fprintf(stderr, "link-foreign: cannot read symbol ordering file '%s'\n", path);
+    }
+    uint32_t count = 0;
+    for (uint64_t at = 0; result && at < length;)
+    {
+        const char* const newline = memchr(content + at, '\n', length - at);
+        const uint64_t next = newline != 0 ? (uint64_t)(newline - content) : length;
+        uint64_t begin = at;
+        uint64_t end = next;
+        while (begin < end && strchr(" \t\r\v\f", content[begin]) != 0)
+        {
+            begin += 1;
+        }
+        while (end > begin && strchr(" \t\r\v\f", content[end - 1]) != 0)
+        {
+            end -= 1;
+        }
+        if (end != begin && content[begin] != '#')
+        {
+            names[count] = (String8){ .pointer = content + begin, .length = end - begin };
+            count += 1;
+        }
+        at = next + 1;
+    }
+    driver->place.order = names;
+    driver->place.order_count = count;
+    driver->place.ordered = result;
+    return result;
+}
+
 static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
@@ -1095,7 +1174,27 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
         }
         else if (foreign_driver_script_inserted(script))
         {
-            fprintf(stderr, "link-foreign: %s: INSERT placement is taken only with -dT (the default script), not --script\n", path);
+            // Not a layout but sections added to the fixed one (#5848), each such script's to the ones before.
+            result = foreign_place_script_valid(script, path);
+            if (result && driver->place.script_count == BUSTER_FOREIGN_PLACE_SCRIPTS)
+            {
+                fprintf(stderr, "link-foreign: %s: at most %d INSERT scripts are taken\n", path, BUSTER_FOREIGN_PLACE_SCRIPTS);
+                result = false;
+            }
+            for (uint32_t d = 0; result && d < script->defined_count; d += 1)
+            {
+                result = foreign_driver_add_defsym(driver, (ForeignDefsym){ .name = script->defined[d], .label = true }, arena);
+            }
+            if (result)
+            {
+                driver->place.scripts[driver->place.script_count] = script;
+                driver->place.paths[driver->place.script_count] = path;
+                driver->place.script_count += 1;
+            }
+        }
+        else if (linker_script_names_files(script))
+        {
+            fprintf(stderr, "link-foreign: %s: an input description of files other than * is taken only in an INSERT script\n", path);
         }
         else
         {
@@ -1467,30 +1566,33 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             const char* split = text != 0 ? strchr(text, '=') : 0;
             ForeignDefsym defsym = { 0 };
             valid = split != 0 && split != text && foreign_driver_defsym_value(split + 1, &defsym);
-            if (valid && driver->defsym_count == driver->defsym_capacity)
-            {
-                const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
-                ForeignDefsym* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDefsym, capacity);
-                valid = grown != 0;
-                if (valid)
-                {
-                    if (driver->defsym_count != 0)
-                    {
-                        memcpy(grown, driver->defsyms, (uint64_t)driver->defsym_count * sizeof(ForeignDefsym));
-                    }
-                    driver->defsyms = grown;
-                    driver->defsym_capacity = capacity;
-                }
-            }
             if (valid)
             {
                 defsym.name = (String8){ .pointer = (char*)text, .length = (uint64_t)(split - text) };
-                driver->defsyms[driver->defsym_count++] = defsym;
+                valid = foreign_driver_add_defsym(driver, defsym, arena);
             }
             else
             {
                 fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=NUMBER and SYMBOL=OTHER[+NUMBER] are taken\n", text != NULL ? text : "");
             }
+        }
+        else if (strcmp(argument, "--symbol-ordering-file") == 0 || foreign_starts_with(argument, "--symbol-ordering-file="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_symbol_order(driver, value, arena);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--warn-symbol-ordering") == 0 || strcmp(argument, "--no-warn-symbol-ordering") == 0)
+        {
+            driver->place.quiet_order = strcmp(argument, "--no-warn-symbol-ordering") == 0;
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
         {
@@ -1850,6 +1952,22 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     {
         fprintf(stderr, "link-foreign: a linker script is not taken with --gc-sections\n");
         valid = false;
+    }
+    // The placements within the fixed layout (#5848): not in one a script gives, a relocatable output or --emit-relocs'
+    // section symbols, and without the KEEPs that this link's section GC doesn't read.
+    const bool placed = driver->place.script_count != 0 || driver->place.ordered;
+    if (valid && placed && (driver->script != NULL || driver->relink || driver->linker.emit_relocs))
+    {
+        fprintf(stderr, "link-foreign: an INSERT script and --symbol-ordering-file are not taken with a layout script, -r or --emit-relocs\n");
+        valid = false;
+    }
+    for (uint32_t s = 0; valid && driver->gc && s < driver->place.script_count; s += 1)
+    {
+        if (foreign_place_keeps(driver->place.scripts[s]))
+        {
+            fprintf(stderr, "link-foreign: %s: KEEP in an INSERT script is not taken with --gc-sections\n", driver->place.paths[s]);
+            valid = false;
+        }
     }
     if (valid && driver->script != NULL && !driver->entry_given && driver->script->entry.length != 0)
     {
@@ -3445,7 +3563,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
-            .skip_local_hashes = !driver.gc,
+            .skip_local_hashes = !driver.gc && !driver.place.ordered,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
@@ -3516,6 +3634,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
         }
+    }
+    // The inserted sections and the symbols' order (#5848), on the atoms as they will be written, to which it adds the
+    // scripts' gaps.
+    ExecutablePlacement placement = { 0 };
+    const bool placed = driver.place.script_count != 0 || driver.place.ordered;
+    if (succeeded && !driver.help && !driver.relink && placed)
+    {
+        succeeded = foreign_place(&driver.place, &foreign, &converted, &arena, &placement);
     }
     // The SHF_LINK_ORDER sections' links, by the atoms that will be written (foreign_link_publish_orders).
     if (succeeded && !driver.help && !driver.relink)
@@ -3609,6 +3735,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .max_page_size = driver.linker.max_page_size,
                 // A foreign link's input sections keep link order (#5049).
                 .link_order = true,
+                .placement = placed ? &placement : 0,
                 .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,

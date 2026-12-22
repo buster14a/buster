@@ -310,9 +310,9 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 
 // The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
 // the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
-// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c).
-// A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|tools/ci/.*|tests/ci/.*|tools/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/compiler/(profile\\.c|profile_order\\.h|import_benchmark\\.c)"
+// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
+// build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|tools/ci/.*|tests/ci/.*|tools/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/compiler/(profile\\.c|profile_order\\.h|import_benchmark\\.c)|tools/wavefront/wf_driver_flags\\.h"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -371,7 +371,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "wavefront",
         .sources = "c_wavefront[a-z0-9_]*",
-        .paths = "src/buster/compiler/c_wavefront[a-z0-9_]*\\.(c|h)|tools/wavefront/.*\\.(c|h)|tools/wavefront/wf_cc_glibc\\.allow",
+        .paths = "src/buster/compiler/c_wavefront[a-z0-9_]*\\.(c|h)|tools/wavefront/.*\\.(c|h)|tools/wavefront/(wf_cc_glibc\\.allow|drivers\\.flags)",
     },
 };
 
@@ -1704,6 +1704,21 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_false = "glue performance baselines foreign",
         .measured = "wavefront",
         .unmeasured = "executable foreign foreign-strings import lanes link",
+    },
+    {
+        .name = "a change to the Wavefront drivers' flags selects their benchmark",
+        .files = "tools/wavefront/drivers.flags",
+        .outputs_true = "code",
+        .outputs_false = "glue performance baselines foreign",
+        .measured = "wavefront",
+        .unmeasured = "link lanes",
+    },
+    {
+        .name = "the reader of the Wavefront drivers' flags is glue too",
+        .files = "tools/wavefront/wf_driver_flags.h",
+        .outputs_true = "code glue",
+        .measured = "wavefront",
+        .unmeasured = "link lanes",
     },
     {
         .name = "a Wavefront driver change selects the Wavefront benchmark",
@@ -3992,13 +4007,11 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
 }
 
 // The tools that build the Zen 5 version without asking build.sh for its flags (#5827) name cmake/BusterSettings.cmake's,
-// character for character: wf_gates' and wf_memtrace's defaults as one string, the hosted preparation's and /bench's
-// worker's as one argument each. None names -march=znver5 for the host build, whose instructions the start check
-// (host_tier.h) doesn't ask for.
+// character for character: wf_gates' and wf_memtrace's defaults as one string, /bench's worker's as one argument
+// each. None names -march=znver5 for the host build, whose instructions the start check (host_tier.h) doesn't ask for.
 static const char* const changes_zen5_tools[] = {
     "tools/wavefront/wf_gates.c",
     "tools/wavefront/wf_memtrace.c",
-    "tools/ci/build-benchmarks.c",
     "tools/ci/bench-run-worker.c",
 };
 
@@ -4045,6 +4058,68 @@ static void changes_test_zen5_flags_policy(ChangesTest* test, Text settings, con
         bool found = false;
         const Text changed = readable ? changes_mutant(settings, NULL, " -mtune=znver5)", " -mavx512ifma -mtune=znver5)", &found) : settings;
         changes_expect(test, found && !changes_zen5_flags_policy(changed, tool, arguments), "Zen 5 version's flags: a build's flag the tool lacks is rejected", path);
+    }
+}
+
+// The wavefront drivers' flags are tools/wavefront/drivers.flags' (#5964), which wf_gates, build-benchmarks and the
+// workflow's analyze job read. The guide's two build lines repeat them for a person to copy, so each must be the lists' line.
+static bool changes_driver_flags_policy(Text flags, Text guide, Text workflow)
+{
+    static const struct
+    {
+        const char* compile;
+        const char* link;
+        const char* line;
+    } drivers[] = {
+        { "\nbuster-wf compile ", "\nbuster-wf link ", "\nclang -g \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_driver.c -o build/buster-wf %.*s\n" },
+        { "\nbuster-wf-cc compile ", "\nbuster-wf-cc link ", "\nclang \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc %.*s\n" },
+    };
+    const char* flags_text = text_terminated(flags);
+    // The workflow reads the lists and has no option of theirs written out.
+    bool valid = changes_count(text_terminated(workflow), "-mllvm") == 0;
+    for (uint32_t i = 0; valid && i < sizeof(drivers) / sizeof(drivers[0]); i += 1)
+    {
+        valid = changes_count(flags_text, drivers[i].compile) == 1 && changes_count(flags_text, drivers[i].link) == 1;
+        if (valid)
+        {
+            const char* compile = strstr(flags_text, drivers[i].compile) + strlen(drivers[i].compile);
+            const char* link = strstr(flags_text, drivers[i].link) + strlen(drivers[i].link);
+            char expected[4096];
+            const int length = snprintf(expected, sizeof(expected), drivers[i].line, (int)strcspn(compile, "\n"), compile, (int)strcspn(link, "\n"), link);
+            valid = length > 0 && (size_t)length < sizeof(expected) && changes_count(text_terminated(guide), expected) == 1;
+        }
+    }
+    return valid;
+}
+
+static void changes_test_driver_flags_policy(ChangesTest* test, Text workflow, const char* root)
+{
+    Text files[3] = { { 0 }, { 0 }, workflow };
+    const bool readable = read_file(path_join(root, text_c("tools/wavefront/drivers.flags")), &files[0]) &&
+                          read_file(path_join(root, text_c("docs/commands/wavefront.md")), &files[1]);
+    changes_expect(test, readable && changes_driver_flags_policy(files[0], files[1], files[2]), "driver flags: the wavefront guide's build lines are tools/wavefront/drivers.flags'", (Text){ 0 });
+    static const struct
+    {
+        uint32_t file;
+        const char* from;
+        const char* before;
+        const char* after;
+        const char* name;
+    } mutants[] = {
+        { 0, "\nbuster-wf compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf flag the guide lacks" },
+        { 0, "\nbuster-wf-cc compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf-cc flag the guide lacks" },
+        { 0, "\nbuster-wf-cc link ", " -Wl,-e,wf_cc_start", "", "a link flag only the guide has" },
+        { 0, NULL, "\nbuster-wf-cc link ", "\nbuster-wf-ld link ", "a driver without its link's list" },
+        { 1, "\nclang -g ", " -enable-ipra", " -enable-ipra -funroll-loops", "a buster-wf flag only the guide has" },
+        { 1, "\nclang \"${zen5[@]}\"", " -fno-pie", "", "a buster-wf-cc flag the guide dropped" },
+        { 2, NULL, "driver_flags wf_compile 'buster-wf compile'", "wf_compile=(-O3 -mllvm -enable-ipra)", "a workflow with flags of its own" },
+    };
+    for (uint32_t i = 0; readable && i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
+    {
+        bool found = false;
+        Text changed[3] = { files[0], files[1], files[2] };
+        changed[mutants[i].file] = changes_mutant(files[mutants[i].file], mutants[i].from, mutants[i].before, mutants[i].after, &found);
+        changes_expect(test, found && !changes_driver_flags_policy(changed[0], changed[1], changed[2]), "driver flags: a difference is rejected", text_c(mutants[i].name));
     }
 }
 
@@ -4563,6 +4638,7 @@ static int changes_self_test(const char* root)
         changes_test_main_policy(&test, workflow);
         changes_test_row_policy(&test, row);
         changes_test_shard_policy(&test, workflow, row);
+        changes_test_driver_flags_policy(&test, workflow, root);
     }
     Text probe;
     Text script;

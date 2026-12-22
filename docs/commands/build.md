@@ -367,7 +367,11 @@ buster's own linker links both executables (#5848). `buster-ld`'s link then has
 `--startup-applies-irelative`: its entry is `buster_ld_entry`, which jumps to
 glibc's `_start`, and the linker accepts no entry but `_start` as one that
 applies the IFUNCs' relocations unless the line says so. Give a copy of
-`build/buster-ld`, since the build replaces that file. lld links at `-O0`, which keeps each
+`build/buster-ld`, since the build replaces that file. In a static tree built by
+any linker, `./build.sh build --config Release --target compiler --target
+buster-ld --target own-linker` links both again from the same objects with the
+tree's own `buster-ld`, into `CONFIG/own/`, which the correctness inventory
+tests on every change. lld links at `-O0`, which keeps each
 object's strings in its order rather than merging the objects' in their hashes'
 order: a compile's comparisons of its options against their names then read a
 few pages of the pool, which took 7% to 14% off a small compile from a cold
@@ -1215,7 +1219,7 @@ build's parallel split, put the list's functions of that section first in it.
   A shifted link's post-link step checks that `main_unit_link`, an entry in
   `.text`, moved by the shift's multiple of 64, give or take whole pages (the start's padding
   can push the page-aligned checker's sections by one).
-- **Where:** a static link by lld (`start order: TRUE` in the configure
+- **Where:** a static link by lld or by `buster-ld` (#5848; `start order: TRUE` in the configure
   step's status line). Every static build compiles with
   `-ffunction-sections`, and its split units' parts take the list, whatever
   its linker, so that switching `BUSTER_LINKER` relinks alone; a static link
@@ -1277,6 +1281,16 @@ by. A file of several traces has its functions by how many of them ran each:
 ```sh
 ./build/compiler start-order symbols.txt assemble.txt link.txt > body.txt
 ```
+
+**`buster-ld`'s own order (#5848).** `buster-ld` is one unit, so a symbol
+ordering file alone orders it: `cmake/BusterLdStartOrder.txt`, the functions of
+a hello program's links, then `BusterStartOrder.txt`'s `- NAME` lines for the C
+library's variants of the 9700X (`buster_start_order_names`). A small link then
+faults in 15 fewer 64 KB windows of the executable, which took 2% off a hello
+PIE's link on the 9700X and nothing off a large one. Refresh it as above, with
+`build/cmake/VARIANT/Release/buster-ld` as the traced executable, its links on
+one lane, on the default lanes and `-static` as the traces, and no
+`link-foreign` word before clang's arguments.
 
 perf's samples (`perf record -b -e instructions:u -c PERIOD`, `perf script
 -F ip,brstack`), which made the list before, are still read. They miss a

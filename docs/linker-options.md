@@ -25,6 +25,8 @@ driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 | `--threads=N`, `--threads N` | At most N lanes (#5848). As in lld it is a limit: the link still takes only the lanes its objects pay for, where `--lanes N` runs N. The last of the two counts, and N above the lanes there can be means all of them. |
 | `--defsym=NAME=NUMBER` | `NAME` is absolute at a decimal or `0x` number, over an object's own definition (#5034). The last `--defsym` of a name counts, here and in the next row. |
 | `--defsym=NAME=SYMBOL`, `SYMBOL+N`, `SYMBOL-N` | `NAME` takes `SYMBOL`'s place in its section, so that it moves with it in a PIE, with size 0 and, without an offset, its type (#5848). `SYMBOL` may be another `--defsym`'s name, in any order, and an archive's member is loaded to define it, as in lld. Refused, naming the symbol: one that nothing, or only a shared library, defines (GNU ld and lld refuse both), a cycle (they define it at 0), a name the linker defines, such as `_end`, a place outside `SYMBOL`'s input section, and any other expression (they take these three). |
+| `-T FILE`, `--script=FILE` with `INSERT` | A script of `SECTIONS { ... } INSERT BEFORE` or `AFTER` commands alone adds its output sections to the fixed layout ([below](#insert-scripts-and-symbol-order-5848)). Any other script is a layout of its own ([foreign-driver](foreign-driver.md)). |
+| `--symbol-ordering-file=FILE`, `--symbol-ordering-file FILE` | lld's: the sections of the symbols `FILE` lists, a name a line, go first in their output sections, in its order ([below](#insert-scripts-and-symbol-order-5848)). `--warn-symbol-ordering` (the default) warns of a name the link can't order, `--no-warn-symbol-ordering` doesn't. |
 | `--color-diagnostics`, `--color-diagnostics=auto`, `=always` or `=never`, `--no-color-diagnostics` | Taken with no effect (#5848): the messages have no color, with `=always` too. Another value is refused, as lld refuses it. |
 | `--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` | Taken with no effect: the writer prints none of the warnings they govern and discards no section `--discard-none` would keep. |
 | `--orphan-handling=warn`, `--orphan-handling=place`, `--orphan-handling=error` | Recorded for a scripted layout's orphan sections: placed (at `warn`/`place`, without the warning), or refused at `error`. The fixed layout places every section by class. |
@@ -48,6 +50,48 @@ Unknown options and unimplemented behaviors are errors naming the requested
 option. Invalid commands do not create an output or replace an existing
 destination. This is an explicit supported subset, not arbitrary passthrough
 to a system linker.
+
+### INSERT scripts and symbol order (#5848)
+
+`foreign_place.c` places sections inside the fixed layout, which stays as it is
+for every other section. buster's own build uses both options for the start's
+code order ([build](commands/build.md#the-starts-code-order)).
+
+An `INSERT` script takes:
+
+- `BEFORE` or `AFTER` `.text` and `.data`, and `AFTER` `.bss`. As in GNU ld
+  and lld, sections inserted after one section go in with the last command's
+  nearest to it. A section takes only code beside `.text`, initialized
+  writable data beside `.data` and zero-filled data after `.bss`; GNU ld and
+  lld take any mix and may write a segment that is writable and executable.
+- input descriptions `FILE(SECTION ...)`, with `*`, `?` and `[...]` in both.
+  `FILE` is matched with an object's path as the line gives it, or with
+  `ARCHIVE:MEMBER` for an archive's member: `main.o` takes no `dir/main.o`,
+  which `*main.o` does. As in lld, `ARCHIVE:` takes all of an archive's members
+  and `:FILE` only objects of no archive. A `FILE` of capitals and `_` alone is
+  a command's name, unless it is in quotes, in which wildcards work as in GNU
+  ld (lld takes them as text). The first description in script order that matches a section
+  takes it, and one description's sections keep the link order. `SORT` and,
+  with `--gc-sections`, `KEEP` are refused.
+- `NAME = .;`, which defines `NAME` there, and `. += NUMBER;`, a gap filled
+  with `int3` in code and zeros in data.
+- `ALIGN(NUMBER)` as the address or before the braces, a power of two up to
+  2 MB, and `(NOLOAD)` after `.bss`, where nothing has bytes anyway.
+- `ASSERT(A op B, "message")`, with numbers and `SIZEOF`s of inserted sections.
+  A failed one fails the link before the output is opened.
+
+Every function is aligned to at least 16 bytes, as elsewhere in this linker's
+`.text`, so a section's `SIZEOF` can be a few bytes more than lld's. An empty
+section gets no header, and its labels are at the end of the inserted section
+before it, as GNU ld has them.
+
+The ordering file's lines lose their blanks; an empty line or one that starts
+with `#` names nothing. A local symbol's name orders every section that
+defines one of that name. A section takes its first listed symbol's place. In
+an inserted section the script's order comes first. The last file given
+counts. GNU ld has no such option.
+
+Neither is taken with a layout script, `-r` or `--emit-relocs`.
 
 ### Empty runtime paths (#1534)
 
@@ -82,4 +126,6 @@ publication. `old_dtags` selects the tag without changing the path bytes.
 ## Regression coverage
 
 The raw foreign-driver suite inspects both `DT_RUNPATH` and
-`DT_RPATH`.
+`DT_RPATH`. `foreign_place_test.c`, in `test-foreign`, links a program with an
+`INSERT` script and an ordering file, whose start checks the script's labels;
+with `--cross-check` lld must give the same orders.
