@@ -12772,6 +12772,12 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         np = p + 2u;
         res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(0u, 0u), 0);
     }
+    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF && k != WF_TOK_LAND)
+    {
+        wf_fail_no_operand_cold(eng, p);
+        np = p;
+        res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+    }
     else
     {
         res = wf_leaf_slow(eng, p, sreg_v);
@@ -14471,19 +14477,21 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     p += 1u;
                     continue;
                 }
-                if ((uint32_t)(k - 3u) <= 3u || k >= WF_TOK_KW_SIZEOF || k == WF_TOK_LAND)
+                // Names and integers are read above, so only the end of the file is below 3: the readers of a declaration and
+                // of a body refuse that. Any other token goes on, one that starts no operand too. A call here to refuse that
+                // one, or this test left out, costs 0.08-0.25% of a compile's instructions in register allocation (#5836).
+                if (k < 3u)
                 {
-                    eng->expr_io[0] = (uint64_t)p;
-                    eng->expr_io[2] = (uint64_t)d_osp;
-                    eng->expr_io[3] = (uint64_t)vsp;
-                    eng->mop_count = mc;
-                    vtop = wf_expr_rare_atom_warm(eng);
-                    p = (uint32_t)eng->expr_io[0];
-                    mc = eng->mop_count;
-                    d_osp &= ~UINT32_C(0xf000);
                     break;
                 }
-                wf_fail_no_operand_cold(eng, p);
+                eng->expr_io[0] = (uint64_t)p;
+                eng->expr_io[2] = (uint64_t)d_osp;
+                eng->expr_io[3] = (uint64_t)vsp;
+                eng->mop_count = mc;
+                vtop = wf_expr_rare_atom_warm(eng);
+                p = (uint32_t)eng->expr_io[0];
+                mc = eng->mop_count;
+                d_osp &= ~UINT32_C(0xf000);
                 break;
             }
 

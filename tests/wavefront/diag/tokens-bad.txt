@@ -264,3 +264,14 @@ type_junk12|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g
 type_junk13|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { __auto_type q = _Generic(1, int: 1L) 2; return q; }
 type_junk14|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return _Generic((p) 3, default: 4); }
 type_junk15|struct S { int a; long b; } s; int *p; long v[4]; int f(void); int g(void) { return _Generic(1, int: 1L 2, default: 4); }
+eof1|int x =
+eof2|int x = 3 *
+eof3|int x = (int)
+eof4|int x = 1 +
+eof5|int f(void) { return
+eof6|int f(void) { return 3 *
+eof7|int f(int a) { return a ? 1 :
+eof8|int f(int a) { return f(a,
+eof9|int f(int a) { return sizeof
+eof10|int a[3 *
+eof11|int f(int a) { a = (int)

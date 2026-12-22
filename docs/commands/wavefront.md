@@ -2889,7 +2889,7 @@ What is never read is held to the pairs alone: the body of a struct that nothing
 `static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select. Items past the end of a braced initializer are stepped over, as clang
 discards them, and an attribute's own arguments are read only for the attributes that change the object.
 
-- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 264 invalid one-line units, each refused by clang and gcc, and
+- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 275 invalid one-line units, each refused by clang and gcc, and
   `tokens-ok.txt` 106 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
   values with clang's.
 - **Cost** on the 9700X against `16318df9b`: 0.89% more user instructions on `sqlite3.c` (0.76% on `shell.c`, 0.86% on
