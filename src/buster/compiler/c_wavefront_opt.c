@@ -3914,7 +3914,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only)
+    bool c99_inline_only, uint64_t kr_float_mask)
 {
     bool ok = false;
     WfOptCtx* const opt = eng->opt;
@@ -4078,6 +4078,7 @@ static bool wf_opt_capture_fn_cold(
                 .fp_contract = opt->cur_fp_contract,
                 .fenv_access = opt->cur_fenv_access,
                 .pad0 = { 0u, 0u, 0u },
+                .kr_float_mask = kr_float_mask,
             };
 
             opt->stats.captured_fns += 1u;
@@ -4256,8 +4257,9 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         eng->pragma_pack = fn->pragma_pack;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
         opt->emitting_fallback = true;
-        eng->cur_param_kr_float_mask = 0u;
+        eng->cur_param_kr_float_mask = fn->kr_float_mask;
         wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+        eng->cur_param_kr_float_mask = 0u;
         opt->emitting_fallback = false;
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
         {

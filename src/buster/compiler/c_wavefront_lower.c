@@ -31922,7 +31922,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
                                            (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                            NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                           true, false, 0u, 0u, c99_only))
+                                           true, false, 0u, 0u, c99_only, 0u))
                 {
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
@@ -31958,7 +31958,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
                     if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
                                                NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                               true, true, off, plen, c99_only))
+                                               true, true, off, plen, c99_only, 0u))
                     {
                         if (!already_final)
                         {
@@ -33306,6 +33306,21 @@ static WfBind wf_bind_block_fn_typedef_cold(WfEngine* eng, uint32_t name_id, WfB
     return result;
 }
 
+// The parameters of an old-style definition that the body reads as float and the caller passes as promoted double.
+BUSTER_WF_COLD_OZ
+static uint64_t wf_kr_float_mask_cold(const uint32_t* ptys, uint32_t nparams)
+{
+    uint64_t mask = 0u;
+    for (uint32_t a = 0u; a < nparams && a < 64u; a += 1u)
+    {
+        if (wf_ty_is_float(ptys[a]) && !wf_ty_is_f64(ptys[a]))
+        {
+            mask |= UINT64_C(1) << a;
+        }
+    }
+    return mask;
+}
+
 BUSTER_WF_COLD_OZ
 static void wf_flush_queued_fns(WfEngine* eng)
 {
@@ -33352,7 +33367,8 @@ static void wf_flush_queued_fns(WfEngine* eng)
                 if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
                     wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
                                                       qptys + job.p_off, job.nparams, job.is_variadic != 0u,
-                                                      job.body_start, job.body_end, 0u))
+                                                      job.body_start, job.body_end,
+                                                      job.kr_float_mask != 0u ? BUSTER_WF_INL_KR_FLOAT : 0u))
                 {
                     continue;
                 }
@@ -35203,13 +35219,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     uint64_t kr_float_mask = 0u;
                     if (BUSTER_UNLIKELY(kr_definition))
                     {
-                        for (uint32_t a = 0u; a < nparams && a < 64u; a += 1u)
-                        {
-                            if (wf_ty_is_float(dst_ptys[a]) && !wf_ty_is_f64(dst_ptys[a]))
-                            {
-                                kr_float_mask |= UINT64_C(1) << a;
-                            }
-                        }
+                        kr_float_mask = wf_kr_float_mask_cold(dst_ptys, nparams);
                     }
 
                     const WfBind prev_fb = eng->binds[name_id];
@@ -35289,7 +35299,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                          defer_inline ? (fn_flags | (c99_inline_only_decl ? 0u : 1u)) : fn_flags,
                                                          dst_pids, dst_ptys, nparams, is_variadic, eng->decl_is_weak,
                                                          decl_flags, eng->decl_keep_fn, body_start, body_end,
-                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl);
+                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl, kr_float_mask);
                             if (defer_inline && BUSTER_UNLIKELY(eng->decl_keep_fn))
                             {
                                 wf_keep_fn_note(eng, name_id);
@@ -35692,8 +35702,12 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 eng->decl_is_weak = false;
                 const uint8_t unit_pack = eng->pragma_pack;
                 eng->pragma_pack = d->pack;
-                eng->cur_param_kr_float_mask = 0u;
+                // Only wf_flush_queued_fns defers an old-style definition, a unity unit's plain static one.
+                eng->cur_param_kr_float_mask = (d->inl_flags & BUSTER_WF_INL_KR_FLOAT) != 0u
+                                                   ? wf_kr_float_mask_cold(eng->cur_param_types, d->nparams)
+                                                   : 0u;
                 wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u);
+                eng->cur_param_kr_float_mask = 0u;
                 eng->pragma_pack = unit_pack;
                 eng->fn_is_variadic = false;
             }
