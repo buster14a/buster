@@ -1053,6 +1053,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
     from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
     and the strings that must be refused (`"p\\⏎\"q"`).
+  - `splice_stringize.c` ([#5893](https://github.com/buster14a/buster/issues/5893)): splices in the operand of `#`:
+    inside plain and prefixed strings (0 to 70 bytes before the splice, both sides of a 64-byte block edge), and beside
+    punctuators, identifiers, numbers, character constants, comments and stray bytes, with and without white space,
+    through nested and variadic macros, and brackets and digraphs of a spliced macro body. `check.sh` runs it as LF and
+    as CRLF, and at every tile target from 16 to 80.
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -2157,6 +2162,16 @@ that never closes, which the lexer refuses when it reaches it (#5894, below). A 
 for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
 where a string stops at a newline, it reads the string again with `wf_spl_literal`. The
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
+
+`#` spells its operand after phase 2 (#5893), so the stringizers delete the splices themselves; the source isn't
+written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `wf_pp_copy_spliced_cold`.
+`wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
+(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. It knows where a
+punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
+two tokens without a known place always have one, since they can't touch. A `#define` body with
+splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
+the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
+(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
