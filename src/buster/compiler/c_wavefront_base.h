@@ -1907,7 +1907,12 @@ struct WfSymAlias
     uint8_t vis;
     // `ifunc("resolver")` (#5572): the alias is an STT_GNU_IFUNC symbol at the resolver's address.
     uint8_t is_ifunc;
+    // A BUSTER_WF_ALIAS_* kind: what the alias was declared as (#5855).
+    uint8_t kind;
 };
+#define BUSTER_WF_ALIAS_FUNC 0u
+#define BUSTER_WF_ALIAS_OBJECT 1u
+#define BUSTER_WF_ALIAS_TLS 2u
 
 // Attributes that change linkage, layout or control flow (#5572).
 // decl_link_attrs bits: which per-declaration attribute fields a declaration set.
@@ -1917,6 +1922,9 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_DTOR 0x08u
 #define BUSTER_WF_LINK_SECTION 0x10u
 #define BUSTER_WF_LINK_IFUNC 0x20u
+// Not an attribute: a `__typeof__` in the declaration named a function (`extern __typeof(f) g __attribute__((alias("f")))`,
+// musl's weak_alias), whose type is otherwise that of a pointer to it (#5855).
+#define BUSTER_WF_LINK_TYPEOF_FN 0x40u
 // decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
 #define BUSTER_WF_ATTR_VIS_DEFAULT 4u
 // constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
@@ -4965,6 +4973,18 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+// wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_ident_cold(WfEngine* eng, uint32_t id, const char* suffix)
+{
+    char name[64];
+    const uint32_t len = eng->ident_str_len[id];
+    const uint32_t n = len < sizeof(name) - 1u ? len : (uint32_t)sizeof(name) - 1u;
+    memcpy(name, wf_ident_ptr(eng, id), n);
+    name[n] = '\0';
+    wf_fail_named_cold(eng, name, suffix);
 }
 
 // Compact inline fixed-width byte store for 1..8 B values (exact [0, len) bounds, ASan/UBSan/MSan safe).

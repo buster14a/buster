@@ -8167,6 +8167,10 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 uint8_t ex = 0u;
                 uint32_t str_bytes = 0u;
                 res_ty = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes, &ex);
+                if (BUSTER_UNLIKELY((ex & BUSTER_WF_TYEX_FUNC_DESIGNATOR) != 0u))
+                {
+                    eng->decl_link_attrs |= BUSTER_WF_LINK_TYPEOF_FN;
+                }
                 if (str_bytes != 0u && (res_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
                 {
                     const uint32_t elem_ty = wf_ty_deref_ext(eng, res_ty);

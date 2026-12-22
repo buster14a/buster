@@ -2425,7 +2425,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
         { "__opt_corpus__", "self-opt-corpus.log", 120u, "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
-        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572: weak, visibility and ifunc symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
+        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
         { "__opt_enc_test__", "self-opt-enc-test.log", 120u, "scalar encoder and branch relaxation (#5829: every op's operand edges, branch chains, refusals, page ends) PASS against LLVM MC" },
     };
     char script[14][PATH_MAX];
@@ -4824,7 +4824,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     // The drivers the build gate left compiling, when it did.
     bool result = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 8u) && wf_build_wait(cfg, 10u) &&
                   wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 12u) && wf_build_wait(cfg, 14u) &&
-                  wf_build_wait(cfg, 16u) && wf_build_wait(cfg, 18u) &&
+                  wf_build_wait(cfg, 16u) && wf_build_wait(cfg, 18u) && wf_build_wait(cfg, 20u) &&
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
