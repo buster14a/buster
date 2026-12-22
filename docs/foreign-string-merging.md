@@ -330,8 +330,8 @@ link-foreign: note: --merge-strings left the string literals unmerged: a PC-rela
 
 It is a note, not a warning: the output is correct, only larger, so
 `--fatal-warnings` doesn't fail the link. A link that merges, that wasn't
-asked to, or whose pool would save nothing prints none. The daemon prints it
-again when it keeps an unchanged link's output.
+asked to, or whose pool was built and would save nothing prints none. The
+daemon prints it again when it keeps an unchanged link's output.
 
 A PC32 or CALL refusal does not depend on the pool, so the consumer looks for
 it before building one: `foreign_strings_refused` (#3261) compares the
@@ -342,9 +342,9 @@ terminated: a PIE without a repeated literal gets the note too, and one with
 an unterminated string section links with its bytes as they are instead of
 failing. Until #5845 a refused link still built a pool, by whole entries
 alone, which was nearly all of its cost: of 4.5 to 5.5 ms for 513 C objects
-(513 string sections, 172,567 fixups) in a cloud container,
-selecting the sections took 0.03 ms, the check 0.001 ms, building the pool 3.8
-to 4.7 ms and refusing it 0.6 to 0.7 ms.
+(172,567 fixups) in a cloud container, selecting the string sections took
+0.03 ms, the check 0.001 ms, building the pool 3.8 to 4.7 ms and refusing it
+0.6 to 0.7 ms.
 
 All translated symbol values and changed addends are computed before any
 Link mutation. Relocations inside the string storage are unsupported.
