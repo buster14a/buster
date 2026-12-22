@@ -1682,9 +1682,29 @@ called is checked at the end.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
-  Objects with functions that fall back are checked too. `-O0`'s lowering has some instructions outside it
-  ([#5981](https://github.com/buster14a/buster/issues/5981)): `wf_opt_fallbacks` has each fixture's by mnemonic and count, and
-  one in a function that `--opt-report` doesn't name fails.
+  Objects with functions that fall back are checked too, and `buster-wf-cc`'s object of every value fixture
+  ([below](#instructions-outside-baseline-x86-64-5981)). `wf_opt_fallbacks` has the instructions outside it that a fixture's
+  source asks for, by mnemonic and count, and one in a function that `--opt-report` doesn't name fails.
+
+## Instructions outside baseline x86-64 (#5981)
+
+`buster-wf-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
+that only where the source asks for one, by inline assembly or a `__builtin_ia32_*` intrinsic. One exception is left: a
+16-byte `__atomic_compare_exchange_n` is `cmpxchg16b` without `-mcx16`
+([#6000](https://github.com/buster14a/buster/issues/6000)). What the baseline has no instruction for is a sequence of the ones it has (`c_wavefront_c17_cold.c`):
+
+| Operation | Instead of | Sequence |
+| --- | --- | --- |
+| 32-bit lane `*` | `pmulld` (SSE4.1) | two `pmuludq`, for even and odd lanes, and their low halves |
+| 64-bit lane `==`, `!=` | `pcmpeqq` (SSE4.1) | `pcmpeqd` of both halves |
+| 64-bit lane `<`, `<=`, `>`, `>=` | `pcmpgtq` (SSE4.2) | `pcmpgtd` of the high halves, or the borrow of `psubq` where they are equal |
+| `__builtin_popcount`, `l`, `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
+| `__builtin_floor`, `__builtin_ceil` | `roundsd` (SSE4.1) | truncation through a 64-bit integer below 2^52, corrected by 1, with `x`'s sign |
+
+- The population count saves its scratch register: an assignment's or a shift's value can be live in `r11`.
+- With `buster-wf-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
+  operations have one sequence for every target.
+- The value fixture `baseline_isa.c` compares all of them with clang.
 
 ## Switch dispatch: jump tables (#5744)
 

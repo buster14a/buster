@@ -271,6 +271,9 @@
 # 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
 # comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
 # range, nonzero divisors, shift counts below the lane width).
+# baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
+# comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
+# values in every rounding mode, which its harness sets, so the units link with -lm.
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -330,6 +333,7 @@ attr_init
 atomic_layout
 atomic_rmw
 auto_type
+baseline_isa
 bitfield_promote
 bool_conversion
 builtins
@@ -459,6 +463,7 @@ attr_cleanup
 attr_init
 atomic_layout
 auto_type
+baseline_isa
 bitfield_promote
 brace_depth
 call_abi
@@ -578,10 +583,10 @@ value_unit()
     {
         "$clang" -w $oracle_flags -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
             "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang" &&
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -lm -o "$out/$unit-clang" &&
             "$out/$unit-clang" > "$out/$unit-clang.txt" &&
             "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -lm -o "$out/$unit-wf"
     } > "$out/$unit.msg" 2>&1 || { echo "$unit: a build or the clang run failed" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; }
     if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; fi
     if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
