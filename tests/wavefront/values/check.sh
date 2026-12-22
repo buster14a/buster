@@ -139,7 +139,8 @@
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
-# clang refuses (#5429). Each must fail with a diagnostic instead of compiling. esc_range.c also checks GNU \e and
+# clang refuses (#5429). Each must fail with a diagnostic instead of compiling. str_subscript.c also writes the element
+# in every other way and in floating initializers (#5979), at every tile target too. esc_range.c also checks GNU \e and
 # \E as ESC (27) in narrow, u8 and wide string literals (#5610).
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
@@ -536,6 +537,7 @@ splice_token_crlf
 static_linkage
 static_lit
 stream_depth
+str_subscript
 string_value
 switch_table
 t1l_pp
@@ -1578,6 +1580,14 @@ int x[] = { 1, "7"[2] };
 int x = L"ab"[3];
 int x = "ab" "c"[4];
 int x = "ab"["c"[0]];
+int x = ("abc")[4];
+int x = 4["abc"];
+int x = *("abc" + 4);
+double x = ("abc")[4];
+double x = 4["abc"] + 0.5;
+enum { E = ("abc")[4] };
+enum { E = (2 + 2)["abc"] };
+int x[1.0["abc"]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
 unsigned short x[] = u"\x10000";
 unsigned x[] = U"\x100000000";
@@ -1650,6 +1660,31 @@ int x = (int)(long)&"XY"[1];
 const char* p = &("XY"[0] + 1);
 const char* p = &+"XY"[1];
 const char* p = &"XY"[arr[0]];
+double x = arr[1];
+double x = arr[1] + 0.5;
+double x = &arr[1];
+double x = "ab";
+double x = (long)"ab";
+double x = ("ab" + arr[0])[1];
+double x = 1 ? arr[1] : 2.0;
+int x = 1.5 + arr[1];
+double y = 1.5; double x = y;
+double g(void); double x = g();
+double g(int); double x = g(3) * 0.5;
+double x[2] = {1, arr[1]};
+struct { float f; } x = {arr[1]};
+void f(void) { static double x = arr[1]; }
+_Complex double x = arr[1];
+int x = *(unsigned char*)"ab";
+double x = ({ 3; });
+int x = ({ 3; });
+int g(int); int x = g(3);
+int x = + +;
+int x = 3 *;
+double g(void); double x = 1 ? 1 : g();
+long x = 1 ? 1 : arr[1] * 0.5;
+double x = + +;
+double x = 3 *;
 _Thread_local int t; _Thread_local int* p = &t;
 _Thread_local int t[2]; _Thread_local int* p = t;
 _Thread_local int t[2]; int* p = t + 1;
