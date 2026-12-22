@@ -744,6 +744,14 @@ static ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const Foreign
             {
                 result.error = FOREIGN_LINK_ERROR_LINK;
             }
+            else if (result.error == FOREIGN_LINK_ERROR_NONE)
+            {
+                // Its input section's type, flags and entry size, by which a script's output section gets its own and
+                // --merge-strings finds the constants to merge.
+                link->atoms.type[state->atoms[atom]] = original->atoms.type[atom];
+                link->atoms.flags[state->atoms[atom]] = original->atoms.flags[atom];
+                link->atoms.entsize[state->atoms[atom]] = original->atoms.entsize[atom];
+            }
             // Its input section's name, borrowed from the input as the conversion's is: what a __start_ or __stop_ run
             // the writer bounds (a deferred SHF_LINK_ORDER group's) and a note section are found by.
             const String8 section = original->atoms.section[atom];

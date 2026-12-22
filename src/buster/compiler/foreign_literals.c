@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// --merge-strings: the loaded sections of string literals (SHF_MERGE | SHF_STRINGS of one-byte characters, the atoms of
-// BUSTER_LINK_CLASS_STRINGS) merged, by every lane of the link's group, between the conversion, or section GC, and the
-// write. Each distinct string is in the output once for each alignment that its sections have, as LLD without -O2 and
-// mold write them: no string shares another's end (#3044's suffix sharing, worth 0 and 16 bytes on #4273's programs).
+// --merge-strings: the loaded sections of string literals and constants (SHF_MERGE) merged, by every lane of the link's
+// group, between the conversion, or section GC, and the write. Each distinct string or constant is in the output once for
+// each alignment that its sections have, as mold writes them: no string shares another's end (#3044's suffix sharing,
+// worth 0 and 16 bytes on #4273's programs), and an entry keeps its section's alignment, as C's _Alignas may ask for more
+// than a constant's size. A string here is an entry of either kind.
 //
-// The strings are merged by the debug strings' kernel (foreign_debug_strings_merge, #4444), a pool for each alignment:
-// it leaves the pool's bytes, and each section's map from a place in it to one in the pool (ExecutableDebugStrings).
-// The pool's bytes become its first section's atom's, and the other sections' atoms are empty. Then what refers to a
-// string moves with it, by ELF's rule for a section to merge:
+// There is a pool for each kind of entry, by its characters' or its own size, and alignment. The debug strings' kernel
+// (foreign_debug_strings_merge, #4444) merges those of one-byte strings, the atoms of BUSTER_LINK_CLASS_STRINGS, and
+// foreign_constants.c the others: they leave the pool's bytes, and each section's map from a place in it to one in the pool
+// (ExecutableDebugStrings). The pool's bytes become its first section's atom's, and the other sections' atoms are empty.
+// Then what refers to a string moves with it, by ELF's rule for a section to merge:
 //   - A symbol of its own is to its string: the symbol moves, and no reference to it changes, whatever its kind.
 //   - A reference through the section's own symbol (BUSTER_LINK_SYMBOL_SECTION) is to the place that the symbol and the
 //     addend make together: the symbol moves to where the section's first string went, and each such reference's addend
@@ -18,42 +20,78 @@
 //     meaning (ExecutableDebugPart.meanings) becomes a place in the section's map. One to another symbol needs nothing.
 // No assembler writes a PC-relative reference through a section's symbol with the instruction's bias in its addend: of
 // 132,306 references through one in 22,058 objects of GCC, GNU as, rustc and clang, every one is to a string's start
-// (#5846).
+// (#5846). They make none through the symbol of a section of constants, whose every fourth byte may be a start.
 //
-// A section stays as it is if it has relocations, if its last byte isn't a NUL, or if it is aligned past a page; and one
-// whose name is a C identifier, which a __start_ and __stop_ group is made of, is never of the class. What a map can't say
-// keeps the section's own bytes, in its order, after its pool's strings: a symbol whose size passes its string's end, or
-// that is at the section's end; and a reference through the section's symbol to a place outside it, or to one inside a
-// string where 4 bytes on is a string's start, which may be one with an instruction's bias. Only those symbols and
-// references are to the copy.
+// A section stays as it is if it has relocations, if its last character isn't zero or it isn't a whole number of entries,
+// if it is aligned past a page, or if its name is a C identifier, which a __start_ and __stop_ group is made of. What a map
+// can't say keeps the section's own bytes, in its order, after its pool's strings: a symbol whose size passes its string's
+// end, or that is at the section's end; and a reference through the section's symbol to a place outside it, to one inside a
+// string, or in the zeros before one, where 4 bytes on is a string's start, which may be one with an instruction's bias, or
+// a PC-relative one to a constant, but to the start of one of 16 bytes or more. Only those symbols and references are to
+// the copy.
 //
 // With a SECTIONS script the writer's scripted layout merges the strings itself (executable_script_dedup_strings), and
 // this pass doesn't run.
 //
 // Include after foreign_link.c, foreign_debug.c and executable.c.
 #include <buster/base.h>
+#include <buster/compiler/foreign_constants.c>
 
-// The pools: one for each alignment to a page's.
-#define BUSTER_FOREIGN_LITERAL_POOLS 13
+// The pools: one for each kind of entry and each alignment to a page's. The kinds are strings of characters of 1, 2 and 4
+// bytes, and constants of 2 to 64.
+#define BUSTER_FOREIGN_LITERAL_ALIGNMENTS 13
+#define BUSTER_FOREIGN_LITERAL_STRING_KINDS 3
+#define BUSTER_FOREIGN_LITERAL_KINDS 9
+#define BUSTER_FOREIGN_LITERAL_POOLS (BUSTER_FOREIGN_LITERAL_KINDS * BUSTER_FOREIGN_LITERAL_ALIGNMENTS)
 // A pool's bytes are reached by 32-bit signed addends.
-#define BUSTER_FOREIGN_LITERAL_LIMIT ((uint64_t)INT32_MAX - (1ull << BUSTER_FOREIGN_LITERAL_POOLS))
+#define BUSTER_FOREIGN_LITERAL_LIMIT ((uint64_t)INT32_MAX - (1ull << BUSTER_FOREIGN_LITERAL_ALIGNMENTS))
+
+// The log2 of a pool's alignment, and of its characters' bytes, or its constants'.
+static inline uint32_t foreign_literals_alignment_log2(uint32_t pool)
+{
+    return pool % BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
+}
+
+static inline uint32_t foreign_literals_size_log2(uint32_t pool)
+{
+    const uint32_t kind = pool / BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
+    return kind < BUSTER_FOREIGN_LITERAL_STRING_KINDS ? kind : kind - BUSTER_FOREIGN_LITERAL_STRING_KINDS + 1;
+}
+
+// Whether a pool's entries are constants, and whether they are the kernel's, strings of one-byte characters.
+static inline bool foreign_literals_constants(uint32_t pool)
+{
+    return pool >= BUSTER_FOREIGN_LITERAL_STRING_KINDS * BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
+}
+
+static inline bool foreign_literals_bytes(uint32_t pool)
+{
+    return pool < BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
+}
+
+// A section to merge: its atom, its pool, and its strings or constants.
+typedef struct ForeignLiteralPick ForeignLiteralPick;
+struct ForeignLiteralPick
+{
+    AtomId atom;
+    uint32_t pool;
+    uint32_t entries;
+};
 
 typedef struct ForeignLiteralLane ForeignLiteralLane;
 struct ForeignLiteralLane
 {
     // The lane's part of the sections, of the sections' own symbols, and of the symbols and references that a map can't say:
     // each a list in the lane's own arena.
-    AtomId* atoms;
+    ForeignLiteralPick* picks;
     SymbolId* sections;
     SymbolId* odd_symbols;
     FixupId* odd_fixups;
-    uint32_t atom_count;
+    uint32_t pick_count;
     uint32_t section_count;
     uint32_t odd_symbol_count;
     uint32_t odd_fixup_count;
     bool failed;
-    // The strings of its sections, by pool.
-    uint64_t strings[BUSTER_FOREIGN_LITERAL_POOLS];
 };
 
 typedef struct ForeignLiterals ForeignLiterals;
@@ -68,10 +106,11 @@ struct ForeignLiterals
     uint32_t* sections_of;
     ForeignDebugStringSection* sections;
     ExecutableDebugStrings* maps;
-    // Each section's atom, its pool's (its first section's), and its first string's place in the pool.
+    // Each section's atom, its pool's (its first section's), its first string's place in the pool, and its pool.
     AtomId* atoms;
     AtomId* homes;
     uint32_t* firsts;
+    uint8_t* pool_of;
     uint32_t section_count;
     ForeignDebugStringPool* pools[BUSTER_FOREIGN_LITERAL_POOLS];
     uint32_t pool_begin[BUSTER_FOREIGN_LITERAL_POOLS + 1];
@@ -149,55 +188,105 @@ static uint64_t foreign_literals_count(const uint8_t* bytes, uint64_t size)
     return result;
 }
 
-// This lane's part of the sections to merge, in link order, 64 atoms' classes a compare, with their strings counted; and
-// its part of sections_of cleared.
+// How a section of `size` bytes is merged, if it is: an atom of BUSTER_LINK_CLASS_STRINGS, or one of read-only data that is
+// SHF_MERGE and has no name of its own (import_section_name_is_kept).
+static bool foreign_literals_pick(const LinkAtoms* atoms, AtomId atom, ForeignLiteralPick* pick)
+{
+    const uint64_t size = atoms->size[atom];
+    const uint8_t* bytes = atoms->bytes[atom];
+    const bool narrow = atoms->class[atom] == BUSTER_LINK_CLASS_STRINGS;
+    const uint64_t entry = narrow ? 1 : atoms->entsize[atom];
+    const bool strings = narrow || (atoms->flags[atom] & SHF_STRINGS) != 0;
+    const bool sized = narrow || ((entry & (entry - 1)) == 0 && entry >= 2 && entry <= (strings ? 4 : 64) && atoms->type[atom] == SHT_PROGBITS && atoms->section[atom].length == 0);
+    bool result = atom != 0 && size != 0 && size < BUSTER_FOREIGN_LITERAL_LIMIT && atoms->unit[atom] != BUSTER_LINK_UNIT_SHARED &&
+                  atoms->alignment_log2[atom] < BUSTER_FOREIGN_LITERAL_ALIGNMENTS && atoms->fixup_count[atom] == 0 && bytes != 0 && sized && size % entry == 0;
+    if (result)
+    {
+        const uint32_t size_log2 = (uint32_t)__builtin_ctzll(entry);
+        const uint32_t alignment = atoms->alignment_log2[atom] > size_log2 ? atoms->alignment_log2[atom] : size_log2;
+        const uint32_t kind = strings ? size_log2 : BUSTER_FOREIGN_LITERAL_STRING_KINDS + size_log2 - 1;
+        const uint64_t entries = narrow ? foreign_literals_count(bytes, size) : strings ? foreign_constants_count(bytes, size, size_log2) : size >> size_log2;
+        const uint32_t zero = 0;
+        *pick = (ForeignLiteralPick){ .atom = atom, .pool = kind * BUSTER_FOREIGN_LITERAL_ALIGNMENTS + alignment, .entries = (uint32_t)entries };
+        result = !strings || memcmp(bytes + size - entry, &zero, entry) == 0;
+    }
+    return result;
+}
+
+// This lane's part of the sections to merge, in link order, 64 atoms' classes a compare and then the flags of those of
+// read-only data 8 at a time; and its part of sections_of cleared.
 static void foreign_literals_select(ForeignLiterals* literals, ForeignLiteralLane* mine, Arena* arena)
 {
     const LinkAtoms* atoms = &literals->converted->link.atoms;
     const Range64 range = lane_range(atoms->count);
     const __m512i strings = _mm512_set1_epi8(BUSTER_LINK_CLASS_STRINGS);
+    const __m512i data = _mm512_set1_epi8(BUSTER_LINK_CLASS_RODATA);
     memset(literals->sections_of + range.begin, 0, (range.end - range.begin) * sizeof(uint32_t));
     for (uint64_t first = range.begin; first < range.end; first += 64)
     {
         const uint64_t left = range.end - first;
         const __mmask64 lanes = _bzhi_u64(~0ull, left < 64 ? (uint32_t)left : 64);
-        for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(lanes, _mm512_maskz_loadu_epi8(lanes, atoms->class + first), strings); hits != 0; hits &= hits - 1)
+        const __m512i classes = _mm512_maskz_loadu_epi8(lanes, atoms->class + first);
+        const uint64_t others = _mm512_mask_cmpeq_epi8_mask(lanes, classes, data);
+        uint64_t hits = _mm512_mask_cmpeq_epi8_mask(lanes, classes, strings);
+        for (uint32_t at = 0; others != 0 && at < 64; at += 8)
         {
-            const AtomId atom = (AtomId)(first + (uint64_t)__builtin_ctzll(hits));
-            const uint64_t size = atoms->size[atom];
-            const bool taken = atom != 0 && size != 0 && size < BUSTER_FOREIGN_LITERAL_LIMIT && atoms->unit[atom] != BUSTER_LINK_UNIT_SHARED &&
-                               atoms->alignment_log2[atom] < BUSTER_FOREIGN_LITERAL_POOLS && atoms->fixup_count[atom] == 0 && atoms->bytes[atom] != 0 && atoms->bytes[atom][size - 1] == 0;
-            if (taken)
+            const __mmask8 some = (__mmask8)(others >> at);
+            hits |= (uint64_t)_mm512_mask_test_epi64_mask(some, _mm512_maskz_loadu_epi64(some, atoms->flags + first + at), _mm512_set1_epi64(SHF_MERGE)) << at;
+        }
+        for (; hits != 0; hits &= hits - 1)
+        {
+            ForeignLiteralPick pick;
+            if (foreign_literals_pick(atoms, (AtomId)(first + (uint64_t)__builtin_ctzll(hits)), &pick))
             {
-                mine->failed = !foreign_literals_note(arena, &mine->atoms, &mine->atom_count, atom) || mine->failed;
-                mine->strings[atoms->alignment_log2[atom]] += foreign_literals_count(atoms->bytes[atom], size);
+                ForeignLiteralPick* room = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLiteralPick, 1);
+                mine->failed = room == 0 || mine->failed;
+                if (room != 0)
+                {
+                    mine->picks = mine->pick_count == 0 ? room : mine->picks;
+                    *room = pick;
+                    mine->pick_count += 1;
+                }
             }
         }
     }
 }
 
-// Lane 0, once every lane has its sections: the pools, each with its sections in link order and room for their maps.
+// The most bytes that a section's strings take of a pool that isn't the kernel's, if each is a new one.
+static uint64_t foreign_literals_bound(const LinkAtoms* atoms, const ForeignLiteralPick* pick)
+{
+    const uint64_t alignment = 1ull << foreign_literals_alignment_log2(pick->pool);
+    return foreign_literals_constants(pick->pool) ? pick->entries * alignment : atoms->size[pick->atom] + pick->entries * (alignment - 1);
+}
+
+// Lane 0, once every lane has its sections: the pools, each with its sections in link order and room for their maps. A pool
+// takes as many sections as a slot of the kernel's can name, and one that isn't the kernel's as many as a map's 32-bit
+// entries can say the places of; the rest stay as they are.
 static void foreign_literals_plan(ForeignLiterals* literals)
 {
     const LinkAtoms* atoms = &literals->converted->link.atoms;
     Arena* arena = literals->arena;
     uint32_t counts[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
     uint64_t strings_of[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
+    uint64_t bounds[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
     uint64_t buckets = 0;
+    uint64_t entries = 0;
     for (uint32_t lane = 0; lane < lane_count(); lane += 1)
     {
         const ForeignLiteralLane* theirs = &literals->lanes[lane];
-        for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+        for (uint32_t i = 0; i < theirs->pick_count; i += 1)
         {
-            strings_of[pool] += theirs->strings[pool];
-        }
-        for (uint32_t i = 0; i < theirs->atom_count; i += 1)
-        {
-            const AtomId atom = theirs->atoms[i];
-            // A pool takes as many sections as a slot of the kernel's can name, and the rest stay as they are.
-            uint32_t* count = &counts[atoms->alignment_log2[atom]];
-            *count += *count < BUSTER_FOREIGN_DEBUG_STRING_SECTIONS ? 1 : 0;
-            buckets += (atoms->size[atom] + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+            const ForeignLiteralPick* pick = &theirs->picks[i];
+            const bool narrow = foreign_literals_bytes(pick->pool);
+            // Past the limit once, a pool takes none after it.
+            bounds[pick->pool] += narrow ? 0 : foreign_literals_bound(atoms, pick);
+            if (counts[pick->pool] < BUSTER_FOREIGN_DEBUG_STRING_SECTIONS && bounds[pick->pool] < BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT)
+            {
+                counts[pick->pool] += 1;
+                strings_of[pick->pool] += pick->entries;
+                entries += narrow ? 0 : pick->entries;
+                buckets += (atoms->size[pick->atom] + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+            }
         }
     }
     uint32_t next[BUSTER_FOREIGN_LITERAL_POOLS];
@@ -215,16 +304,20 @@ static void foreign_literals_plan(ForeignLiterals* literals)
         literals->atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count);
         literals->homes = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count);
         literals->firsts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+        literals->pool_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count);
         uint64_t* costs = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
         uint32_t* index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, buckets);
-        bool held = literals->sections != 0 && literals->maps != 0 && literals->atoms != 0 && literals->homes != 0 && literals->firsts != 0 && costs != 0 && index != 0;
+        // The maps of the pools that aren't the kernel's, which makes its own, with what a load of 16 reads past them.
+        uint32_t* places = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, entries + 16);
+        bool held = literals->sections != 0 && literals->maps != 0 && literals->atoms != 0 && literals->homes != 0 && literals->firsts != 0 && literals->pool_of != 0 && costs != 0 &&
+                    index != 0 && places != 0;
         for (uint32_t lane = 0; held && lane < lane_count(); lane += 1)
         {
             const ForeignLiteralLane* theirs = &literals->lanes[lane];
-            for (uint32_t i = 0; i < theirs->atom_count; i += 1)
+            for (uint32_t i = 0; i < theirs->pick_count; i += 1)
             {
-                const AtomId atom = theirs->atoms[i];
-                const uint32_t pool = atoms->alignment_log2[atom];
+                const AtomId atom = theirs->picks[i].atom;
+                const uint32_t pool = theirs->picks[i].pool;
                 const uint32_t section = next[pool];
                 if (section < literals->pool_begin[pool + 1])
                 {
@@ -232,13 +325,24 @@ static void foreign_literals_plan(ForeignLiterals* literals)
                     literals->sections[section] = (ForeignDebugStringSection){ .section = atom, .bytes = atoms->bytes[atom], .size = size, .index = index };
                     literals->atoms[section] = atom;
                     literals->homes[section] = literals->atoms[literals->pool_begin[pool]];
+                    literals->pool_of[section] = (uint8_t)pool;
                     literals->sections_of[atom] = section + 1;
                     costs[section] = size + (section != literals->pool_begin[pool] ? costs[section - 1] : 0);
                     literals->input_bytes += size;
                     index += (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
                     next[pool] += 1;
+                    if (!foreign_literals_bytes(pool))
+                    {
+                        literals->sections[section].count = theirs->picks[i].entries;
+                        literals->sections[section].compact_strings = places;
+                        places += theirs->picks[i].entries;
+                    }
                 }
             }
+        }
+        if (held)
+        {
+            memset(places, 0, 16 * sizeof(*places));
         }
         for (uint32_t pool = 0; held && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
         {
@@ -253,17 +357,106 @@ static void foreign_literals_plan(ForeignLiterals* literals)
                         .count = counts[pool],
                         .costs = costs + literals->pool_begin[pool],
                         .limit = BUSTER_FOREIGN_LITERAL_LIMIT,
-                        .align_mask = (1ull << pool) - 1,
+                        .align_mask = (1ull << foreign_literals_alignment_log2(pool)) - 1,
                         .arena = arena,
                         .allow_compact = true,
                         .strings = strings_of[pool],
                     };
                     literals->pools[pool] = strings;
+                    // At most half full, and a slot's number fits an entry of a map: a pool has 2 bytes or more an entry.
+                    held = foreign_literals_bytes(pool) || foreign_debug_string_table_alloc(strings, foreign_debug_string_capacity(2 * strings_of[pool]));
                 }
             }
         }
         literals->error = held ? literals->error : FOREIGN_LINK_ERROR_MEMORY;
     }
+}
+
+// Lane 0, for the pools that aren't the kernel's, once their sections' firsts are counted: each section's place, and the
+// pool's bytes.
+static void foreign_literals_place_entries(ForeignLiterals* literals)
+{
+    for (uint32_t pool = BUSTER_FOREIGN_LITERAL_ALIGNMENTS; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        ForeignDebugStringPool* entries = literals->pools[pool];
+        uint64_t bytes = 0;
+        for (uint32_t s = literals->pool_begin[pool]; s < literals->pool_begin[pool + 1]; s += 1)
+        {
+            literals->sections[s].kept_base = bytes;
+            bytes += literals->sections[s].kept_bytes;
+        }
+        if (entries != 0)
+        {
+            entries->slot_places = entries->hashes;
+            entries->merged = arena_push(literals->arena, bytes, 1);
+            literals->error = entries->merged != 0 ? literals->error : FOREIGN_LINK_ERROR_MEMORY;
+        }
+    }
+}
+
+// Every lane, for the pools that aren't the kernel's: their entries merged, by foreign_constants.c's passes. Returns whether
+// every lane goes on.
+static bool foreign_literals_entries(ForeignLiterals* literals)
+{
+    const uint32_t begin = literals->pool_begin[BUSTER_FOREIGN_LITERAL_ALIGNMENTS];
+    const uint32_t count = literals->section_count - begin;
+    ForeignLiteralLane* mine = &literals->lanes[lane_index()];
+    bool more = true;
+    if (count != 0)
+    {
+        for (uint32_t pool = BUSTER_FOREIGN_LITERAL_ALIGNMENTS; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+        {
+            const ForeignDebugStringPool* entries = literals->pools[pool];
+            const Range64 range = entries != 0 ? lane_range(entries->mask + 1) : (Range64){ 0 };
+            if (range.begin < range.end)
+            {
+                memset(entries->table + range.begin, 0, (range.end - range.begin) * sizeof(*entries->table));
+            }
+        }
+        lane_sync();
+        Scratch scratch = scratch_begin(literals->arena);
+        for (uint32_t pass = FOREIGN_CONSTANTS_FIND; more && pass <= FOREIGN_CONSTANTS_COPY; pass += 1)
+        {
+            for (uint64_t taken = lane_take(count); taken < count; taken = lane_take(count))
+            {
+                const uint32_t s = begin + (uint32_t)taken;
+                const uint32_t pool = literals->pool_of[s];
+                mine->failed = !foreign_constants_section(literals->pools[pool], s - literals->pool_begin[pool], foreign_literals_size_log2(pool), !foreign_literals_constants(pool),
+                                                          (ForeignConstantsPass)pass, scratch.arena) || mine->failed;
+            }
+            more = foreign_literals_proceed(literals);
+            if (more && pass == FOREIGN_CONSTANTS_COUNT)
+            {
+                if (lane_index() == 0)
+                {
+                    foreign_literals_place_entries(literals);
+                }
+                more = foreign_literals_proceed(literals);
+            }
+        }
+        scratch_end(scratch);
+        for (uint64_t taken = lane_take(count); taken < count; taken = lane_take(count))
+        {
+            const uint32_t s = begin + (uint32_t)taken;
+            if (more)
+            {
+                foreign_constants_places(literals->pools[literals->pool_of[s]], &literals->sections[s]);
+            }
+        }
+        lane_sync();
+        if (lane_index() == 0)
+        {
+            for (uint32_t pool = BUSTER_FOREIGN_LITERAL_ALIGNMENTS; more && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+            {
+                if (literals->pools[pool] != 0)
+                {
+                    // Without the last one's own padding.
+                    literals->pools[pool]->merged_bytes = literals->pools[pool]->end;
+                }
+            }
+        }
+    }
+    return more;
 }
 
 // Lane 0, once the strings are merged: the sections' maps, and those of the objects' debug relocations.
@@ -306,29 +499,80 @@ static void foreign_literals_map(ForeignLiterals* literals)
     }
 }
 
+// Whether the character of 1 << `size_log2` bytes at `at` of a section, a multiple of them, is zero.
+static inline bool foreign_literals_zero(const uint8_t* bytes, uint64_t at, uint32_t size_log2)
+{
+    uint32_t character = 0;
+    memcpy(&character, bytes + at, 1ull << size_log2);
+    return character == 0;
+}
+
+// Whether a string of such characters starts at `at` of a section, below its size.
+static inline bool foreign_literals_starts(const uint8_t* bytes, uint64_t at, uint32_t size_log2)
+{
+    const uint64_t size = 1ull << size_log2;
+    return (at & (size - 1)) == 0 && (at == 0 || foreign_literals_zero(bytes, at - size, size_log2));
+}
+
 // Where the pool has place `at` of section `s`, whose bytes are `bytes`, below its size: a compiler's reference is to a
-// string's start, which is found by a compare of its bucket's first 16. `started` says whether it is one.
+// string's start, which is found by a compare of its bucket's first 16, or to a constant's, whose number says where its entry
+// of the map is. `started` says whether it is a start.
 static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint32_t at, bool* started)
 {
     const ExecutableDebugStrings* map = &literals->maps[s];
+    const uint32_t pool = literals->pool_of[s];
+    const uint32_t size_log2 = foreign_literals_size_log2(pool);
     uint64_t place = 0;
-    __mmask16 same = 0;
-    if (map->compact_strings != 0)
+    if (foreign_literals_constants(pool))
     {
-        const uint32_t bucket = at / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
-        const uint32_t first = map->index[bucket];
-        const uint32_t count = map->index[bucket + 1] - first;
-        const __m512i strings = _mm512_loadu_si512(map->compact_strings + first);
-        same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffff, count < 16 ? count : 16), _mm512_srli_epi32(strings, 25),
-                                            _mm512_set1_epi32((int)(at % BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET)));
-        place = same != 0 ? map->compact_strings[first + (uint32_t)__builtin_ctz(same)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK : 0;
+        const uint32_t inside = at & ((1u << size_log2) - 1);
+        place = (map->compact_strings[at >> size_log2] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK) + inside;
+        *started = inside == 0;
     }
-    if (same == 0)
+    else
     {
-        executable_debug_string_place(map, at, &place);
+        __mmask16 same = 0;
+        if (map->compact_strings != 0)
+        {
+            const uint32_t bucket = at / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
+            const uint32_t first = map->index[bucket];
+            const uint32_t count = map->index[bucket + 1] - first;
+            const __m512i strings = _mm512_loadu_si512(map->compact_strings + first);
+            same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffff, count < 16 ? count : 16), _mm512_srli_epi32(strings, 25),
+                                                _mm512_set1_epi32((int)(at % BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET)));
+            place = same != 0 ? map->compact_strings[first + (uint32_t)__builtin_ctz(same)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK : 0;
+        }
+        if (same == 0)
+        {
+            executable_debug_string_place(map, at, &place);
+        }
+        *started = same != 0 || foreign_literals_starts(bytes, at, size_log2);
     }
-    *started = same != 0 || at == 0 || bytes[at - 1] == 0;
     return (uint32_t)place;
+}
+
+// Whether a map can say where a symbol of `size` bytes at `value` of section `s` goes: it is in the section, and no longer
+// than what its string has from there.
+static bool foreign_literals_holds(const ForeignLiterals* literals, uint32_t s, uint64_t value, uint64_t size)
+{
+    const ForeignDebugStringSection* section = &literals->sections[s];
+    const uint32_t pool = literals->pool_of[s];
+    const uint32_t size_log2 = foreign_literals_size_log2(pool);
+    bool result = value < section->size && size <= section->size - value;
+    if (result && foreign_literals_constants(pool))
+    {
+        const uint64_t entry = 1ull << size_log2;
+        result = (value & (entry - 1)) + size <= entry;
+    }
+    else if (result && !foreign_literals_bytes(pool))
+    {
+        result = !foreign_constants_ends(section->bytes, value, value + size, size_log2);
+    }
+    else if (result)
+    {
+        result = size <= 1 || memchr(section->bytes + value, 0, size - 1) == 0;
+    }
+    return result;
 }
 
 // This lane's symbols in merged sections, 16 atoms a gather: one of its own moves with its string, and a section's own is
@@ -351,22 +595,20 @@ static void foreign_literals_symbols(ForeignLiterals* literals, ForeignLiteralLa
             {
                 const SymbolId symbol = (SymbolId)(first + (uint64_t)__builtin_ctz(hits));
                 const uint32_t s = literals->sections_of[symbols->atom[symbol]] - 1;
-                const ForeignDebugStringSection* section = &literals->sections[s];
                 const uint64_t value = symbols->value[symbol];
-                const uint64_t size = symbols->size[symbol];
                 if ((symbols->flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_SECTION)
                 {
                     own |= 1ull << (symbol - begin);
                     mine->failed = !foreign_literals_note(sections, &mine->sections, &mine->section_count, symbol) || mine->failed;
                 }
-                else if (value >= section->size || (size > 1 && (size > section->size - value || memchr(section->bytes + value, 0, size - 1) != 0)))
+                else if (!foreign_literals_holds(literals, s, value, symbols->size[symbol]))
                 {
                     mine->failed = !foreign_literals_note(odd, &mine->odd_symbols, &mine->odd_symbol_count, symbol) || mine->failed;
                 }
                 else
                 {
                     bool started = false;
-                    symbols->value[symbol] = foreign_literals_place(literals, s, section->bytes, (uint32_t)value, &started);
+                    symbols->value[symbol] = foreign_literals_place(literals, s, literals->sections[s].bytes, (uint32_t)value, &started);
                     symbols->atom[symbol] = literals->homes[s];
                 }
             }
@@ -385,15 +627,39 @@ static bool foreign_literals_linear(uint8_t kind)
     return (linear >> kind & 1) != 0;
 }
 
-// The addend of a reference through the own symbol of merged section `s`, whose bytes are `bytes`, once the symbol is at the
-// section's first string: `at`, its place in the section before, becomes its string's distance from that one, which fits
-// a field that a place in the section does. False, and nothing in `addend`, for a place that a map can't say.
-static inline bool foreign_literals_addend(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint64_t at, int32_t* addend)
+// Whether a reference's value is from its own place, as an instruction's operand is, whose addend may have the bias of the
+// instruction's end.
+static bool foreign_literals_relative(uint8_t kind)
+{
+    const uint32_t relative = 1u << BUSTER_LINK_FIXUP_CALL | 1u << BUSTER_LINK_FIXUP_PC32 | 1u << BUSTER_LINK_FIXUP_PC64 | 1u << BUSTER_LINK_FIXUP_PC8 | 1u << BUSTER_LINK_FIXUP_PC16;
+    return (relative >> kind & 1) != 0;
+}
+
+// The addend of a reference of kind `kind` through the own symbol of merged section `s`, whose bytes are `bytes`, once the
+// symbol is at the section's first string: `at`, its place in the section before, becomes its string's distance from that
+// one, which fits a field that a place in the section does. False, and nothing in `addend`, for a place that a map can't say.
+static inline bool foreign_literals_addend(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint8_t kind, uint64_t at, int32_t* addend)
 {
     const uint64_t size = literals->sections[s].size;
+    const uint32_t pool = literals->pool_of[s];
+    const uint32_t size_log2 = foreign_literals_size_log2(pool);
     bool started = false;
     const uint32_t place = at < size ? foreign_literals_place(literals, s, bytes, (uint32_t)at, &started) : 0;
-    const bool result = started || (at < size && !(size - at > 4 && bytes[at + 3] == 0));
+    bool biased = foreign_literals_relative(kind) && at < size;
+    if (foreign_literals_constants(pool))
+    {
+        // A place that any bias of an instruction keeps in its entry is the start of a large one.
+        biased = biased && (!started || size_log2 < 4);
+    }
+    else
+    {
+        // Where 4 bytes on is a string's start, which may be meant with the bias of an instruction that ends with its field: a
+        // place inside a string, or one of the zeros before an aligned one, an empty string by itself.
+        const bool next = at < size && size - at > 4 && foreign_literals_starts(bytes, at + 4, size_log2);
+        const bool padding = biased && next && started && foreign_literals_zero(bytes, at, size_log2) && !foreign_literals_zero(bytes, at + 4, size_log2);
+        biased = next && (!started || padding);
+    }
+    const bool result = at < size && !biased;
     if (result)
     {
         *addend = (int32_t)(place - literals->firsts[s]);
@@ -422,7 +688,7 @@ static void foreign_literals_fixups(ForeignLiterals* literals, ForeignLiteralLan
             {
                 const uint32_t s = literals->sections_of[link->symbols.atom[fixups->target[fixup]]] - 1;
                 // A place below the section's size fits the field: the addend isn't a wide one.
-                if (!foreign_literals_addend(literals, s, literals->sections[s].bytes, (uint64_t)link_fixup_addend(link, fixup), &fixups->addend[fixup]))
+                if (!foreign_literals_addend(literals, s, literals->sections[s].bytes, kind, (uint64_t)link_fixup_addend(link, fixup), &fixups->addend[fixup]))
                 {
                     mine->failed = !foreign_literals_note(odd, &mine->odd_fixups, &mine->odd_fixup_count, fixup) || mine->failed;
                 }
@@ -486,7 +752,7 @@ static void foreign_literals_whole(ForeignLiterals* literals)
     for (uint32_t pool = 0; literals->error == FOREIGN_LINK_ERROR_NONE && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
     {
         ForeignDebugStringPool* strings = literals->pools[pool];
-        const uint64_t mask = (1ull << pool) - 1;
+        const uint64_t mask = (1ull << foreign_literals_alignment_log2(pool)) - 1;
         const uint32_t begin = literals->pool_begin[pool];
         const uint32_t end = literals->pool_begin[pool + 1];
         uint64_t bytes = strings != 0 ? strings->merged_bytes : 0;
@@ -579,8 +845,9 @@ static void foreign_literals_commit(ForeignLiterals* literals)
             const bool home = s == literals->pool_begin[pool];
             link->atoms.size[atom] = home ? literals->pools[pool]->merged_bytes : 0;
             link->atoms.bytes[atom] = home ? literals->pools[pool]->merged : 0;
-            link->atoms.alignment_log2[atom] = home ? (uint8_t)pool : 0;
-            // The pool is no unit's own: link_check takes another unit's reference to one.
+            link->atoms.alignment_log2[atom] = home ? (uint8_t)foreign_literals_alignment_log2(pool) : 0;
+            link->atoms.class[atom] = BUSTER_LINK_CLASS_STRINGS;
+            // The pool is no unit's own: link_check takes another unit's reference to one of the class.
             link->atoms.unit[atom] = 0;
         }
     }
@@ -619,7 +886,7 @@ static void foreign_literals_lane(ForeignLiterals* literals)
     more = more && foreign_literals_proceed(literals) && lane_broadcast(literals->section_count, 0) != 0;
     // The kernel takes both of a thread's arenas.
     scratch_end(first);
-    for (uint32_t pool = 0; more && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    for (uint32_t pool = 0; more && foreign_literals_bytes(pool); pool += 1)
     {
         if (literals->pools[pool] != 0)
         {
@@ -627,6 +894,7 @@ static void foreign_literals_lane(ForeignLiterals* literals)
             more = foreign_debug_string_proceed(literals->pools[pool]);
         }
     }
+    more = more && foreign_literals_entries(literals);
     if (lane == 0 && literals->section_count != 0 && literals->error == FOREIGN_LINK_ERROR_NONE)
     {
         foreign_literals_map(literals);
