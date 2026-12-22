@@ -1,0 +1,94 @@
+# Valid neighbours of tokens-bad.txt's units, GNU extensions included: tokens.sh has buster-wf-cc compile each.
+bf_attr|struct S { unsigned a : 3 __attribute__((packed)); }; struct S s; int f(void) { return s.a; }
+bf_mix|struct S { int a : 3, : 2, b : 4; int : 0; int c; }; struct S s; int f(void) { return s.a + s.b + s.c; }
+enum_attr|enum E { A __attribute__((unused)), B __attribute__((unused)) = 4, C, }; int x = C;
+enum_plain|enum E { A, B = 1 + 2, C }; enum E e = B; enum { D } d;
+attr_empty|int x __attribute__((unused,)); int y __attribute__((,unused,,aligned(16),)); int z __attribute__(()); int w __attribute__((aligned(8),,unused));
+paren_mem|struct S { int (x); int (y)[2]; const char *(z), (*(w)); int (b) : 3; }; _Static_assert(sizeof(struct S) == 40, ""); struct S s; int f(void) { return s.y[1] + s.x + s.b; }
+paren_loc|int f(void) { int (z) = 5; int ((y))[2] = { 1, 2 }, (*q) = y; typedef int (*A)[3]; typedef int (T); typedef int (F)(int); int a[3] = { 7, 8, 9 }; A p = &a; T t = 3; F g; return z + y[1] + q[0] + (*p)[2] + t + (int)sizeof *p; }
+td_paren|typedef long (rd_t)(void *, char *, unsigned long); typedef int (I), *(P); typedef int (*(gf)(int))(long); rd_t *r; I i; P p = &i; gf fn; int (*fn(int a))(long) { return 0; }
+td_ret_fp|typedef void (*sig(int, void (*)(int)))(int); sig signal2;
+va|int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int r = __builtin_va_arg(ap, int); __builtin_va_end(ap); return r; }
+proto_dots|int f(int *, ...); int g(int (*)(const char *, ...)); int (*h)(int, ...);
+range|int f(int c) { switch (c) { case 'a' ... 'z': return 1; case 1 ... 5: return 2; case -3 ... -1: return 3; default: return 0; } }
+range_init|int a[] = { [0 ... 3] = 1, [5] = 2, 3 }; int b[4] = { [1] 2, 3 }; struct S { int x, y; } s = { y: 1, x: 2 };
+desig|struct S { int a; struct { int b[2]; } c; } s = { .a = 1, .c.b[1] = 2 }; struct S t[] = { [1].c.b[0] = 3, { 1, { { 2, 3 } } }, };
+desig_l|int f(int x) { struct S { int a; struct { int b[2]; } c; } s = { .a = x, .c.b[1] = x + 1, }, t = { x, x, x }; int a[3] = { x, [2] = x, }; return s.a + t.c.b[0] + a[2]; }
+scal_brace|int f(int x) { int a = { x }; int b = { 3, }; char s[] = { "ab" }, t[] = "a" "b", u[] = { ("cd"), }; return a + b + s[0] + t[1] + u[0]; }
+gscal_brace|int a = { 3 }; char s[] = { "ab", }; const char *p = "a" "b"; int *q = (int[]){ 1, 2 }; int *r = { &a }; double d = -1.0;
+excess|int a[2] = { 1, 2, 3 }; struct S { int a; } s = { 1, 2 }; int f(void) { int b[1] = { 1, 2 }; return b[0]; }
+label|int f(int x) { goto L; { M: x++; } L: ; if (x) N: x--; else O: x++; if (!x) goto M; return x; }
+label_end|void f(int x) { if (x) goto e; x++; e: ; }
+labval|int f(int x) { static void *t[] = { &&a, &&b }; void *q = &&b; if (x > 5) goto *q; goto *t[x]; a: return 1; b: return 2; }
+stmts|int f(int x) { ; ; { } { ; } for (;;) { break; } for (int i = 0, j = 1; i < j; i++, j--) ; for (x = 0; ; ) { if (x++ > 3) break; else continue; } while (x) x--; do x++; while (x < 3); do { x--; } while (x); return x; }
+dangling|int f(int x) { if (x) if (x > 1) return 1; else return 2; else return 3; }
+elseif|int f(int x) { if (x == 1) { return 1; } else if (x == 2) return 2; else { x++; } return x; }
+doif|int f(int x) { do if (x) x--; else break; while (1); do do x++; while (x < 3); while (x < 5); return x; }
+forif|int f(int x) { for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) if (i == j) x++; else x--; return x; }
+sw|int f(int x) { switch (x) { case 1: case 2: { x++; } break; default: ; case 3: if (x) { x--; } } switch (x) case 5: x++; return x; }
+swdecl|int f(int x) { switch (x) { int y; case 1: y = 2; return y; } return 0; }
+stmtexpr|int f(int x) { return ({ int y = x; y + 1; }) + ({ x; }) + (({ ; ; x; })); }
+stmtexpr2|void g(void); int f(int x) { ({ g(); }); ({ int a = x; if (a) { x++; } }); x = ({ __typeof__(x) t = x; t; }); return x; }
+stmtexpr_cond|int f(int x) { if (({ int y = x; y; })) return 1; while (({ x--; })) ; for (; ({ x; }); ) return 2; return 3; }
+tern|int f(int a, int b) { return a ? b ? 1 : 2 : b ? 3 : 4; }
+tern2|int f(int a, int b) { return a ?: b ?: (a ? b : a, b); }
+tern_paren|int f(int a) { return (a ? (1) : (2)) + (a ? a = 1, a : 0); }
+casts|int f(void *p) { return (int)(long)p + (int)*(char *)p + (int)+1 + (int)-1 + (int)~1 + (int)!1 + (int)&*(char *)0 != 0 ; }
+sizeofs|int f(int *p) { return sizeof p + sizeof *p + sizeof(p)[0] + sizeof(int) * 2 + sizeof(int[3]) + sizeof(int *) + sizeof(int (*)(int)) + sizeof (int){ 1 } + _Alignof(int) + sizeof -1 + sizeof !p + sizeof "a" + sizeof("ab"); }
+offs|struct S { int a; struct { int b[3]; } c; }; int x = __builtin_offsetof(struct S, c.b[1]); int f(void) { return __builtin_offsetof(struct S, a) + __builtin_offsetof(struct S, c.b); }
+gen|int f(int a, long *b) { return _Generic(a, int: 1, default: 2) + _Generic((b), long *: 1, const long *: 2, default: 3) + _Generic(a + 1, unsigned long: 1, int: _Generic(b, default: 1)); }
+kr|int f(a, b, c) int a, *b; char c; { return a + *b + c; } int g() { return 1; } int h(x) register int x; { return x; }
+calls|int g(); int h(int, char *, ...); int f(int a) { return g() + g(1, 2) + g((a, 1), (int)2) + h(1, "a" "b", a, a ? 1 : 2) + (g)(3) + (*g)(4); }
+fnptrs|int (*a)(int), (*b[3])(void), *(*c)(int, int), (*(*d)(int))(long), (**e)(void); int (*get(int x))(void) { return 0; } int f(void) { int (*p)(int) = a, (*q[2])(void) = { b[0], b[1] }; return p != 0 && q[0]; }
+fnptr_l|int f(void) { int (*p)(void) = 0, (*(*q)(int))(long) = 0, (*r)[3] = 0, *(*s)(void) = 0; extern int (*gg(int))(void); return !p + !q + !r + !s; }
+ptr_quals|int *const p; const int *const *volatile q; int f(int *restrict a, const char *const b, int c[static 3], int d[const], int e[const static 2], int g[*]); int f(int *restrict a, const char *const b, int c[static 3], int d[const], int e[const static 2], int g[]) { return *a + b[0] + c[0] + d[0] + e[0] + g[0]; }
+specs|unsigned long long int a; long long unsigned b; long unsigned int long c; short int d; int short e; signed char f; char unsigned g; long double h; double long i; long int unsigned j; int long k; const volatile unsigned short int l; short signed m; signed n; unsigned o;
+specs2|int const static a = 1; long const double b; int typedef T; T const c; struct S { int x; } const d; unsigned __int128 e; __int128 unsigned g; _Complex double h; double _Complex i; float _Complex j; int f(void) { return a; }
+storage|extern int a, *b; static int c, d = 3; _Thread_local int e; static __thread int g; extern inline int h(int); typedef int R; int f(void) { register int x = 1; auto int y = 2; return x + y + c + d + g; }
+attrs|__attribute__((noinline)) static int f(int x __attribute__((unused))) { return 1; } int g(void) __attribute__((const, pure)); int h __attribute__((aligned(16), section(".data"))) = 3; int k(void) { return f(1); }
+fallthru|int f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); case 2: return x; } return 0; }
+asm|int f(int x) { int y; __asm__ volatile ("" : "=r"(y) : "r"(x) : "cc", "memory"); __asm__("" ::: "memory"); __asm__ __volatile__(""); asm("" : "+r"(y)); return y; }
+asm_name|int f(int) __asm__("ff"); extern int v __asm__("vv"); int g(void) { return f(1) + v; }
+ext|__extension__ typedef long long L; __extension__ struct S { __extension__ union { int a; int b; }; }; int f(void) { __extension__ L x = 1; return (int)__extension__ x; }
+sa|_Static_assert(1, "a" "b"); struct S { int a; _Static_assert(1, "x"); int b; }; int f(void) { _Static_assert(sizeof(struct S) == 8, ""); return 0; }
+anon|struct S { union { int a; float b; }; struct { int c, d; } e, *g; enum { X, Y } h; struct T { int i; } j; }; struct S s = { { 1 }, { 2, 3 }, 0, Y, { 4 } }; struct T t;
+nested_quals|struct A { const struct B { int x; } *b, c[2]; volatile struct { int y; } d; }; struct A a; int f(void) { return a.c[1].x + a.d.y; }
+empty|struct S { }; struct S s; struct T { int a; ; int b; }; struct T t; ; int x;;
+flex|struct S { int n; char d[]; }; struct S2 { int a[2][3], *b[4], (*c)[5]; int (*d[2])(int); }; struct S2 s; int f(struct S *p) { return p->d[0] + (*s.c)[1]; }
+comp|struct P { int x, y; }; int g(struct P); int f(int a) { return g((struct P){ a, 2 }) + (struct P){ .x = 1 }.x + ((int[]){ 1, 2 })[a] + *(int[1]){ a }; }
+bigexpr|int f(int a, int b) { return a * b / 2 % 3 + -a - +b << 1 >> 2 & ~a | b ^ !a && a || b == a != b < a; }
+incs|int f(int a, int *p) { a++; ++a; a--; --*p; (*p)++; *p++ = a; *++p = 1; p[a++]--; return a++ + ++a - a-- - --a; }
+assigns|int f(int a, int b) { a = b = 1; a += b -= 2; a *= 2, b /= 2; a %= 3; a <<= 1; a >>= 1; a &= 7; a |= 8; a ^= 9; return a; }
+pack|#pragma pack(push, 1)\nstruct S { char a; int b; };\n#pragma pack(pop)\nstruct S s; int f(void) {\n#pragma pack(1)\nint x = 1;\n#pragma pack()\nreturn x; }
+strs|const char *a = "a" "b" "c"; const __WCHAR_TYPE__ *w = L"a" L"b"; char b[4] = "ab" "c"; char c[2][3] = { "ab", { "cd" } }; const char *d[] = { "x", "y" "z", }; int f(void) { return "abc"[1] + 1["abc"] + *"d" + 1; }
+strs2|const char *a = "a" "b"; __WCHAR_TYPE__ w[] = L"a" L"b"; int f(void) { return "abc"[1] + 1["abc"] + *"d"; }
+chars|int f(void) { return 'a' + '\'' + L'a' + '\\' - '0'; }
+floats|double f(void) { return 1e+5 + 1.5e-3f + .5 + 1. + 0x1p-3 + 1.0L; } double g = 1e+5, h = -.5e-1;
+floats2|double a[] = { 1e+5, -2e-3, +1e5, 0x1.8p+1 };
+typeof|int x; __typeof__(x) y = 1; __typeof__(int *) p = &x; int f(void) { __typeof__(x + 1) z = 2; __typeof__(&z) q = &z; return *q + y; }
+autot|int f(int x) { __auto_type y = x + 1; return y; }
+atomic|_Atomic int a; _Atomic(int) b; int _Atomic c; _Atomic(int *) d; int f(void) { _Atomic int x = 1; return x + a + b + c; }
+bool|#include <stdbool.h>\nbool f(bool a) { return !a; }
+hdrs|#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <signal.h>\n#include <math.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <time.h>\n#include <errno.h>\n#include <sys/stat.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <search.h>\n#include <wchar.h>\nint main(void) { FILE *f = stdout; return fprintf(f, "%d", errno); }
+hdrs2|#define _GNU_SOURCE\n#include <stdio.h>\n#include <complex.h>\n#include <setjmp.h>\n#include <stdatomic.h>\n#include <immintrin.h>\n#include <fenv.h>\n#include <inttypes.h>\n#include <locale.h>\n#include <regex.h>\n#include <dirent.h>\n#include <sys/mman.h>\n#include <sys/epoll.h>\n#include <linux/perf_event.h>\nint main(void) { return 0; }
+tdshadow|typedef int T; int f(void) { T T = 1; { T++; } return T; } struct S { T T; }; int g(T a, T (b), T *(c)) { return a + b + *c; }
+tdparam|typedef int T; int f(T); int g(int T); int h(int (T)); int k(T *, T[3], T (*)(T)); int g(int T) { return T * T; }
+local_struct|int f(void) { struct S { int a, b; } s = { 1, 2 }, *p = &s; union { int a; char b[4]; } u; enum { A = 3, B } e = B; u.a = 1; return p->b + u.b[0] + e; }
+local_proto|int f(void) { int g(int), h(void), *k(void); extern int v, w[]; static int s = 1, t[2] = { 1, 2 }; return g(1) + v + w[0] + s + t[1]; }
+voidcast|void g(void); void f(int x) { (void)x; ((void)(0)); (void)0; (g)(); (*g)(); if (x) ((void)0); else (void)0; return g(); }
+cond_assign|int f(int x) { int y; if ((y = x)) return y; while ((y = x--) > 0) ; for (; y < 3 && x; y++, x++) { } return y ? y : x; }
+comma_decl|int a, b = 1, *c = &b, d[2], (*e)(void), f(int), *g(void), h; int f(int x) { return x; }
+semi_brace|int f(int x) { { { { } } } if (x) { } else { } while (x) { x--; } ; return 0; } ;
+nestfor|int f(int n) { int s = 0; for (int i = 0; i < n; i++) { for (int j = 0; j < i; j++) { if (j & 1) continue; s += j; } } return s; }
+macros|#define E\n#define F(x) x\n#define G(...) __VA_ARGS__\nint a = F(1) E; int f(int x) { G(x++; x--;) E; F(return) x F(+) 1; }
+inline1|static inline int f(int a) { return a + 1; } inline int g(int a) { return a; } extern inline int g(int a); static int unused(int q) { return q; } int h(void) { return f(1); }
+sz1|int f(int *p) { return sizeof -1; }
+sz2|int f(int *p) { return sizeof !p; }
+sz3|int f(int *p) { return sizeof "a"; }
+sz4|int f(int *p) { return sizeof (int){ 1 } + 1; }
+sz5|int f(int *p) { return sizeof(int (*)(int)) + 1; }
+sz6|int f(int *p) { return sizeof *p + 1; }
+sz7|int f(int *p) { return sizeof(p)[0] + 1; }
+sz8|int f(int *p) { return sizeof "a" "b"; }
+sz9|int f(int p) { return sizeof ~p + sizeof +p + sizeof &p + sizeof ++p + sizeof p++ + sizeof sizeof p; }
+sz10|int f(int p) { return sizeof - p * 2; }

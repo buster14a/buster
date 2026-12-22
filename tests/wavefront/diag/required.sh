@@ -73,8 +73,8 @@ bad|too_few|too few arguments to function call|int f(int, int);\nint main(void) 
 bad|too_few_sig|too few arguments to function call|int f(double, int);\nint main(void) { return f(1.0); }
 bad|too_few_stack|too few arguments to function call|int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }
 ok|call_count_ok||int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf("%%d", 1) + f(1, 2) + g(1, 2); }
-bad|missing_semi|expected '"'"';'"'"' after an expression|int main(void) { int x = 1 return x; }
-bad|missing_semi_stmt|expected '"'"';'"'"' after an expression|int g(int);\nint main(void) { int x = 0; x = 1 g(2); return x; }
+bad|missing_semi|unexpected '"'"'return'"'"' after '"'"'1'"'"'|int main(void) { int x = 1 return x; }
+bad|missing_semi_stmt|expected '"'"';'"'"' after an expression|int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }
 ok|nested_cast_ok||void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }
 bad|addr_bitfield|the address of a bit-field cannot be taken|struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }
 bad|incomplete_obj|a variable has an incomplete struct or union type|struct t;\nint main(void) { struct t v; return 0; }

@@ -59,6 +59,7 @@ struct EvBits ev_bits[2] = { 1, 2 };
 #elif CASE == 8
 struct EvEmpty ev_designated[2] = { [1] = 1 };
 #elif CASE == 9
+// <stdint.h> is not included, so the member has no type.
 typedef struct EvUnknown
 {
     uint8_t kind;

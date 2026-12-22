@@ -1092,6 +1092,98 @@ static bool wf_test_census_skip(void)
     return ok;
 }
 
+// Compiles src in the trace build with a silent `p += 1` before the seed-th statement or `}` of its bodies (none for 0).
+// Returns whether it compiled; *seeded says whether the fault was planted.
+static bool wf_test_seed_compile(const char* src, uint32_t seed, bool* seeded, char* reason, size_t reason_cap)
+{
+    bool ok = false;
+    *seeded = false;
+    if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        WfCensus cen;
+        memset(&cen, 0, sizeof(cen));
+        cen.seed_skip = seed;
+        eng.census = &cen;
+        eng.trace_on = 1u;
+        const size_t slen = strlen(src);
+        memcpy(eng.src_arena, src, slen);
+        memset(eng.src_arena + slen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = (uint64_t)slen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((slen + 4095u) & ~(size_t)4095u) + 4096u);
+        wf_init_src_frame_0(&eng, "seed_skip.c", (uint64_t)slen);
+        ok = wf_compile_memory(&eng, false);
+        snprintf(reason, reason_cap, "%s", eng.fail_reason != NULL ? eng.fail_reason : "none");
+        *seeded = cen.seeded_kind != 0u;
+        wf_census_release_cold(&cen);
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
+// The body's total (#5836): a silent step over any one token between two statements fails the compile, though no arm
+// counts it. The unit leaves out what can be dropped without a trace: an empty statement, a `for` body's `{`, whose block
+// the header has opened, and a `do`, which leaves a statement and a `while` loop.
+static bool wf_test_seed_skip(void)
+{
+    static const char src[] =
+        "int g(int);\n"
+        "int h(void);\n"
+        "int f(int a, int *p)\n"
+        "{\n"
+        "    int x = a, y;\n"
+        "    y = x;\n"
+        "    *p = y;\n"
+        "    g(x);\n"
+        "    (x)++;\n"
+        "    -x;\n"
+        "    if (a) { g(1); h(); } else { g(2); }\n"
+        "    if (x) y = 2; else y = 3;\n"
+        "    while (a) { a--; if (a == 3) break; if (a == 4) { continue; } x += a; }\n"
+        "    for (int i = 0; i < 3; i++) g(i);\n"
+        "    switch (x) { case 1: y = 4; break; case 2: { y = 5; } default: g(y); }\n"
+        "    if (y == 9) goto out;\n"
+        "    static int s = 3;\n"
+        "    s = ({ int t = x; t + 1; });\n"
+        "    return s + y;\n"
+        "out:\n"
+        "    return g(x);\n"
+        "}\n"
+        "void v(void) { h(); }\n";
+    bool ok = true;
+    bool seeded = false;
+    char reason[256];
+    if (!wf_test_seed_compile(src, 0u, &seeded, reason, sizeof(reason)))
+    {
+        fprintf(stderr, "FAIL: wf_test_seed_skip: the unit without a fault: %s\n", reason);
+        ok = false;
+    }
+    uint32_t planted = 0u;
+    bool more = ok;
+    while (more)
+    {
+        const bool compiled = wf_test_seed_compile(src, planted + 1u, &seeded, reason, sizeof(reason));
+        more = seeded;
+        planted += seeded ? 1u : 0u;
+        if (seeded && compiled)
+        {
+            fprintf(stderr, "FAIL: wf_test_seed_skip: the token dropped before statement %u was not noticed\n", planted);
+            ok = false;
+        }
+    }
+    if (ok && planted < 40u)
+    {
+        fprintf(stderr, "FAIL: wf_test_seed_skip: only %u faults planted\n", planted);
+        ok = false;
+    }
+    if (ok)
+    {
+        printf("wf_test_seed_skip: PASS (%u silent one-token steps, each refused)\n", planted);
+    }
+    return ok;
+}
+
 static int wf_run_oracle_test(void)
 {
     int result;
@@ -1640,7 +1732,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_census_skip())
+                                            if (!wf_test_census_skip() || !wf_test_seed_skip())
                                             {
                                                 result = 1;
                                                 done = true;

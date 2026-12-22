@@ -5459,6 +5459,10 @@ struct WfCensus
     uint64_t skip_group_lines;
     uint64_t skip_toks[WF_CSKIP_COUNT];
     uint64_t skip_hits[WF_CSKIP_COUNT];
+    // Where wf_test_seed_skip plants a silent `p += 1`: before the seed_skip-th statement or `}` read from here, 0 for
+    // none. seeded_kind is the kind of the token it dropped.
+    uint32_t seed_skip;
+    uint8_t seeded_kind;
 
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;

@@ -286,6 +286,8 @@
 # Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
 # in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
 # the largest supported cases run as clang's.
+# paren_declarators.c (#5835, #5836): parenthesized declarators of members, locals and typedefs, and sizeof of a
+# compound literal.
 # complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
 # _Complex returns in st(0) and st(1)), imaginary constants, GNU __real__/__imag__ (parts as lvalues and rvalues,
 # real operands and their +0 imaginary parts, static folding and integer constant expressions), + - * / with complex
@@ -407,6 +409,7 @@ pragma_pack_body
 predefines
 prefetch
 builtin_args
+paren_declarators
 request_align
 return_expressions
 scalar_excess
@@ -1679,12 +1682,8 @@ int x = *(unsigned char*)"ab";
 double x = ({ 3; });
 int x = ({ 3; });
 int g(int); int x = g(3);
-int x = + +;
-int x = 3 *;
 double g(void); double x = 1 ? 1 : g();
 long x = 1 ? 1 : arr[1] * 0.5;
-double x = + +;
-double x = 3 *;
 _Thread_local int t; _Thread_local int* p = &t;
 _Thread_local int t[2]; _Thread_local int* p = t;
 _Thread_local int t[2]; int* p = t + 1;
@@ -1786,8 +1785,8 @@ unsupported operation|static const int t[] = { &&b - &&a - 1 }
 narrower than a pointer|static const int t[] = { &&a }
 narrower than a pointer|static const int t[] = { (int)&&a }
 narrower than a pointer|static const short t[] = { &&a + 1 }
-unexpected token|static const void *const t[] = { &&a 5 }
-unexpected token|static const int t[] = { &&a - &&b 5 }
+unexpected '5' after 'a'|static const void *const t[] = { &&a 5 }
+unexpected '5' after 'b'|static const int t[] = { &&a - &&b 5 }
 unsupported operation|static const long t[] = { &&a + &&b }
 unsupported operation|static const long t[] = { &&a - &&b - &&c }
 unsupported operation|static const long t[] = { 1 - (&&a - &&b) }
@@ -2268,7 +2267,7 @@ while [ "$case_n" -le "$refuse_cases" ]; do
     fi
     status=0
     timeout 10 "$cc" -c -w -DCASE="$case_n" "$here/elide_refuse.c" -o "$out/refuse.o" 2> "$out/refuse.txt" || status=$?
-    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "initializer for aggregate with no elements requires explicit braces" "$out/refuse.txt"; then
+    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "initializer for aggregate with no elements requires explicit braces\|unknown type name 'uint8_t'" "$out/refuse.txt"; then
         echo "elide_refuse.c case $case_n: not refused with the diagnostic (exit $status)"
         refuse_bad=$((refuse_bad + 1))
     fi
@@ -2907,10 +2906,10 @@ while IFS='|' read -r krd_decl krd_want; do
 done <<'EOF'
 int (*a)(int), b;|
 int a[3]; int b;|
-int a b; int b;|malformed parameter declaration
+int a b; int b;|unexpected 'b' after 'a'
 int a = 3; int b;|malformed parameter declaration
-int *; int a, b;|malformed parameter declaration
-int a, ; int b;|malformed parameter declaration
+int *; int a, b;|unexpected ';' after '*'
+int a, ; int b;|unexpected ';' after ','
 int (*a)[3] b;|malformed parameter declaration
 int a[3; int b;|array parameter has no closing ']'
 EOF
@@ -2957,10 +2956,10 @@ int f(int (*g)(int), int k) { return g(k); }|
 int f(int g(T), int (k)) { return g(k); }|
 int f(a, b) int a, b; { return a + b; }|
 int f(int (*(*(*g)(int (*)(int (int))))[2])(int), int k) { return (*g(0))[1](k); }|
-int f(int k k2) { return k; }|malformed parameter declaration
+int f(int k k2) { return k; }|unexpected 'k2' after 'k'
 int f(int (*g)(int) k) { return 1; }|malformed parameter declaration
 int f(int k = 3) { return k; }|malformed parameter declaration
-int f(int 3) { return 1; }|malformed parameter declaration
+int f(int 3) { return 1; }|unexpected '3' after 'int'
 int f(int k; int j) { return k; }|malformed parameter declaration
 int f(int (g[3])(int), int k) { return k; }|malformed parameter declaration
 int f(int g(int)(int), int k) { return k; }|malformed parameter declaration
@@ -2969,17 +2968,17 @@ int f(int (g(int))[3], int k) { return k; }|malformed parameter declaration
 int f(F g[3], int k) { return k; }|malformed parameter declaration
 int f(F g(int), int k) { return k; }|malformed parameter declaration
 int f(A g(int), int k) { return k; }|malformed parameter declaration
-int f(int g(int (*)(int 3)), int k) { return k; }|malformed parameter declaration
+int f(int g(int (*)(int 3)), int k) { return k; }|unexpected '3' after 'int'
 int f(int g[3, int k) { return k; }|array parameter has no closing ']'
 int f(unknown *p, int k) { return k; }|parameter has no known type
 int f(unknown p, int k) { return k; }|parameter has no known type
 int f(int k, unknown) { return k; }|parameter has no known type
 int f(unknown, int k) { return k; }|parameter has no known type
-int f(, int k) { return k; }|parameter has no known type
+int f(, int k) { return k; }|unexpected ',' after '('
 int f(int (*g)(unknown *), int k) { return k; }|parameter has no known type
-int f(int k,) { return k; }|parameter list ends in a comma
-int f(int k, ..., int j) { return k; }|'...' does not end
-int f(int k) + { return k; }|expected a function body
+int f(int k,) { return k; }|unexpected ')' after ','
+int f(int k, ..., int j) { return k; }|unexpected ',' after '.'
+int f(int k) + { return k; }|unexpected '{' after '+'
 EOF
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0

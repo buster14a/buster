@@ -22,3 +22,5 @@ else
 fi
 # Required diagnostics (#5564): one-line units buster-wf-cc must refuse with its message, and valid neighbours.
 sh "$here/required.sh" "$cc" "$clang"
+# Tokens a reader could step over (#5836).
+sh "$here/tokens.sh" "$cc" "$clang"

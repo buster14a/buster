@@ -1,0 +1,251 @@
+# Invalid units with a token no C program holds where it stands (#5836): name|unit, where \n is a newline. tokens.sh has
+# buster-wf-cc refuse each; clang and gcc refuse them all.
+bitfield_width|struct S { int a : 3 4; };
+bitfield_width_u|struct S { int a : 3 4; }; struct S s; int f(void) { return s.a; }
+enum_ab|enum E { A B };
+enum_ab2|enum E { A, B C };
+enum_ab3|enum E { A = 1 B };
+enum_val|enum E { A = 1 2 };
+enum_paren|enum E { A (B) };
+init_glob|int a[2] = { 1 2 };
+init_loc|int main(void) { int a[2] = { 1 2 }; return a[0]; }
+init_struct|struct S { int a, b; }; struct S s = { 1 2 };
+init_id|int f(int x, int y) { int a[2] = { x y }; return a[0]; }
+member_ab|struct S { int a b; };
+member_ab_u|struct S { int a b; }; struct S s; int f(void) { return s.a; }
+member_star|struct S { int *a *b; }; struct S s; int f(void) { return *s.a; }
+param_ab|int f(int a b) { return a; }
+param_ab_p|int f(int a b);
+param_td|typedef int T; int f(T a b) { return a; }
+param_td3|typedef int T; int f(T a, T T b) { return a; }
+ret01|int main(void) { return 0 1; }
+ret0x|int main(void) { int x = 1; return 0 x; }
+retx0|int main(void) { int x = 1; return x 0; }
+retxy|int f(int x, int y) { return x y; }
+szof|int main(void) { return sizeof(int 3); }
+szof2|int main(void) { return sizeof(int float); }
+castbad|int main(void) { return (int 3)4; }
+castbad2|int main(void) { int x = 1; return (int x)4; }
+int_float|int float x;
+int_float_l|int main(void) { int float x = 1; return x; }
+int_const_float|int const float x;
+long3|long long long x;
+short_long|short long x;
+sig_uns|signed unsigned x;
+long_float|long float x;
+long_char|long char x;
+short_double|short double x;
+uns_float|unsigned float x;
+td_tu|typedef int T U;
+td_tu_l|int main(void) { typedef int T U; T x = 1; return x; }
+td_int|typedef int T; T int x;
+td_long|typedef int T; long T x;
+dots|int s = ...;
+dots_r|int f(void) { return ...; }
+plusplus|int s = + +;
+plusplus_r|int f(void) { return + +; }
+mulsemi|int s = 3 *;
+mulsemi_r|int f(void) { return 3 *; }
+noname|int (int g(int), int k) { return k; }
+nevercalled2|static int h(unknown p) { return 1; }
+dead_ret|static int h(void) { return 0 1; }
+glob_ab|int a b;
+glob_a_b2|int a, b c;
+glob_star|int *a *b;
+glob_init|int a = 1 2;
+glob_init_id|int x; int *a = &x x;
+glob_paren|int a) ;
+glob_brk|int a] ;
+glob_lit|int 3;
+glob_x|3;
+glob_dim|int a[3 4];
+glob_dim2|int a[3)];
+loc_ab|int main(void) { int a b; return 0; }
+loc_ab2|int main(void) { int a, b c; return 0; }
+loc_star|int main(void) { int *a *b; return 0; }
+loc_dim|int main(void) { int a[3 4]; return 0; }
+loc_unknown|int main(void) { foo x; return 0; }
+stmt_ab|int main(void) { int a = 1, b = 2; a b; return 0; }
+stmt_paren|int main(void) { int a = 1; a); return 0; }
+stmt_brk|int main(void) { int a = 1; a]; return 0; }
+stmt_close|int main(void) { ); return 0; }
+if_ab|int f(int a, int b) { if (a b) return 1; return 0; }
+if_noparen|int f(int a) { if a return 1; return 0; }
+if_empty|int f(int a) { if () return 1; return 0; }
+if_ex|int f(int a) { if (a;) return 1; return 0; }
+while_ab|int f(int a, int b) { while (a b) a--; return 0; }
+while_empty|int f(int a) { while () a--; return 0; }
+for_ab|int f(int a) { for (int i = 0; i < a a; i++) a--; return a; }
+for_two|int f(int a) { for (a = 0; a < 3) a++; return a; }
+for_four|int f(int a) { for (a = 0; a < 3; a++; a++) ; return a; }
+for_inc|int f(int a) { for (a = 0; a < 3; a++ 1) ; return a; }
+do_nosemi|int f(int a) { do a--; while (a) return a; }
+do_nowhile|int f(int a) { do a--; return a; }
+do_wab|int f(int a) { do a--; while (a a); return a; }
+switch_ab|int f(int a) { switch (a a) { case 1: return 1; } return a; }
+case_ab|int f(int a) { switch (a) { case 1 2: return 1; } return a; }
+case_nocolon|int f(int a) { switch (a) { case 1 return 1; } return a; }
+case_semi|int f(int a) { switch (a) { case 1; return 1; } return a; }
+default_nocolon|int f(int a) { switch (a) { default return 1; } return a; }
+else_only|int f(int a) { else return 1; return a; }
+goto_ab|int f(int a) { goto L 1; L: return a; }
+goto_ab2|int f(int a) { goto L L; L: return a; }
+goto_semi|int f(int a) { goto ; return a; }
+goto_nosemi|int f(int a) { goto L L: return a; }
+break_x|int f(int a) { while (a) { break a; } return a; }
+break_nosemi|int f(int a) { while (a) { break } return a; }
+cont_x|int f(int a) { while (a) { continue 1; } return a; }
+call_ab|int g(int); int f(int a) { return g(a a); }
+call_lit|int g(int, int); int f(int a) { return g(1 2); }
+call_trail|int g(int); int f(int a) { return g(a,); }
+call_lead|int g(int); int f(int a) { return g(,a); }
+call_ab3|int g(int, int); int f(int a) { return g(a, a a); }
+printf_ab|int printf(const char *, ...); int f(int a) { return printf("x" a); }
+printf_ab2|int printf(const char *, ...); int f(int a) { return printf("%d", a a); }
+idx_ab|int f(int *a) { return a[1 2]; }
+idx_ab2|int f(int *a, int i) { return a[i i]; }
+idx_empty|int f(int *a) { return a[]; }
+mem_num|struct S { int a; }; int f(struct S *s) { return s->1; }
+mem_none|struct S { int a; }; int f(struct S *s) { return s->; }
+mem_dot|struct S { int a; }; int f(struct S s) { return s..a; }
+mem_paren|struct S { int a; }; int f(struct S s) { return s.(a); }
+cond_noc|int f(int a) { return a ? 1; }
+cond_ab|int f(int a) { return a ? 1 2 : 3; }
+cond_two|int f(int a) { return a ? 1 : 2 : 3; }
+paren_ab|int f(int a) { return (a a); }
+paren_empty|int f(int a) { return (); }
+paren_semi|int f(int a) { return (a;); }
+cast_none|int f(int a) { return (int); }
+cast_expr2|int f(int a) { return (int)a a; }
+assign_ab|int f(int a) { a = 1 2; return a; }
+assign_none|int f(int a) { a = ; return a; }
+binop2|int f(int a) { return a * / a; }
+binop3|int f(int a) { return a < > a; }
+unary_end|int f(int a) { return !; }
+tilde|int f(int a) { return a ~ a; }
+excl|int f(int a) { return a ! a; }
+decl_semi_none|int f(int a) { int b = a return b; }
+decl_nosemi|int f(int a) { int b return a; }
+decl_nosemi2|int a int b;
+fn_noparen|int f(int a { return a; }
+fn_x|int f(int a) x { return a; }
+fn_3|int f(int a) 3 { return a; }
+fn_semi|int f(void) return 1;
+fn_nosemi|int f(void) int g(void);
+params_lead|int f(,int a) { return a; }
+params_trail|int f(int a,) { return a; }
+params_semi|int f(int a;) { return a; }
+params_lit|int f(int a, 3) { return a; }
+params_dots|int f(int a, ..) { return a; }
+params_dots2|int f(int a, ... int b) { return a; }
+params_dot3b|int f(int a ...) { return a; }
+struct_nosemi2|struct S { int a int b; };
+struct_unk|struct S { foo a; }; struct S s; int f(void) { return s.a; }
+struct_colon2|struct S { int a : 3 : 4; }; struct S s; int f(void) { return s.a; }
+struct_eq_u|struct S { int a = 3; }; struct S s; int f(void) { return s.a; }
+struct_paren|struct S { int a); };
+struct_num|struct 3 { int a; };
+struct_anon2|struct S T { int a; };
+enum_nocomma|enum E { A, , B };
+enum_num|enum E { 3 };
+enum_eq|enum E { A = };
+enum_semi|enum E { A; B };
+enum_empty|enum E { };
+init_dbl|int a[2] = { 1,, 2 };
+init_lead|int a[2] = { ,1 };
+init_semi|int a[2] = { 1; };
+init_desig|struct S { int a; } s = { .a 1 };
+init_desig2|struct S { int a; } s = { . = 1 };
+init_desig3|struct S { int a; } s = { .a = };
+init_desig4|int a[2] = { [1 = 3 };
+init_desig5|int a[2] = { [1] = 3 4 };
+init_desig_l|int f(void) { struct S { int a; } s = { .a = 1 2 }; return s.a; }
+init_desig_id|int f(int x) { struct S { int a; } s = { .a = x x }; return s.a; }
+init_aft|int a[2] = { 1, 2 } 3;
+init_aft2|int a[2] = { 1, 2 } b;
+init_aft_l|int f(void) { int a[2] = { 1, 2 } b; return a[0]; }
+init_aft_s|struct S { int a; } s = { 1 } { 2 };
+init_scalar|int f(void) { int a = { 1 2 }; return a; }
+init_scalar_id|int f(int x) { int a = { x x }; return a; }
+init_str|char s[] = "a" 3;
+init_str2|char s[] = { "a" 3 };
+init_str_l|int f(void) { char s[] = "a" 3; return s[0]; }
+init_ptrs|int x; int *p[2] = { &x &x };
+init_fp|double d[2] = { 1.0 2.0 };
+init_fp2|double d = 1.0 2.0;
+complit|struct S { int a, b; }; int f(void) { return ((struct S){ 1 2 }).a; }
+sizeof_ab|int f(int a) { return sizeof a a; }
+sizeof_none|int f(int a) { return sizeof; }
+sizeof_empty|int f(int a) { return sizeof(); }
+alignof_lit|int f(int a) { return _Alignof(int 3); }
+offs_ab|struct S { int a; }; int f(void) { return __builtin_offsetof(struct S, a a); }
+va_ab|int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n n); return 0; }
+vaarg_ab|int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int int); }
+vaarg_ab2|int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int 3); }
+generic_ab|int f(int a) { return _Generic(a, int: 1 2); }
+generic_ab2|int f(int a) { return _Generic(a, int 3: 1); }
+generic_ab3|int f(int a) { return _Generic(a a, int: 1); }
+sa_ab|_Static_assert(1 1, "x");
+sa_nosemi|_Static_assert(1, "x") int x;
+sa_x|_Static_assert(1, "x" 3);
+sa_lead|_Static_assert(1, 3);
+fnptr_ab|int (*p q)(void);
+fnptr_ab2|int (*p)(int a b);
+fnptr_ab3|int (*p)(void) q;
+fnptr_l|int f(void) { int (*p q)(void) = 0; return p != 0; }
+fnptr_l2|int f(void) { int (*p)(void) q = 0; return p != 0; }
+td_fnptr|typedef int (*F)(int) G;
+td_arr|typedef int A[3] B;
+td_lit|typedef int A 3;
+td_eq|typedef int A = 3;
+td_unk|typedef foo A;
+td_l_eq|int f(void) { typedef int A = 3; return sizeof(A); }
+ext_l_ab|int f(void) { extern int x y; return x; }
+static_l_ab|int f(void) { static int x y; return x; }
+static_l_init|int f(void) { static int x = 1 2; return x; }
+static_l_init2|int f(void) { static int x[2] = { 1 2 }; return x[0]; }
+label_ab|int f(void) { L M: return 1; }
+label_num|int f(void) { 3: return 1; }
+kr_ab|int f(a b) int a, b; { return a; }
+kr_ab2|int f(a) int a a; { return a; }
+kr_lit|int f(a) int a; 3 { return a; }
+kr_lit2|int f(a) int a 3; { return a; }
+stmtexpr|int f(void) { return ({ 1 2; }); }
+stmtexpr2|int f(void) { return ({ int a = 1; a a; }); }
+comma_op|int f(int a) { return a, ; }
+comma_op2|int f(int a) { return , a; }
+arrow_lit|int f(int *a) { return a-> 3; }
+incr_lit|int f(int a) { return a++ 3; }
+incr_id|int f(int a) { return a++ a; }
+str_id|const char *f(int a) { return "x" a; }
+str_num|const char *f(int a) { return "x" 3; }
+id_str|const char *f(int a) { return a "x"; }
+paren_id|int f(int a) { return (a) a; }
+paren_lit|int f(int a) { return (a) 3; }
+brk_id|int f(int *a) { return a[0] a[1]; }
+brk_lit|int f(int *a) { return a[0] 3; }
+call_id|int g(void); int f(int a) { return g() a; }
+call_lit2|int g(void); int f(int a) { g() 3; return a; }
+call_call|int g(void); int f(int a) { g() g(); return a; }
+call_nosemi|int g(void); int f(int a) { g() return a; }
+assign_nosemi|int f(int a) { a = 3 return a; }
+incr_nosemi|int f(int a) { a++ return a; }
+assign_nosemi_brace|int f(int a) { if (a) { a = 3 } return a; }
+incr_nosemi_brace|int f(int a) { if (a) { a++ } return a; }
+ret_nosemi|int f(int a) { return a }
+ret_nosemi2|int f(int a) { if (a) { return a } return 1; }
+call_nosemi_brace|int g(void); int f(int a) { if (a) { g() } return a; }
+decl_nosemi_brace|int f(int a) { if (a) { int b = 3 } return a; }
+decl_nosemi_brace2|int f(int a) { if (a) { int b } return a; }
+glob_nosemi|int x
+glob_nosemi2|int x = 3
+glob_nosemi3|int f(void)
+struct_dnosemi|struct S { int a; }
+struct_dnosemi2|struct S { int a; } int f(void) { return 1; }
+unary_star|int f(int *a) { return *; }
+addr_none|int f(int *a) { return a == &; }
+inc_none|int f(int a) { ++; return a; }
+plusplus_d|double x = + +;
+mulsemi_d|double x = 3 *;
+semi_call|int g(int); int f(int x) { x = g(1) g(2); return x; }
+sizeof_ab2|int f(int a) { return sizeof(a a); }

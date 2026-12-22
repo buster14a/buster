@@ -264,6 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 21u, "" },
     { "label_diff", 11u, "" },
     { "packed_bitfield", 1u, "" },
+    { "paren_declarators", 1u, "" },
     { "paren_str", 2u, "" },
     { "pointee_addr", 1u, "" },
     { "prefetch", 7u, "" },
