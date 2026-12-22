@@ -684,8 +684,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `wf_eval_global_addr_cold`, so parentheses, casts and constant conditionals work around them. A
     `WfLabelDataFixup` holds the two labels, the added constant and the range of differences that the element and
     every cast can hold, and `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. A
-    value outside the range fails the unit (`does not fit its initializer element`), including a negative one in an
-    unsigned element under 8 bytes, which clang and gcc wrap; `unsigned long` keeps its bits. An address in an
+    value outside the range fails the unit (`does not fit its initializer element`), including a negative one in
+    `unsigned char` or `unsigned short`. A negative one wraps in `unsigned int`, as in clang and gcc, and
+    `unsigned long` keeps its bits; a cast to `unsigned int` that wrapped can't widen to 8 bytes. An address in an
     element narrower than 8 bytes, a label at file scope, a token left over and any other operation on a label or a
     difference (`/`, `*`, a comparison, a truth test, a floating, `_Bool`, bit-field or pointer element) fail with a
     diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The

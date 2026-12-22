@@ -6,6 +6,7 @@ int ld_int(int);
 int ld_long(int);
 int ld_forms(int);
 int ld_mixed(int, int *);
+int ld_unsigned(int, int *);
 int ld_override(int, long *);
 unsigned ld_big(int, unsigned);
 int ld_many0(int);
@@ -24,6 +25,11 @@ int main(void)
     {
         const int v = ld_mixed(i, &sum);
         printf("mixed %d %d %d\n", i, v, sum);
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        const int v = ld_unsigned(i, &sum);
+        printf("unsigned %d %d %d\n", i, v, sum);
     }
     for (int i = 0; i < 8; i++)
     {

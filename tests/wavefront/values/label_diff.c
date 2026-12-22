@@ -110,6 +110,22 @@ l2:
     return c;
 }
 
+// Negative differences in unsigned int elements wrap as any conversion to unsigned int does.
+int ld_unsigned(int x, int *wrapped)
+{
+    static const unsigned u[] = { &&l1 - &&l3, (unsigned)(&&l2 - &&l3), &&l3 - &&l3 };
+    static const int i[] = { &&l1 - &&l3, (int)(unsigned)(&&l2 - &&l3) };
+    int c = 0;
+    *wrapped = (u[0] > 0x80000000u) + 2 * (u[1] > u[0]) + 4 * (u[0] == (unsigned)i[0]) + 8 * (u[1] == (unsigned)i[1]) + 16 * (i[1] < 0);
+    goto *(&&l3 + (int)u[x]);
+l1:
+    c += 2;
+l2:
+    c += 4;
+l3:
+    return c + 1;
+}
+
 // A later initializer of the same element replaces a difference or an address, and the elements beside it stay.
 union word
 {

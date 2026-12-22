@@ -20822,25 +20822,47 @@ static bool wf_ac_truth_cold(WfAcCtx* c, WfAcVal x)
     return x.sym != 0u || x.v != 0;
 }
 
-// Narrows the label differences x allows to those for which x has a value of the integer type ty, whose conversion
-// then keeps it. `unsigned long` keeps a negative value's bits.
+// Narrows the label differences x allows to those that give x a value from min to max.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_diff_bound_cold(WfAcVal x, __int128 min, __int128 max)
+{
+    WfAcVal r = x;
+    const __int128 lo = min - (__int128)x.v;
+    const __int128 hi = max - (__int128)x.v;
+    // No label difference reaches INT32_MIN or INT32_MAX: an empty range stays empty when clamped to them.
+    const int32_t lo32 = lo < INT32_MIN ? INT32_MIN : (lo > INT32_MAX ? INT32_MAX : (int32_t)lo);
+    const int32_t hi32 = hi < INT32_MIN ? INT32_MIN : (hi > INT32_MAX ? INT32_MAX : (int32_t)hi);
+    r.lo = lo32 > x.lo ? lo32 : x.lo;
+    r.hi = hi32 < x.hi ? hi32 : x.hi;
+    return r;
+}
+
+// x, a label difference of a 32-bit class, before it widens to 64 bits: it must be in that class's range, since the
+// fix-up adds in 64 bits and would not wrap where the class does.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_diff_widen_cold(WfAcVal x)
+{
+    WfAcVal r = x;
+    if (x.cls < 2u)
+    {
+        r = wf_ac_diff_bound_cold(x, x.cls == 1u ? 0 : INT32_MIN, x.cls == 1u ? UINT32_MAX : INT32_MAX);
+    }
+    return r;
+}
+
+// Narrows the label differences x allows to those that convert to the integer type ty. The value must fit, except
+// that a negative one wraps in `unsigned int`, as clang and gcc convert it, and `unsigned long` keeps its bits.
 BUSTER_WF_COLD
 static WfAcVal wf_ac_diff_fit_cold(WfAcVal x, uint32_t ty)
 {
-    WfAcVal r = x;
     const uint32_t size = ty & BUSTER_WF_TY_SIZE_MASK;
     const bool is_unsigned = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const __int128 top = ((__int128)1 << ((UINT32_C(8) << size) - (is_unsigned ? 0u : 1u))) - 1;
+    WfAcVal r = size == 3u ? wf_ac_diff_widen_cold(x) : x;
     if (size < 3u || !is_unsigned)
     {
-        const uint32_t bits = (UINT32_C(8) << size) - (is_unsigned ? 0u : 1u);
-        const __int128 top = ((__int128)1 << bits) - 1;
-        const __int128 lo = (is_unsigned ? 0 : -top - 1) - (__int128)x.v;
-        const __int128 hi = top - (__int128)x.v;
-        // No label difference reaches INT32_MIN or INT32_MAX: an empty range stays empty when clamped to them.
-        const int32_t lo32 = lo < INT32_MIN ? INT32_MIN : (lo > INT32_MAX ? INT32_MAX : (int32_t)lo);
-        const int32_t hi32 = hi < INT32_MIN ? INT32_MIN : (hi > INT32_MAX ? INT32_MAX : (int32_t)hi);
-        r.lo = lo32 > x.lo ? lo32 : x.lo;
-        r.hi = hi32 < x.hi ? hi32 : x.hi;
+        const __int128 bottom = is_unsigned ? (size == 2u ? INT32_MIN : 0) : -top - 1;
+        r = wf_ac_diff_bound_cold(r, bottom, top);
     }
     return r;
 }
@@ -20934,6 +20956,15 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     if (diff && !((bk == WF_TOK_PLUS && (lp || rp)) || (bk == WF_TOK_MINUS && rp)))
     {
         wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported operation on a difference of two label addresses");
+    }
+    else if (diff)
+    {
+        const uint32_t cls = wf_const_common(l.cls, r.cls);
+        const WfAcVal n = l.sub != 0u ? r : l;
+        res = l.sub != 0u ? l : r;
+        res = cls >= 2u ? wf_ac_diff_widen_cold(res) : res;
+        res.v = (int64_t)(bk == WF_TOK_PLUS ? (uint64_t)res.v + (uint64_t)n.v : (uint64_t)res.v - (uint64_t)n.v);
+        res.cls = (uint8_t)cls;
     }
     else if (labels && bk == WF_TOK_MINUS && l.kind == r.kind && (l.kind == WF_AC_INT || (wf_ac_scale_cold(eng, l.ty) == 1 && wf_ac_scale_cold(eng, r.ty) == 1)))
     {

@@ -1440,7 +1440,13 @@ done <<'UNITS'
 does not fit its initializer element|static const short t[] = { &&c - &&a }
 does not fit its initializer element|static const short t[] = { &&a - &&c }
 does not fit its initializer element|static const unsigned short t[] = { &&a - &&b }
-does not fit its initializer element|static const unsigned t[] = { &&a - &&b }
+does not fit its initializer element|static const unsigned char t[] = { &&a - &&b }
+does not fit its initializer element|static const unsigned t[] = { &&b - &&a + 0xffffffffL }
+does not fit its initializer element|static const long t[] = { (unsigned)(&&a - &&b) }
+does not fit its initializer element|static const long t[] = { (unsigned)(&&b - &&a) - 100000 }
+does not fit its initializer element|static const unsigned long t[] = { (unsigned)(&&a - &&b) + 1L }
+|static const long t[] = { (unsigned)(&&b - &&a) + 1L }
+|static const unsigned t[] = { &&a - &&b, (unsigned)(&&a - &&b) + 1 }
 does not fit its initializer element|static const signed char t[] = { &&b - &&a }
 does not fit its initializer element|static const char t[] = { 0, &&a - &&a + 128 }
 does not fit its initializer element|static const long t[] = { (short)(&&c - &&a) }
