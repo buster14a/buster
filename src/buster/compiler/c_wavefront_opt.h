@@ -346,6 +346,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_PARAMS_LAZY UINT16_C(0x0200)
 #define BUSTER_WF_OPT_FN_KEEP UINT16_C(0x0400)
 #define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
+#define BUSTER_WF_OPT_FN_OLD_STYLE UINT16_C(0x1000) // no prototype: arguments arrive after the default promotions (#5926)
 
 typedef struct WfOptFnDesc WfOptFnDesc;
 struct WfOptFnDesc
@@ -373,6 +374,7 @@ struct WfOptFnDesc
     uint8_t fp_contract;
     uint8_t fenv_access;
     uint8_t pad0[3];
+    uint64_t kr_float_mask; // WfFnJob's: K&R float parameters whose incoming ABI value is promoted double (#5882)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;

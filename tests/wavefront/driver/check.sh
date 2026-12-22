@@ -2,7 +2,8 @@
 # usage: tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]
 # The drivers' command line (#5301, #5324), against clang where it decides:
 #  1. each rejected option, separate and joined, with and without -o, exits non-zero, names the option and writes no
-#     object; an option's operand is never compiled as an input;
+#     object; an option's operand is never compiled as an input; the removed --hdr-cache and --no-hdr-cache likewise,
+#     by buster-wf-opt (beside BUSTER_WF_CC) too;
 #  2. each ignored option leaves the object byte-identical; -pthread, -std= and -ffreestanding give clang's values;
 #  3. include search: -iquote, -I, -isystem, the system directories, -idirafter, joined and separate, and -oFILE;
 #  4. depfiles: -MD and -MMD list clang's files (after realpath) for single units and for a batch whose later units
@@ -84,6 +85,19 @@ for spec in -E -S -M -MM -MG -m32 -mx32 -mno-red-zone -funsigned-char -fno-signe
                 fail "$(basename "$drv") wrote an object for rejected $*: $(cd rej && ls ./*.o)"
             fi
         done
+    done
+done
+# The removed header cache on disk (#5825) is an unknown option to all three drivers.
+for drv in "$cc" "$wf" "$(dirname "$cc")/buster-wf-opt"; do
+    for opt in "--hdr-cache hc" --no-hdr-cache; do
+        rm -rf rej && mkdir rej && cp t.c rej/
+        if (cd rej && "$drv" $opt -c t.c -o o.o) > err.txt 2>&1; then
+            fail "$(basename "$drv") accepted $opt"
+        elif ! grep -qF -- "unsupported option '${opt%% *}'" err.txt; then
+            fail "$(basename "$drv") rejected $opt without naming it: $(head -1 err.txt)"
+        elif [ -e rej/o.o ] || [ -e rej/hc ]; then
+            fail "$(basename "$drv") wrote a file for rejected $opt"
+        fi
     done
 done
 for drv in "$cc" "$wf"; do
