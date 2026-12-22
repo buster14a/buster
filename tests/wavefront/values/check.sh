@@ -191,6 +191,11 @@
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).
+# paren_str.c initializes character arrays from string literals in parentheses (#5892), directly and by macros, nested,
+# concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
+# literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
+# file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
+# included.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -347,6 +352,7 @@ nested_regs
 numeric_literals
 packed_bitfield
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -449,6 +455,7 @@ narrow_cast
 nested_regs
 numeric_literals
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -538,6 +545,28 @@ done
 printf '#if defined(__PRAGMA_REDEFINE_EXTNAME) || defined(__GCC_ASM_FLAG_OUTPUTS__) || defined(__GCC_HAVE_DWARF2_CFI_ASM) || defined(__STDC_EMBED_FOUND__) || defined(__SEG_FS) || defined(__SEG_GS)\n#error unsupported capability macro defined\n#endif\nint predefines_absent;\n' > "$out/predefines_absent.c"
 if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
     echo "predefines: an unsupported compiler-capability macro is defined"
+    bad=$((bad + 1))
+fi
+# A string literal in parentheses initializes a character array as the bare literal does (#5892): the same object, so
+# the same section bytes, offsets and symbol sizes.
+cat > "$out/paren_str_same.c" <<'EOF'
+char a[] = P("ab");
+char b[] = P("cd");
+static char c[] = P("ef");
+char d[4] = P("gh");
+unsigned long n = sizeof a;
+const char e[] = P(P("i" "j"));
+__WCHAR_TYPE__ w[] = P(L"kl");
+char f[] = {P("mn"),};
+char g[][4] = {P("op"), {P("q")}};
+struct { char s[4]; int n; } r[] = {P("r"), 1, {P("s"), 2}};
+_Thread_local char t[] = P("tu");
+char* p = c;
+EOF
+if ! "$cc" -c -w '-DP(s)=(s)' "$out/paren_str_same.c" -o "$out/paren_str_same_paren.o" ||
+   ! "$cc" -c -w '-DP(s)=s' "$out/paren_str_same.c" -o "$out/paren_str_same_bare.o" ||
+   ! cmp "$out/paren_str_same_paren.o" "$out/paren_str_same_bare.o"; then
+    echo "paren_str: parentheses around a string literal initializer change the object"
     bad=$((bad + 1))
 fi
 # Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
