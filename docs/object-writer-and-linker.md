@@ -3456,9 +3456,26 @@ unchanged. A failed prune restores the output arena and leaves the result
 untouched. An all-discarded section stays empty; the pass does not invent a
 terminator. The original section endpoint has an explicit mapping.
 
+`ld.lld -r` discards a second copy of a COMDAT function but keeps its FDE, an
+orphan, whose relocations it leaves as `R_X86_64_NONE` without a symbol; GNU
+`ld -r` removes the FDE and leaves such relocations at the offset of the one
+before them. The pass drops an FDE with only an `R_X86_64_NONE` at its
+initial-address field, as lld and GNU ld do
+([#5987](https://github.com/buster14a/buster/issues/5987)); a Develop build of
+this repository joins its parts with `ld.lld -r`.
+
 `foreign_unwind_link.c` applies this only to selected objects with discarded
-COMDAT sections, before canonical names and relocation requirements are
-finished. It remaps retained symbols and their extents. A section symbol at
+COMDAT or excluded sections, before canonical names and relocation requirements
+are finished. An ordinary conversion doesn't look for orphans, since reading
+every `.eh_frame`'s relocations that early took 0.5% of a link of 512 objects.
+When the relocations' import stores fewer fixups than there are relocations,
+some were `R_X86_64_NONE`: only then does `foreign_unwind_orphans` look through
+the frames taken whole, and if one may hold an orphan, the conversion is made
+again with those frames pruned too, so such a link takes it twice.
+`buster-ld`'s daemon relinks when the unwind records of a pruned object change,
+since its output doesn't hold the section's bytes.
+
+The adapter remaps retained symbols and their extents. A section symbol at
 zero names the compact section even if its first original record was dropped.
 References with nonzero addends into a changed unwind fragment are currently
 refused because their address-expression bias is not retained. Local labels

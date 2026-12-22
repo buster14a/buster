@@ -7,6 +7,9 @@
 // including personalities and LSDAs, follow their owning record, never decide its liveness. Input bytes, symbols,
 // relocations and section maps remain unchanged. Output bytes, relocations and interval maps belong to the arena.
 //
+// An orphan, an FDE with a relocation of type and symbol 0 (R_X86_64_NONE) at FDE+8 instead, is one ld.lld -r left of a
+// function it discarded (buster#5987): it drops, as an FDE of a section without an atom does.
+//
 // The supported records are the writer's DWARF32 zR/zPLR family, with PC-relative sdata4 or sdata8 FDE addresses. Personalities
 // and LSDAs support fixed absolute 4/8-byte pointers or PC-relative 4-byte pointers, optionally indirect. Unsupported
 // encodings, ambiguous ownership, overlapping fields and malformed records fail before publishing output. Variable
@@ -96,6 +99,8 @@ struct ForeignUnwindState
     uint8_t fde_width;
     bool kept;
     bool auxiliary_relocated;
+    // An FDE with an R_X86_64_NONE of no symbol at its initial address.
+    bool orphan;
 };
 
 static ForeignUnwindResult foreign_unwind_fail(ForeignUnwindError error, uint64_t offset, uint32_t relocation)
@@ -111,6 +116,41 @@ static Elf64_Rela foreign_unwind_relocation(const ForeignUnwindInput* input, uin
 {
     Elf64_Rela result;
     memcpy(&result, (const char*)input->relocations + (uint64_t)index * sizeof(result), sizeof(result));
+    return result;
+}
+
+// Whether an .eh_frame's relocations may leave an orphan: one of type and symbol 0 at another offset than the entry
+// before it. GNU ld -r removes a discarded function's FDE, and moves its relocations to the offset of the entry before
+// them. 8 entries at a time, of which only r_info is tested until one is 0.
+static bool foreign_unwind_orphans(String8 relocations)
+{
+    const uint64_t count = relocations.length / sizeof(Elf64_Rela);
+    bool result = false;
+    for (uint64_t first = 0; !result && first < count; first += 8)
+    {
+        const char* at = relocations.pointer + first * sizeof(Elf64_Rela);
+        const uint32_t entries = count - first < 8 ? (uint32_t)(count - first) : 8;
+        const uint32_t words = _bzhi_u32(UINT32_MAX, entries * 3);
+        // r_info is the second word of each three.
+        const __mmask8 infos0 = (__mmask8)(words & 0x92);
+        const __mmask8 infos1 = (__mmask8)(words >> 8 & 0x24);
+        const __mmask8 infos2 = (__mmask8)(words >> 16 & 0x49);
+        const __m512i words0 = _mm512_maskz_loadu_epi64(infos0, at);
+        const __m512i words1 = _mm512_maskz_loadu_epi64(infos1, at + 64);
+        const __m512i words2 = _mm512_maskz_loadu_epi64(infos2, at + 128);
+        const uint32_t zero = (uint32_t)_mm512_mask_testn_epi64_mask(infos0, words0, words0) |
+                              (uint32_t)_mm512_mask_testn_epi64_mask(infos1, words1, words1) << 8 |
+                              (uint32_t)_mm512_mask_testn_epi64_mask(infos2, words2, words2) << 16;
+        for (uint32_t left = zero; BUSTER_UNLIKELY(left != 0) && !result; left &= left - 1)
+        {
+            const uint64_t entry = first + (uint32_t)__builtin_ctz(left) / 3;
+            uint64_t offset = 0;
+            uint64_t previous = 0;
+            memcpy(&offset, relocations.pointer + entry * sizeof(Elf64_Rela), sizeof(offset));
+            memcpy(&previous, relocations.pointer + (entry != 0 ? entry - 1 : 0) * sizeof(Elf64_Rela), sizeof(previous));
+            result = entry == 0 || offset != previous;
+        }
+    }
     return result;
 }
 
@@ -585,6 +625,14 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                 result.relocation = i + 1;
             }
         }
+        else if (r_info == 0)
+        {
+            const uint32_t r = foreign_unwind_record_at(&built, r_offset);
+            if (r < built.record_count && built.records[r].kind == FOREIGN_UNWIND_FDE && r_offset == built.records[r].old_offset + 8)
+            {
+                states[r].orphan = true;
+            }
+        }
     }
     if (result.error == FOREIGN_UNWIND_ERROR_NONE && (!ordered || !disjoint_inline))
     {
@@ -638,11 +686,12 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
     for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
     {
         ForeignUnwindRecord* record = &built.records[r];
-        if (record->kind == FOREIGN_UNWIND_FDE && states[r].pc == 0)
+        const bool orphan = states[r].orphan && states[r].pc == 0;
+        if (record->kind == FOREIGN_UNWIND_FDE && states[r].pc == 0 && !orphan)
         {
             result = foreign_unwind_fail(FOREIGN_UNWIND_ERROR_MALFORMED, record->old_offset + 8, 0);
         }
-        if (states[r].auxiliary_width != 0 && !states[r].auxiliary_relocated)
+        if (states[r].auxiliary_width != 0 && !states[r].auxiliary_relocated && !orphan)
         {
             uint64_t pointer = 0;
             memcpy(&pointer, bytes + states[r].auxiliary, states[r].auxiliary_width);
