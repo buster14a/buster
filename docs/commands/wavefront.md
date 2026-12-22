@@ -733,6 +733,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     checked at every tile target and compiled in `san` as `variadic_long_double`'s is. Every pairing names
     `-march=x86-64`: a gcc whose default target has AVX passes the vector in a register. No call is in a function with a
     variable length array: clang `-O0` itself doesn't align the area there, though gcc does.
+  - `double_vector_callee.c`, `double_vector_caller.c` ([#6048](https://github.com/buster14a/buster/issues/6048)): the two
+    sides of calls with a vector of one `double`, which clang and gcc pass in memory, unlike the other vectors of 8 bytes:
+    named, variadic, through a pointer, after the integer registers, with an over-aligned typedef (which doesn't move it), and
+    as a member of structures, a union and arrays, which also return in memory. It is paired as `variadic_long_double` is, and
+    again without gcc under `-DDV_BARE_RETURN`: the vector itself returns in `xmm0` for clang and wavefront and in memory for
+    gcc. Checked at every tile target and compiled in `san`.
   - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
     soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
     subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,

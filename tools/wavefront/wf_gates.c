@@ -4780,6 +4780,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
+                                "double_vector_callee",
+                                "double_vector_caller",
                                 "elide",
                                 "fold64",
                                 "fold_reloc",

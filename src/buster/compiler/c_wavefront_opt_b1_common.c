@@ -3363,26 +3363,32 @@ static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
     return result;
 }
 
-// System V's class of the aggregate WTY, with its size in *SIZE; refuses the ones the IR can't say.
+// System V's class of the aggregate WTY as an argument or, if IS_RETURN, a return value, with its size in *SIZE; refuses
+// the ones the IR can't say.
 BUSTER_WF_COLD
-static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t* size)
+static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, bool is_return, uint32_t* size)
 {
     _Static_assert((uint32_t)WF_SYSV_EMPTY == WF_IR_ABI_EMPTY && (uint32_t)WF_SYSV_MEMORY == WF_IR_ABI_MEMORY &&
                        (uint32_t)WF_SYSV_X87 == WF_IR_ABI_X87 && (uint32_t)WF_SYSV_INT == WF_IR_ABI_INT &&
                        (uint32_t)WF_SYSV_SSE_INT == WF_IR_ABI_SSE_INT && (uint32_t)WF_SYSV_VEC16 == WF_IR_ABI_VEC16,
                    "the IR's classes are the engine's");
     uint32_t cls = wf_sysv_struct_class(fc->eng, wty);
+    const uint32_t align = wf_sysv_stack_align(fc->eng, wty, cls);
     *size = wf_type_byte_size(fc->eng, wty);
+    if (cls == WF_SYSV_DOUBLE1)
+    {
+        cls = is_return ? WF_SYSV_SSE : WF_SYSV_MEMORY;
+    }
     if (cls == WF_SYSV_NONE || cls > WF_SYSV_VEC16)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
         cls = WF_SYSV_MEMORY;
     }
-    if ((cls == WF_SYSV_MEMORY || cls == WF_SYSV_X87) && wf_type_align(fc->eng, wty) > 16u)
+    if ((cls == WF_SYSV_MEMORY || cls == WF_SYSV_X87) && align > 16u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 16 bytes");
     }
-    return cls == WF_SYSV_MEMORY && wf_type_align(fc->eng, wty) == 16u ? (uint8_t)WF_IR_ABI_MEMORY16 : (uint8_t)cls;
+    return cls == WF_SYSV_MEMORY && align == 16u ? (uint8_t)WF_IR_ABI_MEMORY16 : (uint8_t)cls;
 }
 
 // Whether a value of type WTY is a char or a short with a sign.
@@ -3394,11 +3400,11 @@ static bool wf_b1_narrow_signed(const WfB1FnCtx* fc, uint32_t wty)
 
 // Appends the descriptor of an aggregate that a call passes or returns. *FIRST is 1 + the first one's index.
 BUSTER_WF_COLD
-static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t* first)
+static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, bool is_return, uint32_t* first)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     uint32_t size = 0u;
-    const uint8_t cls = wf_b1_abi_class(fc, wty, &size);
+    const uint8_t cls = wf_b1_abi_class(fc, wty, is_return, &size);
     if (ssa->const_pool_count >= ssa->const_pool_cap || ssa->const_pool_count >= (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many aggregate arguments");
@@ -3621,13 +3627,13 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     uint32_t described = 0u;
                     if (ret_irty == WF_IR_TY_AGG)
                     {
-                        wf_b1_abi_describe(fc, ret_wty, &described);
+                        wf_b1_abi_describe(fc, ret_wty, true, &described);
                     }
                     for (uint32_t i = 0u; i < nargs; i += 1u)
                     {
                         if (wf_opt_ssa_val_ty(fc->ssa, mat_args[i]) == WF_IR_TY_AGG)
                         {
-                            wf_b1_abi_describe(fc, wf_ty_strip_bitfield(args[i].wf_ty), &described);
+                            wf_b1_abi_describe(fc, wf_ty_strip_bitfield(args[i].wf_ty), false, &described);
                         }
                     }
                     const uint32_t call_meta = (described << BUSTER_WF_IR_CALL_ABI_SHIFT) | (is_variadic || !prototyped ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u) |
@@ -3972,7 +3978,7 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
                 uint32_t size = 0u;
-                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, &size) << BUSTER_WF_IR_ABI_SHIFT;
+                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, true, &size) << BUSTER_WF_IR_ABI_SHIFT;
             }
             (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, rid, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                      0u, 0u, meta);
@@ -4089,7 +4095,7 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
                 uint32_t size = 0u;
-                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, &size);
+                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, true, &size);
                 fn_flags |= BUSTER_WF_IR_FN_RETURNS_AGG;
                 fn_flags |= cls == WF_IR_ABI_MEMORY || cls == WF_IR_ABI_MEMORY16 ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
             }
