@@ -5415,20 +5415,6 @@ __attribute__((cold, noinline)) static void foreign_win_versioned(ForeignWinner*
     }
 }
 
-// The name's flags that a reference sets, a byte for each kind of reference: bit 0 of the kind is a weak one, bit 1 a
-// regular object's and bit 2 a TLS symbol's. One shift in place of a choice for each, as most of a link's records are references.
-#define BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS (BUSTER_FOREIGN_NAME_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_REFERENCED)
-#define BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS (BUSTER_FOREIGN_NAME_WEAK_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED)
-#define BUSTER_FOREIGN_REFERENCE_FLAGS                                                                      \
-    ((uint64_t)BUSTER_FOREIGN_NAME_REFERENCED |                                                             \
-     (uint64_t)BUSTER_FOREIGN_NAME_WEAK_REFERENCED << 8 |                                                   \
-     (uint64_t)(BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS | BUSTER_FOREIGN_NAME_PLAIN_REFERENCED) << 16 |       \
-     (uint64_t)(BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS | BUSTER_FOREIGN_NAME_PLAIN_REFERENCED) << 24 |         \
-     (uint64_t)(BUSTER_FOREIGN_NAME_REFERENCED | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 32 |                \
-     (uint64_t)(BUSTER_FOREIGN_NAME_WEAK_REFERENCED | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 40 |           \
-     (uint64_t)(BUSTER_FOREIGN_REFERENCE_STRONG_FLAGS | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 48 |         \
-     (uint64_t)(BUSTER_FOREIGN_REFERENCE_WEAK_FLAGS | BUSTER_FOREIGN_NAME_TLS_REFERENCED) << 56)
-
 // Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
 static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinner* winner, ForeignCommonPool* commons, const Foreign* foreign, const ForeignRound* round,
                                                                      const ForeignRecord* record, bool check_discard)
@@ -5514,11 +5500,12 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
     else
     {
         const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
+        uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
+        flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
         // The mark is a reference's type; a definition taken as a reference (discarded or excluded) has its own read.
-        const bool taken = (record->tag & BUSTER_FOREIGN_TAG_CLASS) != (uint32_t)class;
-        const bool tls = BUSTER_UNLIKELY(taken) ? ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS : marked;
-        const uint32_t kind = (class != FOREIGN_CLASS_REFERENCE ? 1u : 0u) | (regular ? 2u : 0u) | (tls ? 4u : 0u);
-        const uint8_t flags = (uint8_t)(BUSTER_FOREIGN_REFERENCE_FLAGS >> (8 * kind));
+        const bool referenced = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == (uint32_t)class;
+        const bool tls_reference = referenced ? marked : ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS;
+        flags |= (uint8_t)(tls_reference ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : regular ? BUSTER_FOREIGN_NAME_PLAIN_REFERENCED : 0);
         winner->common_and_flags |= flags;
     }
 }
