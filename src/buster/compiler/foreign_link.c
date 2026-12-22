@@ -5402,7 +5402,14 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         // Zero again: the conversion's pushes expect what a fresh arena gives.
         arena_rewind(arena, saved);
         arena_rewind(name_arena, saved_names);
+        uint64_t first[FOREIGN_LINK_PHASES];
+        memcpy(first, output->phase_nanoseconds, sizeof(first));
         result = foreign_link_build_once(output, foreign, arena, name_arena, kind, interpreter, defer_undefined, options, &orphans);
+        for (uint32_t phase = 0; phase < FOREIGN_LINK_PHASES; phase += 1)
+        {
+            // Each phase's time is both conversions'.
+            output->phase_nanoseconds[phase] += first[phase];
+        }
     }
     return result;
 }
