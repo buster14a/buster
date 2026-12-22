@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Test helper for the wavefront manifest protocol (#5307), compiled by tests/wavefront/driver/check.sh.
+// Test helper for the wavefront manifest protocol (#5307), compiled by wf_gates --fixture driver.
 //   manifest_tool write FILE          reads five tab-separated fields per line (src, obj, dep, target, id)
 //                                     and writes a WFMAN001 length-delimited binary manifest to FILE.
 //   manifest_tool report FILE         validates a WFREP001 report and prints "request<TAB>status<TAB>diagnostic"
