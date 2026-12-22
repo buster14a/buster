@@ -63,6 +63,7 @@ layouts and placements with clang, and `unwind.c`'s
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
+| `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
@@ -937,7 +938,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and unused macro bodies holding them, which compile. An empty constant, `'''` (a quote between quotes), a raw
     newline between quotes, or a constant cut short at a newline or the end fails with a diagnostic in code, macro
     bodies and `#if`, while an unused macro body or skipped group keeps it; the 3-byte path's `wf_char3_mid_lut`
-    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80.
+    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80. A closed
+    constant that clang refuses fails only where it survives macro expansion or stands in a `#if`
+    ([below](#preprocessing-tokens-by-macro-place-5895)).
   - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
     `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
     (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
@@ -2397,6 +2400,37 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Preprocessing tokens by macro place (#5895)
+
+A constant has to be valid only if it survives macro expansion or stands in a `#if` (C17 5.1.1.2 phases 4 and 7).
+Until then it is a spelling, which `#` copies, an unused parameter drops and a skipped group ignores. So **no code
+that runs before expansion may refuse a token for its value**: it keeps the token with its source text, and one place
+after expansion refuses it.
+
+- **Character constants:** `wf_char_const_cold` takes `keep` from every caller that makes a token. It then gives a
+  constant that clang refuses as `BUSTER_WF_CHAR_BAD`, and the token is a `WF_TOK_SPELL` naming its text. The
+  readers of a `WF_TOK_SPELL`'s value (`wf_restore_spelled_ints` before lowering, the `#if` evaluators) reach
+  `wf_pp_spell_lit_value_cold`, which decodes it again without `keep` and fails with clang's reason. A constant cut
+  short by the end of its line still fails at once, since the rest of the line is no token.
+- **Stray bytes** (#5450): always a `WF_TOK_STRAY`, which `wf_reject_stray_tile_cold` refuses after expansion and
+  `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
+  with `C(x)` giving `x`, the call only exists after an expansion.
+- **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
+
+`wf_pptok` checks the rule as a matrix, 100 spellings in 30 places, so that a class of tokens or a kind of place is
+tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
+
+- **Run:** `tests/wavefront/pptok/check.sh BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
+  on four CPUs: 3,000 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+- **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
+  wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
+  way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
+- **Where clang and gcc differ**, `expected.tsv` has both answers (`CLANG || GCC`). Either is right, and a third fails.
+- **To add a spelling or a place**, edit the tables in `wf_pptok.c` and write the answers again with
+  `wf_pptok --refresh clang gcc tests/wavefront/pptok/expected.tsv`. Without that the check fails on the cells that
+  have no answer. When a bug is about one spelling, add the spellings like it, not only the one reported. Leave out
+  units whose behaviour is undefined, such as one that stringizes a lone `\`.
 
 ## C17 diagnostic pairs (#5636)
 

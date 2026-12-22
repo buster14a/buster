@@ -102,13 +102,17 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
     if (q < lim && src[q] == '\'')
     {
         // Fast path for the common one-character and simple-two-byte escapes. Multi-character, wide
-        // UTF-8 and long escapes still go through wf_char_const_cold.
-        if (q + 2u < lim && src[q + 1u] != '\\' && src[q + 2u] == '\'')
+        // UTF-8 and long escapes still go through wf_char_const_cold, and so does all that clang refuses, whose
+        // token was kept until here (#5895): a u8 constant, an empty one before another quote, and a lone byte
+        // above 0x7f behind a prefix.
+        const bool plain = q == off;
+        const bool simple_prefix = plain || src[off] == 'L';
+        if (simple_prefix && q + 2u < lim && src[q + 1u] != '\\' && src[q + 1u] != '\'' && src[q + 2u] == '\'' && (plain || src[q + 1u] < 0x80u))
         {
             const uint32_t v = (uint32_t)src[q + 1u];
             result = (int64_t)(q != off ? v : (int32_t)(int8_t)v);
         }
-        else if (q + 3u < lim && src[q + 1u] == '\\' && src[q + 3u] == '\'')
+        else if (simple_prefix && q + 3u < lim && src[q + 1u] == '\\' && src[q + 3u] == '\'')
         {
             const uint8_t e = src[q + 2u];
             uint32_t v = 0u;
@@ -136,11 +140,11 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
                 case '7': v = (uint32_t)(e - '0'); break;
                 default: simple = false; break;
             }
-            result = simple ? (int64_t)(int32_t)v : (int64_t)(int32_t)wf_char_const_cold(eng, src, q, lim).value;
+            result = simple ? (int64_t)(int32_t)v : (int64_t)(int32_t)wf_char_const_cold(eng, src, q, lim, false).value;
         }
         else
         {
-            const WfCharConst cc = wf_char_const_cold(eng, src, q, lim);
+            const WfCharConst cc = wf_char_const_cold(eng, src, q, lim, false);
             result = (int64_t)(int32_t)cc.value;
         }
     }
@@ -217,8 +221,9 @@ static inline __m512i wf_spell_load8(const uint8_t* src, const uint32_t* offs, u
 // Decodes the n WF_TOK_SPELL literals at src + offs[] in registers, eight at a time, a literal a quadword lane, and
 // stores each value at datas[pos[]] (#5704). A lane holds its literal's value when the literal is `0x` or `0X`, one
 // to eight hex digits and a byte that is no identifier character, under 2^31, or a plain one-character constant
-// without a backslash; wf_pp_spell_lit_value_cold finds any other. offs[] is readable, and names source bytes, up to
-// the next multiple of 8 past n.
+// whose character is no backslash and no quote (`'''` starts with an empty constant, #5895);
+// wf_pp_spell_lit_value_cold finds any other. offs[] is readable, and names source bytes, up to the next multiple of 8
+// past n.
 // A lane loads BUSTER_WF_SPELL_WINDOW bytes before any test, where the scalar reader stops at src_arena_cap. The
 // window is always mapped: every offset here is below src_arena_cap (the walk gives any other the value 0), and
 // wf_engine_init_ex maps src_arena_cap + BUSTER_WF_HUGE_PAGE bytes, of which aligning the arena to 2 MiB takes at
@@ -260,7 +265,8 @@ static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t
                                 _mm512_test_epi64_mask(end, _mm512_set1_epi64(0xff)) &
                                 _mm512_testn_epi64_mask(hex_value, _mm512_set1_epi64(INT64_C(0x80000000)));
         const __mmask8 char_ok = _mm512_cmpeq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00ff)), _mm512_set1_epi64(0x270027)) &
-                                 _mm512_cmpneq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00)), _mm512_set1_epi64(0x5c00));
+                                 _mm512_cmpneq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00)), _mm512_set1_epi64(0x5c00)) &
+                                 _mm512_cmpneq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00)), _mm512_set1_epi64(0x2700));
         const __m512i char_value = _mm512_srai_epi64(_mm512_slli_epi64(a, 48), 56);
         _Alignas(32) uint32_t vals[8];
         _mm256_store_si256((__m256i*)(void*)vals, _mm512_cvtepi64_epi32(_mm512_mask_mov_epi64(hex_value, char_ok, char_value)));
@@ -5029,15 +5035,31 @@ static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint
     return result;
 }
 
+// The character constant whose quote is at buf[qpos], as token *t of a directive's or an argument's text, where t holds
+// all but its kind, length and data; returns the offset past its closing quote. Its prefix starts at buf[start], and
+// src_off is where it may be spelled in eng->src (#5448); one that clang refuses is copied there if it is not (#5895).
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_pp_char_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t qpos, uint32_t len, uint32_t start, uint32_t src_off, WfPpTok* t)
+{
+    const WfCharConst cc = wf_char_const_cold(eng, buf, qpos, len, true);
+    const uint32_t n = (uint32_t)(cc.end - start);
+    const uint32_t off = cc.ty == BUSTER_WF_CHAR_BAD ? wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off) : wf_lit_src_at(eng, buf + start, src_off, n);
+    t->kind = WF_TOK_INT;
+    t->len = (uint8_t)(cc.end - qpos);
+    t->data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_INT, &t->kind, off);
+    return (uint32_t)cc.end;
+}
+
 // A macro body's character constant token: a u or U constant is a WF_TOK_INT64 pool entry for its type, while a
-// plain or L constant is WF_TOK_SPELL naming its source text so it costs no pool entry (#5448).
+// plain or L constant, or one that clang refuses (#5895), is WF_TOK_SPELL naming its source text so it costs no pool
+// entry (#5448).
 BUSTER_WF_COLD
 static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t* out_kind,
                                           const uint8_t* text, uint32_t n, uint32_t src_off)
 {
     uint32_t result;
     const uint32_t off = wf_pp_lit_src_keep_cold(eng, text, n, src_off);
-    if (cc.ty != 0u)
+    if (cc.ty != 0u && cc.ty != BUSTER_WF_CHAR_BAD)
     {
         *out_kind = WF_TOK_INT64;
         if (off == UINT32_MAX)
@@ -5604,15 +5626,9 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                         continue;
                     }
                     // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
-                    uint32_t cval = 0u;
-                    const uint64_t endq = wf_char_tok_tagged_cold(eng, buf, qpos, len, &cval, p, cur_off);
-                    out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - qpos), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
-                    if (BUSTER_UNLIKELY((int32_t)cval < 0))
-                    {
-                        out[n - 1u].kind = WF_TOK_INT64;
-                        out[n - 1u].data = cval & 0x7fffffffu;
-                    }
-                    p = (uint32_t)endq;
+                    out[n] = (WfPpTok){ .kind = WF_TOK_INT, .len = 0u, .flags = fl, .hs_len = 0u, .data = 0u, .src_off = cur_off, .hs_off = 0u };
+                    p = wf_pp_char_tok_cold(eng, buf, qpos, len, p, cur_off, &out[n]);
+                    n += 1u;
                     continue;
                 }
             }
@@ -5705,9 +5721,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - p), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
             if (BUSTER_UNLIKELY((int32_t)cval < 0))
             {
-                // '\377' is -1, and an INT token's value is below 2^31 (#5419).
-                const WfCharConst cc = { .end = endq, .value = cval, .ty = 0u };
-                out[n - 1u].data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_INT, &out[n - 1u].kind, wf_lit_src_at(eng, buf + p, cur_off, (uint32_t)(endq - p)));
+                // '\377' is -1, and an INT token's value is below 2^31 (#5419); one that clang refuses is kept (#5895).
+                (void)wf_pp_char_tok_cold(eng, buf, p, len, p, cur_off, &out[n - 1u]);
             }
 
             p = (uint32_t)endq;
@@ -8870,7 +8885,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         }
                         // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419),
                         // and keeps its source spelling for `#` (#5448).
-                        const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes);
+                        const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes, true);
                         uint8_t ck = WF_TOK_INT;
                         const uint32_t clen = (uint32_t)(cc.end - p);
                         const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp + p, clen, cur_off);
