@@ -29,7 +29,7 @@ runs:
       id: reduced
       if: steps.reduced-cache.outputs.cache-hit == 'true'
       shell: bash
-      run: &verify |
+      run: |
         set -euo pipefail
         clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
         if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-tools"; then
