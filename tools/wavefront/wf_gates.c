@@ -941,14 +941,30 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
 // distinct instructions, with branch targets and no-op padding's prefixes taken off, are assembled again. glibc and
 // libgcc, in the same static executable, ask the CPU themselves before their own such code (the RTM string functions,
 // XSAVEC in the lazy binder, the shadow stack in the unwinder): their functions with any have names that start with an
-// underscore, which C reserves for them and the engine's don't, but for the two __wrap_ functions. Five instructions
-// that -march=znver5 adds end the list: as must refuse each, or this check would pass whatever it was given.
+// underscore, which C reserves for them and the engine's don't, but for the two __wrap_ functions.
+// An object of known code goes through the same steps first (BUSTER_WF_HOST_ISA_PROBE), and exactly its out_ functions
+// must be reported, or this check could pass whatever it was given.
+#define BUSTER_WF_HOST_ISA_PROBE \
+    "out_sse4a: insertq $0,$8,%xmm0,%xmm1\n" \
+    "out_vnni_vex: {vex} vpdpwssd %ymm0,%ymm1,%ymm2\n" \
+    "out_ifma: vpmadd52luq %zmm0,%zmm1,%zmm2\n" \
+    "out_monitorx: monitorx\n" \
+    "out_mwaitx: mwaitx\n" \
+    "out_prefetchw: prefetchw (%rax)\n" \
+    "__wrap_out: insertq %xmm0,%xmm1\n" \
+    "in_vnni_evex: {evex} vpdpwssd %ymm0,%ymm1,%ymm2\n" \
+    "in_vnni_zmm: vpdpwssd %zmm0,%zmm1,%zmm2\n" \
+    "in_branch: jne in_branch\n call out_sse4a\n nopw %cs:0x0(%rax,%rax,1)\n fisttpll (%rax)\n" \
+    "__libc_own: xtest\n"
+
 static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
 {
     char* argv_isa[] = {
         "/bin/sh", "-c",
         "export LC_ALL=C\n"
-        "objdump -d --no-show-raw-insn \"$1\" > \"$2.dis\" || exit 1\n"
+        "scan()\n"
+        "{\n"
+        "objdump -d --no-show-raw-insn \"$1\" > \"$2.dis\" || return 1\n"
         "awk -F'\\t' -v source=\"$2.s\" '\n"
         "    /^[0-9a-f]+ <.*>:$/ { name = $0; sub(/^[^<]*</, \"\", name); sub(/>:$/, \"\", name); next }\n"
         "    NF >= 2 {\n"
@@ -959,19 +975,18 @@ static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const cha
         "        if (!(text in line)) { line[text] = ++count; print text > source }\n"
         "        if (!((text, name) in seen)) { seen[text, name] = 1; print line[text] \"\\t\" name \"\\t\" text }\n"
         "    }\n"
-        "    END { printf \"insertq %%xmm0,%%xmm1\\n{vex} vpdpwssd %%ymm0,%%ymm1,%%ymm2\\nmwaitx %%eax,%%ecx,%%ebx\\nprefetchw (%%rax)\\n\" > source\n"
-        "          printf \"vpmadd52luq %%zmm0,%%zmm1,%%zmm2\\n\" > source }\n"
-        "' \"$2.dis\" > \"$2.functions\" || exit 1\n"
-        "test -s \"$2.functions\" || { echo 'no code' > \"$2\"; exit 1; }\n"
+        "' \"$2.dis\" > \"$2.functions\" || return 1\n"
+        "test -s \"$2.functions\" || { echo 'no code' > \"$2\"; return 1; }\n"
         "as --64 -march=" BUSTER_WF_HOST_ISA_AS " -o /dev/null \"$2.s\" 2> \"$2.as\"\n"
         "sed -n 's/^.*\\.s:\\([0-9][0-9]*\\): Error: .*$/\\1/p' \"$2.as\" | sort -u > \"$2.refused\"\n"
-        "last=$(wc -l < \"$2.s\")\n"
-        "for back in 0 1 2 3 4; do\n"
-        "    grep -qx \"$((last - back))\" \"$2.refused\" || { echo \"as took '$(sed -n \"$((last - back))p\" \"$2.s\")', which the features don't hold:\"; head -n 3 \"$2.as\"; }\n"
-        "done > \"$2\"\n"
-        "awk -F'\\t' 'NR == FNR { refused[$1] = 1; next } ($1 in refused) && ($2 !~ /^_/ || $2 ~ /^__wrap_/) { print $2 \": \" $3 }' \"$2.refused\" \"$2.functions\" >> \"$2\"\n"
-        "test ! -s \"$2\"",
-        "sh", (char*)exe, (char*)report, NULL,
+        "awk -F'\\t' 'NR == FNR { refused[$1] = 1; next } ($1 in refused) && ($2 !~ /^_/ || $2 ~ /^__wrap_/) { print $2 \": \" $3 }' \"$2.refused\" \"$2.functions\" > \"$2\"\n"
+        "}\n"
+        "printf '%s' \"$3\" | as --64 -o \"$2.probe.o\" - && scan \"$2.probe.o\" \"$2.probe\" || { echo 'the probe was not scanned' > \"$2\"; exit 1; }\n"
+        "found=$(sed 's/:.*//' \"$2.probe\" | sort | tr '\\n' ' ')\n"
+        "want='__wrap_out out_ifma out_monitorx out_mwaitx out_prefetchw out_sse4a out_vnni_vex '\n"
+        "test \"$found\" = \"$want\" || { echo \"the probe reported '$found', not '$want'\" > \"$2\"; exit 1; }\n"
+        "scan \"$1\" \"$2\" && test ! -s \"$2\"",
+        "sh", (char*)exe, (char*)report, BUSTER_WF_HOST_ISA_PROBE, NULL,
     };
     const bool result = wf_run_proc(argv_isa, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
     if (result)
