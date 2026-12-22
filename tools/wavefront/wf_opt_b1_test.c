@@ -832,6 +832,46 @@ static bool b1_run_float128_refusal(void)
     return ok;
 }
 
+// Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
+// alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
+static bool b1_run_label_diff_refusal(void)
+{
+    static const char* const src =
+        "int plain(int x) { static const void *const t[] = { &&a, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_int(int x) { static const int t[] = { &&a - &&a, &&b - &&a }; goto *(&&a + t[x]); a: x += 2; b: return x; }\n"
+        "int d_cast(int x) { static const long t[] = { (long)&&a, (long)&&b }; goto *(void *)t[x]; a: x += 2; b: return x; }\n"
+        "int d_off(int x) { static const void *const t[] = { &&a + 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_one(int x) { static const long t = &&b - &&a; goto *(&&a + t * x); a: x += 2; b: return x; }\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [label_diff_refusal]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint32_t fi = 0u;
+        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 5u && st.refused_fns == 4u &&
+             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 4u && b1_find_func_by_name(&mod, "plain", &fi);
+        if (ok)
+        {
+            printf("[label_diff_refusal] PASS (4 of 5 fns refused as unsupported_expr, the plain label table built)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u (want 5, 4, 4 and an IR body for plain)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
 // ---------------------------------------------------------------------------
@@ -1675,6 +1715,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_float128_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_label_diff_refusal())
         {
             all_ok = false;
         }

@@ -692,7 +692,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `.tdata` even if its bytes are all zero. The compound literals it names have static storage duration and go to
     `.data` with their own relocations. A thread-local object named in a static initializer, an array too, is refused
     as not a compile-time constant. `check.sh` also wants the relocations in `.rela.tdata` alone, and
-    `wf_opt_b1_test`'s `tls_addr` case checks that the B1 IR gives them to the right objects.
+    `wf_opt_b1_test`'s `tls_addr` case checks that the B1 IR gives them to the right objects. `tls_label.c` replaces
+    elements of thread-local and shared label tables whose relocations have the same indexes: a fix-up's `is_tls`
+    chooses its table. Both fixtures also run as `buster-wf-opt -O2` compiles them.
+  - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
+    initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
+    constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
+    conditionals work around them. A `WfLabelDataFixup` holds the two labels and the element's width, and
+    `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. What a difference may do
+    follows clang: its element has 4 or 8 bytes, a negative one wraps in `unsigned int`, a cast may not widen it or
+    take it below 4 bytes, and arithmetic on it (`+ 1` included), a comparison, a truth test or a floating, `_Bool`,
+    bit-field or pointer element is refused. Two exceptions, where clang stores a wrong value: the offset in
+    `(&&a + 4) - &&b` is kept, and labels cast to pointers to wider types can't be subtracted. A value past a 4-byte
+    element, an address in an element narrower than 8 bytes, a label at file scope and a token left over fail with a
+    diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The
+    table holds 1,024 elements a function and an element past it fails the unit; functions of one tile used to share
+    it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
+    `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
+    static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -1436,9 +1453,9 @@ which value matched, the table's one `jmp` only which label, and that switch's v
 
 ## Inline assembly templates (#5574)
 
-`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,
-`pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87 `fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/
-`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
+`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (the empty one
+(below), `pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87
+`fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
 assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
 `wf_fail_file_scope_asm_cold`; neither writes an object.
 
@@ -1450,8 +1467,8 @@ says. `syscall` takes at most one `"=a"` output and the inputs `"a"`, `"D"`, `"S
 variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `"+a"`, `"=b"` (or `"=r"` in clang's
 `<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
 input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
-refused. Until this matching, musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was
-compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
+refused, and so are `asm goto` and a statement whose operand lists don't parse. Until this matching, musl's
+`a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
@@ -1460,6 +1477,33 @@ paths (lock, trylock while held, unlock, reacquire) against clang's objects, whi
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
+
+**The empty template** (#5856) has no instruction, so its statement does what its operands ask for
+(`wf_lower_empty_asm_cold`): it evaluates the outputs' objects, then the inputs, each once and in the order written,
+and then stores the tied values, so crossed ties read every input first. A `"+"` operand is tied to itself, a memory
+operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A plain
+variable in a register of its own, or a local that isn't `volatile`, and a constant need no code when they aren't
+tied, so musl's barriers keep their bytes; a file-scope or static variable in a register operand is read, since its
+name doesn't record `volatile` (#5862).
+
+- **Constraints:** `r`, `q`, `Q`, `R`; `a`, `b`, `c`, `d`, `S`, `D`; `x`, `v`; `t`; `m`, `o`; `i`, `n` (inputs);
+  `g`, `X`; any mix of them, `&`, and alternatives (`"+r,m"`) on operands that aren't tied. An input is tied by the
+  output's number or `[name]`, or by naming the same single register (`"=a"(x) : "a"(y)`).
+- **Tied values:** an integer or pointer is truncated or **zero-extended** to its output's width whatever its sign, as
+  gcc and clang do at `-O0` (gcc leaves the upper bits of a narrow *rvalue* unspecified; the engine follows clang). A
+  `_Bool` output takes the low byte. A floating, `__int128`, struct, union or vector value needs an output of its own
+  type (`__int128` also truncates to an integer). A bit-field output keeps its width's low bits.
+- **An output with no tied input** has an unspecified value in C: its object is evaluated and keeps its old value.
+- **Refused:** the forms where gcc and clang differ or one refuses (a floating value tied to another type, a
+  `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
+  another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
+  variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
+  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
+  refused in those forms too.
+
+`tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
+bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
+`gcc -O0`; `check.sh` compares it with clang and checks the refusals.
 
 ## Aggregate zeroing through xmm15, copies through r11 (#5287)
 
