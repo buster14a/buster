@@ -1298,7 +1298,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
     char* argv_ok[] = {
         "buster-wf-opt", "--wf-opt", "-O3", "-march=x86-64-v4", "-mavx512vbmi", "-mvpclmulqdq",
         "-ffp-contract=off", "-fno-math-errno", "-fno-strict-aliasing", "-fwrapv",
-        "--opt-strict", "--opt-verify", "--bisect-fn=2..7", "-c", "dummy.c", NULL,
+        "--opt-strict", "--opt-verify=checks.jsonl", "--bisect-fn=2..7", "-c", "dummy.c", NULL,
     };
     for (int i = 1; argv_ok[i] != NULL; i += 1)
     {
@@ -1310,7 +1310,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
     if (cli.error_count != 0u || ccfg.opt_level != WF_OPT_O3 || ccfg.arch != WF_OPT_ARCH_V4 ||
         ccfg.fp_contract != WF_OPT_FP_CONTRACT_OFF || !ccfg.no_math_errno ||
         !ccfg.strict_aliasing_explicit || ccfg.strict_aliasing || !ccfg.wrapv ||
-        !ccfg.opt_strict || !ccfg.opt_verify || !ccfg.bisect_active || ccfg.bisect_lo != 2u || ccfg.bisect_hi != 7u ||
+        !ccfg.opt_strict || !ccfg.opt_verify || ccfg.record_path == NULL || strcmp(ccfg.record_path, "checks.jsonl") != 0 || !ccfg.bisect_active || ccfg.bisect_lo != 2u || ccfg.bisect_hi != 7u ||
         (ccfg.isa_on & (BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_VPCLMULQDQ)) !=
             (BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_VPCLMULQDQ))
     {

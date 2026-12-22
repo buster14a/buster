@@ -752,6 +752,146 @@ static bool wf_opt_isa_control(const WfGateCfg* cfg)
     return ok;
 }
 
+// --opt-verify=FILE with a FILE that the compile reads or writes too is refused before anything is changed (#6014): the
+// input by three names and a hard link, a second input, an -include file, the object with and without -o, and the depfile.
+static bool wf_opt_record_collisions(const WfGateCfg* cfg)
+{
+    static const char text[] = "int one(void) { return 1; }\n";
+    static const char* const files[] = { "one.c", "two.c", "first.h", "one.o", "out.o", "one.d" };
+    static const struct
+    {
+        const char* record;
+        const char* args[6];
+    } cases[] = {
+        { "one.c", { "one.c" } },
+        { "../opt_collide/./one.c", { "one.c" } },
+        { "symbolic", { "one.c" } },
+        { "hard", { "one.c" } },
+        { "two.c", { "one.c", "two.c" } },
+        { "first.h", { "-include", "first.h", "one.c" } },
+        { "one.o", { "one.c" } },
+        { "./out.o", { "one.c", "-o", "out.o" } },
+        { "new.o", { "one.c", "-o", "./new.o" } }, // neither is there yet
+        { "one.d", { "-MD", "one.c" } },
+        { "new.d", { "-MD", "-MF", "./new.d", "one.c" } },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    const uint32_t file_count = sizeof(files) / sizeof(files[0]);
+    char dir[PATH_MAX], path[PATH_MAX + 16], link_path[PATH_MAX + 16], log[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%.4000s/opt_collide", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%.4000s/opt_collide.log", cfg->tmp_dir);
+    bool ok = wf_mkdir_p(dir);
+    for (uint32_t f = 0u; f < file_count; f += 1u)
+    {
+        snprintf(path, sizeof(path), "%s/%s", dir, files[f]);
+        ok = ok && wf_write_text(path, text);
+    }
+    snprintf(path, sizeof(path), "%s/one.c", dir);
+    snprintf(link_path, sizeof(link_path), "%s/symbolic", dir);
+    (void)unlink(link_path);
+    ok = ok && symlink("one.c", link_path) == 0;
+    snprintf(link_path, sizeof(link_path), "%s/hard", dir);
+    (void)unlink(link_path);
+    ok = ok && link(path, link_path) == 0;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        char option[64];
+        char* av[12] = { (char*)cfg->wf_opt_cc_bin, "-O2", option, "-c" };
+        snprintf(option, sizeof(option), "--opt-verify=%s", cases[i].record);
+        for (uint32_t a = 0u; a < 6u && cases[i].args[a] != NULL; a += 1u)
+        {
+            av[4u + a] = (char*)cases[i].args[a];
+        }
+        ok = wf_run_proc(av, dir, NULL, log, log, NULL, 0u, 30u) == 1 && wf_file_has(log, "names the same file as");
+        for (uint32_t f = 0u; f < file_count; f += 1u)
+        {
+            struct stat st;
+            snprintf(path, sizeof(path), "%s/%s", dir, files[f]);
+            ok = ok && stat(path, &st) == 0 && st.st_size == (off_t)strlen(text) && wf_file_has(path, text);
+        }
+        snprintf(path, sizeof(path), "%s/new.o", dir);
+        ok = ok && !wf_path_exists(path);
+        snprintf(path, sizeof(path), "%s/new.d", dir);
+        ok = ok && !wf_path_exists(path);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s with an input or output of that name must be refused, and every file stay as it was:\n", option);
+            wf_print_file_tail(log, 1024u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] --opt-verify=FILE (#6014): the object's hash, its functions and why four of them weren't verified; a compile that fails leaves no old record, "
+               "and %u names of a file of the compile's own are refused PASS\n", count);
+    }
+    return ok;
+}
+
+// --opt-verify=FILE writes one record of each object (#6014): its hash, as sha256sum has it, how many functions it has and how
+// many were verified, and the others by reason. A unit that fails leaves no record, nor one of an earlier compile, and an error of
+// the command line changes no file.
+static bool wf_opt_records(const WfGateCfg* cfg)
+{
+    static const char* const wanted[] = {
+        "\"mode\":\"O2\",\"tool\":\"buster-wf-opt --opt-verify\"",
+        "\"verdict\":\"pass\",\"first_failure\":null,\"functions\":5,\"checked\":1,\"fallbacks\":["
+        "{\"count\":1,\"reason\":\"--bisect-fn leaves it out\",\"first_function\":\"early\"},"
+        "{\"count\":2,\"reason\":\"inline assembly, mfence\",\"first_function\":\"fence\"},"
+        "{\"count\":1,\"reason\":\"a complex value\",\"first_function\":\"complex\"}]}\n",
+    };
+    char src[2][PATH_MAX], obj[2][PATH_MAX], log[PATH_MAX], record[PATH_MAX], option[PATH_MAX + 32], cmd[PATH_MAX + 64], hash[160] = "\"object_sha256\":\"";
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(src[i], sizeof(src[i]), "%s/opt_record_%u.c", cfg->tmp_dir, i);
+        snprintf(obj[i], sizeof(obj[i]), "%s/opt_record_%u.o", cfg->tmp_dir, i);
+    }
+    snprintf(log, sizeof(log), "%s/opt_record.log", cfg->tmp_dir);
+    snprintf(record, sizeof(record), "%s/opt_record.jsonl", cfg->tmp_dir);
+    snprintf(option, sizeof(option), "--opt-verify=%s", record);
+    snprintf(cmd, sizeof(cmd), "sha256sum '%s'", obj[0]);
+    char* good[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--bisect-fn=1..9", option, "-c", src[0], "-o", obj[0], NULL };
+    bool ok = wf_write_text(src[0], "int early(int x) { return x + 2; }\n"
+                                    "static inline int unused(int x) { return x; }\n"
+                                    "int fence(int x) { __asm__(\"mfence\"); return x; }\n"
+                                    "int fence2(int x) { __asm__(\"mfence\"); return x; }\n"
+                                    "int complex(double _Complex* z) { return *z == 1.0; }\n"
+                                    "int made(int x) { return x * 3 + 1; }\n") &&
+              wf_write_text(src[1], "int refused(\n") && wf_run_proc(good, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    FILE* const fp = ok ? popen(cmd, "r") : NULL;
+    const size_t at = strlen(hash);
+    ok = fp != NULL && fread(hash + at, 1u, 64u, fp) == 64u && ok;
+    hash[at + 64u] = '\0';
+    if (fp != NULL)
+    {
+        (void)pclose(fp);
+    }
+    ok = ok && wf_file_has(record, hash) && wf_file_has(record, wanted[0]) && wf_file_has(record, wanted[1]);
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: --opt-verify=FILE must record the object, five functions, one of them verified, and why the others aren't:\n");
+        wf_print_file_tail(log, 1024u);
+        wf_print_file_tail(record, 2048u);
+    }
+    // In turn: a unit that doesn't compile and an output that can't be read back, which leave the record file empty; a record that
+    // can't be written; and -O0, an error of the command line, which like the others changes no file.
+    static const char* const what[4] = { "a unit that doesn't compile", "an output that can't be read back", "a record that can't be written", "-O0" };
+    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+    {
+        char* bad[] = {
+            (char*)cfg->wf_opt_cc_bin, i == 3u ? "-O0" : "-O2", i == 2u ? "--opt-verify=/dev/full" : option, "-c", src[i == 0u ? 1u : 0u], "-o", i == 1u ? "/dev/null" : obj[1], NULL,
+        };
+        struct stat st;
+        ok = wf_write_text(record, "old") && wf_write_text(obj[1], "old") && wf_run_proc(bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 1 && stat(record, &st) == 0 &&
+             (st.st_size == 0) == (i < 2u) && wf_path_exists(obj[1]) == (i == 1u || i == 3u);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: --opt-verify=FILE with %s must fail, and leave %s:\n", what[i], i < 2u ? "no old record" : i == 2u ? "no object" : "every file as it was");
+            wf_print_file_tail(log, 1024u);
+        }
+    }
+    return ok && wf_opt_record_collisions(cfg);
+}
+
 // --opt-verify runs its checkers on each optimized function, and says so, and without it nothing runs them (#5524). That they
 // find faults is wf_opt_ir_test's and wf_opt_b2_test --faults' to show.
 static bool wf_opt_verifies(const WfGateCfg* cfg)
@@ -920,6 +1060,7 @@ static bool wf_opt_diff_self_test(const WfGateCfg* cfg)
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
+    const bool records = wf_opt_records(cfg);
     const bool room = wf_opt_room(cfg);
     const bool diff = wf_opt_diff_self_test(cfg);
     const bool refusals = wf_opt_refusals(cfg);
@@ -931,7 +1072,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && room && diff && refusals && late && isa && unseen && abi && wide_local && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_local && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------

@@ -152,6 +152,7 @@ struct WfOptCfg
     uint64_t isa_on;
     uint64_t isa_off;
     uint64_t isa_mask;
+    const char* record_path; // --opt-verify=FILE's, which the driver writes, or NULL
 };
 
 // ---------------------------------------------------------------------------
@@ -539,6 +540,8 @@ struct WfOptCtx
     WfOptWideFn wide_old_style[BUSTER_WF_OPT_MAX_WIDE_FNS];
     uint32_t wide_call_count;
     uint32_t wide_old_style_count;
+    // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
+    void (*fell_back)(const char* name, uint32_t length, const char* why);
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     void* b1_sink;
 #endif

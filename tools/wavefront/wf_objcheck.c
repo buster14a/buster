@@ -1199,6 +1199,7 @@ static int oc_check(const OcOptions* opt, const WfRecordRun* run)
     uint32_t checked = 0u;
     uint32_t fallbacks = 0u;
     uint32_t unexpected = 0u;
+    bool written = true;
     for (uint32_t i = 0u; ok && i < count; i += 1u)
     {
         const WfRecord* const r = &records[i];
@@ -1218,10 +1219,12 @@ static int oc_check(const OcOptions* opt, const WfRecordRun* run)
         }
         if (out != NULL)
         {
-            wf_record_write(out, run, paths[i], r);
+            static char text[BUSTER_WF_RECORD_TEXT];
+            const size_t length = wf_record_text(text, sizeof(text), run, paths[i], r);
+            written = written && length != 0u && fwrite(text, 1u, length, out) == length;
         }
     }
-    if (out != NULL && (ferror(out) != 0) + (fclose(out) != 0) != 0)
+    if (out != NULL && (fclose(out) != 0 || !written))
     {
         fprintf(stderr, "wf_objcheck: can't write '%s'\n", opt->record);
         ok = false;
