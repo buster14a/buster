@@ -13,5 +13,6 @@ requirements. [Command index](README.md).
   string moves with it. `test-foreign` runs its tests
   (`foreign_literals_test.c`): programs that check each reference's string, on
   one lane and on several. `--time` has its time as `merge-strings`, and `-Map`
-  lists each pool as LLD does. See
+  lists each pool as LLD does. `buster-ld`'s daemon keeps the merge and patches
+  a string in its place ([driver](driver.md#the-buster-ld-daemon)). See
   [foreign string merging](../../docs/foreign-string-merging.md) for the rules.

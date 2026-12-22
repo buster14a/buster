@@ -898,6 +898,17 @@ struct ExecutableOptions
     bool emit_relocs;
 };
 
+// A CIE of an .eh_frame atom that lost one to the pool (ExecutableOptions.pool_cies): where it is in the atom, the bytes
+// of its record, and the image offset of the CIE that its FDEs point to, which is its own if it stayed.
+typedef struct ExecutableCaptureCie ExecutableCaptureCie;
+struct ExecutableCaptureCie
+{
+    uint32_t offset;
+    uint32_t length;
+    uint32_t place;
+    bool dropped;
+};
+
 typedef struct ExecutableCapture ExecutableCapture;
 struct ExecutableCapture
 {
@@ -946,6 +957,9 @@ struct ExecutableCapture
     // With ExecutableOptions.pool_cies, each atom's bytes in the output, which an .eh_frame atom that lost a CIE has
     // fewer of than its size; null without it.
     uint64_t* atom_kept_sizes;
+    // And the CIEs of each such atom, in the atom's order: atom a's are cies[cie_begin[a]] to cies[cie_begin[a + 1] - 1].
+    uint32_t* cie_begin;
+    ExecutableCaptureCie* cies;
     uint64_t* debug_addresses;
     uint64_t* far_addresses;
     uint32_t* tlsgd_slots;
