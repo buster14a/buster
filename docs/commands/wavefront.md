@@ -2410,10 +2410,10 @@ tested whole. Each cell is a unit of its own, and its answer is the refusal or t
 
 - **Run:** `tests/wavefront/pptok/check.sh BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
   on four CPUs: 3,000 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
-- **`known.tsv`** lists the cells that are known to be wrong, by issue. An unlisted wrong cell fails, and so does a
-  listed one that is right: a fix removes its lines. A crash, a hang, a refusal without a message or an object left
-  behind fails even when listed.
-- **`split`** cells, where clang and gcc differ, are counted and not judged.
+- **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
+  wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
+  way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
+- **Where clang and gcc differ**, `expected.tsv` has both answers (`CLANG || GCC`). Either is right, and a third fails.
 - **To add a spelling or a place**, edit the tables in `wf_pptok.c` and write the answers again with
   `wf_pptok --refresh clang gcc tests/wavefront/pptok/expected.tsv`. Without that the check fails on the cells that
   have no answer. When a bug is about one spelling, add the spellings like it, not only the one reported. Leave out

@@ -11,9 +11,10 @@
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, or a
 // string in quotes), or what went wrong (`broken: ...`). EXPECTED holds one line per spelling and answer:
-// `spelling TAB places TAB answer`. It has every cell once, `split` where clang and gcc disagree, which is not judged.
-// KNOWN holds `issue TAB spelling TAB places` for the cells the driver is known to get wrong. A wrong cell that KNOWN
-// doesn't list fails, and so does a listed one that is right, so a fix removes its lines. A broken cell always fails.
+// `spelling TAB places TAB answer`. It has every cell once; where clang and gcc differ, the answer is `CLANG || GCC`,
+// and either is right. KNOWN holds `issue TAB spelling TAB places TAB answer` for the cells the driver is known to get
+// wrong, with its wrong answer. A wrong cell that KNOWN doesn't list fails, and so does a listed one that is right, so a
+// fix removes its lines, or that is wrong in another way. A broken cell always fails.
 //
 // Layout: the tables; text and files (PptokText, pptok_escape); one unit (pptok_symbol, pptok_compile); all cells
 // (pptok_run); the files (pptok_load); the judge (pptok_judge); the modes (pptok_check, pptok_refresh,
@@ -38,6 +39,7 @@
 #define BUSTER_PPTOK_MAX_JOBS 64u
 #define BUSTER_PPTOK_TIMEOUT_SECONDS 20u
 #define BUSTER_PPTOK_MAX_REPORTS 40u
+#define BUSTER_PPTOK_OR " || "
 #define BUSTER_PPTOK_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
 
 // The spellings. Each is one preprocessing token, or a few where the lexer could join or split them.
@@ -207,7 +209,8 @@ struct PptokText
 typedef struct PptokFile PptokFile;
 struct PptokFile
 {
-    PptokText cell[BUSTER_PPTOK_CELLS]; // empty where the file has no line for the cell
+    PptokText cell[BUSTER_PPTOK_CELLS]; // the answers; empty where the file has no line for the cell
+    PptokText issue[BUSTER_PPTOK_CELLS]; // KNOWN's issues
 };
 
 typedef enum PptokVerdict
@@ -217,6 +220,8 @@ typedef enum PptokVerdict
     BUSTER_PPTOK_SPLIT,
     BUSTER_PPTOK_WRONG,
     BUSTER_PPTOK_FIXED,
+    BUSTER_PPTOK_CHANGED,
+    BUSTER_PPTOK_VERDICTS,
 } PptokVerdict;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -483,13 +488,14 @@ static uint32_t pptok_find_place(const char* name)
     return result;
 }
 
-// Reads lines of three tab-separated fields into out, whose cells hold each line's `value` field; the other two name
-// the spelling (field `spelling`) and, after it, the places. A line that starts with `//` or is empty is skipped. False
-// for a line that names no cell of the tables, a cell with two lines, or, when `all`, a cell with none.
-static bool pptok_load(char* text, const char* name, uint32_t value, uint32_t spelling, bool all, PptokFile* out)
+// Reads EXPECTED's lines (spelling, places, answer) or KNOWN's (issue first) into out. A line that starts with `//` or is
+// empty is skipped. False for a line that names no cell of the tables, a cell with two lines, or, in EXPECTED, a cell
+// with none.
+static bool pptok_load(char* text, const char* name, bool known, PptokFile* out)
 {
     bool ok = true;
     uint32_t line_number = 0u;
+    const uint32_t want = known ? 4u : 3u;
     memset(out, 0, sizeof(*out));
     char* line_save = NULL;
     for (char* line = strtok_r(text, "\n", &line_save); line != NULL; line = strtok_r(NULL, "\n", &line_save))
@@ -497,38 +503,41 @@ static bool pptok_load(char* text, const char* name, uint32_t value, uint32_t sp
         line_number += 1u;
         if (strncmp(line, "//", 2u) != 0)
         {
-            char* field[3] = {
+            char* field[4] = {
                 line,
+                NULL,
                 NULL,
                 NULL,
             };
             uint32_t fields = 1u;
-            for (char* tab = strchr(line, '\t'); tab != NULL && fields < 3u; tab = strchr(tab, '\t'))
+            for (char* tab = strchr(line, '\t'); tab != NULL && fields < want; tab = strchr(tab, '\t'))
             {
                 *tab = '\0';
                 tab += 1;
                 field[fields] = tab;
                 fields += 1u;
             }
-            const uint32_t token = fields == 3u ? pptok_find_token(field[spelling]) : UINT32_MAX;
-            if (token == UINT32_MAX || field[value][0] == '\0' || strlen(field[value]) >= BUSTER_PPTOK_ANSWER_BYTES)
+            const char* const answer = fields == want ? field[want - 1u] : "";
+            const uint32_t token = fields == want ? pptok_find_token(field[want - 3u]) : UINT32_MAX;
+            if (token == UINT32_MAX || answer[0] == '\0' || field[0][0] == '\0' || strlen(answer) >= BUSTER_PPTOK_ANSWER_BYTES || strlen(field[0]) >= BUSTER_PPTOK_ANSWER_BYTES)
             {
-                fprintf(stderr, "%s: entry %u: not a line of three fields with a spelling of the table\n", name, line_number);
+                fprintf(stderr, "%s: entry %u: not a line of %u fields with a spelling of the table\n", name, line_number, want);
                 ok = false;
             }
             char* place_save = NULL;
-            for (char* p = token != UINT32_MAX ? strtok_r(field[spelling + 1u], ",", &place_save) : NULL; ok && p != NULL; p = strtok_r(NULL, ",", &place_save))
+            for (char* p = token != UINT32_MAX ? strtok_r(field[want - 2u], ",", &place_save) : NULL; ok && p != NULL; p = strtok_r(NULL, ",", &place_save))
             {
                 const uint32_t place = pptok_find_place(p);
-                char* const cell = place != UINT32_MAX ? out->cell[token * BUSTER_PPTOK_PLACES + place].bytes : NULL;
-                if (cell == NULL || cell[0] != '\0')
+                const uint32_t cell = place != UINT32_MAX ? token * BUSTER_PPTOK_PLACES + place : UINT32_MAX;
+                if (cell == UINT32_MAX || out->cell[cell].bytes[0] != '\0')
                 {
-                    fprintf(stderr, "%s: entry %u: %s: %s\n", name, line_number, p, cell == NULL ? "not a place of the table" : "the cell has two lines");
+                    fprintf(stderr, "%s: entry %u: %s: %s\n", name, line_number, p, cell == UINT32_MAX ? "not a place of the table" : "the cell has two lines");
                     ok = false;
                 }
                 else
                 {
-                    snprintf(cell, BUSTER_PPTOK_ANSWER_BYTES, "%s", field[value]);
+                    snprintf(out->cell[cell].bytes, BUSTER_PPTOK_ANSWER_BYTES, "%s", answer);
+                    snprintf(out->issue[cell].bytes, BUSTER_PPTOK_ANSWER_BYTES, "%s", known ? field[0] : "");
                 }
             }
         }
@@ -536,7 +545,7 @@ static bool pptok_load(char* text, const char* name, uint32_t value, uint32_t sp
     uint32_t missing = 0u;
     for (uint32_t i = 0u; i < BUSTER_PPTOK_CELLS; i += 1u)
     {
-        missing += all && out->cell[i].bytes[0] == '\0' ? 1u : 0u;
+        missing += !known && out->cell[i].bytes[0] == '\0' ? 1u : 0u;
     }
     if (ok && missing != 0u)
     {
@@ -546,7 +555,7 @@ static bool pptok_load(char* text, const char* name, uint32_t value, uint32_t sp
     return ok;
 }
 
-static bool pptok_load_path(const char* path, uint32_t value, uint32_t spelling, bool all, PptokFile* out)
+static bool pptok_load_path(const char* path, bool known, PptokFile* out)
 {
     size_t size = 0u;
     char* const text = (char*)pptok_read(path, &size);
@@ -555,7 +564,7 @@ static bool pptok_load_path(const char* path, uint32_t value, uint32_t spelling,
     {
         fprintf(stderr, "%s: cannot be read\n", path);
     }
-    ok = ok && pptok_load(text, path, value, spelling, all, out);
+    ok = ok && pptok_load(text, path, known, out);
     free(text);
     return ok;
 }
@@ -563,7 +572,20 @@ static bool pptok_load_path(const char* path, uint32_t value, uint32_t spelling,
 // ---------------------------------------------------------------------------------------------------------------
 // The judge and the modes.
 
-// The verdict on an answer: `known` is the issue of a cell that KNOWN lists, or empty.
+// Whether `got` is the expected answer, or one of the two where clang and gcc differ.
+static bool pptok_is_right(const char* expected, const char* got)
+{
+    const char* const other = strstr(expected, BUSTER_PPTOK_OR);
+    bool result = strcmp(expected, got) == 0;
+    if (other != NULL)
+    {
+        const size_t n = (size_t)(other - expected);
+        result = (strlen(got) == n && memcmp(expected, got, n) == 0) || strcmp(other + strlen(BUSTER_PPTOK_OR), got) == 0;
+    }
+    return result;
+}
+
+// The verdict on an answer: `known` is the wrong answer that KNOWN lists for the cell, or empty.
 static PptokVerdict pptok_judge(const char* expected, const char* got, const char* known)
 {
     PptokVerdict result;
@@ -571,17 +593,15 @@ static PptokVerdict pptok_judge(const char* expected, const char* got, const cha
     {
         result = BUSTER_PPTOK_WRONG;
     }
-    else if (strcmp(expected, "split") == 0)
+    else if (pptok_is_right(expected, got))
     {
-        result = known[0] != '\0' ? BUSTER_PPTOK_FIXED : BUSTER_PPTOK_SPLIT;
-    }
-    else if (strcmp(expected, got) == 0)
-    {
-        result = known[0] != '\0' ? BUSTER_PPTOK_FIXED : BUSTER_PPTOK_RIGHT;
+        const PptokVerdict right = strstr(expected, BUSTER_PPTOK_OR) != NULL ? BUSTER_PPTOK_SPLIT : BUSTER_PPTOK_RIGHT;
+        result = known[0] != '\0' ? BUSTER_PPTOK_FIXED : right;
     }
     else
     {
-        result = known[0] != '\0' ? BUSTER_PPTOK_KNOWN : BUSTER_PPTOK_WRONG;
+        const PptokVerdict listed = strcmp(known, got) == 0 ? BUSTER_PPTOK_KNOWN : BUSTER_PPTOK_CHANGED;
+        result = known[0] != '\0' ? listed : BUSTER_PPTOK_WRONG;
     }
     return result;
 }
@@ -590,14 +610,17 @@ static int pptok_check(const char* cc, const char* expected_path, const char* kn
 {
     PptokFile* const expected = calloc(1u, sizeof(*expected));
     PptokFile* const known = calloc(1u, sizeof(*known));
-    const bool loaded = expected != NULL && known != NULL && pptok_load_path(expected_path, 2u, 0u, true, expected) && pptok_load_path(known_path, 0u, 1u, false, known);
+    const bool loaded = expected != NULL && known != NULL && pptok_load_path(expected_path, false, expected) && pptok_load_path(known_path, true, known);
     const PptokFile* const got = loaded ? pptok_run(cc, jobs) : NULL;
-    uint32_t count[5] = { 0 };
+    uint32_t count[BUSTER_PPTOK_VERDICTS] = { 0 };
+    uint32_t reports = 0u;
     for (uint32_t i = 0u; got != NULL && i < BUSTER_PPTOK_CELLS; i += 1u)
     {
         const PptokVerdict verdict = pptok_judge(expected->cell[i].bytes, got->cell[i].bytes, known->cell[i].bytes);
         count[verdict] += 1u;
-        if ((verdict == BUSTER_PPTOK_WRONG || verdict == BUSTER_PPTOK_FIXED) && count[BUSTER_PPTOK_WRONG] + count[BUSTER_PPTOK_FIXED] <= BUSTER_PPTOK_MAX_REPORTS)
+        const bool fails = verdict == BUSTER_PPTOK_WRONG || verdict == BUSTER_PPTOK_FIXED || verdict == BUSTER_PPTOK_CHANGED;
+        reports += fails ? 1u : 0u;
+        if (fails && reports <= BUSTER_PPTOK_MAX_REPORTS)
         {
             char unit[1024];
             char name[BUSTER_PPTOK_ANSWER_BYTES];
@@ -607,7 +630,11 @@ static int pptok_check(const char* cc, const char* expected_path, const char* kn
             printf("pptok: %s: %s: got %s, clang and gcc %s\n", name, pptok_places[i % BUSTER_PPTOK_PLACES].name, got->cell[i].bytes, expected->cell[i].bytes);
             if (verdict == BUSTER_PPTOK_FIXED)
             {
-                printf("pptok: that is no failure any more: remove the cell from %s in %s\n", known->cell[i].bytes, known_path);
+                printf("pptok: that is no failure any more: remove the cell from %s in %s\n", known->issue[i].bytes, known_path);
+            }
+            else if (verdict == BUSTER_PPTOK_CHANGED)
+            {
+                printf("pptok: %s lists it for %s, wrong in another way: %s\n%s", known_path, known->issue[i].bytes, known->cell[i].bytes, unit);
             }
             else
             {
@@ -615,8 +642,8 @@ static int pptok_check(const char* cc, const char* expected_path, const char* kn
             }
         }
     }
-    const bool ok = got != NULL && count[BUSTER_PPTOK_WRONG] == 0u && count[BUSTER_PPTOK_FIXED] == 0u;
-    printf("pptok: %u spellings in %u places: %u right, %u known failures, %u where clang and gcc differ, %u wrong, %u known failures now right\n", BUSTER_PPTOK_TOKENS, BUSTER_PPTOK_PLACES, count[BUSTER_PPTOK_RIGHT], count[BUSTER_PPTOK_KNOWN], count[BUSTER_PPTOK_SPLIT], count[BUSTER_PPTOK_WRONG], count[BUSTER_PPTOK_FIXED]);
+    const bool ok = got != NULL && reports == 0u;
+    printf("pptok: %u spellings in %u places: %u right, %u like clang or gcc where they differ, %u known failures, %u wrong, %u known failures now right, %u wrong in another way\n", BUSTER_PPTOK_TOKENS, BUSTER_PPTOK_PLACES, count[BUSTER_PPTOK_RIGHT], count[BUSTER_PPTOK_SPLIT], count[BUSTER_PPTOK_KNOWN], count[BUSTER_PPTOK_WRONG], count[BUSTER_PPTOK_FIXED], count[BUSTER_PPTOK_CHANGED]);
     free(expected);
     free(known);
     return ok ? 0 : 1;
@@ -650,7 +677,10 @@ static int pptok_refresh(const char* clang, const char* gcc, const char* path, u
         broken += strncmp(a->cell[i].bytes, "broken", 6u) == 0 || strncmp(b->cell[i].bytes, "broken", 6u) == 0 ? 1u : 0u;
         if (strcmp(a->cell[i].bytes, b->cell[i].bytes) != 0)
         {
-            snprintf(a->cell[i].bytes, sizeof(a->cell[i].bytes), "split");
+            char both[2u * BUSTER_PPTOK_ANSWER_BYTES + 8u] = { 0 };
+            const int n = snprintf(both, sizeof(both), "%s" BUSTER_PPTOK_OR "%s", a->cell[i].bytes, b->cell[i].bytes);
+            broken += n < 0 || (size_t)n >= sizeof(a->cell[i].bytes) ? 1u : 0u;
+            memcpy(a->cell[i].bytes, both, sizeof(a->cell[i].bytes));
         }
     }
     FILE* const file = b != NULL && broken == 0u ? fopen(path, "wb") : NULL;
@@ -660,7 +690,7 @@ static int pptok_refresh(const char* clang, const char* gcc, const char* path, u
         pptok_version(clang, version[0], sizeof(version[0]));
         pptok_version(gcc, version[1], sizeof(version[1]));
         fprintf(file, "// What clang and gcc make of each spelling in each place (tools/wavefront/wf_pptok.c), written by wf_pptok --refresh from:\n// %s\n// %s\n", version[0], version[1]);
-        fprintf(file, "// spelling TAB places TAB answer. `split`: they differ, and the cell is not judged.\n");
+        fprintf(file, "// spelling TAB places TAB answer. `CLANG || GCC`: they differ, and either answer is right.\n");
         for (uint32_t t = 0u; t < BUSTER_PPTOK_TOKENS; t += 1u)
         {
             char name[BUSTER_PPTOK_ANSWER_BYTES];
@@ -713,27 +743,29 @@ static int pptok_self_test(void)
     ok = pptok_expect(pptok_judge("1", "refused", "") == BUSTER_PPTOK_WRONG, "a refused valid unit must be wrong") && ok;
     ok = pptok_expect(pptok_judge("refused", "1", "") == BUSTER_PPTOK_WRONG, "an accepted invalid unit must be wrong") && ok;
     ok = pptok_expect(pptok_judge("\"a\"", "\"b\"", "") == BUSTER_PPTOK_WRONG, "another string must be wrong") && ok;
-    ok = pptok_expect(pptok_judge("1", "refused", "#1") == BUSTER_PPTOK_KNOWN, "a listed difference must be known") && ok;
-    ok = pptok_expect(pptok_judge("1", "1", "#1") == BUSTER_PPTOK_FIXED, "a listed cell that is right must fail") && ok;
-    ok = pptok_expect(pptok_judge("split", "1", "") == BUSTER_PPTOK_SPLIT, "a split cell must not be judged") && ok;
-    ok = pptok_expect(pptok_judge("split", "1", "#1") == BUSTER_PPTOK_FIXED, "a listed split cell must fail") && ok;
-    ok = pptok_expect(pptok_judge("1", "broken: x", "#1") == BUSTER_PPTOK_WRONG && pptok_judge("split", "broken: x", "") == BUSTER_PPTOK_WRONG, "a crash must fail everywhere") && ok;
-    char good[] = "// c\n#5\t'a'\tstr,live\n#6\t#\tdrop\n";
-    char twice[] = "#5\t'a'\tstr,live\n#5\t'a'\tlive\n";
-    char no_place[] = "#5\t'a'\tnowhere\n";
-    char no_token[] = "#5\tnothing\tstr\n";
-    char no_field[] = "#5\t'a'\n";
+    ok = pptok_expect(pptok_judge("1", "refused", "refused") == BUSTER_PPTOK_KNOWN, "a listed difference must be known") && ok;
+    ok = pptok_expect(pptok_judge("1", "2", "refused") == BUSTER_PPTOK_CHANGED, "a listed cell that is wrong in another way must fail") && ok;
+    ok = pptok_expect(pptok_judge("1", "1", "refused") == BUSTER_PPTOK_FIXED, "a listed cell that is right must fail") && ok;
+    ok = pptok_expect(pptok_judge("refused || 1", "refused", "") == BUSTER_PPTOK_SPLIT && pptok_judge("refused || 1", "1", "") == BUSTER_PPTOK_SPLIT, "either of two answers must be right") && ok;
+    ok = pptok_expect(pptok_judge("refused || 1", "2", "") == BUSTER_PPTOK_WRONG && pptok_judge("11 || 1", "1 || 1", "") == BUSTER_PPTOK_WRONG, "a third answer must be wrong") && ok;
+    ok = pptok_expect(pptok_judge("refused || 1", "1", "2") == BUSTER_PPTOK_FIXED, "a listed cell with one of two right answers must fail") && ok;
+    ok = pptok_expect(pptok_judge("1", "broken: x", "broken: x") == BUSTER_PPTOK_WRONG && pptok_judge("refused || 1", "broken: x", "") == BUSTER_PPTOK_WRONG, "a crash must fail everywhere") && ok;
+    char good[] = "// c\n#5\t'a'\tstr,live\trefused\n#6\t#\tdrop\t2\n";
+    char twice[] = "#5\t'a'\tstr,live\t1\n#5\t'a'\tlive\t1\n";
+    char no_place[] = "#5\t'a'\tnowhere\t1\n";
+    char no_token[] = "#5\tnothing\tstr\t1\n";
+    char no_field[] = "#5\t'a'\tstr\n";
     char partial[] = "'a'\tstr\t\"'a'\"\n";
     if (ok)
     {
         fprintf(stderr, "pptok: self-test: five messages about planted files follow\n");
-        ok = pptok_expect(pptok_load(good, "good", 0u, 1u, false, file), "a good list must load") && ok;
-        ok = pptok_expect(strcmp(file->cell[pptok_find_place("live")].bytes, "#5") == 0 && strcmp(file->cell[pptok_find_token("#") * BUSTER_PPTOK_PLACES + pptok_find_place("drop")].bytes, "#6") == 0, "a list's lines must reach their cells") && ok;
-        ok = pptok_expect(!pptok_load(twice, "planted", 0u, 1u, false, file), "a cell with two lines must fail") && ok;
-        ok = pptok_expect(!pptok_load(no_place, "planted", 0u, 1u, false, file), "an unknown place must fail") && ok;
-        ok = pptok_expect(!pptok_load(no_token, "planted", 0u, 1u, false, file), "an unknown spelling must fail") && ok;
-        ok = pptok_expect(!pptok_load(no_field, "planted", 0u, 1u, false, file), "a short line must fail") && ok;
-        ok = pptok_expect(!pptok_load(partial, "planted", 2u, 0u, true, file), "a cell without a line must fail") && ok;
+        ok = pptok_expect(pptok_load(good, "good", true, file), "a good list must load") && ok;
+        ok = pptok_expect(strcmp(file->cell[pptok_find_place("live")].bytes, "refused") == 0 && strcmp(file->issue[pptok_find_token("#") * BUSTER_PPTOK_PLACES + pptok_find_place("drop")].bytes, "#6") == 0, "a list's lines must reach their cells") && ok;
+        ok = pptok_expect(!pptok_load(twice, "planted", true, file), "a cell with two lines must fail") && ok;
+        ok = pptok_expect(!pptok_load(no_place, "planted", true, file), "an unknown place must fail") && ok;
+        ok = pptok_expect(!pptok_load(no_token, "planted", true, file), "an unknown spelling must fail") && ok;
+        ok = pptok_expect(!pptok_load(no_field, "planted", true, file), "a short line must fail") && ok;
+        ok = pptok_expect(!pptok_load(partial, "planted", false, file), "a cell without a line must fail") && ok;
     }
     char dir[] = "/tmp/wf_pptok.XXXXXX";
     PptokText answer = { { 0 } };

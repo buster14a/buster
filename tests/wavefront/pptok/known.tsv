@@ -1,85 +1,128 @@
-// Cells of expected.tsv that buster-wf-cc is known to get wrong: issue TAB spelling TAB places (tools/wavefront/wf_pptok.c).
-// A fix removes its lines: wf_pptok fails on a listed cell that is right. A new wrong cell needs a fix, or an issue here.
+// Cells of expected.tsv that buster-wf-cc is known to get wrong, with its answer: issue TAB spelling TAB places TAB
+// answer (tools/wavefront/wf_pptok.c). A fix removes its lines: wf_pptok fails on a listed cell that is right, or wrong
+// in another way. A new wrong cell needs a fix, or an issue here.
 // #5564: a C17 constraint that is not checked.
-#5564	0x1p+3f	live-case
-#5564	5e-3	live-case
-#5564	1.0L	live-case
-#5564	""	live-list,live-case
-#5564	"a\\"b"	live-list,live-case
-#5564	"\\\\"	live-list,live-case
-#5564	"\\q"	live-list,live-case
-#5564	"\\x"	live-case
-#5564	"\\u12"	live-case
-#5564	"\\ud800"	live-case
-#5564	"\\u0041"	live-case
-#5564	"\\U00110000"	live-list,live-case
-#5564	"\xc3\xa9"	live-list,live-case
-#5564	u"\\x"	live-case
-#5564	L"\\x"	live-case
-#5564	U"\\ud800"	live-case
-#5564	"a\\\x0ab"	live-list,live-case
-#5564	$	live-case
+#5564	0x1p+3f	live-case	1
+#5564	5e-3	live-case	1
+#5564	1.0L	live-case	1
+#5564	""	live-list	0
+#5564	""	live-case	1
+#5564	"a\\"b"	live-list	0
+#5564	"a\\"b"	live-case	1
+#5564	"\\\\"	live-list	0
+#5564	"\\\\"	live-case	1
+#5564	"\\q"	live-list	0
+#5564	"\\q"	live-case	1
+#5564	"\\x"	live-case	1
+#5564	"\\u12"	live-case	1
+#5564	"\\ud800"	live-case	1
+#5564	"\\u0041"	live-case	1
+#5564	"\\U00110000"	live-list	0
+#5564	"\\U00110000"	live-case	1
+#5564	"\xc3\xa9"	live-list	0
+#5564	"\xc3\xa9"	live-case	1
+#5564	u"\\x"	live-case	1
+#5564	L"\\x"	live-case	1
+#5564	U"\\ud800"	live-case	1
+#5564	"a\\\x0ab"	live-list	0
+#5564	"a\\\x0ab"	live-case	1
+#5564	$	live-case	1
 // #5836: tokens that a parser path steps over.
-#5836	...	live,live-argument,live-body,live-twice,live-function,live-static
-#5836	+ +	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case
+#5836	...	live,live-argument,live-body,live-twice	0
+#5836	...	live-function,live-static	1
+#5836	+ +	live,live-argument,live-body,live-twice,live-list	0
+#5836	+ +	live-function,live-static,live-case	1
 // #5893: white space and splices in a stringized argument.
-#5893	'''a'	str,str-nested,str-variadic,str-neighbours
-#5893	'\\\x0a'	str-variadic
-#5893	'a\\\x0ab'	str-variadic
-#5893	'\\x\\\x0a4'	str-variadic
-#5893	1\\\x0a2	str-variadic
-#5893	"a\\\x0ab"	str,str-nested,str-variadic,str-neighbours
+#5893	'''a'	str,str-nested	"'' 'a'"
+#5893	'''a'	str-variadic	"'' 'a', z"
+#5893	'''a'	str-neighbours	"( '' 'a' )"
+#5893	'\\\x0a'	str-variadic	"'' , z"
+#5893	'a\\\x0ab'	str-variadic	"'ab' , z"
+#5893	'\\x\\\x0a4'	str-variadic	"'\\x4' , z"
+#5893	1\\\x0a2	str-variadic	"12 , z"
+#5893	"a\\\x0ab"	str,str-nested	""a\\\x0ab""
+#5893	"a\\\x0ab"	str-variadic	""a\\\x0ab", z"
+#5893	"a\\\x0ab"	str-neighbours	"( "a\\\x0ab" )"
 // #5912: a `#` anywhere on a line starts a directive.
-#5912	#	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
-#5912	##	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
-#5912	%:	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
+#5912	#	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
+#5912	#	live,live-body	0
+#5912	##	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
+#5912	##	live,live-body	0
+#5912	%:	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function	refused
+#5912	%:	live,live-body	0
 // #5913: 0x1e+1 is read as three tokens.
-#5913	0x1e+1	str,str-nested,str-variadic,str-neighbours,live,live-argument,live-twice,live-list,live-function,live-static,live-case,if
+#5913	0x1e+1	str,str-nested	"0x1e+1+1"
+#5913	0x1e+1	str-variadic	"0x1e+1+1, z"
+#5913	0x1e+1	str-neighbours	"( 0x1e+1+1 )"
+#5913	0x1e+1	live,live-argument,live-list	31
+#5913	0x1e+1	live-twice	62
+#5913	0x1e+1	live-function,live-static,live-case,if	1
 // #5914: a control byte is taken for white space.
-#5914	\x01	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-case
+#5914	\x01	str,str-nested,str-body	""
+#5914	\x01	str-variadic	", z"
+#5914	\x01	str-neighbours	"( )"
+#5914	\x01	live,live-argument,live-body,live-twice,live-list	0
+#5914	\x01	live-case	1
 // #5915: universal character names and UTF-8 in identifiers.
-#5915	\xc3\xa9	if,if-argument,if-body
-#5915	\\u00e9	str,str-nested,str-variadic,str-body,str-neighbours,if,if-argument,if-body
-#5915	\\ud800x	str,str-nested,str-variadic,str-body,str-neighbours,drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma
+#5915	\xc3\xa9	if,if-argument,if-body	refused
+#5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
+#5915	\\u00e9	str-variadic	"\\u00e9, z"
+#5915	\\u00e9	str-neighbours	"( \\u00e9 )"
+#5915	\\u00e9	if,if-argument,if-body	refused
+#5915	\\ud800x	str,str-nested,str-body	"\\ud800x"
+#5915	\\ud800x	str-variadic	"\\ud800x, z"
+#5915	\\ud800x	str-neighbours	"( \\ud800x )"
+#5915	\\ud800x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 // #5916: a malformed #if expression.
-#5916	0x1p+3f	if,if-argument,if-body
-#5916	5e-3	if,if-argument,if-body
-#5916	1.0L	if,if-argument,if-body
-#5916	""	if,if-argument,if-body
-#5916	"a\\"b"	if,if-argument,if-body
-#5916	"\\\\"	if,if-argument,if-body
-#5916	"\\q"	if,if-argument,if-body
-#5916	"\\x"	if,if-argument,if-body
-#5916	"\\xfff"	if,if-argument,if-body
-#5916	"\\400"	if,if-argument,if-body
-#5916	"\\u12"	if,if-argument,if-body
-#5916	"\\ud800"	if,if-argument,if-body
-#5916	"\\u0041"	if,if-argument,if-body
-#5916	"\\U00110000"	if,if-argument,if-body
-#5916	"\xc3\xa9"	if,if-argument,if-body
-#5916	u"\\x"	if,if-argument,if-body
-#5916	L"\\x"	if,if-argument,if-body
-#5916	U"\\ud800"	if,if-argument,if-body
-#5916	u8"\\xfff"	if,if-argument,if-body
-#5916	L"a" u"b"	if,if-argument,if-body
-#5916	"a\\\x0ab"	if,if-argument,if-body
-#5916	#	if,if-argument,if-body
-#5916	##	if,if-argument,if-body
-#5916	%:	if,if-argument,if-body
-#5916	...	if,if-argument,if-body
-#5916	+ +	if,if-argument,if-body
-#5916	a . b	if,if-argument,if-body
-#5916	\x01	if,if-argument,if-body
+#5916	0x1p+3f	if,if-argument,if-body	1
+#5916	5e-3	if,if-argument,if-body	1
+#5916	1.0L	if,if-argument,if-body	1
+#5916	""	if,if-argument,if-body	1
+#5916	"a\\"b"	if,if-argument,if-body	1
+#5916	"\\\\"	if,if-argument,if-body	1
+#5916	"\\q"	if,if-argument,if-body	1
+#5916	"\\x"	if,if-argument,if-body	1
+#5916	"\\xfff"	if,if-argument,if-body	1
+#5916	"\\400"	if,if-argument,if-body	1
+#5916	"\\u12"	if,if-argument,if-body	1
+#5916	"\\ud800"	if,if-argument,if-body	1
+#5916	"\\u0041"	if,if-argument,if-body	1
+#5916	"\\U00110000"	if,if-argument,if-body	1
+#5916	"\xc3\xa9"	if,if-argument,if-body	1
+#5916	u"\\x"	if,if-argument,if-body	1
+#5916	L"\\x"	if,if-argument,if-body	1
+#5916	U"\\ud800"	if,if-argument,if-body	1
+#5916	u8"\\xfff"	if,if-argument,if-body	1
+#5916	L"a" u"b"	if,if-argument,if-body	1
+#5916	"a\\\x0ab"	if,if-argument,if-body	1
+#5916	#	if,if-argument,if-body	1
+#5916	##	if,if-argument,if-body	1
+#5916	%:	if,if-argument,if-body	1
+#5916	...	if,if-argument,if-body	1
+#5916	+ +	if,if-argument,if-body	1
+#5916	a . b	if,if-argument,if-body	1
+#5916	\x01	if,if-argument,if-body	1
 // #5917: a malformed escape in a string literal.
-#5917	"\\x"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	"\\u12"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	"\\ud800"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	"\\u0041"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	u"\\x"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	L"\\x"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	U"\\ud800"	live,live-argument,live-body,live-list,live-function,live-static
-#5917	\\u12	str,str-nested,str-variadic,str-body,str-neighbours
+#5917	"\\x"	live,live-argument,live-body,live-list	0
+#5917	"\\x"	live-function,live-static	1
+#5917	"\\u12"	live,live-argument,live-body,live-list	0
+#5917	"\\u12"	live-function,live-static	1
+#5917	"\\ud800"	live,live-argument,live-body,live-list	0
+#5917	"\\ud800"	live-function,live-static	1
+#5917	"\\u0041"	live,live-argument,live-body,live-list	0
+#5917	"\\u0041"	live-function,live-static	1
+#5917	u"\\x"	live,live-argument,live-body,live-list	0
+#5917	u"\\x"	live-function,live-static	1
+#5917	L"\\x"	live,live-argument,live-body,live-list	0
+#5917	L"\\x"	live-function,live-static	1
+#5917	U"\\ud800"	live,live-argument,live-body,live-list	0
+#5917	U"\\ud800"	live-function,live-static	1
+#5917	\\u12	str,str-nested,str-body	"\\u12"
+#5917	\\u12	str-variadic	"\\u12, z"
+#5917	\\u12	str-neighbours	"( \\u12 )"
 // #5921: the constraints on # and ## in a replacement list.
-#5921	#	unused-function
-#5921	##	str-body,drop-body,drop-if-body,unused-object,unused-function
-#5921	%:	str-body,unused-function
+#5921	#	unused-function	1
+#5921	##	str-body	""
+#5921	##	drop-body,drop-if-body,unused-object,unused-function	1
+#5921	%:	str-body	"#"
+#5921	%:	unused-function	1
