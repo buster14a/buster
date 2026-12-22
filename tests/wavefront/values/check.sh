@@ -2,11 +2,12 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, hash_line.c, splice_token.c (LF and CRLF), t1l_pp.c and
-# hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
-# functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
-# every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
-# clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c, hash_line.c
+# and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+# target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
+# be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
+# within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
+# general evaluator's old limits (#5374, #5364).
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
@@ -113,6 +114,8 @@
 # fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 # function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 # function, at every tile target too.
+# fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
+# every tile target too.
 # fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
 # `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
@@ -120,6 +123,10 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
+# and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
+# local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
+# designators, bit-field widths and the types a body declares (#5958); at every tile target too.
 # enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
 # own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
 # enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
@@ -134,7 +141,8 @@
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
-# clang refuses (#5429). Each must fail with a diagnostic instead of compiling. esc_range.c also checks GNU \e and
+# clang refuses (#5429). Each must fail with a diagnostic instead of compiling. str_subscript.c also writes the element
+# in every other way and in floating initializers (#5979), at every tile target too. esc_range.c also checks GNU \e and
 # \E as ESC (27) in narrow, u8 and wide string literals (#5610).
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
@@ -155,6 +163,8 @@
 # behind tokens, in macro arguments and in object-like bodies, where it is a punctuator that `#` spells.
 # splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
 # bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
+# splice_stringize.c (LF and CRLF, #5893) puts splices in the operand of #: inside plain and prefixed strings, and
+# between tokens with and without white space beside them, through nested and variadic macros; at every tile target too.
 # open_string.c (LF and CRLF, #5894) holds strings a line leaves open where clang accepts them, and strings continued
 # with a splice that has blanks before its newline; at every tile target too. The open_string rows below must be refused
 # with clang's diagnostic or compile to clang's symbols, LF and CRLF, and a sweep moves an open string's quote and
@@ -333,6 +343,7 @@ call_conversion
 callee_save
 case_range
 complex
+const_fold
 char_const
 char_const_crlf
 char_residual
@@ -357,6 +368,7 @@ float128
 float_init
 fn_designator
 fn_typedef
+fnptr_result
 fn_typedef_decl
 fold64
 fold_reloc
@@ -379,6 +391,7 @@ line_marker
 lit_prefix
 literals
 local_init
+local_sizeof
 long_double
 long_double_conv
 long_string
@@ -407,6 +420,8 @@ open_string
 open_string_crlf
 splice_escape
 splice_escape_crlf
+splice_stringize
+splice_stringize_crlf
 hash_line
 hash_line_crlf
 splice_token
@@ -455,6 +470,7 @@ callee_save
 char_const
 char_const_crlf
 complex
+const_fold
 char_residual
 cl_elide
 compact_encode
@@ -477,6 +493,7 @@ float128
 float_init
 fn_designator
 fn_typedef
+fnptr_result
 fn_typedef_decl
 fold64
 fold_reloc
@@ -495,6 +512,7 @@ line
 line_marker
 lit_prefix
 local_init
+local_sizeof
 long_double
 long_double_conv
 macro_nest
@@ -514,6 +532,8 @@ open_string
 open_string_crlf
 splice_escape
 splice_escape_crlf
+splice_stringize
+splice_stringize_crlf
 hash_line
 hash_line_crlf
 splice_token
@@ -521,6 +541,7 @@ splice_token_crlf
 static_linkage
 static_lit
 stream_depth
+str_subscript
 string_value
 switch_table
 t1l_pp
@@ -1563,6 +1584,14 @@ int x[] = { 1, "7"[2] };
 int x = L"ab"[3];
 int x = "ab" "c"[4];
 int x = "ab"["c"[0]];
+int x = ("abc")[4];
+int x = 4["abc"];
+int x = *("abc" + 4);
+double x = ("abc")[4];
+double x = 4["abc"] + 0.5;
+enum { E = ("abc")[4] };
+enum { E = (2 + 2)["abc"] };
+int x[1.0["abc"]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
 unsigned short x[] = u"\x10000";
 unsigned x[] = U"\x100000000";
@@ -1635,6 +1664,31 @@ int x = (int)(long)&"XY"[1];
 const char* p = &("XY"[0] + 1);
 const char* p = &+"XY"[1];
 const char* p = &"XY"[arr[0]];
+double x = arr[1];
+double x = arr[1] + 0.5;
+double x = &arr[1];
+double x = "ab";
+double x = (long)"ab";
+double x = ("ab" + arr[0])[1];
+double x = 1 ? arr[1] : 2.0;
+int x = 1.5 + arr[1];
+double y = 1.5; double x = y;
+double g(void); double x = g();
+double g(int); double x = g(3) * 0.5;
+double x[2] = {1, arr[1]};
+struct { float f; } x = {arr[1]};
+void f(void) { static double x = arr[1]; }
+_Complex double x = arr[1];
+int x = *(unsigned char*)"ab";
+double x = ({ 3; });
+int x = ({ 3; });
+int g(int); int x = g(3);
+int x = + +;
+int x = 3 *;
+double g(void); double x = 1 ? 1 : g();
+long x = 1 ? 1 : arr[1] * 0.5;
+double x = + +;
+double x = 3 *;
 _Thread_local int t; _Thread_local int* p = &t;
 _Thread_local int t[2]; _Thread_local int* p = t;
 _Thread_local int t[2]; int* p = t + 1;

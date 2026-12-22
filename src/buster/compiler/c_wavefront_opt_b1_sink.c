@@ -722,6 +722,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
             uint32_t sz = 0u;
+            (void)wf_b1_refuse_type(fc, vw);
             const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(fc, vw, &sz) : 0u;
             const uint32_t va = wf_b1_emit_checked(fc, WF_IR_OP_VA_ARG, ir_ty, 0u, ap_ptr,
                                                    BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -1041,8 +1042,7 @@ static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1
                 const uint16_t afl = (iop == WF_IR_OP_ADD || iop == WF_IR_OP_SUB || iop == WF_IR_OP_MUL)
                                          ? fc->int_flags
                                          : 0u;
-                const uint32_t vid = afl == 0u ? wf_b1_emit_op2(fc, iop, ir_ty, lid, rid)
-                                               : wf_b1_emit_checked(fc, iop, ir_ty, afl, lid, rid, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                const uint32_t vid = afl == 0u ? wf_b1_emit_op2(fc, iop, ir_ty, lid, rid) : wf_b1_emit_int(fc, iop, ir_ty, afl, lid, rid);
                 out = wf_b1_make_rval(vid, lty, 0u);
             }
         }
@@ -2704,7 +2704,11 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     p += 1u;
                 }
 
-                if (ds.is_typedef)
+                if (ds.is_typedef && d.is_vla)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a typedef of a variable length array");
+                }
+                else if (ds.is_typedef)
                 {
                     if (v_id != 0u)
                     {
@@ -2972,10 +2976,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
     }
 
+    mc->last_refusal = NULL;
     WfB1FnCtx fc;
     if (wf_b1_fn_ctx_begin(&fc, mc, fn, ps.est_blocks, ps.est_insts, ps.est_vars + nparams))
     {
         fc.is_variadic = is_variadic;
+        const uint32_t saved_undo = eng->undo_count;
         const uint32_t bb0 = wf_opt_ssa_new_block(fc.ssa);
         wf_opt_ssa_set_block(fc.ssa, bb0);
 
@@ -2983,6 +2989,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         uint32_t p_aggs[64];
         const uint32_t np = nparams > 64u ? 64u : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
+        (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
         for (uint32_t pi = 0u; pi < np && wf_b1_ok(&fc); pi += 1u)
         {
             const uint32_t pid = pids != NULL ? pids[pi] : 0u;
@@ -2994,10 +3001,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             const uint32_t poty = potys != NULL ? potys[pi] : 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
             uint32_t agg_sz = 0u;
-            if (BUSTER_UNLIKELY(wf_ty_is_float128(pwty)))
-            {
-                wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
-            }
+            (void)wf_b1_refuse_type(&fc, pwty);
             const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(&fc, pwty, &agg_sz) : 0u;
             // An old-style definition's argument arrives after the default promotions (#5882, #5926), and is converted
             // to the parameter's type as if by assignment (C17 6.9.1p10).
@@ -3066,7 +3070,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
 
         eng->opt->b1_sink = &sink_ctx;
         eng->expr_stk_top = 0u;
-        const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag = eng->tag_undo_count;
         const uint8_t saved_pack = eng->pragma_pack;
         const uint32_t saved_fn_name_id = eng->cur_fn_name_id;
@@ -3116,6 +3119,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         else
         {
             mc->stats.refused_fns += 1u;
+            mc->last_refusal = fc.refuse_msg;
             const uint8_t rc = fc.refused < WF_B1_REFUSE_COUNT ? fc.refused : WF_B1_REFUSE_UNSUPPORTED_EXPR;
             mc->stats.refusal_counts[rc] += 1u;
             if (mc->log_refusals)

@@ -6709,11 +6709,6 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
         }
     }
     buf[n] = '\0';
-#if BUSTER_WF_OPT
-    // The optimizing path keeps refusing imaginary constants and defines __STDC_NO_COMPLEX__ (c_wavefront_opt.c).
-    is_float = false;
-    wf_fail_cold(eng, "imaginary constants are not supported (__STDC_NO_COMPLEX__ is defined)");
-#endif
     if (!is_float)
     {
         wf_fail_cold(eng, "integer imaginary constants are not supported");

@@ -551,24 +551,30 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `opt`, `san` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
-  and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
+  ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the ten gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
+  The default (`all`) runs the eleven gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
   their own drivers (plus `buster-wf-cc` for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
     `tests/wavefront/skip_census/`. A changed count, missing arm or unreviewed arm fails. RAD is not gated here:
     `fetch-wavefront.sh` does not pin its system/GUI headers, so its counts are a record observation instead.
+  - `opt` ([#5966](https://github.com/buster14a/buster/issues/5966)) runs the optimizing compiler's `wf_opt_*` suites, which
+    the `self`, `ctest`, `sqlite`, `lua` and `rad` gates ran before: each suite's own tests, B1 and B2 over c-testsuite,
+    `sqlite3.c`, `lvm.c` and `raddbg_main.c`, and the encoders against LLVM. It needs none of the programs the other
+    gates run. A check that runs `buster-wf-opt` itself belongs in those gates, not here.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
@@ -593,9 +599,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
   c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
   build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
-  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
-  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and waits
-  for `buster-wf` and `buster-wf-cc` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's items do, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles at once what the selected gates use (all but the MSan and TSan
+  drivers when it runs alone) and waits for `buster-wf`, `buster-wf-cc` and `buster-wf-opt` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
   `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
@@ -971,6 +977,16 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+    The element folds however it is written ([#5979](https://github.com/buster14a/buster/issues/5979)): `("ab")[1]`,
+    `1["ab"]` and `*"ab"` in all of these. A static initializer also folds `*("ab" + 1)` and a string literal inside
+    the index: the address evaluator puts the literal in `.rodata`, reads the element there, and takes the literal
+    back if the value is no address in it (`wf_ac_rvalue_cold`, `wf_ac_drop_strings_cold`).
+    A floating initializer never stores 0 for an operand it can't evaluate: the value keeps the reason
+    (`WfFloatVal.bad`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An operand
+    that is not evaluated keeps its type, which can be the whole expression's: `1 ? 16777217 : f` is 16777216 when
+    `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
+    something the evaluator reads (`BUSTER_WF_CONST_CLS_NONE`). So `_Generic`, `(int){3}`, `__builtin_nanf("")` and
+    the value of a `const` object, which clang and gcc fold there, are refused, not 0.
   - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
     from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
     cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.
@@ -1053,6 +1069,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     that it falls on both sides of a 64-byte block edge. `check.sh` runs it as LF and as CRLF, and at every tile target
     from 16 to 80. Its `splice_5308` cases `escape_*` hold the `#define` that dropped the rest of its file with exit 0
     and the strings that must be refused (`"p\\⏎\"q"`).
+  - `splice_stringize.c` ([#5893](https://github.com/buster14a/buster/issues/5893)): splices in the operand of `#`:
+    inside plain and prefixed strings (0 to 70 bytes before the splice, both sides of a 64-byte block edge), and beside
+    punctuators, identifiers, numbers, character constants, comments and stray bytes, with and without white space,
+    through nested and variadic macros, and brackets and digraphs of a spliced macro body. `check.sh` runs it as LF and
+    as CRLF, and at every tile target from 16 to 80.
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -1507,7 +1528,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **Refused programs** (`b1_b2_refusals`): two op-families name a thread-local object, whose address B2 makes as if it
     were an ordinary one (#5829). The other 25 of the 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is
     stopped by the IR interpreter.
-  - `wf_gates` runs all of these; its `sqlite` gate has the `--dump` form, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. A new K-Match pattern that SQLite uses fails that gate until a generated function runs it.
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
   #4967 T1.1):**
@@ -1525,7 +1546,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   the inner loop), `bound` (the inner trip count may move with the outer index), `stride` (an operand or the result is
   not affine with unit stride across the outer index, as in matrix times vector) or `unit` (a T1 candidate; overlap
   stays a run-time check). `--t1-list` prints one `t1-sum` line a sum (unit, function, shape, `reg`/`mem`, type).
-  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' self step runs `--t1-self-test`'s 15 shape
+  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' `opt` gate runs `--t1-self-test`'s 15 shape
   fixtures with `--op-families`. The census over the corpora, its clang 23 remark cross-check and the scripts that
   rerun both are in
   [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).
@@ -1593,8 +1614,8 @@ wf_opt_corpus_test --compare sqlite3-ref.o candidate.o
 none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the operand rules of every op, the job
 interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
-without a form) is refused with its index; nothing falls back or is guessed. Nothing calls it yet but its test: the
-expansion of B2's pseudo-ops comes next (#5829).
+without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
+([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
 
 ```sh
 clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
@@ -1607,12 +1628,67 @@ clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall 
 The test prints each op as AT&T assembly from the operand rules, without the encoder's tables, has clang assemble it,
 and has the encoder corpus's judge (`wf_opt_objsem.c`, [above](#the-encoder-corpus-5525)) compare the two objects, so
 they may differ in length. No instruction may be longer than LLVM's, except `xchg` with `rax` and a shift by one, whose
-one-byte-shorter forms the encoder leaves out. `--self-test` covers every op over its operands' edges, chains of branches
-around `rel8`'s limits, the refusals, page ends, and a changed byte the comparison must notice. `--dump` leaves out the
-ops of B2's stream that aren't one instruction and says how many.
+one-byte-shorter forms the encoder leaves out, and a branch that these put out of `rel8`'s reach. `--self-test` covers
+every op over its operands' edges, chains of branches around `rel8`'s limits, the refusals, page ends, and a changed byte
+the comparison must notice. `--dump` leaves out the ops of B2's stream that aren't one instruction and says how many.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.
+
+## Optimized code (`buster-wf-opt -O1` and up, #5829)
+
+`c_wavefront_opt_codegen.c` takes one captured function through B1, B2, K-Emit and the encoder, and appends it to the
+engine's object, where the unit's other functions and data are too. A function that the path can't compile takes `-O0`'s
+code. The driver says so only when asked:
+
+- **`--opt-strict`** fails the unit at the first function that the path can't compile, with its name and the reason, and
+  leaves no object.
+- **`--opt-report`** prints the same for each such function, and the unit compiles.
+
+A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
+thread-local object say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
+
+**What falls back:** thread-local objects, inline assembly, vector, complex and binary128 values, atomic updates that need
+a compare-exchange loop, `sizeof` of a variable length array, tables of label differences, and builtins that B1 doesn't
+know. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
+
+**Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
+function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
+where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
+called is checked at the end.
+
+**B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
+operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
+division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
+
+**K-Emit** (`c_wavefront_opt_emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
+
+- **Frame:** `-O0`'s prologue with `%rbp`, which `.eh_frame` describes, then pushes for `callee_saved_mask`, B2's locals and
+  spill slots, and the outgoing arguments at `%rsp`.
+- **Layout:** blocks in B2's order, without jumps to the next one. An edge's moves go into its only predecessor or successor,
+  on the branch's fall-through path, or into a stub after the function.
+- **Calls and parameters** are parallel copies by the System V classes that the IR has for each aggregate.
+- **`switch` (#5828):** `-O0`'s rule. From 48 cases, over a span of at most 10 times the values they cover and 4,096 entries,
+  a table of 32-bit offsets follows the `jmp`; smaller and sparser ones are compared case by case.
+- **Target:** K-Match has the driver's `isa_mask`. For baseline x86-64 a variable shift takes its count in `%cl`, and there is
+  no BMI instruction.
+
+**Gates** (`tools/wavefront/wf_gates_opt.c`, in `wf_gates`' `self`, `ctest`, `sqlite`, `lua` and `rad`), all at `-O2`:
+
+- c-testsuite's 220 programs, SQLite with its shell in both configurations and Lua's five scripts, with `--opt-strict`.
+- RAD's five programs on the eight official tests, whose files must be those of clang's build.
+- Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
+  and how many each has, so a change either way is a change of that table.
+- `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
+  give the object that `--bisect-fn` gives when it keeps them from being optimized.
+- `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
+  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
+- No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
+  build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
+  Objects with functions that fall back are checked too. `-O0`'s lowering has some instructions outside it
+  ([#5981](https://github.com/buster14a/buster/issues/5981)): `wf_opt_fallbacks` has each fixture's by mnemonic and count, and
+  one in a function that `--opt-report` doesn't name fails.
 
 ## Switch dispatch: jump tables (#5744)
 
@@ -1706,8 +1782,7 @@ Copies stay out of `xmm15`: the engine writes most aggregates field by field wit
 ## Complex types (#5562)
 
 The `-O0` engine compiles `float`, `double` and `long double _Complex` and leaves C17 6.10.8.3's
-`__STDC_NO_COMPLEX__` undefined (the `--wf-opt` path still refuses `_Complex` and defines it, so `<complex.h>`
-users there take their fallback). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
+`__STDC_NO_COMPLEX__` undefined. With `--wf-opt` a function that has a complex value takes this code (#5956). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
 two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
 24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
 (`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_emit_cx_part_cold`, `wf_cx_convert_cold`,
@@ -2157,6 +2232,16 @@ that never closes, which the lexer refuses when it reaches it (#5894, below). A 
 for this, because its readers copy it without its splices, but `wf_warp_directive_line` has to find its end:
 where a string stops at a newline, it reads the string again with `wf_spl_literal`. The
 include-guard scan (`wf_pp_detect_guard_cold`) does the same.
+
+`#` spells its operand after phase 2 (#5893), so the stringizers delete the splices themselves; the source isn't
+written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `wf_pp_copy_spliced_cold`.
+`wf_pp_space_flag_at` skips the splices after the token before (`wf_spl_skip`) and before the token itself
+(`wf_spl_skip_back`) and only then looks for white space: `+\⏎ b` is `"+ b"` and `+\⏎b` is `"+b"`. It knows where a
+punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
+two tokens without a known place always have one, since they can't touch. A `#define` body with
+splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
+the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
+(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy

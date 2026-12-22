@@ -1141,44 +1141,28 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         }
     }
 
-    // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
-    // while supported -O0 builtins stay accepted. The feature macro is defined and _Complex/imaginary constants refuse (#5562).
+    // Complex types compile as with buster-wf-cc (#5956): the feature macro is undefined, and a declaration that nothing
+    // uses, such as those in clang's avx512fp16intrin.h, doesn't fail the unit.
     {
-        const WfOptCfg no_complex_cfg = wf_opt_test_default_cfg();
-        const char* const no_complex_probe =
-            "#if !defined(__STDC_NO_COMPLEX__) || __STDC_NO_COMPLEX__ != 1\n"
-            "#error __STDC_NO_COMPLEX__ missing\n"
-            "#endif\n"
-            "#define STR_NO_COMPLEX(x) #x\n"
-            "#define IGNORE_NO_COMPLEX(x) 0\n"
-            "const char *g_no_complex_str = STR_NO_COMPLEX(1.0iF);\n"
-            "int g_no_complex_unused = IGNORE_NO_COMPLEX(1.0i);\n"
-            "int f(void) { return __STDC_NO_COMPLEX__; }\n";
-        if (!wf_opt_test_compile_mem(no_complex_probe, &no_complex_cfg, 0u))
-        {
-            fprintf(stderr, "FAIL [no_complex_feature_macro]: compile failed: %s\n",
-                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
-            ok = false;
-        }
-        const char* const complex_cases[4] = {
-            "double _Complex g_cx;\n",
-            "double g_cx = 1.0iF;\n",
-            "double g_cx = 1e+5i;\n",
-            "double g_cx = 0x1p+5i;\n",
+        const char* const complex_cases[5] = {
+            "#ifdef __STDC_NO_COMPLEX__\n#error __STDC_NO_COMPLEX__ is defined\n#endif\nint f(void) { return 0; }\n",
+            "double _Complex g_cx = 1.0 + 2.0i;\nfloat _Complex g_cf = 0x1p+5i;\nlong double _Complex g_cl;\n",
+            "#define STR(x) #x\n#define IGNORE(x) 0\nconst char *g_str = STR(1.0iF);\nint g_unused = IGNORE(1.0i);\n",
+            "static __inline__ int half(_Float16 _Complex h) { return sizeof(h); }\nint f(int x) { return x; }\n",
+            "double f(double _Complex z) { return __real__ z; }\ndouble _Complex g(double x) { return x * 1.0i; }\n",
         };
-        const char* const complex_wants[4] = { "_Complex", "imaginary", "imaginary", "imaginary" };
-        for (uint32_t ci = 0u; ci < 4u; ci += 1u)
+        for (uint32_t ci = 0u; ci < 5u; ci += 1u)
         {
             const WfOptCfg complex_cfg = wf_opt_test_default_cfg();
-            const bool compiled_cx = wf_opt_test_compile_mem(complex_cases[ci], &complex_cfg, 0u);
-            if (compiled_cx || t_eng.fail_reason == NULL || strstr(t_eng.fail_reason, complex_wants[ci]) == NULL)
+            if (!wf_opt_test_compile_mem(complex_cases[ci], &complex_cfg, 0u))
             {
-                fprintf(stderr, "FAIL [no_complex_refusal %u]: compiled=%d reason='%s'\n", ci, compiled_cx ? 1 : 0,
-                        t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
+                fprintf(stderr, "FAIL [complex %u]: %s\n", ci, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
                 ok = false;
             }
         }
     }
+    // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
+    // while supported -O0 builtins stay accepted.
     {
         const char* const unknown_builtin_cases[2] = {
             "int f(int x) { return __builtin_constant_p(x); }\n",

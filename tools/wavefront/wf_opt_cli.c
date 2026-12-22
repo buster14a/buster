@@ -132,6 +132,10 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->opt_strict = true;
     }
+    else if (strcmp(a, "--opt-report") == 0)
+    {
+        cfg->opt_report = true;
+    }
     else if (strcmp(a, "--opt-verify") == 0)
     {
         cfg->opt_verify = true;

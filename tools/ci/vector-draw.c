@@ -3972,9 +3972,10 @@ static void init_configuration(void)
                 exit(1);
             }
             every_items[0] = format_alloc("%s", "w1");
-            every_items[1] = format_alloc("%s", "m1");
-            every_items[2] = format_alloc("%s", "t1");
-            every_count = 3;
+            every_items[1] = format_alloc("%s", "w2");
+            every_items[2] = format_alloc("%s", "m1");
+            every_items[3] = format_alloc("%s", "t1");
+            every_count = 4;
         }
         else
         {
