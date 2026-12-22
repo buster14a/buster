@@ -306,7 +306,7 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
         const ForeignObject* object = &foreign->objects[id];
-        if (object->library != 0)
+        if (object->library != 0 || (object->rare & BUSTER_FOREIGN_RARE_VERSIONED) == 0)
         {
             continue;
         }
@@ -398,7 +398,8 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
         {
             const uint32_t kept_alloc = input->alloc_section_count >= input->discarded_alloc_count ? input->alloc_section_count - input->discarded_alloc_count : 0;
             uint32_t kept_nonalloc = 0;
-            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+            const uint32_t nonalloc_end = (input->rare & BUSTER_FOREIGN_RARE_UNALLOCATED) != 0 ? input->elf.section_count : 0;
+            for (uint32_t section = 1; section < nonalloc_end; section += 1)
             {
                 if (input->discarded != 0 && input->discarded[section] != 0)
                 {
@@ -504,9 +505,10 @@ static bool foreign_link_crt_file(String8 path)
 static bool foreign_link_reversed_section(const Foreign* foreign, uint32_t object_id, uint32_t section, uint64_t size)
 {
     const ForeignObject* object = &foreign->objects[object_id];
-    const Elf64_Shdr header = import_section_header(&object->elf, section);
+    bool result = (object->rare & BUSTER_FOREIGN_RARE_REVERSED) != 0 && size != 0 && size % 8 == 0;
+    const Elf64_Shdr header = result ? import_section_header(&object->elf, section) : (Elf64_Shdr){ 0 };
     String8 name = { 0 };
-    bool result = size != 0 && size % 8 == 0 && import_section_name(&object->elf, &header, &name) &&
+    result = result && import_section_name(&object->elf, &header, &name) &&
                   (import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
                    import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]));
     if (result && (import_equal(name, import_section_patterns[IMPORT_PATTERN_CTORS]) || import_equal(name, import_section_patterns[IMPORT_PATTERN_DTORS])))
@@ -615,7 +617,8 @@ static ImportResult foreign_link_recover_nonalloc(ForeignLink* output, const For
     ImportResult result = { 0 };
     ImportObject* object = &output->objects[id];
     Link* link = &output->link;
-    for (uint32_t section = 1; result.error == IMPORT_ERROR_NONE && section < input->elf.section_count; section += 1)
+    const uint32_t section_end = (input->rare & BUSTER_FOREIGN_RARE_UNALLOCATED) != 0 ? input->elf.section_count : 0;
+    for (uint32_t section = 1; result.error == IMPORT_ERROR_NONE && section < section_end; section += 1)
     {
         if (object->section_atoms[section] != 0 || (discarded != 0 && discarded[section] != 0))
         {
@@ -1142,7 +1145,8 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
             object_id = winner.object;
         }
     }
-    else if (defined && foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
+    else if (defined && (foreign->objects[names->winner[name].object].rare & BUSTER_FOREIGN_RARE_CRT) != 0 &&
+             foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
     {
         // __data_start/data_start from a crt object's own definition are the linker's (#4906): the .data
         // section's start, wherever that object's .data contribution landed. (A program's own definition
@@ -3216,7 +3220,8 @@ static String8 foreign_link_abi_note(const Foreign* foreign)
 static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena)
 {
     const uint8_t* result = input->discarded;
-    if (foreign_link_abi_note(foreign).length != 0)
+    // The header pass found the object's first section of the name, or that it has none.
+    if (input->abi_note_section != 0 && foreign_link_abi_note(foreign).length != 0)
     {
         bool any = false;
         for (uint32_t section = 1; section < input->elf.section_count && !any; section += 1)
@@ -4037,7 +4042,8 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
             ForeignLinkPropertyGeneric object_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
             uint32_t object_and_count = 0;
             uint32_t object_or_count = 0;
-            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+            const uint32_t section_end = (input->rare & BUSTER_FOREIGN_RARE_NOTE) != 0 ? input->elf.section_count : 0;
+            for (uint32_t section = 1; section < section_end; section += 1)
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
                 String8 name = { 0 };
@@ -5196,7 +5202,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         // Legacy .ctors/.dtors entries reverse once their fixups exist (#5028).
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
         {
-            if (foreign->objects[id].library == 0)
+            if (foreign->objects[id].library == 0 && (foreign->objects[id].rare & BUSTER_FOREIGN_RARE_REVERSED) != 0)
             {
                 build.result.import = foreign_link_reverse_ctors(output, foreign, &foreign->objects[id], id, arena);
                 build.result.error = build.result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;

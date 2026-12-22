@@ -473,6 +473,16 @@ struct ForeignObject
     // (foreign_link_abi_note), which then reads no object's names again (buster#4359). The exact pass leaves
     // BUSTER_FOREIGN_ABI_NOTE_UNKNOWN, and the object's names are read for it as before.
     uint32_t abi_note_section;
+    // Which of the features few objects have this one may have (BUSTER_FOREIGN_RARE_*), from the vector passes that read
+    // every section's header and name and every global symbol: a pass of the conversion or the driver that serves one
+    // reads an object again only when its bit is set. A bit may be set without need, never clear when needed. The
+    // symbols' two bits are set atomically, as several lanes may read one object's symbols.
+    uint8_t rare;
+    // The sections, first to last, that make an atom only when a global symbol is defined in one: PROGBITS, not
+    // allocated, not debug information, named with a dot (.comment and .note.GNU-stack in nearly every object). The
+    // symbols pass compares each definition's section with them. UINT32_MAX and 0 for none.
+    uint32_t unallocated_first;
+    uint32_t unallocated_last;
     // The first excluded section, and whether any excluded section is allocated (and may need its unwind removed).
     // The existing symbol-reading pass marks excluded definitions, preserving their archive-selection position.
     uint32_t excluded_section;
@@ -502,6 +512,18 @@ struct ForeignObject
     uint32_t debug_relocation_count;
     bool debug_relocations_known;
 };
+
+// ForeignObject.rare: an SHT_NOTE section (a .note.gnu.property is one); a name that starts .gnu.war (.gnu.warning's); a
+// section that is kept unallocated by its name or by a symbol in it (foreign_link_nonalloc_needed); and a definition with
+// an '@' in its name (.symver's name@VERSION); a .ctors or .dtors section, or one of theirs with a suffix, whose entries
+// the conversion reverses (foreign_link_reversed_section); and an input whose path has crt1 in it
+// (foreign_link_crt_object).
+#define BUSTER_FOREIGN_RARE_NOTE (1u << 0)
+#define BUSTER_FOREIGN_RARE_WARNING (1u << 1)
+#define BUSTER_FOREIGN_RARE_UNALLOCATED (1u << 2)
+#define BUSTER_FOREIGN_RARE_VERSIONED (1u << 3)
+#define BUSTER_FOREIGN_RARE_REVERSED (1u << 4)
+#define BUSTER_FOREIGN_RARE_CRT (1u << 5)
 
 // A symbol's reserved section indices as the columns and records keep them, out of every section's range (see
 // ForeignSymbols).
@@ -977,11 +999,17 @@ static bool foreign_defined_before(const Foreign* foreign, const ForeignLibrary*
 // A record's tag holds an object's id in its bits 8 up, its class in bits 0 to 3, its visibility in bits 4 and 5, and in
 // bit 6 whether its object is a shared library's object of references: those load archive members as an object's do,
 // but only a regular object's (or the command line's) references make a library under --as-needed needed or import a
-// name into the output, as lld takes them.
+// name into the output, as lld takes them. Bit 7 is, on a definition, that its name was versioned (name@VER, cut to its
+// base: BUSTER_FOREIGN_OTHER_VERSIONED), and on a reference, that its type is STT_TLS: a partition's records come in no
+// object's order, so a read of the round's columns for either misses the caches.
 #define BUSTER_FOREIGN_TAG_OBJECT_SHIFT 8
 #define BUSTER_FOREIGN_TAG_CLASS 0x0f
 #define BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT 4
 #define BUSTER_FOREIGN_TAG_LIBRARY 0x40
+#define BUSTER_FOREIGN_TAG_MARK 0x80
+// ForeignSymbols.other's bit for a name cut to its base. The symbols pass clears st_other's own bit there.
+#define BUSTER_FOREIGN_OTHER_VERSIONED 0x80
+_Static_assert(BUSTER_FOREIGN_TAG_MARK == BUSTER_FOREIGN_OTHER_VERSIONED, "foreign_records_vector moves the bit as it is");
 #define BUSTER_FOREIGN_MAX_OBJECTS (1u << (32 - BUSTER_FOREIGN_TAG_OBJECT_SHIFT))
 // The shared arena, from which lane 0 pushes the columns every lane fills; and each lane's own. buster-ld reserves
 // less for the shared one (buster_ld.c), as its daemon keeps a resolution's arenas for each link it caches.
@@ -3148,6 +3176,12 @@ static const uint8_t foreign_lto_pattern_masks[BUSTER_FOREIGN_LTO_PATTERNS][BUST
 #define BUSTER_FOREIGN_ABI_NOTE_WORD1 0x00006761742d49ll
 #define BUSTER_FOREIGN_ABI_NOTE_MASK1 0xffffffffffffll
 _Static_assert(sizeof(".note.ABI-tag") == 14, "the ABI note's name and NUL are 14 bytes");
+// ForeignObject.rare's names: ".gnu.war" whole, ".debug" and ".zdebug" under masks of their bytes.
+#define BUSTER_FOREIGN_WARNING_WORD 0x7261772e756e672ell
+#define BUSTER_FOREIGN_DEBUG_WORD 0x000067756265642ell
+#define BUSTER_FOREIGN_DEBUG_MASK 0x0000ffffffffffffll
+#define BUSTER_FOREIGN_ZDEBUG_WORD 0x0067756265647a2ell
+#define BUSTER_FOREIGN_ZDEBUG_MASK 0x00ffffffffffffffll
 
 // How far ahead of the header pass the section names are asked for, in sections: with 16 to 64 the pass took 5.8 to
 // 7.0 ms of #4273's 129 C++ objects' 357,000 sections on one lane of the 7940HS, and 9.7 to 10.5 ms without.
@@ -3280,6 +3314,9 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     object->relocation_bytes = 0;
     object->lto_section = 0;
     object->abi_note_section = 0;
+    object->rare = 0;
+    object->unallocated_first = UINT32_MAX;
+    object->unallocated_last = 0;
     object->excluded_section = 0;
     object->excluded_count = 0;
     object->excluded_allocated = false;
@@ -3441,6 +3478,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
                 matches[p] = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(1ll << p));
             }
         }
+        const uint32_t reversed = active & (matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
+        object->rare |= reversed != 0 ? BUSTER_FOREIGN_RARE_REVERSED : 0;
         if (object->lto_section == 0)
         {
             const __m512i prefix4 = _mm512_and_si512(first_bytes, _mm512_set1_epi64(0xffffffffll));
@@ -3473,6 +3512,29 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         // sh_addralign, sh_entsize.
         const __m512i type = _mm512_srli_epi64(words[0], 32);
         const __m512i flags = words[1];
+        // What the later passes would read every section for: see ForeignObject.rare. Two sections of most objects are
+        // PROGBITS and not allocated, besides debug information.
+        const uint32_t note_sections = active & import_lanes_equal(type, SHT_NOTE);
+        const uint32_t warnings = active & _mm512_cmpeq_epi64_mask(first_bytes, _mm512_set1_epi64(BUSTER_FOREIGN_WARNING_WORD));
+        const uint32_t unallocated = active & import_lanes_equal(type, SHT_PROGBITS) & ~import_lanes_have(flags, SHF_ALLOC);
+        if (BUSTER_UNLIKELY((note_sections | warnings) != 0))
+        {
+            object->rare |= (uint8_t)((note_sections != 0 ? BUSTER_FOREIGN_RARE_NOTE : 0) | (warnings != 0 ? BUSTER_FOREIGN_RARE_WARNING : 0));
+        }
+        if (unallocated != 0)
+        {
+            const uint32_t dotted = import_lanes_equal(_mm512_and_si512(first_bytes, _mm512_set1_epi64(0xff)), '.');
+            const uint32_t debug_names = _mm512_cmpeq_epi64_mask(_mm512_and_si512(first_bytes, _mm512_set1_epi64(BUSTER_FOREIGN_DEBUG_MASK)), _mm512_set1_epi64(BUSTER_FOREIGN_DEBUG_WORD)) |
+                                         _mm512_cmpeq_epi64_mask(_mm512_and_si512(first_bytes, _mm512_set1_epi64(BUSTER_FOREIGN_ZDEBUG_MASK)), _mm512_set1_epi64(BUSTER_FOREIGN_ZDEBUG_WORD));
+            const uint32_t by_symbol = unallocated & dotted & ~debug_names;
+            object->rare |= (unallocated & ~dotted) != 0 ? BUSTER_FOREIGN_RARE_UNALLOCATED : 0;
+            if (by_symbol != 0)
+            {
+                const uint32_t last = first + 31 - (uint32_t)__builtin_clz(by_symbol);
+                object->unallocated_first = object->unallocated_first == UINT32_MAX ? first + (uint32_t)__builtin_ctz(by_symbol) : object->unallocated_first;
+                object->unallocated_last = last;
+            }
+        }
         const uint32_t excluded = active & import_lanes_have(flags, SHF_EXCLUDE);
         object->excluded_section = object->excluded_section == 0 && excluded != 0 ? first + (uint32_t)__builtin_ctz(excluded) : object->excluded_section;
         object->excluded_count += (uint32_t)__builtin_popcount(excluded);
@@ -3820,6 +3882,8 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
         ImportResult read;
         bool headers = false;
         headers = foreign_headers_vector(object, &lane->arena, &read);
+        const String8 path = foreign->inputs[object->input].path;
+        object->rare |= memmem(path.pointer, path.length, "crt1", 4) != 0 ? BUSTER_FOREIGN_RARE_CRT : 0;
         if (!headers)
         {
             foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -3945,7 +4009,7 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
 // hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with their NUL in one masked
 // store. False, with the refusal above (written then alone), at the first batch with a symbol
 // that is malformed or not linked here.
-static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols,
+static bool foreign_symbols_vector(const ForeignCommand* command, ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols,
                                    Arena* names_arena, ImportResult* failure)
 {
     const ImportSymbols* table = &object->symbols;
@@ -3960,6 +4024,10 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
     const uint32_t sections = object->elf.section_count;
     const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
     const bool long_names = names.length > (uint64_t)object->global_count * 48;
+    // ForeignObject.rare's bits of the symbols.
+    const __m512i unallocated_first = _mm512_set1_epi64(object->unallocated_first);
+    const __m512i unallocated_last = _mm512_set1_epi64(object->unallocated_last);
+    uint32_t rare = 0;
     bool result = true;
     uint32_t stored = 0;
     while (result && stored < count)
@@ -4035,7 +4103,7 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
         const __m512i section = import_vector_symbol_sections(words[0], table, index, n, &indirect);
         const __m512i name = _mm512_and_si512(words[0], low32);
         const __m512i info = _mm512_and_si512(_mm512_srli_epi64(words[0], 32), _mm512_set1_epi64(0xff));
-        const __m512i other = _mm512_and_si512(_mm512_srli_epi64(words[0], 40), _mm512_set1_epi64(0xff));
+        const __m512i other = _mm512_and_si512(_mm512_srli_epi64(words[0], 40), _mm512_set1_epi64(0xff & ~BUSTER_FOREIGN_OTHER_VERSIONED));
         const __m512i type = _mm512_and_si512(info, _mm512_set1_epi64(0x0f));
         const __m512i binding = _mm512_srli_epi64(info, 4);
         const __m512i value = words[1];
@@ -4073,6 +4141,8 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
         uint32_t has_rows1 = 0;
         uint32_t wide_mask = 0;
         uint32_t max_len = 0;
+        // The lanes whose name has an '@'.
+        uint32_t versioned = 0;
         for (uint32_t lane = 0; (bad & active) == 0 && lane < n; lane += 1)
         {
             const uint32_t offset = offsets[lane];
@@ -4094,6 +4164,8 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
                 r0 = _mm512_maskz_loadu_epi8(m0, ptr);
                 nuls0 = _mm512_mask_testn_epi8_mask(m0, r0, r0);
             }
+            // An '@' before the first NUL: below it, nuls0 - 1 has every bit, and above it only other NULs'.
+            uint64_t ats = _mm512_cmpeq_epi8_mask(r0, _mm512_set1_epi8('@')) & (nuls0 - 1);
             uint64_t length = 0;
             if (nuls0 != 0)
             {
@@ -4132,6 +4204,7 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
                         chunk = _mm512_maskz_loadu_epi8(mk, ptr + at);
                         found_nul = _mm512_mask_testn_epi8_mask(mk, chunk, chunk);
                     }
+                    ats |= _mm512_cmpeq_epi8_mask(chunk, _mm512_set1_epi8('@')) & (found_nul - 1);
                     if (at == 64)
                     {
                         rows1[lane] = found_nul != 0 ? _mm512_maskz_mov_epi8(_bzhi_u64(~0ull, (uint32_t)_tzcnt_u64(found_nul)), chunk) : chunk;
@@ -4155,6 +4228,7 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
             lengths[lane] = len32;
             length_vec = _mm512_mask_set1_epi64(length_vec, bit, (long long)len32);
             empty |= (len32 == 0 ? 1u : 0u) << lane;
+            versioned |= (ats != 0 ? 1u : 0u) << lane;
             max_len = len32 > max_len ? len32 : max_len;
         }
         result = ((bad | empty) & active) == 0;
@@ -4238,15 +4312,22 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
                 import_store8(symbols->info + place, info, n);
                 import_store8(symbols->other + place, other, n);
             }
+            const uint32_t defined = active & ~reserved & ~undefined;
+            const uint32_t in_unallocated = defined & _mm512_cmpge_epu64_mask(section, unallocated_first) & _mm512_cmple_epu64_mask(section, unallocated_last);
+            rare |= in_unallocated != 0 ? BUSTER_FOREIGN_RARE_UNALLOCATED : 0;
+            rare |= (versioned & ~undefined) != 0 ? BUSTER_FOREIGN_RARE_VERSIONED : 0;
             // A versioned name (foo@VER, foo@@VER) canonicalizes to its base (#4949), as the exact path's
             // records do: the suffix stays in the borrowed string past the base length for the probe to read.
-            for (uint32_t k = 0; result && k < n; k += 1)
+            // Only a name with an '@' and, under --wrap, an undefined one have anything to do here.
+            for (uint32_t left = versioned | (command->wrap_count != 0 ? active & undefined : 0); result && left != 0; left &= left - 1)
             {
+                const uint32_t k = (uint32_t)__builtin_ctz(left);
                 const uint8_t* base = symbols->name[place + k];
                 const uint8_t* version_at = memchr(base, '@', symbols->length[place + k]);
                 if (version_at != 0 && version_at != base)
                 {
                     symbols->length[place + k] = (uint32_t)(version_at - base);
+                    symbols->other[place + k] |= BUSTER_FOREIGN_OTHER_VERSIONED;
                     symbols->hash[place + k] = link_hash(base, symbols->length[place + k]);
                 }
                 // --wrap renames an undefined reference, as the exact path's does (#5034): a __wrap_ copy
@@ -4276,6 +4357,10 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
         {
             *failure = foreign_symbols_refusal(object, index, n, malformed, bad, names, offsets);
         }
+    }
+    if (BUSTER_UNLIKELY(rare != 0))
+    {
+        __atomic_fetch_or(&object->rare, (uint8_t)rare, __ATOMIC_RELAXED);
     }
     return result;
 }
@@ -4328,7 +4413,7 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
     bool failed = false;
     for (; !failed && place < end && id < round->end_object; id += 1)
     {
-        const ForeignObject* object = &foreign->objects[id];
+        ForeignObject* object = &foreign->objects[id];
         const uint64_t object_end = (uint64_t)object->global_begin + object->global_count - round->first_symbol;
         const uint64_t stretch_end = object_end < end ? object_end : end;
         if (id != 0 && place < stretch_end && object->library != 0)
@@ -4683,12 +4768,13 @@ static uint32_t foreign_object_tag(const Foreign* foreign, uint32_t object)
 static ForeignRecord foreign_symbol_record(const Foreign* foreign, const ForeignRound* round, uint32_t at, uint32_t object)
 {
     const ForeignSymbols* symbols = &round->symbols;
+    const bool mark = symbols->section[at] == SHN_UNDEF ? ELF64_ST_TYPE(symbols->info[at]) == STT_TLS : (symbols->other[at] & BUSTER_FOREIGN_OTHER_VERSIONED) != 0;
     const ForeignRecord result = {
         .hash = symbols->hash[at],
         .name = symbols->name[at],
         .length = symbols->length[at],
         .item = at,
-        .tag = foreign_tag(foreign_class(symbols->info[at], symbols->section[at]), symbols->other[at], 0) | foreign_object_tag(foreign, object),
+        .tag = foreign_tag(foreign_class(symbols->info[at], symbols->section[at]), symbols->other[at], 0) | foreign_object_tag(foreign, object) | (mark ? BUSTER_FOREIGN_TAG_MARK : 0),
         .section = symbols->section[at],
     };
     return result;
@@ -4736,7 +4822,11 @@ static void foreign_records_vector(const Foreign* foreign, const ForeignRound* r
     class = _mm512_mask_mov_epi64(class, (__mmask8)(excluded & global), _mm512_set1_epi64(FOREIGN_CLASS_EXCLUDED));
     class = _mm512_mask_mov_epi64(class, (__mmask8)(excluded & ~global), _mm512_set1_epi64(FOREIGN_CLASS_EXCLUDED_WEAK));
     const __m512i visibility = _mm512_slli_epi64(_mm512_and_si512(other, _mm512_set1_epi64(0x03)), BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT);
-    const __m512i tag = _mm512_or_si512(_mm512_or_si512(class, visibility), _mm512_set1_epi64((long long)foreign_object_tag(foreign, object)));
+    const uint32_t tls = import_lanes_equal(_mm512_and_si512(info, _mm512_set1_epi64(0x0f)), STT_TLS);
+    // A definition's bit from its st_other, and a reference's from its type.
+    const __m512i mark = _mm512_mask_and_epi64(_mm512_maskz_set1_epi64((__mmask8)tls, BUSTER_FOREIGN_TAG_MARK), (__mmask8)~undefined, other,
+                                               _mm512_set1_epi64(BUSTER_FOREIGN_OTHER_VERSIONED));
+    const __m512i tag = _mm512_or_si512(_mm512_ternarylogic_epi64(class, visibility, mark, 0xfe), _mm512_set1_epi64((long long)foreign_object_tag(foreign, object)));
     const __m512i item = _mm512_add_epi64(_mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi64(at));
     // The records' third and fourth words: the length below the item, and the tag below the section.
     const __m512i third = _mm512_or_si512(length, _mm512_slli_epi64(item, 32));
@@ -5333,14 +5423,13 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
     {
         class = class == FOREIGN_CLASS_EXCLUDED ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
     }
+    const bool marked = (record->tag & BUSTER_FOREIGN_TAG_MARK) != 0;
     if (class == FOREIGN_CLASS_STRONG)
     {
         // A versioned definition (name@VER, canonicalized to its base at the records, #5025) is not a
         // competing definition of the base name: it never displaces a plain winner and is not counted,
         // standing only as the fallback winner (strong_count's top bit) when no plain definition exists.
-        // The round's columns still hold the canonical length and the borrowed name: the byte past it is '@' exactly for a versioned record.
-        const bool versioned = round->symbols.name[at][round->symbols.length[at]] == '@';
-        if (versioned)
+        if (marked)
         {
             if (winner->strong == 0)
             {
@@ -5405,7 +5494,9 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
         const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
         uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
         flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
-        flags |= ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : 0;
+        // The mark is a reference's type; a definition taken as a reference (discarded or excluded) has its own read.
+        const bool referenced = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == (uint32_t)class;
+        flags |= (referenced ? marked : ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS) ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : 0;
         winner->common_and_flags |= flags;
     }
 }
