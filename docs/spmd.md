@@ -240,13 +240,13 @@ variables above, and takes `+=` and `-=`, or `*=`.
    below h.
 3. The result is the first value of `s`, then lane 0. A loop without iterations leaves `s` as it was.
 
-Each step is rounded in the type of `s`. A product and a sum are fused only where the plain loop's would be. A result that
-is NaN is some NaN: its payload isn't defined.
+Each step is rounded in the type of `s`. A product and a sum are fused only where the plain loop's would be:
+`-ffp-contract` decides that, and never the `-O` level. A result that is NaN is some NaN: its payload isn't defined.
 
 **Who fixes W:**
 
-- **`_Gang(N)`** fixes it in the source. The result then has the same bits at every `-O` level, since such a loop [never
-  falls back](#errors-and-fallback).
+- **`_Gang(N)`** fixes it in the source. Under one `-ffp-contract` the result then has the same bits at every `-O` level,
+  but for the payload of a NaN, since such a loop [never falls back](#errors-and-fallback).
 - **Without it** the compiler chooses, when it compiles the unit, and `--opt-report` prints the number. A loop that falls
   back has one lane, and its order is the plain loop's: `s` takes each term in turn. That is `<spmd.h>`'s meaning in other
   compilers too.
@@ -332,8 +332,10 @@ is a write. Other suspicions are printed by `--spmd-report`, and never refuse a 
 order of a [`_Reduce`](#_reduce). `--opt-report` says so and why, and `--opt-strict` makes it an error. At `-O0` this is
 the normal case.
 
-**`_Gang(N)` and `_Strict` ask for the vector path.** They get it at every level, or the unit fails with the reason. Lane
-operations need a `_Gang(N)`, so none of them ever runs with one lane in silence.
+**`_Gang(N)` and `_Strict` ask for the vector path.** They get it at every level, or the unit fails with the reason. The
+[lane operations](#lane-operations) that show how many lanes there are need a `_Gang(N)`, so none of them ever runs with
+one lane in silence. `lane_claim` isn't one of them. It stands in any `_Foreach` and gives the serial loop's result, so a
+loop with it may fall back.
 
 ## ISPC
 
@@ -469,7 +471,7 @@ which [K-Gang](#k-gang) must do too.
 | | Work | Gate |
 | --- | --- | --- |
 | **S1** | `v256`, `v512` and masks inside a function, after #5994's builtins are on `main`. C's own vector types stay as #5994 and [#5849](https://github.com/buster14a/buster/issues/5849) leave them | Encodings equal LLVM's; native code equals both interpreters; legal for `x86-64-v4`; objects of SQLite, Lua and RAD byte for byte the same, and compile time within 1% |
-| **S2** | `_Foreach` on bodies without inner loops, the clause `_Gang(N)`, several registers, sums, last turns, `<spmd.h>`, `--spmd-lanes=N` | At 8 to 64 lanes and 8 to 64 bits an element: results equal clang's serial loop, and `_Reduce` its tree, with the same bits at every `-O` level under `_Gang(N)`; the report shows that the width was used. At 4,096 elements in L1 and in the mean over lengths 1 to 256, at most 1.1 times clang's cycles where clang vectorizes. One register against two for simple loops is settled by a rule written first |
+| **S2** | `_Foreach` on bodies without inner loops, the clause `_Gang(N)`, several registers, sums, last turns, `<spmd.h>`, `--spmd-lanes=N` | At 8 to 64 lanes and 8 to 64 bits an element: results equal clang's serial loop, and `_Reduce` its tree, with the same bits at every `-O` level under `_Gang(N)`, a NaN's payload aside; the report shows that the width was used. At 4,096 elements in L1 and in the mean over lengths 1 to 256, at most 1.1 times clang's cycles where clang vectorizes. One register against two for simple loops is settled by a rule written first |
 | **S3** | Inner loops, per-lane arrays, calls, `_Gang(N)` blocks, lane operations, `lane_claim`, `_Ordered` | Native code equals an interpreter that runs the lanes in step; the matrix product written for one element takes at most 1.25 times the model's cycles (26.6 flops a cycle at order 96), and tiled by hand in SPMD C at most 1.25 times `hand_matmul_f32`'s (60) |
 | **S4** | Byte arithmetic in bytes, strides of records, tables in registers, `break` in pure searches, `min` and `max` in `_Reduce` | At most 1.25 times the hand-written code's cycles, `v4` and `znver5` apart |
 | **I1** | ISPC's core language, `task` and `launch`, `export` with a header, templates parsed | [261 named programs](#ispcs-first-261-programs) and a C caller at x4 to x64. Over all eligible programs: no crash and no wrong answer; refusals are counted apart |
@@ -497,7 +499,7 @@ library: `abs`, `all`, `any`, `ceil`, `clamp`, `extract`, `floor`, `insert`, `mi
 | Two scatters and a masked store with one mask, with few registers free | Each uses the whole mask | S1 |
 | A gather and the scatter it feeds, each input used nowhere else, at 64 and 65 rows, in one block and across blocks, spilled or not | Every input is alive; the gather's result and index are in different registers | S1 |
 | Each error of this document, at `-O0` and `-O2` | The same message | S2, S3 |
-| A `_Reduce` under `_Gang(16)` at every `-O` level, for 0 to 33 elements: terms that cancel, `-0.0`, a NaN. Then the same with a forced refusal | The tree's bits each time; the unit fails | S2 |
+| A `_Reduce` under `_Gang(16)` at every `-O` level, for 0 to 33 elements: terms that cancel, `-0.0`, a NaN. Then the same with a forced refusal | The tree's bits each time, and some NaN where the tree has one; the unit fails | S2 |
 | `neighbour`, and the same in ISPC at x32 | Lane 15 reads 16, lane 31 reads 0 | S3, I1 |
 | `total += 1` in a `_Gang(32)` block, and in a `_Foreach` of 100 iterations with `_Gang(32)`; a uniform write in an arm that no lane takes | 1; 100; unchanged | S3 |
 | In a plain `_Foreach`, a `_Uniform` object written after a varying `continue`, or after an inner loop's varying `break` | An error | S3 |
