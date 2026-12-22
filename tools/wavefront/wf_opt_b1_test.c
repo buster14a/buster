@@ -707,6 +707,71 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "1 1 5 3 4 ab 9 d 4\n",
         },
+        {
+            // Arrays initialized from string literals, in parentheses (#5940) and bare: one function in both spellings.
+            "paren_string_arrays",
+            "#include <stdio.h>\n"
+            "#define P(x) (x)\n"
+            "#define B(x) x\n"
+            "#define SUM(a) sum(sizeof(a), (const unsigned char *)(a))\n"
+            "static int sum(unsigned long n, const unsigned char *p) {\n"
+            "    int h = (int)n;\n"
+            "    for (unsigned long i = 0; i < n; i++) h = (h * 31 + p[i]) % 1000003;\n"
+            "    return h;\n"
+            "}\n"
+            "#define FORMS(name, S) \\\n"
+            "static void name(void) { \\\n"
+            "    char a[] = S(\"xyz\"), d[] = S(\"xy\" \"\\0z\"), e[] = { S(\"xyz\") }; \\\n"
+            "    char b[8] = S(\"xyz\"); char c[3] = S(\"xyz\"); char f[8] = { S(\"xy\" \"z\"), }; \\\n"
+            "    int g[] = S(L\"xyz\"); unsigned short h[] = { S(u\"xyz\") }; \\\n"
+            "    char i[][4] = { S(\"ab\"), { S(\"cd\") }, S(\"ef\") }, j[][2][4] = { S(\"ab\"), S(\"cd\"), S(\"ef\") }; \\\n"
+            "    static char k[] = S(\"xyz\"), l[3] = S(\"xyz\"); static unsigned short m[] = S(u\"xyz\"); \\\n"
+            "    printf(\"%d %d %d %d %d %d %d %d %d %d %d %d %d\\n\", SUM(a), SUM(b), SUM(c), SUM(d), SUM(e), SUM(f), \\\n"
+            "           SUM(g), SUM(h), SUM(i), SUM(j), SUM(k), SUM(l), SUM(m)); \\\n"
+            "}\n"
+            "FORMS(paren, P)\n"
+            "FORMS(bare, B)\n"
+            "int main(void) {\n"
+            "    paren();\n"
+            "    bare();\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "389046 988198 208566 575997 389046 988198 472799 370384 80913 542696 389046 208566 370384\n"
+            "389046 988198 208566 575997 389046 988198 472799 370384 80913 542696 389046 208566 370384\n",
+        },
+        {
+            // The same for members, compound literals and values that only contain a literal, which stay expressions.
+            "paren_string_members",
+            "#include <stdio.h>\n"
+            "struct M { char s[8]; int n; };\n"
+            "struct N { struct M m; char r[2][4]; };\n"
+            "#define P(x) (x)\n"
+            "#define B(x) x\n"
+            "#define FORMS(name, S) \\\n"
+            "static void name(void) { \\\n"
+            "    struct M o = { S(\"xyz\"), 5 }, p[] = { S(\"xyz\"), 5, S(\"ab\"), 6 }; \\\n"
+            "    struct N q[1] = { S(\"xyz\"), 7, S(\"ab\"), S(\"cd\") }; \\\n"
+            "    printf(\"%s %d %d %s %d %s %d %s %d %s %s\\n\", o.s, o.n, (int)(sizeof p / sizeof p[0]), p[0].s, p[0].n, p[1].s, p[1].n, \\\n"
+            "           q[0].m.s, q[0].m.n, q[0].r[0], q[0].r[1]); \\\n"
+            "    const char *t = S(\"xyz\"), *u[2] = { S(\"ab\"), S(\"cd\") + 1 }; \\\n"
+            "    char v[] = { S(\"xyz\")[1], *S(\"ab\"), 0 }; \\\n"
+            "    const char *w = (char[]){ S(\"xyz\") }, *x = (char[8]){ S(\"xyz\"), }; \\\n"
+            "    printf(\"%s %s %s %d %s %s %s\\n\", t, u[0], u[1], (int)sizeof v, v, w, x); \\\n"
+            "}\n"
+            "FORMS(paren, P)\n"
+            "FORMS(bare, B)\n"
+            "int main(void) {\n"
+            "    paren();\n"
+            "    bare();\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "xyz 5 2 xyz 5 ab 6 xyz 7 ab cd\n"
+            "xyz ab d 3 ya xyz xyz\n"
+            "xyz 5 2 xyz 5 ab 6 xyz 7 ab cd\n"
+            "xyz ab d 3 ya xyz xyz\n",
+        },
     };
 
     bool ok = true;

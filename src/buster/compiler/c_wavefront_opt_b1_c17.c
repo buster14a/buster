@@ -1279,6 +1279,25 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
     return result;
 }
 
+// The element count of an unsized array of ety from its initializer at token p: a string literal's units and its NUL,
+// whether or not the literal is in parentheses (#5940), or a brace list's values, counted as -O0 counts them.
+BUSTER_WF_COLD
+static uint32_t wf_b1d_count_unsized_elems(WfEngine* eng, uint32_t ety, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t str_s = wf_init_str_pos(eng, p, limit, ety, false);
+    uint32_t result = 1u;
+    if (str_s < limit && kinds[str_s] == WF_TOK_STR)
+    {
+        result = wf_adj_str_len_cold(eng, str_s, limit) / wf_str_adj_width(eng, str_s, limit) + 1u;
+    }
+    else if (p < limit && kinds[p] == WF_TOK_LBRACE)
+    {
+        result = wf_count_unsized_elems_cold(eng, ety, p, limit);
+    }
+    return result;
+}
+
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, bool has_init,
@@ -1297,33 +1316,6 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         const uint32_t sz = wf_type_byte_size(fc->eng, wty);
         sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_BSS, al, NULL, sz == 0u ? 1u : sz);
     }
-    else if (kinds[init_s] == WF_TOK_STR && (wty & BUSTER_WF_TY_ARRAY) != 0u)
-    {
-        uint32_t sp = init_s;
-        uint32_t sl = 0u;
-        bool sw = false;
-        const uint32_t rsym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &sp, init_e, &sl, &sw);
-        if (rsym != BUSTER_WF_IR_SYM_NONE)
-        {
-            uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            if (sz < sl)
-            {
-                wty = wf_make_array_type_cold(fc->eng, wf_ty_scalar(sw ? 2u : 0u, false), sw ? (sl / 4u) : sl);
-                *io_wty = wty;
-                sz = sl;
-            }
-            const size_t mark = fc->ssa->scratch.used;
-            uint8_t* const buf = (uint8_t*)wf_opt_ir_arena_zalloc(&fc->ssa->scratch, (size_t)sz, 16u);
-            if (buf != NULL)
-            {
-                const WfOptSymbol* const rs = &fc->mc->mod->syms[rsym];
-                const uint32_t cp = sl < sz ? sl : sz;
-                memcpy(buf, fc->mc->mod->data_pool + rs->data_off, cp);
-                sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, buf, sz);
-                fc->ssa->scratch.used = mark;
-            }
-        }
-    }
     else if (wf_ty_is_float128(wty))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 initializer refused in B1");
@@ -1336,7 +1328,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            wty = wf_make_array_type_cold(eng, ety, wf_count_unsized_elems_cold(eng, ety, init_s, init_e));
+            wty = wf_make_array_type_cold(eng, ety, wf_b1d_count_unsized_elems(eng, ety, init_s, init_e));
             *io_wty = wty;
             sz = wf_type_byte_size(eng, wty);
         }

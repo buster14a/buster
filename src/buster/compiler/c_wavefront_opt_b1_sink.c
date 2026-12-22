@@ -797,9 +797,9 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     return out;
 }
 
-// Forward declare brace initializer lowerer for compound literals & local declarations.
-static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, uint32_t base_wty, uint32_t base_oty,
-                                         uint32_t p, uint32_t limit, uint32_t depth);
+// Forward declare the initializer lowerer for compound literals.
+static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty,
+                                        uint32_t p, uint32_t limit, uint32_t depth);
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* d_osp_io, uint32_t* otop_io,
@@ -875,8 +875,8 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 if ((tw & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, tw) == 0u)
                 {
                     wf_b1d_ensure_structured(eng, &sink->structured);
-                    const uint32_t cnt = wf_count_brace_elems_cold(eng, q, limit);
                     const uint32_t ety = wf_ty_deref_ext(eng, tw);
+                    const uint32_t cnt = wf_b1d_count_unsized_elems(eng, ety, q, limit);
                     tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt);
                 }
                 const uint32_t sz = wf_type_byte_size(eng, tw);
@@ -892,7 +892,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                     const uint32_t saved_ct = sink->cast_top;
                     sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
                     const uint32_t aptr = fc->ssa->vars[vid].alloca_inst;
-                    q = wf_sink_lower_brace_init(sink, aptr, tw, to, q, limit, 0u);
+                    q = wf_sink_lower_init_elem(sink, aptr, tw, to, q, limit, 0u);
                     sink->cast_top = saved_ct;
                     *out_val = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, tw, to, wf_b1_opt_mfl_fast(fc->opt, to));
                 }
@@ -2224,16 +2224,18 @@ static void wf_sink_zero_mem(WfB1FnCtx* fc, uint32_t ptr, uint32_t sz, uint32_t 
     }
 }
 
+// Stores the string literal at *p_io, in parentheses or not, in the character array of type arr_wty at dst_ptr, and
+// moves *p_io past it. False, with nothing done, when arr_wty is another type or the literal is only part of the value.
 static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t* p_io,
                                      uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty)
 {
     bool handled = false;
-    uint32_t p = *p_io;
-    if ((arr_wty & BUSTER_WF_TY_ARRAY) != 0u && p < limit && kinds[p] == WF_TOK_STR)
+    const uint32_t esz = (arr_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_elem_size(fc->eng, arr_wty) : 0u;
+    if (esz != 0u)
     {
-        const uint32_t ety = wf_ty_deref_ext(fc->eng, arr_wty);
-        const uint32_t esz = wf_type_byte_size(fc->eng, ety);
-        if ((ety & BUSTER_WF_TY_PTR_MASK) == 0u && (esz == 1u || esz == 2u || esz == 4u))
+        uint32_t p = wf_init_str_pos(fc->eng, *p_io, limit, wf_ty_deref_ext(fc->eng, arr_wty), false);
+        const uint32_t parens = p - *p_io;
+        if (p < limit && kinds[p] == WF_TOK_STR)
         {
             uint32_t slen = 0u;
             bool is_wide = false;
@@ -2251,16 +2253,13 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
                     const uint32_t rem_p = wf_b1_emit_ptradd_const(fc, dst_ptr, (int64_t)cp_sz);
                     wf_sink_zero_mem(fc, rem_p, arr_sz - cp_sz, 1u);
                 }
-                *p_io = p;
+                *p_io = p + parens;
                 handled = true;
             }
         }
     }
     return handled;
 }
-
-static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty,
-                                        uint32_t p, uint32_t limit, uint32_t depth);
 
 static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, uint32_t base_wty, uint32_t base_oty,
                                          uint32_t p, uint32_t limit, uint32_t depth)
@@ -2488,6 +2487,41 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     return p;
 }
 
+// Whether the string literal at token p, in parentheses or not, starts the values of a struct of type wty whose braces
+// are left out. A literal in parentheses is looked for only where the struct's first scalars are a character array:
+// elsewhere it is a value like any other.
+static bool wf_sink_str_starts_struct(WfEngine* eng, uint32_t wty, uint32_t p, uint32_t limit)
+{
+    uint32_t ty = wty;
+    uint32_t str_s = p;
+    if (p < limit && eng->tok_kind[p] == WF_TOK_LPAREN)
+    {
+        while (wf_ty_is_elided_aggregate(ty) && ((ty & BUSTER_WF_TY_ARRAY) == 0u || wf_init_str_elem_size(eng, ty) == 0u))
+        {
+            if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+            {
+                ty = wf_ty_deref_ext(eng, ty);
+            }
+            else
+            {
+                const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                const bool known = sid != 0u && sid <= eng->struct_count;
+                if (known && eng->structs[sid].has_lazy && !eng->structs[sid].complete)
+                {
+                    wf_ensure_struct_parsed(eng, sid);
+                }
+                const uint32_t fi = known ? eng->structs[sid].first_field : 0u;
+                ty = fi != 0u ? eng->struct_fields[fi].field_type : 0u;
+            }
+        }
+        if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+        {
+            str_s = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false);
+        }
+    }
+    return str_s < limit && eng->tok_kind[str_s] == WF_TOK_STR;
+}
+
 static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty,
                                         uint32_t p, uint32_t limit, uint32_t depth)
 {
@@ -2500,12 +2534,14 @@ static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
         bool str_done = false;
-        if (is_arr && p + 2u < limit && kinds[p + 1u] == WF_TOK_STR && kinds[p + 2u] == WF_TOK_RBRACE)
+        uint32_t str_cnt = 0u;
+        if (is_arr && wf_braced_str_elems_cold(fc->eng, wf_ty_deref_ext(fc->eng, wty), p, limit, &str_cnt))
         {
+            // `{"ab"}` or `{("a" "b"),}`: the braces hold only the array's string (C17 6.7.9p14).
             uint32_t sp = p + 1u;
             if (wf_sink_try_str_arr_init(fc, kinds, datas, &sp, limit, ptr, wty))
             {
-                p = (sp < limit && kinds[sp] == WF_TOK_RBRACE) ? sp + 1u : sp;
+                p = sp + (kinds[sp] == WF_TOK_COMMA ? 2u : 1u);
                 str_done = true;
             }
         }
@@ -2539,7 +2575,7 @@ static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_
             }
         }
     }
-    else if (is_struct && p < limit && kinds[p] == WF_TOK_STR)
+    else if (is_struct && wf_sink_str_starts_struct(fc->eng, wty, p, limit))
     {
         // Brace-elided struct whose first field is a char/int array initialized from a string literal!
         const uint32_t sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -2770,21 +2806,11 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     if (d.is_unsized_arr && has_init)
                     {
                         const uint32_t ety = wf_ty_deref_ext(eng, v_wty);
-                        const uint32_t esz = wf_type_byte_size(eng, ety);
-                        uint32_t cnt = 1u;
-                        if (p < body_end && kinds[p] == WF_TOK_STR)
-                        {
-                            uint32_t sp = p;
-                            uint32_t slen = 0u;
-                            bool is_w = false;
-                            (void)wf_b1_decode_str_to_rodata(fc, kinds, datas, &sp, body_end, &slen, &is_w);
-                            cnt = esz != 0u ? (slen / esz) : slen;
-                        }
-                        else if (p < body_end && kinds[p] == WF_TOK_LBRACE)
+                        if (p < body_end && kinds[p] == WF_TOK_LBRACE)
                         {
                             wf_b1d_ensure_structured(eng, &sink->structured);
-                            cnt = wf_count_brace_elems_cold(eng, p, body_end);
                         }
+                        uint32_t cnt = wf_b1d_count_unsized_elems(eng, ety, p, body_end);
                         if (cnt == 0u)
                         {
                             cnt = 1u;
