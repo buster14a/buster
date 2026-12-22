@@ -1960,6 +1960,8 @@ struct WfSymAlias
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
 #define BUSTER_WF_MAX_CLEANUPS 32u
+// Declarations of one unit that gave a function `aligned` or raised its value (#5861).
+#define BUSTER_WF_MAX_FN_ALIGNS 1024u
 
 typedef struct WfInitFn WfInitFn;
 struct WfInitFn
@@ -2926,6 +2928,13 @@ struct WfEngine
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
+    // largest entry of a name is its alignment and dropping a unit's entries restores the preamble's (the count is in
+    // WfPreScalars and both lists are captured fields); and the largest alignment a function in .text asked for.
+    uint32_t fn_align_count;
+    uint32_t text_align;
+    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
+    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
     uint32_t lex_hash_pos;
@@ -4369,6 +4378,7 @@ struct WfPreScalars
     uint32_t attr_weak_count;
     uint32_t init_fn_count;
     uint32_t sec_obj_count;
+    uint32_t fn_align_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;

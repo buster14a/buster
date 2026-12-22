@@ -2527,8 +2527,9 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_enc_wide_built = wf_build_wait(cfg, 15u);
     const bool opt_corpus_built = wf_build_wait(cfg, 17u);
     const bool opt_enc_built = wf_build_wait(cfg, 19u);
+    const bool ld_built = cfg->ld_clang || wf_build_wait(cfg, 3u);
     bool ok = opt_test_built && opt_ir_test_built && opt_b1_test_built && opt_b2_test_built && opt_enc_wide_built &&
-              opt_corpus_built && opt_enc_built;
+              opt_corpus_built && opt_enc_built && ld_built;
     // --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_enc_wide_test and the fixture scripts are independent (each script works in its own mktemp -d),
     // so they run at once and are reported in this order (#5466, #5522, #5523, #5524, #5525, #5572).
     static const struct
@@ -2550,7 +2551,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
         { "__opt_corpus__", "self-opt-corpus.log", 120u, "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
-        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
+        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "__opt_enc_test__", "self-opt-enc-test.log", 120u, "scalar encoder and branch relaxation (#5829: every op's operand edges, branch chains, refusals, page ends) PASS against LLVM MC" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
     };
@@ -2630,6 +2631,11 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].script, "diag") == 0)
             {
                 av[k++] = diag_report;
+            }
+            // The aligned functions are linked with buster-ld as well (#5861).
+            if (strcmp(steps[i].script, "attributes") == 0 && !cfg->ld_clang)
+            {
+                av[k++] = (char*)cfg->ld_bin;
             }
         }
         av[k] = NULL;
