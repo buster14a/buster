@@ -683,6 +683,18 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
     folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
     initializer that is one literal alone skips the evaluator.
+  - `tls_addr.c` ([#5850](https://github.com/buster14a/buster/issues/5850)): address constants in thread-local
+    objects, at file scope and `static` in a function: objects, string literals, functions, compound literals and
+    `&&label`, in scalars, arrays and structures, printed beside the `.data` objects at the same offsets, in two
+    threads and at every tile target. While such an initializer is evaluated, `wf_tls_init_swap_cold` points
+    `data_sec` and `data_relocs` at `.tdata` and its own relocation table (`init_other`), which becomes `.rela.tdata`,
+    the last of the standard sections and present only when it has an entry. An object with a relocation stays in
+    `.tdata` even if its bytes are all zero. The compound literals it names have static storage duration and go to
+    `.data` with their own relocations. A thread-local object named in a static initializer, an array too, is refused
+    as not a compile-time constant. `check.sh` also wants the relocations in `.rela.tdata` alone, and
+    `wf_opt_b1_test`'s `tls_addr` case checks that the B1 IR gives them to the right objects. `tls_label.c` replaces
+    elements of thread-local and shared label tables whose relocations have the same indexes: a fix-up's `is_tls`
+    chooses its table. Both fixtures also run as `buster-wf-opt -O2` compiles them.
   - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
     initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
     constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
@@ -773,7 +785,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     functions are named directly, through a chain, by a table of function pointers, by address, before their
     definition and by each other; they take records, floating types and a variadic tail, keep a static local,
     exercise `INT64`/`FLOAT`/`STR`/`CHAR` payloads and 61/64-token tail boundaries in the unified packed
-    deferred store (#5487), and one lays out its own record under `#pragma pack`. The functions nothing names
+    deferred store (#5487), one lays out its own record under `#pragma pack`, and old-style definitions
+    convert their promoted `float` parameters (#5882). The functions nothing names
     call a function that has no definition, so the link fails if one is emitted. Two more are marked `used`,
     on the definition and on a separate declaration, and `check.sh` looks for both in the object where `nm` is
     installed. Verified at every tile target from 16 to 80.
@@ -1097,7 +1110,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and types now live in `eng->def_param_ids`/`def_param_types`, not the prototype-materialization scratch that a
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
-    to 80.
+    to 80. A definition lowered later than it is parsed keeps that conversion
+    ([#5882](https://github.com/buster14a/buster/issues/5882)): the optimizing path's captured functions carry
+    `kr_float_mask` in `WfOptFnDesc`, a unity unit's deferred `static` functions carry `BUSTER_WF_INL_KR_FLOAT`, and
+    the B1 builder types the parameter `f64` and truncates it (`wf_opt_b1_test`'s `kr_float_params`). `wf_gates`'
+    `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-wf-opt --wf-opt` at
+    `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
   - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
     old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
     `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
@@ -1662,14 +1680,15 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
   - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
     `wf_encode_flush` each have pairwise distinct `addr & 0xfff` across the binaries (#5237).
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
-  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. A fresh process runs
+  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
+    before anything is timed (#5929; earlier builds silently dropped every arm after the eighth). A fresh process runs
     faster after a run of its own binary than after another arm's: in #5212's receipts the base by
     0.8% to 5.5%, the candidate by 0.2% to 3.1% (#5266). So each round runs every arm twice in a row,
     in the order given (`--repeat N`, 1 to 4, default 2; any other value exits 2): an arm's first run
