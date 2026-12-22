@@ -28,9 +28,7 @@
 #5564	"a\\\x0ab"	live-case	1
 #5564	$	live-case	1
 // #5836: tokens that a parser path steps over.
-#5836	...	live,live-argument,live-body,live-twice	0
 #5836	...	live-function,live-static	1
-#5836	+ +	live,live-argument,live-body,live-twice,live-list	0
 #5836	+ +	live-function,live-static,live-case	1
 // #5893: white space and splices in a stringized argument.
 #5893	'''a'	str,str-nested	"'' 'a'"
@@ -54,7 +52,6 @@
 #5914	\x01	str,str-nested,str-body	""
 #5914	\x01	str-variadic	", z"
 #5914	\x01	str-neighbours	"( )"
-#5914	\x01	live,live-argument,live-body,live-twice,live-list	0
 #5914	\x01	live-case	1
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	if,if-argument,if-body	refused
@@ -117,6 +114,5 @@
 #5921	#	unused-function	1
 #5921	##	str-body	""
 #5921	##	drop-body,drop-if-body,unused-object,unused-function	1
-#5921	##	live-body	0
 #5921	%:	str-body	"#"
 #5921	%:	unused-function	1

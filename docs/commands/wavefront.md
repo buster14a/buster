@@ -971,6 +971,14 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+    The element folds however it is written ([#5979](https://github.com/buster14a/buster/issues/5979)): `("ab")[1]`,
+    `1["ab"]` and `*"ab"` in all of these. A static initializer also folds `*("ab" + 1)` and a string literal inside
+    the index: the address evaluator puts the literal in `.rodata`, reads the element there, and takes the literal
+    back if the value is no address in it (`wf_ac_rvalue_cold`, `wf_ac_drop_strings_cold`).
+    A floating initializer never stores 0 for an operand it can't evaluate: the value keeps the reason
+    (`WfFloatVal.bad`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An integer
+    one that the address evaluator can't fold is refused too. So `_Generic`, `(int){3}`, `__builtin_nanf("")` and the value of a `const` object,
+    which clang and gcc fold there, are refused, not 0.
   - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
     from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
     cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.
