@@ -76,7 +76,7 @@ static bool wf_grow_ident_tables_cold(WfEngine* eng)
         uint16_t* const n_slen = (uint16_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint16_t));
         uint16_t* const n_moi = (uint16_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint16_t));
         uint16_t* const n_fpi = (uint16_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint16_t));
-        uint8_t* const n_tyex = (uint8_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint8_t));
+        uint16_t* const n_tyex = (uint16_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint16_t));
         if (n_binds != NULL && n_mfid != NULL && n_soff != NULL && n_sym != NULL && n_tag != NULL &&
             n_mver != NULL && n_asm != NULL && n_slen != NULL && n_moi != NULL && n_fpi != NULL && n_tyex != NULL)
         {
@@ -91,7 +91,7 @@ static bool wf_grow_ident_tables_cold(WfEngine* eng)
             memcpy(n_slen, eng->ident_str_len, (size_t)live * sizeof(uint16_t));
             memcpy(n_moi, eng->macro_of_ident, (size_t)live * sizeof(uint16_t));
             memcpy(n_fpi, eng->fn_proto_idx, (size_t)live * sizeof(uint16_t));
-            memcpy(n_tyex, eng->ident_ty_extra, (size_t)live * sizeof(uint8_t));
+            memcpy(n_tyex, eng->ident_ty_extra, (size_t)live * sizeof(uint16_t));
             eng->binds = n_binds;
             eng->mac_fast_id = n_mfid;
             eng->ident_str_off = n_soff;
@@ -1207,7 +1207,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 
         // Block 2 (tail of dense_slab): ident, macro, and text-reloc tables placed last so heavy unity units can
         // promote in place inside dense_slab's reserved THPs without abandoning pages or copying live data (#5279).
-        eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint8_t), 64u);
+        eng->ident_ty_extra = (uint16_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
         eng->ident_str_len = (uint16_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
         eng->ident_str_off = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
         eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
@@ -2089,7 +2089,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     if (!eng->failed && eng->ty_extra_dirty_count <= 4096u)
     {
-        uint8_t* const restrict te = eng->ident_ty_extra;
+        uint16_t* const restrict te = eng->ident_ty_extra;
         const uint32_t nte = eng->ty_extra_dirty_count;
         const uint32_t* const restrict tids = eng->ty_extra_dirty_ids;
         for (uint32_t i = 0u; i < nte; i += 1u)
@@ -2099,7 +2099,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     else
     {
-        memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint8_t));
+        memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint16_t));
     }
     eng->ty_extra_dirty_count = 0u;
     if (eng->tag_dirty_count <= 1024u)
@@ -3305,7 +3305,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
         const uint32_t new_ic = 73728u;
         const uint32_t new_mc = 24576u;
         const uint32_t new_rc = 98304u;
-        const uint64_t id_row = sizeof(uint8_t) + sizeof(uint16_t) * 3u + sizeof(uint32_t) * 5u + sizeof(WfBind) + sizeof(WfMacFast);
+        const uint64_t id_row = sizeof(uint16_t) * 4u + sizeof(uint32_t) * 5u + sizeof(WfBind) + sizeof(WfMacFast);
         const uint64_t mac_row = sizeof(uint64_t) + sizeof(WfMacro) + sizeof(WfMacFast) + sizeof(uint32_t) * 3u;
         const uint64_t need = (uint64_t)new_ic * id_row + (uint64_t)new_mc * mac_row + (uint64_t)(new_rc + 16u) * sizeof(WfObjReloc) + 2048u;
         if (c_incs >= 56u && b2_ptr >= ds_lo && b2_ptr < ds_lo + eng->dense_slab.size)
@@ -3326,7 +3326,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
                 memset(eng->macro_ident_id, 0, nmac * sizeof(uint32_t));
                 eng->dense_slab.used = b2_off;
                 WfSlab* const ds = &eng->dense_slab;
-                eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(ds, (uint64_t)new_ic * sizeof(uint8_t), 64u);
+                eng->ident_ty_extra = (uint16_t*)wf_slab_alloc(ds, (uint64_t)new_ic * sizeof(uint16_t), 64u);
                 eng->ident_str_len = (uint16_t*)wf_slab_alloc(ds, (uint64_t)new_ic * sizeof(uint16_t), 64u);
                 eng->ident_str_off = (uint32_t*)wf_slab_alloc(ds, (uint64_t)new_ic * sizeof(uint32_t), 64u);
                 eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(ds, (uint64_t)new_ic * sizeof(uint32_t), 64u);
@@ -5074,7 +5074,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_SYMS: base = (uint8_t*)eng->syms; break;
         case WF_PT_DEFINED_BLOOM: base = (uint8_t*)eng->defined_bloom; break;
         case WF_PT_BINDS: base = (uint8_t*)eng->binds; break;
-        case WF_PT_TY_EXTRA: base = eng->ident_ty_extra; break;
+        case WF_PT_TY_EXTRA: base = (uint8_t*)eng->ident_ty_extra; break;
         case WF_PT_TAG_STRUCT: base = (uint8_t*)eng->tag_struct_id; break;
         case WF_PT_SYM_IDX: base = (uint8_t*)eng->ident_sym_idx; break;
         case WF_PT_ASM_OFF: base = (uint8_t*)eng->ident_asm_off; break;
@@ -6129,6 +6129,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             if (eng->ty_extra_dirty_count <= 4096u)
             {
                 uint32_t w = 0u;
+                uint16_t* const v16 = (uint16_t*)vals;
                 const uint32_t nte = eng->ty_extra_dirty_count;
                 for (uint32_t i = 0u; i < nte; i += 1u)
                 {
@@ -6136,15 +6137,15 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
                     if (tid < nid && eng->ident_ty_extra[tid] != 0u)
                     {
                         ids[w] = tid;
-                        vals[w] = eng->ident_ty_extra[tid];
+                        v16[w] = eng->ident_ty_extra[tid];
                         w += 1u;
                     }
                 }
-                ok = wf_pre_put_pairs(pool, WF_PT_TY_EXTRA, 1u, ids, vals, w);
+                ok = wf_pre_put_pairs(pool, WF_PT_TY_EXTRA, 2u, ids, vals, w);
             }
             else
             {
-                ok = wf_pre_put_sparse(pool, WF_PT_TY_EXTRA, 1u, eng->ident_ty_extra, NULL, 0u, nid);
+                ok = wf_pre_put_sparse(pool, WF_PT_TY_EXTRA, 2u, (const uint8_t*)eng->ident_ty_extra, NULL, 0u, nid);
             }
         }
         if (ok)
@@ -6534,26 +6535,23 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             const uint8_t* const restrict vals = pay + (((n * 4u) + 7u) & ~7u);
             if (r->elem == 1u)
             {
-                if (r->tab == WF_PT_TY_EXTRA)
+                for (uint32_t i = 0u; i < n; i += 1u)
                 {
-                    for (uint32_t i = 0u; i < n; i += 1u)
-                    {
-                        wf_set_ty_extra_full(eng, ids[i], vals[i]);
-                    }
-                }
-                else
-                {
-                    for (uint32_t i = 0u; i < n; i += 1u)
-                    {
-                        base[ids[i]] = vals[i];
-                    }
+                    base[ids[i]] = vals[i];
                 }
             }
             else if (r->elem == 2u)
             {
                 uint16_t* const restrict b = (uint16_t*)base;
                 const uint16_t* const restrict v = (const uint16_t*)vals;
-                if (r->tab == WF_PT_MAC_OF_IDENT)
+                if (r->tab == WF_PT_TY_EXTRA)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        wf_set_ty_extra_full(eng, ids[i], v[i]);
+                    }
+                }
+                else if (r->tab == WF_PT_MAC_OF_IDENT)
                 {
                     const uint32_t sid_hwm = eng->snap_id_hwm;
                     WfMacFast* const restrict mfid = eng->mac_fast_id;
@@ -7022,7 +7020,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
 
     if (st->undo_ty_extra_cnt != 0u)
     {
-        uint8_t* const restrict te = eng->ident_ty_extra;
+        uint16_t* const restrict te = eng->ident_ty_extra;
         for (uint32_t i = st->undo_ty_extra_cnt; i > 0u; i -= 1u)
         {
             te[st->undo_ty_extras[i - 1u].id] = st->undo_ty_extras[i - 1u].old;
@@ -7031,7 +7029,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     }
     if (eng->ty_extra_dirty_count > st->hwm_ty_extra_dirty)
     {
-        uint8_t* const restrict te = eng->ident_ty_extra;
+        uint16_t* const restrict te = eng->ident_ty_extra;
         const uint32_t* const restrict tids = eng->ty_extra_dirty_ids;
         const uint32_t nte = eng->ty_extra_dirty_count;
         for (uint32_t i = st->hwm_ty_extra_dirty; i < nte; i += 1u)
@@ -8333,7 +8331,7 @@ static void wf_rec_func_begin_cold(
                 fn->flags = (is_var ? 1u : 0u) | (is_sret ? 2u : 0u);
                 for (uint32_t a = 0u; a < fn->nparams; a += 1u)
                 {
-                    fn->param_ids[a] = param_ids[a];
+                    fn->param_ids[a] = param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
                     fn->param_tys[a] = param_tys[a];
                 }
                 rec->cur_func_idx = fidx;
@@ -8409,8 +8407,8 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .aux = aux,
                 .val = val,
                 .kind = kind,
-                .flags = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
                 .pad = 0u,
+                .extras = (WfTyEx)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
             };
         }
 
@@ -8505,7 +8503,7 @@ static bool wf_rec_write_file_cold(const WfRecorder* rec, const char* path)
         {
             const WfRecFileHeader hdr = {
                 .magic = BUSTER_WF_REC_MAGIC,
-                .version = 1u,
+                .version = BUSTER_WF_REC_VERSION,
                 .n_units = rec->cur_unit,
                 .n_funcs = rec->func_count,
                 .n_syms = rec->sym_count,
