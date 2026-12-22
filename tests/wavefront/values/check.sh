@@ -2,11 +2,12 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_token.c (LF and CRLF), t1l_pp.c and
-# hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
-# functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
-# every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
-# clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c and
+# splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+# target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
+# be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
+# within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
+# general evaluator's old limits (#5374, #5364).
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
@@ -136,6 +137,8 @@
 # out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
 # splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
 # bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
+# splice_stringize.c (LF and CRLF, #5893) puts splices in the operand of #: inside plain and prefixed strings, and
+# between tokens with and without white space beside them, through nested and variadic macros; at every tile target too.
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -362,6 +365,8 @@ splice_skip
 splice_skip_crlf
 splice_escape
 splice_escape_crlf
+splice_stringize
+splice_stringize_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -458,6 +463,8 @@ splice_skip
 splice_skip_crlf
 splice_escape
 splice_escape_crlf
+splice_stringize
+splice_stringize_crlf
 splice_token
 splice_token_crlf
 static_linkage

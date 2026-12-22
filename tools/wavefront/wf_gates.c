@@ -4507,7 +4507,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                         {
                             // 9g. The value fixtures: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
-                            // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
+                            // joining splices, whose rewrite writes the source in place (#5312), splice_stringize.c's
+                            // splices in # operands (#5893), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
                             // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
@@ -4558,6 +4559,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "pp_tmpl",
                                 "scalar_excess",
                                 "splice_skip",
+                                "splice_stringize",
                                 "splice_token",
                                 "static_linkage",
                                 "str_subscript",

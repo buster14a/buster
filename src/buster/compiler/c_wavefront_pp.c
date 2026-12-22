@@ -6669,6 +6669,38 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
     return cp;
 }
 
+// Copies the string literal of n bytes at src without its splices, which phase 2 deletes before # spells it (#5893):
+// a splice that cuts no escape stays in the source (wf_splice_string_cold). Returns its length, at most cap. The source
+// arena's bytes past the literal are readable, and only those in it are kept.
+BUSTER_WF_COLD
+static uint32_t wf_pp_str_joined_cold(const uint8_t* src, uint32_t n, uint8_t* dst, uint32_t cap)
+{
+    const __m512i vbs = _mm512_set1_epi8('\\');
+    const __m512i vnl = _mm512_set1_epi8('\n');
+    const __m512i vcr = _mm512_set1_epi8('\r');
+    uint32_t w = 0u;
+    // The bytes of the last block's splices that fall in this one.
+    uint64_t carry = 0u;
+    for (uint32_t p = 0u; p < n && w < cap; p += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(src + p));
+        const __m512i v1 = _mm512_loadu_si512((const void*)(src + p + 1u));
+        const __m512i v2 = _mm512_loadu_si512((const void*)(src + p + 2u));
+        const uint64_t bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, vbs);
+        const uint64_t lf = bs & (uint64_t)_mm512_cmpeq_epi8_mask(v1, vnl);
+        const uint64_t crlf = bs & (uint64_t)_mm512_cmpeq_epi8_mask(v1, vcr) & (uint64_t)_mm512_cmpeq_epi8_mask(v2, vnl);
+        const uint64_t two = lf | crlf;
+        const uint64_t drop = two | (two << 1) | (crlf << 2) | carry;
+        carry = (two >> 63) | (crlf >> 62);
+        const uint64_t keep = _bzhi_u64(~drop, n - p < 64u ? n - p : 64u);
+        const uint32_t kept = (uint32_t)_mm_popcnt_u64(keep);
+        const uint32_t cp = kept < cap - w ? kept : cap - w;
+        _mm512_mask_storeu_epi8(dst + w, (__mmask64)_bzhi_u64(~UINT64_C(0), cp), _mm512_maskz_compress_epi8((__mmask64)keep, v));
+        w += cp;
+    }
+    return w;
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
 {
@@ -6806,11 +6838,19 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         else if (k == WF_TOK_STR)
                         {
                             const uint32_t soff = t->data;
-                            const uint64_t end = wf_scan_string(eng->src, soff, eng->src_arena_cap);
+                            bool newline = false;
+                            const uint64_t end = wf_scan_string_src(eng->src, soff, eng->src_arena_cap, &newline);
                             const uint32_t sl = (uint32_t)(end - soff);
-                            const uint32_t cp = sl < cap ? sl : cap;
-                            memcpy(dst, eng->src + soff, cp);
-                            result = cp;
+                            if (BUSTER_UNLIKELY(newline))
+                            {
+                                result = wf_pp_str_joined_cold(eng->src + soff, sl, dst, cap);
+                            }
+                            else
+                            {
+                                const uint32_t cp = sl < cap ? sl : cap;
+                                memcpy(dst, eng->src + soff, cp);
+                                result = cp;
+                            }
                         }
                         else
                         {
@@ -9317,6 +9357,37 @@ static __attribute__((noinline)) uint32_t wf_pp_pack_paste_pmasks_cold(
     return ((uint32_t)raw_pm << 16) | (uint32_t)nonraw_pm;
 }
 
+// Gives the punctuators among body tokens [i, tw) their offsets in the source, where # looks for a digraph (#5893): a
+// body with splices is lexed from a copy without them, and td counts from its start, src[p], in that copy.
+BUSTER_WF_COLD
+static void wf_pp_body_unsplice_offsets_cold(const uint8_t* src, uint64_t p, uint64_t end, const uint8_t* tk, uint32_t* td, uint32_t i, uint32_t tw)
+{
+    const __m512i vfirst = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i vspan = _mm512_set1_epi8((char)(WF_TOK_INC - WF_TOK_LPAREN));
+    // The bytes of the splices before p, the next backslash.
+    uint32_t gone = 0u;
+    for (; i < tw; i += 64u)
+    {
+        const __mmask64 lanes = (__mmask64)_bzhi_u64(~UINT64_C(0), tw - i < 64u ? tw - i : 64u);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, tk + i);
+        uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan);
+        while (punct != 0u)
+        {
+            uint32_t* const at = td + i + (uint32_t)_tzcnt_u64(punct);
+            while (p < end && p - gone <= *at)
+            {
+                const uint32_t k = wf_spl_len(src, p, end);
+                gone += k;
+                p += k != 0u ? k : 1u;
+                const uint8_t* const next = p < end ? (const uint8_t*)memchr(src + p, '\\', (size_t)(end - p)) : NULL;
+                p = next != NULL ? (uint64_t)(next - src) : end;
+            }
+            *at += gone;
+            punct = _blsr_u64(punct);
+        }
+    }
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
@@ -10227,6 +10298,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             p += step;
         }
 
+        if (BUSTER_UNLIKELY(work != src + after_name))
+        {
+            wf_pp_body_unsplice_offsets_cold(src, after_name, line_end, tk, td, tstart, tw);
+        }
         if (!aborted && in_va_opt)
         {
             wf_fail_cold(eng, "missing ')' after identifier");
@@ -17098,52 +17173,62 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_skip_balanced_parens
     return res;
 }
 
+// Whether byte b, beside a token whose neighbour's position is unknown, is white space or a comment's delimiter.
+static inline bool wf_pp_is_gap_byte(uint8_t b)
+{
+    return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/';
+}
+
+// Whether white space separates token ti from the one before it in the current file, as `#` spells it. The splices
+// between them are deleted first (phase 2, #5893), so `+\` LF `b` has none and `+\` LF ` b` has. plen is the length of
+// a string literal's encoding prefix, which stands before the quote its data names.
 static inline uint8_t wf_pp_space_flag_at(
-    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
+    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti, uint32_t plen)
 {
     const uint8_t ck = kinds[ti];
     const uint8_t pk = kinds[ti - 1u];
-    const uint32_t cur = datas[ti];
+    const uint32_t cur = datas[ti] - plen;
     const bool cur_stray = ck == WF_TOK_STRAY;
     const bool cur_off = cur_stray ? (cur > 0u && cur < eng->src_arena_used)
                                    : ((ck == WF_TOK_STR || (ck >= WF_TOK_LPAREN && ck <= WF_TOK_INC)) &&
                                       cur > eng->cur_src_start && cur < eng->cur_src_end);
     const uint32_t prev_pos = datas[ti - 1u];
-    uint32_t prev_len = 0u;
+    uint64_t prev_end = 0u;
+    uint64_t prev_lim = eng->cur_src_end;
     bool prev_off = false;
     if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
     {
-        prev_len = wf_punct_tok_len(pk);
-        prev_off = prev_len != 0u && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end &&
-                   prev_pos + prev_len < eng->cur_src_end;
+        prev_end = prev_pos + wf_punct_tok_len(pk);
+        prev_off = prev_end != prev_pos && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end &&
+                   prev_end < eng->cur_src_end;
     }
     else if (pk == WF_TOK_STRAY)
     {
-        prev_len = 1u;
-        prev_off = prev_pos < eng->src_arena_used && prev_pos + 1u <= eng->src_arena_used;
+        prev_end = prev_pos + 1u;
+        prev_lim = eng->src_arena_used;
+        prev_off = prev_pos < eng->src_arena_used && prev_end <= eng->src_arena_used;
     }
     else if (pk == WF_TOK_STR && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
     {
-        // Past the splices behind the literal, which join it to what follows them and may have moved there (#5775).
-        prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, prev_pos, eng->cur_src_end), eng->cur_src_end) - prev_pos);
-        prev_off = prev_len != 0u && prev_pos + prev_len < eng->cur_src_end;
+        prev_end = wf_scan_string(eng->src, prev_pos, eng->cur_src_end);
+        prev_off = prev_end < eng->cur_src_end;
     }
-    uint8_t res = BUSTER_WF_PP_SPACE;
+    // Past the splices behind the token, which may have moved there from inside it (#5312, #5775).
+    prev_end = prev_off ? wf_spl_skip(eng->src, prev_end, prev_lim) : prev_end;
+    bool space = true;
     if (cur_off && prev_off)
     {
-        res = (prev_pos + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
+        space = prev_end != cur;
     }
     else if (cur_off)
     {
-        const uint8_t b = eng->src[cur - 1u];
-        res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        space = wf_pp_is_gap_byte(eng->src[wf_spl_skip_back(eng->src, cur, cur_stray ? 0u : eng->cur_src_start) - 1u]);
     }
     else if (prev_off)
     {
-        const uint8_t b = eng->src[prev_pos + prev_len];
-        res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        space = wf_pp_is_gap_byte(eng->src[prev_end]);
     }
-    return res;
+    return space ? BUSTER_WF_PP_SPACE : 0u;
 }
 
 // wf_pp_space_flag_at for string literal token ti, whose spelling starts at its encoding prefix, before the quote its
@@ -17152,51 +17237,7 @@ BUSTER_WF_COLD
 static uint8_t wf_pp_str_space_flag_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
 {
     uint8_t pre[2];
-    const uint32_t plen = wf_pp_str_prefix_cold(eng, datas[ti], pre);
-    uint8_t res = BUSTER_WF_PP_SPACE;
-    if (plen == 0u)
-    {
-        res = wf_pp_space_flag_at(eng, kinds, datas, ti);
-    }
-    else
-    {
-        const uint32_t cur = datas[ti] - plen;
-        const uint8_t pk = kinds[ti - 1u];
-        const bool cur_off = cur > eng->cur_src_start && datas[ti] < eng->cur_src_end;
-        uint32_t prev_len = 0u;
-        bool prev_off = false;
-        if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
-        {
-            prev_len = wf_punct_tok_len(pk);
-            prev_off = prev_len != 0u && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end &&
-                       datas[ti - 1u] + prev_len < eng->cur_src_end;
-        }
-        else if (pk == WF_TOK_STRAY)
-        {
-            prev_len = 1u;
-            prev_off = datas[ti - 1u] < eng->src_arena_used && datas[ti - 1u] + 1u <= eng->src_arena_used;
-        }
-        else if (pk == WF_TOK_STR && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end)
-        {
-            prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end), eng->cur_src_end) - datas[ti - 1u]);
-            prev_off = prev_len != 0u && datas[ti - 1u] + prev_len < eng->cur_src_end;
-        }
-        if (cur_off && prev_off)
-        {
-            res = (datas[ti - 1u] + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
-        }
-        else if (cur_off)
-        {
-            const uint8_t b = eng->src[cur - 1u];
-            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
-        }
-        else if (prev_off)
-        {
-            const uint8_t b = eng->src[datas[ti - 1u] + prev_len];
-            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
-        }
-    }
-    return res;
+    return wf_pp_space_flag_at(eng, kinds, datas, ti, wf_pp_str_prefix_cold(eng, datas[ti], pre));
 }
 
 // Out-of-line bulk 64-token AVX-512 SoA copy (keeps wf_pp_expand_subtile_cold compact in L1I!).
@@ -17453,7 +17494,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 }
                 else
                 {
-                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti);
+                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
                 }
                 if (sp_fl != 0u)
                 {
@@ -21405,7 +21446,11 @@ static uint32_t wf_pp_phase2_case_e_cold(
         {
             last_soff = soff;
         }
-        const uint8_t fl = (si > 0u) ? wf_pp_space_flag_at(eng, kinds, datas, ti) : 0u;
+        uint8_t fl = 0u;
+        if (si > 0u)
+        {
+            fl = kinds[ti] == WF_TOK_STR ? wf_pp_str_space_flag_cold(eng, kinds, datas, ti) : wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
+        }
         seg_in[si] = (WfPpTok){
             .kind = kinds[ti],
             .len = 0u,
