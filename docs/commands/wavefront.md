@@ -1395,9 +1395,9 @@ which value matched, the table's one `jmp` only which label, and that switch's v
 
 ## Inline assembly templates (#5574)
 
-`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,
-`pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87 `fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/
-`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
+`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (the empty one
+(below), `pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87
+`fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
 assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
 `wf_fail_file_scope_asm_cold`; neither writes an object.
 
@@ -1409,8 +1409,8 @@ says. `syscall` takes at most one `"=a"` output and the inputs `"a"`, `"D"`, `"S
 variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `"+a"`, `"=b"` (or `"=r"` in clang's
 `<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
 input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
-refused. Until this matching, musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was
-compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
+refused, and so are `asm goto` and a statement whose operand lists don't parse. Until this matching, musl's
+`a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
@@ -1419,6 +1419,32 @@ paths (lock, trylock while held, unlock, reacquire) against clang's objects, whi
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
+
+**The empty template** (#5856) has no instruction, so its statement does what its operands ask for
+(`wf_lower_empty_asm_cold`): it evaluates the outputs' objects, then the inputs, each once and in the order written,
+and then stores the tied values, so crossed ties read every input first. A `"+"` operand is tied to itself, a memory
+operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A statement whose operands
+are all plain, non-volatile variables or constants, with no tie, emits no code, as before: musl's barriers keep their
+bytes.
+
+- **Constraints:** `r`, `q`, `Q`, `R`; `a`, `b`, `c`, `d`, `S`, `D`; `x`, `v`; `t`; `m`, `o`; `i`, `n` (inputs);
+  `g`, `X`; any mix of them, `&`, and alternatives (`"+r,m"`) on operands that aren't tied. An input is tied by the
+  output's number or `[name]`, or by naming the same single register (`"=a"(x) : "a"(y)`).
+- **Tied values:** an integer or pointer is truncated or **zero-extended** to its output's width whatever its sign, as
+  gcc and clang do at `-O0` (gcc leaves the upper bits of a narrow *rvalue* unspecified; the engine follows clang). A
+  `_Bool` output takes the low byte. A floating, `__int128`, struct, union or vector value needs an output of its own
+  type (`__int128` also truncates to an integer). A bit-field output keeps its width's low bits.
+- **An output with no tied input** has an unspecified value in C: its object is evaluated and keeps its old value.
+- **Refused:** the forms where gcc and clang differ or one refuses (a floating value tied to another type, a
+  `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
+  another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
+  variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
+  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
+  refused in those forms too.
+
+`tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
+bit-fields, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
+`gcc -O0`; `check.sh` compares it with clang and checks the refusals.
 
 ## Aggregate zeroing through xmm15, copies through r11 (#5287)
 
