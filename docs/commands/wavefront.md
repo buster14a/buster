@@ -1836,7 +1836,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   clang's linker with `-no-pie` and `-pie`.
 - Two of the value fixtures are for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what they test wrong:
   `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers, and `vla_align.c` (#5560).
-  `__builtin_prefetch`'s four hints are read back from the object.
+  `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
+  the object.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
 - No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
   build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.

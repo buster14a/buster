@@ -678,33 +678,37 @@ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
     return ok;
 }
 
-// A program's output can't show a prefetch, so its four hints are read back from the object.
-static bool wf_opt_prefetches(const WfGateCfg* cfg)
+// What a program's output can't show, or only by luck, is read back from the object: a prefetch's four hints and the lock of
+// the 16-byte compare-exchange, whose threads may never meet.
+static bool wf_opt_unseen(const WfGateCfg* cfg)
 {
-    static const char* const hints[4] = { "prefetchnta (", "prefetcht2 (", "prefetcht1 (", "prefetcht0 (" };
+    static const char* const lines[] = { "prefetchnta (", "prefetcht2 (", "prefetcht1 (", "prefetcht0 (", "lock cmpxchg16b (" };
+    const uint32_t count = sizeof(lines) / sizeof(lines[0]);
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
-    snprintf(src, sizeof(src), "%s/opt_prefetch.c", cfg->tmp_dir);
-    snprintf(obj, sizeof(obj), "%s/opt_prefetch.o", cfg->tmp_dir);
-    snprintf(log, sizeof(log), "%s/opt_prefetch.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/opt_unseen.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_unseen.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_unseen.log", cfg->tmp_dir);
     snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
     char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
     uint32_t seen = 0u;
-    if (wf_write_text(src, "void f(const char* p) { __builtin_prefetch(p, 0, 0); __builtin_prefetch(p, 0, 1); __builtin_prefetch(p, 0, 2); __builtin_prefetch(p); }\n") &&
+    if (wf_write_text(src, "void f(const char* p) { __builtin_prefetch(p, 0, 0); __builtin_prefetch(p, 0, 1); __builtin_prefetch(p, 0, 2); __builtin_prefetch(p); }\n"
+                           "_Bool g(__int128* p, __int128* e, __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }\n") &&
         wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
     {
         FILE* const fp = popen(cmd, "r");
         while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
         {
-            seen += seen < 4u && strstr(line, hints[seen]) != NULL ? 1u : 0u;
+            seen += seen < count && strstr(line, lines[seen]) != NULL ? 1u : 0u;
         }
         seen = fp != NULL && pclose(fp) == 0 ? seen : 0u;
     }
-    if (seen != 4u)
+    if (seen != count)
     {
-        fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 must make __builtin_prefetch's four localities prefetchnta, t2, t1 and t0, in that order:\n");
+        fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 must make __builtin_prefetch's four localities and a 16-byte compare-exchange \"%s\" and so on, in that order; missing \"%s\":\n",
+                lines[0], lines[seen]);
         wf_print_file_tail(log, 2048u);
     }
-    return seen == 4u;
+    return seen == count;
 }
 
 // The scan has to see an instruction outside the baseline: a variable shift is shlx for x86-64-v3 and shl by %cl for x86-64.
@@ -751,12 +755,12 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool refusals = wf_opt_refusals(cfg);
     const bool late = wf_opt_late_refusals(cfg);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool prefetches = wf_opt_prefetches(cfg);
+    const bool unseen = wf_opt_unseen(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return refusals && late && isa && prefetches && abi && thread_local_objects && diagnostics && values;
+    return refusals && late && isa && unseen && abi && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------
