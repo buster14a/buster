@@ -236,8 +236,9 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
                                  bytes[offset - 2] == 0x8d && bytes[offset - 1] == 0x05 && bytes[offset + 4] == 0xff && bytes[offset + 5] == 0x10);
     const bool tlsdesc_relaxed = tlsdesc_relaxing && tlsdesc_paired;
     const int64_t addend = (patch.kinds[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0 ? patch.wide_addends[(uint32_t)addend_column] : addend_column;
-    // P, S and G as addresses: P and G are in the image, below 2^31, and S is as executable_address gives it.
-    const int64_t place = (int64_t)(patch.base + address + offset);
+    // P, S and G as addresses: P and G are in the image, below 2^31, and S is as executable_address gives it. P's sum is
+    // modulo 2^32, since a run of an .eh_frame atom can have an `address` before the image (ExecutableFrameRun).
+    const int64_t place = (int64_t)(patch.base + (uint32_t)(address + offset));
     const int64_t symbol = executable_address(&patch, target);
     const int64_t slot = (int64_t)(patch.base + patch.got) + 8 * (int64_t)patch.got_slots[target];
     const bool relaxes = executable_relaxes(&patch, patch.kinds[fixup], addend_column, target);
@@ -981,7 +982,6 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = 1,
     [EXECUTABLE_SECTION_ABI_NOTE] = 4,
     [EXECUTABLE_SECTION_BUILD_ID] = 4,
-    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = 8,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = 8,
     [EXECUTABLE_SECTION_DYNSYM] = 8,
     [EXECUTABLE_SECTION_VERSYM] = 2,
@@ -1414,9 +1414,9 @@ static uint32_t executable_bucket_alignment(uint32_t bucket)
     else if (bucket >= BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS &&
              bucket < BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
     {
-        // An inserted note section's bucket alignment: notes are 8-aligned (a member's own larger alignment
-        // is its run's padding, which the bound pass counts per atom).
-        alignment = 3;
+        // An inserted note section's bucket: one section's run, which the layout aligns to the section's own
+        // alignment (ExecutableSectionGroups.inserted_note_log2), so the bucket needs no tail.
+        alignment = 0;
     }
     else if (bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET)
     {
@@ -1614,7 +1614,7 @@ static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom
 // What a block that isn't one run needs of its lanes besides: `refused`, the lanes of the atoms the layout doesn't take
 // (executable_alignment_log2's, or larger than executable_atom_limit), whose other fields mean nothing; `buckets`, each
 // lane's bucket with an oversized .bss atom's (executable_bucket_for) and a bound atom's, which its mark names;
-// `padded`, what each lane adds to its bucket's addresses, the block's padded size or a bound atom's size alone;
+// `padded`, what each lane adds to its bucket's addresses, the block's padded size or a bound atom's size or slot alone;
 // `ordered`, the lanes of the classes that keep id order, and `eh_frame`, .eh_frame's among them.
 typedef struct ExecutableAtomLanes ExecutableAtomLanes;
 struct ExecutableAtomLanes
@@ -1661,13 +1661,28 @@ static inline __attribute__((always_inline)) ExecutableAtomLanes executable_atom
     if (block->marked != 0)
     {
         // A bound atom's bucket is its mark's, and its place in it its own alignment's (ExecutableShared.bound_pad):
-        // it adds its size alone.
+        // it adds its size alone, or its slot, as executable_atom_extent has it for the gaps.
         const __m128i marks = _mm_maskz_loadu_epi8(lanes, columns->bound + first);
         result.buckets = _mm_mask_sub_epi8(result.buckets, block->marked, marks, _mm_set1_epi8(1));
-        result.padded[0] = _mm512_mask_mov_epi64(result.padded[0], (__mmask8)block->marked, block->sizes[0]);
-        result.padded[1] = _mm512_mask_mov_epi64(result.padded[1], (__mmask8)(block->marked >> 8), block->sizes[1]);
+        for (uint32_t half = 0; half < 2; half += 1)
+        {
+            const __mmask8 marked = (__mmask8)(block->marked >> (8 * half));
+            const __m512i extent = columns->slot_size != 0
+                                       ? _mm512_mask_max_epu64(block->sizes[half], marked, block->sizes[half],
+                                                               _mm512_maskz_loadu_epi64(marked, columns->slot_size + first + (uint64_t)half * 8))
+                                       : block->sizes[half];
+            result.padded[half] = _mm512_mask_mov_epi64(result.padded[half], marked, extent);
+        }
     }
     return result;
+}
+
+// The bytes the layout reserves for an atom before any padding: its slot's (ExecutableOptions.slot_sizes, or null), or its
+// own if they are more. The vector passes take the same maximum (executable_atom_block, executable_atom_lanes).
+static uint64_t executable_atom_extent(const LinkAtoms* atoms, const uint64_t* slot_sizes, AtomId atom)
+{
+    const uint64_t size = atoms->size[atom];
+    return slot_sizes != 0 && slot_sizes[atom] > size ? slot_sizes[atom] : size;
 }
 
 // The lanes of a block of up to 16 records from `first`, whose end is `end`.
@@ -1707,6 +1722,79 @@ struct ExecutablePiece
 };
 
 _Static_assert(sizeof(ExecutablePiece) == 32, "four 64-bit lanes a piece, for executable_store_pieces");
+
+// A CIE of an .eh_frame atom, `length` bytes from `offset` with its length field, and the fixups in it (see "Pooling
+// CIEs"). `id` is the place of the first one like it among the link's distinct ones, `first` whether it is that one, and
+// `dropped` whether its atom loses it.
+typedef struct ExecutableCie ExecutableCie;
+struct ExecutableCie
+{
+    AtomId atom;
+    uint32_t offset;
+    uint32_t length;
+    FixupId fixup;
+    uint32_t fixup_count;
+    uint32_t hash;
+    uint32_t id;
+    bool first;
+    bool dropped;
+};
+
+// A run of an .eh_frame atom's records that a link which pools its CIEs writes, a piece of the file: the atom's bytes
+// from `from`, with their fixups and `fdes` FDEs. `address` is where the atom would start if all of it were where the run
+// is, modulo 2^32, so that a field's address is the atom's rule, `address` plus its offset in the atom. `cies` are the
+// atom's CIEs, to whose places the run's FDEs are pointed, or none for an atom that keeps them all; `marks` has a byte
+// for each fixup of the run, 1 plus the CIE's index for an FDE's pc_begin and 0 for another, and is null if every one is
+// an FDE's of the first CIE (executable_eh_frame).
+typedef struct ExecutableFrameRun ExecutableFrameRun;
+struct ExecutableFrameRun
+{
+    const uint8_t* marks;
+    const ExecutableCie* cies;
+    uint32_t cie_count;
+    uint32_t address;
+    uint32_t from;
+    FixupId fixup;
+    uint32_t fixup_count;
+    uint32_t fdes;
+};
+
+// What a lane's share of the .eh_frame atoms has for the others, which read it after a sync: the CIEs of the share that
+// are first of their like in it, in link order; how many CIEs its atoms of several have, each of which can split its
+// atom; and whether its range of the symbols has an .eh_frame section's own symbol.
+typedef struct ExecutableFrameShare ExecutableFrameShare;
+struct ExecutableFrameShare
+{
+    _Alignas(BUSTER_LANE_CACHE_LINE_BYTES) const ExecutableCie** distinct;
+    uint32_t distinct_count;
+    uint32_t atom_count;
+    uint32_t splits;
+    bool section_symbols;
+};
+
+// The pooled CIEs of a link that asks for it (ExecutableOptions.pool_cies): whether each atom keeps all of its own, a
+// byte each; the bitset of the symbols that are .eh_frame sections' own, each lane its range of words; the lanes' shares;
+// the first of each kind of CIE's image offset, by its id; and .eh_frame's pieces' runs, from piece `piece` of the file,
+// one each.
+typedef struct ExecutableFramePool ExecutableFramePool;
+struct ExecutableFramePool
+{
+    uint8_t* whole;
+    uint64_t* sections;
+    ExecutableFrameShare* shares;
+    uint32_t* places;
+    ExecutableFrameRun* runs;
+    uint64_t piece;
+    uint64_t piece_count;
+    // Whether a lane's arena couldn't hold its part.
+    bool failed;
+};
+
+// The run that piece `index` of the file is, or null for another section's and in a link that doesn't pool its CIEs.
+static inline const ExecutableFrameRun* executable_piece_run(const ExecutableFramePool* pool, uint64_t index)
+{
+    return pool != 0 && index - pool->piece < pool->piece_count ? &pool->runs[index - pool->piece] : 0;
+}
 
 // The pieces of 8 atoms of a block (lanes 0 to 7 of their file offsets, sizes, bytes and ids, the ids zero-extended
 // over the record's padding), stored from `placed` as records, two to a vector, interleaved by permutes: the first
@@ -1766,9 +1854,11 @@ struct ExecutableSegmentLayout
 };
 
 // Program headers: PT_PHDR, a dynamic PIE's PT_INTERP, a PT_LOAD per segment with bytes, PT_TLS with TLS, a PIE's
-// PT_DYNAMIC, PT_GNU_RELRO with a RELRO segment, PT_GNU_EH_FRAME with .eh_frame_hdr, PT_GNU_STACK and PT_NOTE, and a
-// PT_NOTE per note bucket with bytes but the one that continues the build ID's (executable_write_headers).
-#define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_ALIGNMENTS)
+// PT_DYNAMIC, PT_GNU_RELRO with a RELRO segment, PT_GNU_EH_FRAME with .eh_frame_hdr, PT_GNU_STACK, PT_GNU_PROPERTY and at
+// most a PT_NOTE per note section (ExecutableLayout.note_starts, executable_write_headers).
+#define BUSTER_EXECUTABLE_NOTE_SECTIONS (EXECUTABLE_SECTION_DYNSYM - EXECUTABLE_SECTION_ABI_NOTE)
+_Static_assert(BUSTER_EXECUTABLE_NOTE_SECTIONS <= 32, "ExecutableLayout.note_starts has a bit per note section");
+#define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_NOTE_SECTIONS)
 // Section headers: the null one, the sections with bytes or memory, and .shstrtab.
 // The kinds, the null and .shstrtab, and identifier-named runs' headers (#5069, at most this many).
 #define BUSTER_EXECUTABLE_MAX_SECTION_HEADERS (EXECUTABLE_SECTION_COUNT + 2 + 256)
@@ -1801,6 +1891,8 @@ struct ExecutableSectionGroups
     String8* names;
     ExecutableSectionGroup* groups;
     uint32_t count;
+    // The alignment of each -dT inserted note section (#5033), by slot from EXECUTABLE_SECTION_INSERTED_NOTE.
+    uint8_t inserted_note_log2[BUSTER_EXECUTABLE_INSERTED_NOTES];
 };
 
 // The names the linker defines (executable_linker_names).
@@ -1833,6 +1925,8 @@ struct ExecutableLayout
     bool has_segment[EXECUTABLE_SEGMENTS];
     uint32_t program_headers;
     uint64_t header_bytes;
+    // The note sections, by section from EXECUTABLE_SECTION_ABI_NOTE, at which a PT_NOTE starts.
+    uint32_t note_starts;
     // The TLS segment: its alignment, its memory size, and the thread pointer's offset from its start (the end of the
     // TLS block).
     uint64_t tls_alignment;
@@ -1928,6 +2022,25 @@ struct ExecutableCounts
     uint64_t prioritized_pieces[2];
 };
 
+// The build ID's descriptor bytes by its style (ExecutableOptions.build_id_style), 0 for no note.
+static uint32_t executable_build_id_bytes(const ExecutableOptions* options)
+{
+    uint32_t result = BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+    if (options->build_id_style == BUSTER_EXECUTABLE_BUILD_ID_NONE)
+    {
+        result = 0;
+    }
+    else if (options->build_id_style == 1)
+    {
+        result = 20;
+    }
+    else if (options->build_id_style == 4 && options->build_id_length != 0)
+    {
+        result = options->build_id_length;
+    }
+    return result;
+}
+
 // Places the sections, from every lane's counts, the GOT's slots and the sizes of the linker's other sections
 // (`linker_bytes`, by section, or 0 for none: a static executable's without the C runtime): the buckets one after
 // another within their sections, each section at its alignment, the oversized .bss buckets last, and the segments
@@ -1989,7 +2102,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         section_bytes[section] = linker_bytes != 0 ? linker_bytes[section] : 0;
         section_alignment[section] = section_bytes[section] != 0 && executable_linker_alignment[section] != 0 ? executable_linker_alignment[section] : 1;
     }
-    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = sizeof(Elf64_Nhdr) + 4 + build_id_bytes;
+    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = build_id_bytes != 0 ? sizeof(Elf64_Nhdr) + 4 + build_id_bytes : 0;
     section_alignment[EXECUTABLE_SECTION_BUILD_ID] = 4;
     section_bytes[EXECUTABLE_SECTION_GOT] = got_slots != 0 ? 8 * (got_slots + 1) : 0;
     section_alignment[EXECUTABLE_SECTION_GOT] = 8;
@@ -2050,27 +2163,32 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         }
     }
     section_alignment[EXECUTABLE_SECTION_TEXT] = section_alignment[EXECUTABLE_SECTION_TEXT] < 16 ? 16 : section_alignment[EXECUTABLE_SECTION_TEXT];
-    // The note sections, each its bucket's bytes at its alignment. Each has a PT_NOTE but the one of 4 that follows the
-    // build ID's note directly (with no note section of a larger alignment), which shares the build ID's
-    // (executable_write_headers).
-    uint32_t note_headers = 0;
-    bool note_before = false;
+    // The note sections, each its bucket's bytes at its alignment.
     for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; log2-- > 0;)
     {
         const uint32_t section = executable_note_section(log2);
         section_bytes[section] = bytes[executable_note_bucket(log2)];
         section_alignment[section] = section_bytes[section] != 0 ? 1ull << log2 : 1;
-        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2 || section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0) ? 1 : 0;
-        note_before = note_before || section_bytes[section] != 0;
     }
-    // -dT's inserted note sections (#5033), each its bucket's bytes: they sit inside the first PT_NOTE's span
-    // (after the build ID's note, before the property note), so they need no program header of their own.
+    // -dT's inserted note sections (#5033), each its bucket's bytes at its input sections' largest alignment, after the
+    // build ID's note and before the property note.
     for (uint32_t slot = 0; slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
     {
         const uint32_t section = EXECUTABLE_SECTION_INSERTED_NOTE + slot;
         const uint32_t bucket = BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + slot;
         section_bytes[section] = inserted_names[slot].length != 0 ? bytes[bucket] : 0;
-        section_alignment[section] = section_bytes[section] != 0 ? 1ull << executable_bucket_alignment(bucket) : 1;
+        section_alignment[section] = section_bytes[section] != 0 ? 1ull << bound_sections->inserted_note_log2[slot] : 1;
+    }
+    // Each run of note sections of one alignment has a PT_NOTE, as GNU ld and lld give it: a reader steps from note to
+    // note by the segment's alignment, so a gap a larger one makes can't be inside. The property note has its own.
+    uint64_t note_alignment = 0;
+    for (uint32_t section = EXECUTABLE_SECTION_ABI_NOTE; section < EXECUTABLE_SECTION_DYNSYM; section += 1)
+    {
+        const bool property = section == EXECUTABLE_SECTION_GNU_PROPERTY;
+        const bool present = section_bytes[section] != 0;
+        const bool starts = present && (property || section_alignment[section] != note_alignment);
+        layout->note_starts |= starts ? 1u << (section - EXECUTABLE_SECTION_ABI_NOTE) : 0;
+        note_alignment = !present ? note_alignment : property ? 0 : section_alignment[section];
     }
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
     // program aligns to it: its p_vaddr is a multiple of p_align, and the block's distance below the thread pointer,
@@ -2091,9 +2209,9 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                              section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
     layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
     layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
-    layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
+    layout->program_headers = 3 + (uint32_t)__builtin_popcount(layout->note_starts) + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0) +
-                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 2 : 0);
+                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 1 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
     {
         layout->program_headers += layout->has_segment[segment] ? 1 : 0;
@@ -2598,43 +2716,26 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
         .p_memsz = layout->stack_size,
     };
     count += 1;
-    // The ABI note, when there is one, ends where the build ID's begins: both are 4-aligned and their sizes multiples of 4.
-    // So does the note section of 4 when no note section of a larger alignment is before it, which the same PT_NOTE
-    // then covers, as lld's covers a run of note sections of one alignment; every other note section with bytes has a
-    // PT_NOTE of its own alignment (executable_lay_out counted them).
-    const ExecutableSectionLayout* abi_note = &layout->sections[EXECUTABLE_SECTION_ABI_NOTE];
-    const ExecutableSectionLayout* note = &layout->sections[EXECUTABLE_SECTION_BUILD_ID];
-    const ExecutableSectionLayout* first_note = abi_note->size != 0 ? abi_note : note;
-    bool note_before = false;
-    for (uint32_t section = EXECUTABLE_SECTION_NOTE; section < executable_note_section(2); section += 1)
+    // A PT_NOTE per run of note sections of one alignment (executable_lay_out), from the run's first section to its last,
+    // and after the merged property note's (#5024) the PT_GNU_PROPERTY over the same bytes.
+    for (uint32_t starts = layout->note_starts; starts != 0; starts &= starts - 1)
     {
-        note_before = note_before || layout->sections[section].size != 0;
-    }
-    const ExecutableSectionLayout* gnu_property = &layout->sections[EXECUTABLE_SECTION_GNU_PROPERTY];
-    const ExecutableSectionLayout* words = &layout->sections[executable_note_section(2)];
-    // Joined only with nothing between the build ID's note and it: the property section (8-aligned) sits there.
-    const bool joined = words->size != 0 && !note_before && gnu_property->size == 0;
-    const ExecutableSectionLayout* last_note = joined ? words : note;
-    const uint64_t note_bytes = last_note->offset + last_note->size - first_note->offset;
-    program[count] = executable_program_header(layout, PT_NOTE, PF_R, first_note->offset, first_note->address, note_bytes, note_bytes, 4);
-    count += 1;
-    // The merged property note (#5024) is 8-aligned after the build ID's: its own PT_NOTE of 8, as GNU ld's,
-    // and the PT_GNU_PROPERTY over the same bytes. Extending the 4-aligned PT_NOTE above over it would span
-    // the alignment gap before it, which a segment note walk cannot cross.
-    if (gnu_property->size != 0)
-    {
-        program[count] = executable_program_header(layout, PT_NOTE, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size, gnu_property->size, 8);
-        count += 1;
-        program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size,
-                                                   gnu_property->size, 8);
-        count += 1;
-    }
-    for (uint32_t section = EXECUTABLE_SECTION_NOTE; section < EXECUTABLE_SECTION_DYNSYM; section += 1)
-    {
-        const ExecutableSectionLayout* placed = &layout->sections[section];
-        if (placed->size != 0 && !(joined && placed == words))
+        const uint32_t first = EXECUTABLE_SECTION_ABI_NOTE + (uint32_t)__builtin_ctz(starts);
+        const uint32_t rest = starts & (starts - 1);
+        const uint32_t next = rest != 0 ? EXECUTABLE_SECTION_ABI_NOTE + (uint32_t)__builtin_ctz(rest) : EXECUTABLE_SECTION_DYNSYM;
+        const ExecutableSectionLayout* placed = &layout->sections[first];
+        uint64_t end = placed->offset;
+        for (uint32_t section = first; section < next; section += 1)
         {
-            program[count] = executable_program_header(layout, PT_NOTE, PF_R, placed->offset, placed->address, placed->size, placed->size, placed->alignment);
+            const ExecutableSectionLayout* member = &layout->sections[section];
+            end = member->size != 0 ? member->offset + member->size : end;
+        }
+        const uint64_t size = end - placed->offset;
+        program[count] = executable_program_header(layout, PT_NOTE, PF_R, placed->offset, placed->address, size, size, placed->alignment);
+        count += 1;
+        if (first == EXECUTABLE_SECTION_GNU_PROPERTY)
+        {
+            program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, placed->offset, placed->address, size, size, placed->alignment);
             count += 1;
         }
     }
@@ -2807,8 +2908,9 @@ static void executable_fixup_extent(const Link* link, FixupId fixup, FixupId end
 // inside an atom. An atom of at most a chunk ends the chunk at its end; a larger one is cut there, unless what a fixup
 // patches crosses it (executable_fixup_extent: the field before it, or a TLS access's sequence or a relaxing load's or
 // call's instruction, which may start before its field), and then at that end. No field crosses an atom's end, and the
-// linker's pieces have none.
-static uint64_t executable_chunk_boundary(const Link* link, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t nominal)
+// linker's pieces have none. A run of an .eh_frame atom's records (`pool`) is cut the same way, an FDE's CIE pointer,
+// the 4 bytes before its pc_begin, on the same side as that.
+static uint64_t executable_chunk_boundary(const Link* link, const ExecutableFramePool* pool, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t nominal)
 {
     const uint64_t index = executable_piece_after(pieces, piece_count, nominal);
     uint64_t result = nominal;
@@ -2824,37 +2926,108 @@ static uint64_t executable_chunk_boundary(const Link* link, const ExecutablePiec
         {
             // The field before the cut, if any: the last one that starts before it; and the one after it, whose TLS
             // sequence may start before it.
-            const uint64_t cut = nominal - piece->offset;
-            const FixupId begin = link->atoms.fixup_begin[atom];
-            const FixupId end = begin + link->atoms.fixup_count[atom];
+            const ExecutableFrameRun* run = executable_piece_run(pool, index);
+            const uint64_t atom_start = piece->offset - (run != 0 ? run->from : 0);
+            const uint64_t cut = nominal - atom_start;
+            const FixupId begin = run != 0 ? run->fixup : link->atoms.fixup_begin[atom];
+            const FixupId end = begin + (run != 0 ? run->fixup_count : link->atoms.fixup_count[atom]);
             const FixupId after = executable_fixup_at(link->fixups.offset, begin, end, cut);
             uint64_t start = 0;
             uint64_t finish = 0;
             if (after > begin)
             {
                 executable_fixup_extent(link, after - 1, end, &start, &finish);
-                result = finish > cut ? piece->offset + finish : nominal;
+                result = finish > cut ? atom_start + finish : nominal;
             }
             if (after < end)
             {
                 executable_fixup_extent(link, after, end, &start, &finish);
-                result = start < cut && finish > result - piece->offset ? piece->offset + finish : result;
+                start -= run != 0 ? BUSTER_EXECUTABLE_CIE_POINTER_BYTES : 0;
+                result = start < cut && finish > result - atom_start ? atom_start + finish : result;
             }
         }
     }
     return result;
 }
 
+// Points the FDEs whose pc_begins are fixups [first, last) of a run to the places of their CIEs: each CIE pointer, the 4
+// bytes before its pc_begin in `bytes` (the atom's start, as the run has it), is its own address less its CIE's. The
+// values are computed 16 at a time, by the marks' permute of the atom's CIEs' places, and stored one by one.
+static void executable_point_fdes(const Link* link, const ExecutableFramePool* pool, const ExecutableFrameRun* run, uint8_t* bytes, FixupId first, FixupId last)
+{
+    _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 16, "an atom's CIEs' places fit sixteen 32-bit lanes");
+    const uint32_t* offsets = link->fixups.offset;
+    const FixupId run_first = run->fixup;
+    const uint8_t* marks = run->marks;
+    const uint32_t cie_count = run->cie_count;
+    _Alignas(64) uint32_t place_of[16] = { 0 };
+    for (uint32_t c = 0; c < cie_count; c += 1)
+    {
+        place_of[c] = pool->places[run->cies[c].id];
+    }
+    const __m512i places = _mm512_load_si512(place_of);
+    const __m512i address = _mm512_set1_epi32((int32_t)run->address);
+    const __m128i one = _mm_set1_epi8(1);
+    for (FixupId group = first; group < last; group += 16)
+    {
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, last - group < 16 ? last - group : 16);
+        const __m512i fields = _mm512_sub_epi32(_mm512_maskz_loadu_epi32(lanes, offsets + group), _mm512_set1_epi32(BUSTER_EXECUTABLE_CIE_POINTER_BYTES));
+        const __m128i marked = marks != 0 ? _mm_maskz_loadu_epi8(lanes, marks + (group - run_first)) : _mm_maskz_mov_epi8(lanes, one);
+        const __m512i cies = _mm512_permutexvar_epi32(_mm512_cvtepi8_epi32(_mm_sub_epi8(marked, one)), places);
+        _Alignas(64) uint32_t field[16];
+        _Alignas(64) uint32_t pointer[16];
+        _mm512_store_si512(field, fields);
+        _mm512_store_si512(pointer, _mm512_sub_epi32(_mm512_add_epi32(address, fields), cies));
+        for (uint32_t left = _mm_test_epi8_mask(marked, marked); left != 0; left &= left - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(left);
+            memcpy(bytes + field[lane], &pointer[lane], sizeof(pointer[lane]));
+        }
+    }
+}
+
+// Patches a run of an .eh_frame atom's records, `piece` of the file, whose bytes start at `placed`: the fixups whose
+// fields are in [begin, end) of the file, and with those of the FDEs' pc_begins their CIE pointers. Returns the first
+// fixup whose value doesn't fit, or 0. Out of line: only a link that pools its CIEs has runs.
+static __attribute__((noinline)) FixupId executable_patch_run(const Link* link, const ExecutablePatch* patch, const ExecutableFramePool* pool, const ExecutableFrameRun* run,
+                                                              const ExecutablePiece* piece, uint8_t* placed, uint64_t begin, uint64_t end)
+{
+    const uint64_t from = run->from;
+    uint8_t* bytes = (uint8_t*)((uintptr_t)placed - from);
+    FixupId first = run->fixup;
+    FixupId last = first + run->fixup_count;
+    if (piece->offset < begin)
+    {
+        first = executable_fixup_at(link->fixups.offset, first, last, from + begin - piece->offset);
+    }
+    if (piece->offset + piece->size > end)
+    {
+        last = executable_fixup_at(link->fixups.offset, first, last, from + end - piece->offset);
+    }
+    if (run->cie_count != 0)
+    {
+        executable_point_fdes(link, pool, run, bytes, first, last);
+    }
+    return executable_patch_range(patch, bytes, run->address, first, last);
+}
+
 // Patches the fixups whose fields are in [begin, end) of the file. Returns the smallest fixup whose value doesn't fit,
 // or 0.
-static FixupId executable_patch_chunk(const Link* link, const ExecutablePatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end)
+static FixupId executable_patch_chunk(const Link* link, const ExecutablePatch* patch, const ExecutableFramePool* pool, const ExecutablePiece* pieces, uint64_t piece_count,
+                                      uint64_t begin, uint64_t end)
 {
     FixupId result = 0;
     for (uint64_t i = executable_piece_after(pieces, piece_count, begin); i < piece_count && pieces[i].offset < end; i += 1)
     {
         const ExecutablePiece* piece = &pieces[i];
         const AtomId atom = piece->atom;
-        if (atom != 0 && link->atoms.fixup_count[atom] != 0)
+        const ExecutableFrameRun* run = executable_piece_run(pool, i);
+        if (run != 0)
+        {
+            const FixupId failed = executable_patch_run(link, patch, pool, run, piece, piece->bytes, begin, end);
+            result = failed != 0 && (result == 0 || failed < result) ? failed : result;
+        }
+        else if (atom != 0 && link->atoms.fixup_count[atom] != 0)
         {
             FixupId first = link->atoms.fixup_begin[atom];
             FixupId last = first + link->atoms.fixup_count[atom];
@@ -2907,7 +3080,7 @@ static inline void executable_copy_small(void* dst, const void* src, uint64_t le
 // The bytes of [begin, end) of the file into `staged`, starting from `piece_start`, as executable_chunk_runs gives them
 // (the pieces' bytes and the gaps' fill: int3 for a gap that starts in .text, zeros for another), with the fixups
 // whose fields are in it patched there, as executable_patch_chunk patches them in place.
-static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutablePiece* pieces,
+static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableFramePool* pool, const ExecutablePiece* pieces,
                                       uint64_t piece_count, uint64_t piece_start, uint64_t begin, uint64_t end, uint8_t* staged)
 {
     const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
@@ -2928,20 +3101,29 @@ static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* 
         const AtomId atom = piece->atom;
         if (atom != 0 && link->atoms.fixup_count[atom] != 0)
         {
-            FixupId first = link->atoms.fixup_begin[atom];
-            FixupId last = first + link->atoms.fixup_count[atom];
-            if (piece->offset < begin)
-            {
-                first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset);
-            }
-            if (piece->offset + piece->size > end)
-            {
-                last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset);
-            }
             // The atom's start in the staged bytes, before them for an atom the chunk cuts: its patched fields are all
             // in the chunk.
             uint8_t* bytes = (uint8_t*)(uintptr_t)((uintptr_t)staged + piece->offset - begin);
-            const FixupId failed = executable_patch_range(patch, bytes, (uint32_t)link->atoms.address[atom], first, last);
+            const ExecutableFrameRun* run = executable_piece_run(pool, i);
+            FixupId failed = 0;
+            if (run != 0)
+            {
+                failed = executable_patch_run(link, patch, pool, run, piece, bytes, begin, end);
+            }
+            else
+            {
+                FixupId first = link->atoms.fixup_begin[atom];
+                FixupId last = first + link->atoms.fixup_count[atom];
+                if (piece->offset < begin)
+                {
+                    first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset);
+                }
+                if (piece->offset + piece->size > end)
+                {
+                    last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset);
+                }
+                failed = executable_patch_range(patch, bytes, (uint32_t)link->atoms.address[atom], first, last);
+            }
             result = failed != 0 && (result == 0 || failed < result) ? failed : result;
         }
     }
@@ -3053,13 +3235,17 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 
 // The CIEs a lane's count found indexable lately, by their bytes, whole records of at most 64 (`totals` has each one's
 // bytes, 0 for none): a CIE the same as one of them, length and all, is indexable too, since executable_cie_indexable
-// reads only the record's bytes, and a link's CIEs are a few compilers' copies, the same in every object (#5018).
+// reads only the record's bytes, and a link's CIEs are a few compilers' copies, the same in every object (#5018). And
+// the CIEs of the atom the walk read last: their count, and unless they are more than BUSTER_EXECUTABLE_EH_FRAME_CIES,
+// their offsets in it.
 typedef struct ExecutableCieCache ExecutableCieCache;
 struct ExecutableCieCache
 {
     __m512i records[2];
+    _Alignas(64) uint64_t walked_cies[BUSTER_EXECUTABLE_EH_FRAME_CIES];
     uint32_t totals[2];
     uint32_t next;
+    uint32_t walked_count;
 };
 
 // Whether the CIE at `cie`, of `length` bytes past its length field and within the atom, is one the header can index:
@@ -3084,11 +3270,12 @@ static __attribute__((noinline)) bool executable_cie_known(ExecutableCieCache* c
 
 // Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
 // how many FDEs the header can index, or UINT32_MAX for a refused record. `marks` takes which of the atom's fixups
-// are its FDEs' pc_begins', a byte a fixup, 1 for those and 0 for the others, for executable_eh_frame_entries, and
-// has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken from the atom's
-// first, so that the loop keeps one index for them and the marks. The CIEs met are checked when the records are read
-// (executable_cie_known, with the lane's `cache`), outside the loop. Out of line: an atom of one CIE and its FDEs, as
-// most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
+// are its FDEs' pc_begins', a byte a fixup, for executable_eh_frame_entries: 0 for the others, and for those 1 plus their
+// CIE's index among the atom's, for executable_point_fdes, or more than BUSTER_EXECUTABLE_EH_FRAME_CIES for a CIE past
+// the vector's. It has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken
+// from the atom's first, so that the loop keeps one index for them and the marks. The CIEs met are checked when the
+// records are read (executable_cie_known, with the lane's `cache`), outside the loop. Out of line: an atom of one CIE
+// and its FDEs, as most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
 // Whether the record at `pointed` in an .eh_frame atom of `size` bytes is a CIE: the records before it walked by
 // their lengths. The walk's overflow path asks it for a CIE past the eight its vector holds (an atom merged by a
 // relocatable link holds one CIE per input object).
@@ -3166,7 +3353,8 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
                 const __mmask8 known_cies = (__mmask8)(cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES ? (1u << cie_count) - 1 : 0xff);
                 const uint64_t pointed_offset = offset + 4 >= (uint64_t)id ? offset + 4 - (uint64_t)id : UINT64_MAX;
                 const __m512i pointed = _mm512_set1_epi64((int64_t)pointed_offset);
-                bool known = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed) != 0;
+                const uint32_t pointed_lane = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed);
+                bool known = pointed_lane != 0;
                 known = known || (cie_count > BUSTER_EXECUTABLE_EH_FRAME_CIES && executable_walk_cie_at(bytes, size, pointed_offset));
                 const uint32_t width = known && pointed_offset <= size - 4 ? executable_cie_fde_width(bytes, pointed_offset, executable_load32(bytes + pointed_offset)) : 0;
                 const uint8_t fde_kind = width == 8 ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32;
@@ -3179,8 +3367,8 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
                 valid = known && width != 0 && length >= minimum && fixup < fixups_end && fixup_offsets[fixup] == field &&
                         (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == fde_kind;
                 // An FDE that failed marks a fixup that isn't its own, or the byte after the atom's, which nothing
-                // then reads.
-                marks[fixup] = 1;
+                // then reads. No lane of the vector's counts as 32.
+                marks[fixup] = (uint8_t)(_tzcnt_u32(pointed_lane) + 1);
                 // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
                 count += 1;
                 fixup += 1;
@@ -3193,11 +3381,11 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
     if (cie_count <= BUSTER_EXECUTABLE_EH_FRAME_CIES)
     {
         // Each CIE met, one a lane from the first, the header's to index.
-        _Alignas(64) uint64_t cie_offsets[BUSTER_EXECUTABLE_EH_FRAME_CIES];
-        _mm512_store_si512(cie_offsets, cies);
+        _mm512_store_si512(cache->walked_cies, cies);
         for (uint32_t c = 0; valid && c < cie_count; c += 1)
         {
-            valid = executable_cie_known(cache, bytes, cie_offsets[c], executable_load32(bytes + cie_offsets[c]));
+            const uint64_t cie = cache->walked_cies[c];
+            valid = executable_cie_known(cache, bytes, cie, executable_load32(bytes + cie));
         }
     }
     else
@@ -3220,6 +3408,7 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
             at += 4 + (uint64_t)length;
         }
     }
+    cache->walked_count = cie_count;
     return valid ? count : UINT32_MAX;
 }
 
@@ -3363,17 +3552,16 @@ static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* mark
     return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks, cache);
 }
 
-// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns and the
-// symbols' `references` alone, 16 fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the
-// ones with `marks`, which executable_eh_frame left, compressed together, a wide addend among them noted. False if an
-// entry doesn't fit. Inlined into the fixed layout's executable_eh_frame_entries (link->symbols.reference) and the
-// scripted layout's fill (its own column, executable_script_eh_frame_references).
-static inline __attribute__((always_inline)) bool executable_eh_frame_entries_from(const Link* link, const uint32_t* references, AtomId atom, uint32_t count, const uint8_t* marks,
-                                                                                   int32_t* entries, uint64_t header, uint64_t address)
+// The table entries of `count` FDEs of an atom, as executable_eh_frame counted them, from the columns of the atom's
+// `fixup_count` fixups from `first` (all of them, or a run's of its records) and the symbols' `references` alone, 16
+// fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the ones with `marks`, which
+// executable_eh_frame left, compressed together, a wide addend among them noted. False if an entry doesn't fit. Inlined
+// into the fixed layout's executable_eh_frame_entries (link->symbols.reference) and the scripted layout's fill (its own
+// column, executable_script_eh_frame_references).
+static inline __attribute__((always_inline)) bool executable_eh_frame_entries_from(const Link* link, const uint32_t* references, FixupId first, uint32_t fixup_count, uint32_t count,
+                                                                                   const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
 {
     const LinkFixups* fixups = &link->fixups;
-    const FixupId first = link->atoms.fixup_begin[atom];
-    const uint32_t fixup_count = link->atoms.fixup_count[atom];
     uint32_t written = 0;
     bool fits = true;
     for (uint32_t i = 0; fits && written < count; i += 16)
@@ -3402,11 +3590,12 @@ static inline __attribute__((always_inline)) bool executable_eh_frame_entries_fr
     return fits;
 }
 
-// The fixed layout's table entries of an atom's FDEs (executable_eh_frame_entries_from), by link->symbols.reference: a
+// The fixed layout's table entries of FDEs of an atom (executable_eh_frame_entries_from), by link->symbols.reference: a
 // function of its own, as it was before the scripted layout shared its body (#5201).
-static __attribute__((noinline)) bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
+static __attribute__((noinline)) bool executable_eh_frame_entries(const Link* link, FixupId first, uint32_t fixup_count, uint32_t count, const uint8_t* marks, int32_t* entries,
+                                                                  uint64_t header, uint64_t address)
 {
-    return executable_eh_frame_entries_from(link, link->symbols.reference, atom, count, marks, entries, header, address);
+    return executable_eh_frame_entries_from(link, link->symbols.reference, first, fixup_count, count, marks, entries, header, address);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3737,6 +3926,8 @@ struct ExecutableShared
     // ExecutableOptions.slot_sizes and atom_places, which executable_bound_sections reorders and fills.
     uint64_t* slot_sizes;
     AtomId* atom_places;
+    // With ExecutableOptions.pool_cies, .eh_frame's pooled CIEs, whose atoms the frames' lanes count and place; or null.
+    ExecutableFramePool* frame_pool;
 };
 
 static void executable_lane_fail(ExecutableLaneError* error, ExecutableError kind, AtomId atom, SymbolId symbol, FixupId fixup)
@@ -4296,7 +4487,8 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
 // end and no other atom is between its atoms. A section's atoms keep their own alignments, as the members of a GNU ld
 // section do (each pre-aligned where it goes, the padding inside the bounds, not after them); the bucket the run takes
 // is its largest member alignment's, and shared->bound records it per atom for the count and the placement, which
-// place a bound atom at the first aligned address after the one before it and count its size, not its padded size.
+// place a bound atom at the first aligned address after the one before it and count its size (its slot's, where
+// ExecutableOptions.slot_sizes gives it a larger one), not its padded size.
 // This is idempotent: a second write makes the same order from the same records. A section of atoms of more than one
 // class — a thread-local one and one that isn't, or an ordered class's, which the order of the runtime's arrays or the
 // unwind records makes — can't be one run of one output section, and fails EXECUTABLE_ERROR_UNSUPPORTED with one of
@@ -4477,6 +4669,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 const uint32_t note = is_note && inserted_slot == BUSTER_EXECUTABLE_INSERTED_NOTES
                                           ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE
                                           : BUSTER_EXECUTABLE_ALIGNMENTS;
+                if (inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES)
+                {
+                    sections->inserted_note_log2[inserted_slot] = group.alignment;
+                }
                 if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
                 {
                     shared->note_names[note] = sections->names[g];
@@ -4587,14 +4783,15 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     const uint32_t want = last_group[b] == g ? log2 : sections->groups[g - 1].alignment;
                     const uint64_t aligned = executable_align(group_end[b], 1ull << want);
                     bound_pad[p] = (uint32_t)(aligned - group_end[b]);
-                    group_end[b] = aligned + atoms->size[p];
+                    group_end[b] = aligned + executable_atom_extent(atoms, shared->slot_sizes, p);
                     last_marked[b] = p;
                     last_group[b] = g;
                 }
                 else
                 {
                     // The layout adds the atom's padded size: the bucket's offset stays a multiple of its alignment's.
-                    group_end[executable_bucket_for(atoms->class[p], log2, atoms->size[p])] += executable_align(atoms->size[p], 1ull << log2);
+                    group_end[executable_bucket_for(atoms->class[p], log2, atoms->size[p])] +=
+                        executable_align(executable_atom_extent(atoms, shared->slot_sizes, p), 1ull << log2);
                 }
             }
             // Each bucket's extent ends a multiple of its alignment's, as a whole bucket of unpadded atoms' would: the
@@ -5217,7 +5414,9 @@ static uint64_t executable_ifunc_slots(const Link* link, const ExecutableShared*
 
 // A lane's share of the .eh_frame atoms (executable_count_frames): in id order, each atom and its FDEs' count, with
 // BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
-// each of the atom's fixups and one more, the walked atoms' bytes one after another.
+// each of the atom's fixups and one more, the walked atoms' bytes one after another. In a link that pools its CIEs, also
+// `cies`, the share's, atom after atom, `cie_counts` of each atom's (0 for one whose CIEs aren't pooled), `pieces`, how
+// many pieces each atom is.
 #define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
 
 typedef struct ExecutableFrames ExecutableFrames;
@@ -5226,8 +5425,377 @@ struct ExecutableFrames
     AtomId* atoms;
     uint32_t* fdes;
     uint8_t* marks;
+    ExecutableCie* cies;
+    uint8_t* cie_counts;
+    uint8_t* pieces;
+    uint32_t count;
+    uint32_t cie_count;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pooling CIEs
+//
+// Every object repeats the few CIEs its compiler gives its FDEs. With ExecutableOptions.pool_cies (--dedup-unwind), of
+// those that are alike, the same bytes and the same fixups, the first in link order stays and the others go, as lld, mold
+// and GNU ld have it, and the FDEs of a CIE that goes point to the one that stays. The link itself isn't changed: what
+// each atom loses is the layout's to leave out and the patch's to point past (#5846).
+//   - Counting, each lane keeps its share of the .eh_frame atoms' CIEs, whose places both readers know, and interns them
+//     by a hash of their bytes and fixups (executable_frame_cies, executable_share_cies). The atoms that must keep all
+//     of theirs are marked in `whole`: one that a symbol names a place in, or that a fixup reaches through its section's
+//     symbol, whose offsets would no longer be the atom's (executable_frame_symbols, executable_frame_references); and in
+//     a position-independent output one with an ABS64, which the loader relocates at the atom's address.
+//   - After the count's sync each lane interns the distinct CIEs of the lanes up to its own, in their order, which gives
+//     the first of each kind the same id in every lane; and so knows which of its own go, and its atoms' bytes and pieces,
+//     which are .eh_frame's counts for the layout (executable_pool_frames). The count and the placement of the other
+//     atoms leave .eh_frame's out: the shares are in id order, as .eh_frame's atoms are, so a lane's start after the
+//     lanes' before it.
+//   - An atom that loses a CIE is placed as runs of whole records (ExecutableFrameRun, executable_place_frames), each with
+//     the address the atom would have if all of it were there: its fields' addresses, and its FDEs' in .eh_frame_hdr, are
+//     then the atom's rule as anywhere else. .eh_frame_hdr has as many entries as without pooling.
+//   - The patch gives each FDE of such an atom its distance to its CIE's place, which the lane that placed the CIE has
+//     left in `places` (executable_point_fdes).
+// An atom of more CIEs than the walk's vector holds, or with one whose length isn't a multiple of 4, keeps them, and
+// none of the others point to them.
+
+// Interned CIEs: the distinct ones in the order they came, and a hash table of their places plus 1.
+typedef struct ExecutableCieSet ExecutableCieSet;
+struct ExecutableCieSet
+{
+    const ExecutableCie** known;
+    uint32_t* slots;
+    uint32_t mask;
     uint32_t count;
 };
+
+// A set with room for `most` CIEs, its table at most half full; its arrays are null if the arena can't hold them.
+static ExecutableCieSet executable_cie_set(Arena* arena, uint32_t most)
+{
+    uint32_t slots = 2;
+    while (slots < 2 * (uint64_t)most && slots < 1u << 31)
+    {
+        slots *= 2;
+    }
+    ExecutableCieSet result = {
+        .known = BUSTER_ARENA_PUSH_ARRAY(arena, const ExecutableCie*, (uint64_t)most + 1),
+        .slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, slots),
+        .mask = slots - 1,
+    };
+    if (result.slots != 0)
+    {
+        memset(result.slots, 0, (uint64_t)slots * sizeof(*result.slots));
+    }
+    return result;
+}
+
+// Whether two CIEs are alike: the same bytes, and the same fixups at the same places in them. A wide addend compares by
+// its value: its place in the link's column is storage.
+static bool executable_cie_equal(const Link* link, const ExecutableCie* a, const ExecutableCie* b)
+{
+    const uint32_t length = a->length;
+    const uint8_t* a_bytes = link->atoms.bytes[a->atom] + a->offset;
+    const uint8_t* b_bytes = link->atoms.bytes[b->atom] + b->offset;
+    bool equal = length == b->length && a->fixup_count == b->fixup_count;
+    for (uint32_t at = 0; equal && at < length; at += 64)
+    {
+        const __mmask64 lanes = _bzhi_u64(~0ull, length - at < 64 ? length - at : 64);
+        equal = _mm512_cmpneq_epi8_mask(_mm512_maskz_loadu_epi8(lanes, a_bytes + at), _mm512_maskz_loadu_epi8(lanes, b_bytes + at)) == 0;
+    }
+    for (uint32_t f = 0; equal && f < a->fixup_count; f += 1)
+    {
+        const FixupId left = a->fixup + f;
+        const FixupId right = b->fixup + f;
+        equal = link->fixups.offset[left] - a->offset == link->fixups.offset[right] - b->offset && link->fixups.target[left] == link->fixups.target[right] &&
+                (link->fixups.kind[left] & BUSTER_LINK_FIXUP_KIND) == (link->fixups.kind[right] & BUSTER_LINK_FIXUP_KIND) &&
+                link_fixup_addend(link, left) == link_fixup_addend(link, right);
+    }
+    return equal;
+}
+
+// A CIE's hash: of its first 64 bytes, all of any compiler's, its length and its fixups' targets.
+static uint32_t executable_cie_hash(const Link* link, const ExecutableCie* cie)
+{
+    const uint32_t first = cie->length < 64 ? cie->length : 64;
+    _Alignas(64) uint64_t words[8];
+    _mm512_store_si512(words, _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, first), link->atoms.bytes[cie->atom] + cie->offset));
+    uint64_t hash = cie->length;
+    for (uint32_t w = 0; w < BUSTER_ARRAY_LENGTH(words); w += 1)
+    {
+        hash = _mm_crc32_u64(hash, words[w]);
+    }
+    for (uint32_t f = 0; f < cie->fixup_count; f += 1)
+    {
+        hash = _mm_crc32_u64(hash, link->fixups.target[cie->fixup + f]);
+    }
+    return (uint32_t)hash;
+}
+
+// The place in the set of the CIE like `cie`, which joins it if there is none.
+static uint32_t executable_cie_intern(const Link* link, ExecutableCieSet* set, const ExecutableCie* cie)
+{
+    uint32_t slot = cie->hash & set->mask;
+    uint32_t held = set->slots[slot];
+    while (held != 0 && (set->known[held - 1]->hash != cie->hash || !executable_cie_equal(link, set->known[held - 1], cie)))
+    {
+        slot = (slot + 1) & set->mask;
+        held = set->slots[slot];
+    }
+    if (held == 0)
+    {
+        set->known[set->count] = cie;
+        set->count += 1;
+        held = set->count;
+        set->slots[slot] = held;
+    }
+    return held - 1;
+}
+
+// Marks an atom as one that keeps its CIEs. Lanes may mark the same one.
+static void executable_frame_keep(ExecutableFramePool* pool, AtomId atom)
+{
+    __atomic_store_n(&pool->whole[atom], 1, __ATOMIC_RELAXED);
+}
+
+// Adds the CIEs of an atom this lane counted, the last of `frames`, to them: its first record if the vector path read it
+// (`plain`), or those the walk left in `cache`. None if one of them can't go, or they are more than those. Returns false
+// if the arena has no room for them. Nothing else is pushed on it between two atoms, so that they are one array.
+static __attribute__((noinline)) bool executable_frame_cies(const Link* link, ExecutableShared* shared, ExecutableFrames* frames, AtomId atom, bool plain, const ExecutableCieCache* cache,
+                                                            Arena* arena)
+{
+    const uint8_t* bytes = link->atoms.bytes[atom];
+    const FixupId begin = link->atoms.fixup_begin[atom];
+    const FixupId end = begin + link->atoms.fixup_count[atom];
+    uint32_t count = plain ? 1 : cache->walked_count <= BUSTER_EXECUTABLE_EH_FRAME_CIES ? cache->walked_count : 0;
+    for (uint32_t c = 0; !plain && c < count; c += 1)
+    {
+        count = executable_load32(bytes + cache->walked_cies[c]) % 4 == 0 ? count : 0;
+    }
+    count = plain && executable_load32(bytes) % 4 != 0 ? 0 : count;
+    ExecutableCie* cies = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableCie, count);
+    const bool room = cies != 0;
+    frames->cies = frames->cie_count == 0 ? cies : frames->cies;
+    for (uint32_t c = 0; room && c < count; c += 1)
+    {
+        const uint32_t offset = plain ? 0 : (uint32_t)cache->walked_cies[c];
+        const uint32_t length = executable_load32(bytes + offset) + 4;
+        // The vector path's atom has no fixup but its FDEs'.
+        const FixupId first = plain ? begin : executable_fixup_at(link->fixups.offset, begin, end, offset);
+        const FixupId last = plain ? begin : executable_fixup_at(link->fixups.offset, first, end, (uint64_t)offset + length);
+        cies[c] = (ExecutableCie){
+            .atom = atom,
+            .offset = offset,
+            .length = length,
+            .fixup = first,
+            .fixup_count = last - first,
+        };
+        cies[c].hash = executable_cie_hash(link, &cies[c]);
+    }
+    if (room)
+    {
+        frames->cie_counts[frames->count] = (uint8_t)count;
+        frames->cie_count += count;
+    }
+    if (shared->pie && !plain)
+    {
+        bool relocated = false;
+        for (FixupId group = begin; !relocated && group < end; group += 64)
+        {
+            const __mmask64 lanes = _bzhi_u64(~0ull, end - group < 64 ? end - group : 64);
+            const __m512i kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(lanes, link->fixups.kind + group), _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
+            relocated = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS64)) != 0;
+        }
+        if (relocated)
+        {
+            executable_frame_keep(shared->frame_pool, atom);
+        }
+    }
+    return room;
+}
+
+// Interns the CIEs of this lane's share, each of which gets the place of the first like it as its id, and leaves the
+// distinct ones for the other lanes. Returns false if the arena has no room.
+static bool executable_share_cies(const Link* link, ExecutableFrames* frames, ExecutableFrameShare* share, Arena* arena)
+{
+    ExecutableCieSet set = executable_cie_set(arena, frames->cie_count);
+    const bool room = set.known != 0 && set.slots != 0;
+    for (uint32_t c = 0; room && c < frames->cie_count; c += 1)
+    {
+        ExecutableCie* cie = &frames->cies[c];
+        const uint32_t before = set.count;
+        cie->id = executable_cie_intern(link, &set, cie);
+        cie->first = set.count != before;
+    }
+    uint32_t splits = 0;
+    for (uint32_t f = 0; room && f < frames->count; f += 1)
+    {
+        splits += frames->cie_counts[f] > 1 ? frames->cie_counts[f] : 0;
+    }
+    share->distinct = set.known;
+    share->distinct_count = room ? set.count : 0;
+    share->atom_count = frames->count;
+    share->splits = splits;
+    return room;
+}
+
+// The lanes of `atoms` that are .eh_frame's, by the bitset `frame_atoms`, atom 1 its first bit; atom 0, none, isn't.
+static __mmask16 executable_frame_lanes(const uint64_t* frame_atoms, __mmask16 lanes, __m512i atoms)
+{
+    const __mmask16 defined = _mm512_mask_test_epi32_mask(lanes, atoms, atoms);
+    const __m512i bits = _mm512_sub_epi32(atoms, _mm512_set1_epi32(1));
+    const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), defined, _mm512_srli_epi32(bits, 5), frame_atoms, sizeof(uint32_t));
+    return _mm512_mask_test_epi32_mask(defined, words, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(bits, _mm512_set1_epi32(31))));
+}
+
+// This lane's words of the symbols: each .eh_frame atom that one names a place in, or has a size there, keeps its CIEs.
+// A section's own symbol is there in any object of an older GNU as, referenced or not: those go in pool->sections, for
+// executable_frame_references, unless their atom has no bytes, as crtbeginT.o's in every static link, and so no CIE.
+// Returns whether there is one.
+static bool executable_frame_symbols(const Link* link, ExecutableFramePool* pool, const uint64_t* frame_atoms, uint64_t words)
+{
+    const LinkSymbols* symbols = &link->symbols;
+    const Range64 range = lane_range(words);
+    uint64_t any = 0;
+    for (uint64_t word = range.begin; word < range.end; word += 1)
+    {
+        const uint64_t begin = 64 * word;
+        const uint64_t end = symbols->count - begin < 64 ? symbols->count : begin + 64;
+        uint64_t sections = 0;
+        for (uint64_t first = begin; first < end; first += 16)
+        {
+            const __mmask16 lanes = executable_block_lanes(first, end);
+            for (uint32_t left = executable_frame_lanes(frame_atoms, lanes, _mm512_maskz_loadu_epi32(lanes, symbols->atom + first)); left != 0; left &= left - 1)
+            {
+                const uint64_t symbol = first + (uint64_t)__builtin_ctz(left);
+                const AtomId atom = symbols->atom[symbol];
+                const bool section = symbols->name[symbol] == 0 && symbols->value[symbol] == 0 && symbols->size[symbol] == 0;
+                if (!section)
+                {
+                    executable_frame_keep(pool, atom);
+                }
+                sections |= (uint64_t)(section && link->atoms.size[atom] != 0) << (symbol - begin);
+            }
+        }
+        pool->sections[word] = sections;
+        any |= sections;
+    }
+    return any != 0;
+}
+
+// This lane's range of the fixups, in a link with .eh_frame sections' own symbols (pool->sections): each .eh_frame atom
+// that a fixup reaches through one keeps its CIEs.
+static void executable_frame_references(const Link* link, ExecutableFramePool* pool)
+{
+    const Range64 range = lane_range(link->fixups.count);
+    const uint32_t* target_of = link->fixups.target;
+    const uint64_t* sections = pool->sections;
+    for (uint64_t first = range.begin; first < range.end; first += 16)
+    {
+        const __mmask16 lanes = executable_block_lanes(first, range.end);
+        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, target_of + first);
+        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_srli_epi32(targets, 5), sections, sizeof(uint32_t));
+        const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
+        for (uint32_t left = _mm512_mask_test_epi32_mask(lanes, words, bits); left != 0; left &= left - 1)
+        {
+            executable_frame_keep(pool, link->symbols.atom[target_of[first + (uint64_t)__builtin_ctz(left)]]);
+        }
+    }
+}
+
+// The most pieces a link has whose atoms are a piece each: theirs, and the linker's, the headers, its sections',
+// .shstrtab, the section headers and a producer's debug sections' parts.
+static uint64_t executable_piece_room(const Link* link, const ExecutableDebugSections* debug)
+{
+    const uint64_t debug_parts = debug != 0 ? debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] : 0;
+    return (uint64_t)link->atoms.count + EXECUTABLE_SECTION_COUNT + 3 + debug_parts;
+}
+
+// Once every lane has counted: which CIEs of this lane's share go, and from that the share's bytes and pieces, which are
+// .eh_frame's of this lane's counts; and lane 0 the arrays that the lanes' placement fills. A lane whose arena is full
+// fails in `error` and sets pool->failed, which every lane reads after the next sync.
+static void executable_pool_frames(const Link* link, ExecutableShared* shared, ExecutableFrames* frames, uint32_t lane, uint32_t lanes, Arena* arena, ExecutableLaneError* error)
+{
+    ExecutableFramePool* pool = shared->frame_pool;
+    const ExecutableFrameShare* shares = pool->shares;
+    uint64_t before = 0;
+    uint64_t distinct = 0;
+    uint64_t atoms = 0;
+    uint64_t splits = 0;
+    for (uint32_t other = 0; other < lanes; other += 1)
+    {
+        before += other <= lane ? shares[other].distinct_count : 0;
+        distinct += shares[other].distinct_count;
+        atoms += shares[other].atom_count;
+        splits += shares[other].splits;
+    }
+    // The ids of the share's distinct CIEs, by their places in it, with bit 31 for one that no lane before has.
+    ExecutableCieSet set = executable_cie_set(arena, (uint32_t)before);
+    uint32_t* ids = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)shares[lane].distinct_count + 1);
+    bool room = set.known != 0 && set.slots != 0 && ids != 0;
+    for (uint32_t other = 0; room && other <= lane; other += 1)
+    {
+        for (uint32_t c = 0; c < shares[other].distinct_count; c += 1)
+        {
+            const uint32_t known = set.count;
+            const uint32_t id = executable_cie_intern(link, &set, shares[other].distinct[c]);
+            if (other == lane)
+            {
+                ids[c] = id | (set.count != known ? 1u << 31 : 0);
+            }
+        }
+    }
+    uint64_t bytes = 0;
+    uint64_t pieces = 0;
+    ExecutableCie* cies = frames->cies;
+    for (uint32_t f = 0; room && f < frames->count; f += 1)
+    {
+        const AtomId atom = frames->atoms[f];
+        const uint64_t size = link->atoms.size[atom];
+        const bool whole = pool->whole[atom] != 0;
+        uint64_t written = 0;
+        uint64_t cursor = 0;
+        uint32_t runs = 0;
+        for (uint32_t c = 0; c < frames->cie_counts[f]; c += 1)
+        {
+            ExecutableCie* cie = &cies[c];
+            const uint32_t id = ids[cie->id];
+            cie->first = cie->first && id >> 31 != 0;
+            cie->id = id & ~(1u << 31);
+            cie->dropped = !whole && !cie->first;
+            if (cie->dropped)
+            {
+                runs += cie->offset != cursor ? 1 : 0;
+                written += cie->offset - cursor;
+                cursor = (uint64_t)cie->offset + cie->length;
+            }
+        }
+        cies += frames->cie_counts[f];
+        runs += cursor != size ? 1 : 0;
+        written += size - cursor;
+        frames->pieces[f] = (uint8_t)runs;
+        bytes += written;
+        pieces += runs;
+    }
+    const uint32_t bucket = executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0);
+    shared->counts[lane].bytes[bucket] = bytes;
+    shared->counts[lane].pieces[bucket] = pieces;
+    if (lane == 0)
+    {
+        pool->places = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, distinct + 1);
+        pool->runs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableFrameRun, atoms + splits + 1);
+        room = room && pool->places != 0 && pool->runs != 0;
+        if (room && splits != 0)
+        {
+            // The link's pieces are allocated for one an atom.
+            const ExecutableDebugSections* debug = shared->debug_sections;
+            shared->pieces = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePiece, executable_piece_room(link, debug) + splits);
+            room = shared->pieces != 0;
+        }
+    }
+    if (!room)
+    {
+        executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        __atomic_store_n(&pool->failed, true, __ATOMIC_RELAXED);
+    }
+}
 
 // The .eh_frame atoms 64 at a time from `group`: a bit each, by a compare of their classes.
 static uint64_t executable_frame_atoms(const LinkAtoms* atoms, AtomId group)
@@ -5238,18 +5806,29 @@ static uint64_t executable_frame_atoms(const LinkAtoms* atoms, AtomId group)
 }
 
 // Each lane's share of the .eh_frame atoms' FDEs in one scan over the atoms: pass 1 collects the .eh_frame atoms into a
-// scratch list and returns immediately when none exist; otherwise pass 2 evaluates each atom assigned to `lane`.
+// scratch list and returns immediately when none exist; otherwise pass 2 evaluates each atom assigned to `lane`. In a
+// link that pools its CIEs, also the share's CIEs, and this lane's range of the symbols that keep an atom's.
 static void executable_count_frames(const Link* link, ExecutableShared* shared, uint32_t lane, uint32_t lanes, ExecutableFrames* frames, Arena* arena, ExecutableLaneError* error)
 {
     const LinkAtoms* atoms = &link->atoms;
+    ExecutableFramePool* pool = shared->frame_pool;
+    uint64_t* frame_atoms = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, atoms->count / 64 + 1) : 0;
     uint64_t total = 0;
     uint64_t atom_count = 0;
     Scratch scratch = { 0 };
     AtomId* found_list = 0;
-    bool scratch_ok = true;
+    bool scratch_ok = pool == 0 || frame_atoms != 0;
+    if (pool != 0)
+    {
+        pool->shares[lane] = (ExecutableFrameShare){ 0 };
+    }
     for (AtomId group = 1; scratch_ok && group < atoms->count; group += 64)
     {
         uint64_t found = executable_frame_atoms(atoms, group);
+        if (pool != 0)
+        {
+            frame_atoms[group / 64] = found;
+        }
         if (found != 0)
         {
             if (found_list == 0)
@@ -5285,8 +5864,10 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             .fdes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atom_count),
             // A byte for each fixup of each atom and one more: the total.
             .marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
+            .cie_counts = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, atom_count) : 0,
+            .pieces = pool != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, atom_count) : 0,
         };
-        const bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0;
+        bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0 && (pool == 0 || (frames->cie_counts != 0 && frames->pieces != 0));
         if (!room)
         {
             executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
@@ -5316,6 +5897,11 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
                                                 too_large ? EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE : EXECUTABLE_CAUSE_UNWIND_ATOM_MALFORMED, size,
                                                 BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
                 }
+                else if (pool != 0 && !executable_frame_cies(link, shared, frames, atom, plain, &cache, arena))
+                {
+                    room = false;
+                    executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                }
                 frames->atoms[frames->count] = atom;
                 frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
                 frames->count += 1;
@@ -5323,6 +5909,15 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             }
         }
         shared->counts[lane].fdes = fdes;
+        // An atom refused above, or one past a full arena, leaves its CIEs' count unset: the link fails.
+        if (pool != 0 && error->error == EXECUTABLE_ERROR_NONE)
+        {
+            if (!executable_share_cies(link, frames, &pool->shares[lane], arena))
+            {
+                executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+            }
+            pool->shares[lane].section_symbols = executable_frame_symbols(link, pool, frame_atoms, shared->words_per_lane);
+        }
     }
     if (scratch.arena != 0)
     {
@@ -5393,6 +5988,8 @@ static __attribute__((noinline)) void executable_count_atoms(const Link* link, c
     // lanes are of several buckets (4 to 13 in a block of a link with libc), so few adds wait for one another.
     const bool crt = shared->crt;
     const ExecutableAtomColumns columns = executable_atom_columns(atoms, shared, crt);
+    // The atoms whose bytes others count: .eh_frame's, by its frames' shares, in a link that pools its CIEs.
+    const __mmask16 pooled = shared->frame_pool != 0 ? 0xffff : 0;
     uint32_t run = 0;
     uint64_t run_bytes = 0;
     uint64_t run_pieces = 0;
@@ -5454,7 +6051,7 @@ static __attribute__((noinline)) void executable_count_atoms(const Link* link, c
             const uint32_t counted = lanes & ~(mixed.refused | prioritized);
             // An atom is bounded before its padding is added, so only a bucket's total can wrap.
             uint32_t wrapped = 0;
-            for (uint32_t left = counted; left != 0; left &= left - 1)
+            for (uint32_t left = counted & ~(uint32_t)(mixed.eh_frame & pooled); left != 0; left &= left - 1)
             {
                 const uint32_t index = (uint32_t)__builtin_ctz(left);
                 const uint32_t bucket = lane_bucket[index];
@@ -6715,6 +7312,8 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
     uint64_t addresses[BUSTER_EXECUTABLE_BUCKETS];
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS];
     const uint64_t* deltas = layout->bucket_delta;
+    // As in executable_count_atoms: executable_place_frames places .eh_frame's.
+    const __mmask16 pooled = shared->frame_pool != 0 ? 0xffff : 0;
     for (uint32_t bucket = 0; bucket < BUSTER_EXECUTABLE_BUCKETS; bucket += 1)
     {
         addresses[bucket] = layout->bucket_address[bucket];
@@ -6811,7 +7410,8 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
                 _mm512_storeu_si512(lane_refused + 8 * half, _mm512_or_si512(misplaced, far));
             }
             uint64_t refused = 0;
-            for (uint32_t left = lanes & ~(mixed.refused | prioritized); left != 0; left &= left - 1)
+            const uint32_t here = lanes & ~(mixed.refused | prioritized | (uint32_t)(mixed.eh_frame & pooled));
+            for (uint32_t left = here; left != 0; left &= left - 1)
             {
                 const uint32_t index = (uint32_t)__builtin_ctz(left);
                 const AtomId atom = block + index;
@@ -6835,7 +7435,7 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
             run_piece = pieces[run];
             if (refused != 0)
             {
-                executable_place_refused(atoms, crt, block, lanes & ~(mixed.refused | prioritized), error);
+                executable_place_refused(atoms, crt, block, here, error);
             }
         }
     }
@@ -6900,6 +7500,105 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
             }
             ifunc_stub += ifunc ? 1 : 0;
             other_stub += ifunc ? 0 : 1;
+        }
+    }
+}
+
+// Places this lane's share of the .eh_frame atoms in a link that pools its CIEs, as executable_place does the others,
+// after the lanes' before it: each atom's address is its first record's that stays, and each run of its records that do
+// is a piece of the file and has its ExecutableFrameRun; and the CIEs that are the first of their kind leave their places
+// for the FDEs that the patch points to them.
+static void executable_place_frames(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableFrames* frames, uint32_t lane, ExecutableLaneError* error)
+{
+    LinkAtoms* atoms = &link->atoms;
+    ExecutableFramePool* pool = shared->frame_pool;
+    const uint32_t bucket = executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0);
+    const uint64_t delta = layout->bucket_delta[bucket];
+    uint64_t address = layout->bucket_address[bucket];
+    uint64_t piece = 0;
+    for (uint32_t other = 0; other < lane; other += 1)
+    {
+        address += shared->counts[other].bytes[bucket];
+        piece += shared->counts[other].pieces[bucket];
+    }
+    ExecutablePiece* placed = shared->pieces + layout->bucket_piece[bucket];
+    const ExecutableCie* cies = frames->cies;
+    const uint8_t* marks = frames->marks;
+    for (uint32_t f = 0; f < frames->count; f += 1)
+    {
+        const AtomId atom = frames->atoms[f];
+        const uint64_t size = atoms->size[atom];
+        const FixupId begin = atoms->fixup_begin[atom];
+        const FixupId end = begin + atoms->fixup_count[atom];
+        const bool walked = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
+        const uint32_t cie_count = frames->cie_counts[f];
+        const uint32_t required = atoms->alignment_log2[atom] > 2 ? 2 : atoms->alignment_log2[atom];
+        atoms->address[atom] = address;
+        if ((address & ((1u << required) - 1)) != 0 || (size != 0 && address > UINT32_MAX))
+        {
+            executable_place_refused(atoms, layout->crt, atom, 1, error);
+        }
+        bool pooled = false;
+        for (uint32_t c = 0; c < cie_count; c += 1)
+        {
+            pooled = pooled || cies[c].dropped;
+        }
+        uint64_t cursor = 0;
+        FixupId fixup = begin;
+        // Each stretch up to the next CIE that goes, and the one after the last.
+        for (uint32_t c = 0; c <= cie_count; c += 1)
+        {
+            const bool last = c == cie_count;
+            if (last || cies[c].dropped)
+            {
+                const uint64_t stop = last ? size : cies[c].offset;
+                const FixupId stop_fixup = last ? end : cies[c].fixup;
+                if (stop != cursor)
+                {
+                    const uint32_t fixup_count = stop_fixup - fixup;
+                    const uint8_t* run_marks = walked ? marks + (fixup - begin) : 0;
+                    uint32_t fdes = run_marks != 0 ? 0 : fixup_count;
+                    for (uint32_t i = 0; run_marks != 0 && i < fixup_count; i += 64)
+                    {
+                        const __m512i group = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, fixup_count - i < 64 ? fixup_count - i : 64), run_marks + i);
+                        fdes += (uint32_t)_mm_popcnt_u64(_mm512_test_epi8_mask(group, group));
+                    }
+                    pool->runs[piece] = (ExecutableFrameRun){
+                        .marks = run_marks,
+                        .cies = cies,
+                        .cie_count = pooled ? cie_count : 0,
+                        .address = (uint32_t)(address - cursor),
+                        .from = (uint32_t)cursor,
+                        .fixup = fixup,
+                        .fixup_count = fixup_count,
+                        .fdes = fdes,
+                    };
+                    placed[piece] = (ExecutablePiece){
+                        .offset = address + delta,
+                        .size = stop - cursor,
+                        .bytes = atoms->bytes[atom] + cursor,
+                        .atom = atom,
+                    };
+                    piece += 1;
+                    address += stop - cursor;
+                }
+                cursor = last ? size : stop + cies[c].length;
+                fixup = last ? end : cies[c].fixup + cies[c].fixup_count;
+            }
+            else if (cies[c].first)
+            {
+                pool->places[cies[c].id] = (uint32_t)(address + (cies[c].offset - cursor));
+            }
+        }
+        cies += cie_count;
+        marks += walked ? (uint64_t)atoms->fixup_count[atom] + 1 : 0;
+    }
+    if (lane == 0)
+    {
+        pool->piece = layout->bucket_piece[bucket];
+        for (uint32_t other = 0; other < lane_count(); other += 1)
+        {
+            pool->piece_count += shared->counts[other].pieces[bucket];
         }
     }
 }
@@ -7642,7 +8341,7 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     const Range64 boundary_range = lane_range(layout->chunk_count - 1);
     for (uint64_t chunk = boundary_range.begin + 1; chunk < boundary_range.end + 1; chunk += 1)
     {
-        shared->boundaries[chunk] = executable_chunk_boundary(link, shared->pieces, layout->piece_count, chunk * BUSTER_EXECUTABLE_CHUNK_BYTES);
+        shared->boundaries[chunk] = executable_chunk_boundary(link, shared->frame_pool, shared->pieces, layout->piece_count, chunk * BUSTER_EXECUTABLE_CHUNK_BYTES);
     }
     uint64_t before = 0;
     uint64_t after = 0;
@@ -8343,10 +9042,9 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->got_counts = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes);
         shared->addend_magnitudes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes);
         shared->absolute_bounds = BUSTER_ARENA_PUSH_ARRAY(arena, int64_t, 2 * (uint64_t)lanes);
-        // The atoms' pieces and the linker's: the headers, its sections', .shstrtab and the section headers.
         const ExecutableDebugSections* debug = options->debug_sections;
         const uint64_t debug_parts = debug != 0 ? debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] : 0;
-        shared->pieces = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePiece, (uint64_t)link->atoms.count + EXECUTABLE_SECTION_COUNT + 3 + debug_parts);
+        shared->pieces = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePiece, executable_piece_room(link, debug));
         bool debug_relocated = false;
         for (uint64_t part = 0; debug != 0 && debug->parts != 0 && !debug_relocated && part < debug_parts; part += 1)
         {
@@ -8382,6 +9080,24 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
     {
         shared->symbol_counts = arena_push_array(arena, lanes, sizeof(ExecutableSymbolCounts), BUSTER_LANE_CACHE_LINE_BYTES);
         fits = shared->symbol_counts != 0;
+    }
+    if (fits && options->pool_cies && !options->emit_relocs)
+    {
+        ExecutableFramePool* pool = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableFramePool, 1);
+        ExecutableFrameShare* shares = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableFrameShare, lanes);
+        uint8_t* whole = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, link->atoms.count);
+        uint64_t* sections = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
+        fits = pool != 0 && shares != 0 && whole != 0 && sections != 0;
+        if (fits)
+        {
+            memset(whole, 0, link->atoms.count);
+            *pool = (ExecutableFramePool){
+                .whole = whole,
+                .sections = sections,
+                .shares = shares,
+            };
+            shared->frame_pool = pool;
+        }
     }
     if (fits && (dynamic != 0 || shared->runtime))
     {
@@ -8564,6 +9280,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->relaxable_bits = shared->relaxable_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->selected_symbol_ids = selected->count != 0 && selected->ids != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, selected->count) : 0;
         capture->symbol_symtab_index = link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
+        capture->atom_kept_sizes = shared->frame_pool != 0 && link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
 
         const bool ok = capture->section_offsets != 0 && capture->section_addresses != 0 && capture->section_sizes != 0 &&
                         capture->section_indices != 0 && capture->chunk_boundaries != 0 &&
@@ -8578,7 +9295,8 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                         (shared->canonical_bits == 0 || shared->words_per_lane == 0 || capture->canonical_bits != 0) &&
                         (shared->relaxable_bits == 0 || shared->words_per_lane == 0 || capture->relaxable_bits != 0) &&
                         (selected->count == 0 || selected->ids == 0 || capture->selected_symbol_ids != 0) &&
-                        (link->symbols.count == 0 || capture->symbol_symtab_index != 0);
+                        (link->symbols.count == 0 || capture->symbol_symtab_index != 0) &&
+                        (shared->frame_pool == 0 || link->atoms.count == 0 || capture->atom_kept_sizes != 0);
         if (ok)
         {
             for (uint32_t s = 0; s < EXECUTABLE_SECTION_COUNT; s += 1)
@@ -8602,17 +9320,19 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                 {
                     capture->atom_file_offsets[a] = UINT64_MAX;
                     capture->atom_addresses[a] = link->atoms.address[a];
+                    // What the layout reserved, which a patch in place may fill and never passes: a bound atom's extent,
+                    // as executable_atom_lanes counts it, or another's padded one, as executable_atom_block does.
+                    const uint64_t extent = executable_atom_extent(&link->atoms, options->slot_sizes, a);
                     if (shared->bound != 0 && shared->bound[a] != 0)
                     {
-                        capture->atom_padded_sizes[a] = link->atoms.size[a];
+                        capture->atom_padded_sizes[a] = extent;
                     }
                     else
                     {
                         const uint8_t cls = link->atoms.class[a];
                         const bool known = cls != BUSTER_LINK_CLASS_NONE && cls < BUSTER_LINK_CLASS_COUNT;
                         const uint32_t log2 = known ? executable_alignment_log2(cls, link->atoms.alignment_log2[a], link->atoms.size[a], layout->crt) : 0;
-                        const uint64_t base = options->slot_sizes != 0 && options->slot_sizes[a] > link->atoms.size[a] ? options->slot_sizes[a] : link->atoms.size[a];
-                        capture->atom_padded_sizes[a] = log2 < BUSTER_EXECUTABLE_ALIGNMENTS ? executable_align(base, 1ull << log2) : base;
+                        capture->atom_padded_sizes[a] = log2 < BUSTER_EXECUTABLE_ALIGNMENTS ? executable_align(extent, 1ull << log2) : extent;
                     }
                 }
                 for (uint64_t p = 0; p < layout->piece_count; p += 1)
@@ -8622,6 +9342,18 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                     {
                         capture->atom_file_offsets[piece->atom] = piece->offset;
                     }
+                }
+                const ExecutableFramePool* pool = shared->frame_pool;
+                for (AtomId a = 0; pool != 0 && a < link->atoms.count; a += 1)
+                {
+                    capture->atom_kept_sizes[a] = link->atoms.class[a] == BUSTER_LINK_CLASS_EH_FRAME ? 0 : link->atoms.size[a];
+                }
+                for (uint64_t p = pool != 0 ? pool->piece_count : 0; p > 0; p -= 1)
+                {
+                    // From the last, so that an atom of several runs keeps its first one's place.
+                    const ExecutablePiece* piece = &shared->pieces[pool->piece + p - 1];
+                    capture->atom_file_offsets[piece->atom] = piece->offset;
+                    capture->atom_kept_sizes[piece->atom] += piece->size;
                 }
             }
             if (capture->debug_addresses != 0)
@@ -9979,6 +10711,24 @@ static bool executable_debug_copies(Arena* arena, ExecutableShared* shared, cons
     return result;
 }
 
+// Lane 0, for an output whose chunks are patched in place (one written in order, or any without ExecutableOptions.stage):
+// a copy from `arena` of .eh_frame's bytes in a link that pools its CIEs, which its pieces' bytes then are, so that the
+// FDEs' CIE pointers are patched in the writer's own bytes: the link's still point to the CIEs of their atoms, by which
+// another write counts them. Returns false if the arena can't hold them.
+static bool executable_frame_copies(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout)
+{
+    const ExecutableFramePool* pool = shared->frame_pool;
+    uint8_t* copy = arena_push(arena, layout->sections[EXECUTABLE_SECTION_EH_FRAME].size, 1);
+    for (uint64_t i = 0; copy != 0 && i < pool->piece_count; i += 1)
+    {
+        ExecutablePiece* piece = &shared->pieces[pool->piece + i];
+        uint8_t* bytes = copy + (piece->offset - layout->sections[EXECUTABLE_SECTION_EH_FRAME].offset);
+        memcpy(bytes, piece->bytes, piece->size);
+        piece->bytes = bytes;
+    }
+    return copy != 0;
+}
+
 // Whether a piece in [begin, end) of the file has its bytes in the `borrowed_bytes` from `borrowed`
 // (ExecutableOptions.borrowed): two pieces a vector, their offsets in lanes 0 and 4 and their bytes in lanes 2 and 6.
 static bool executable_chunk_borrows(const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end, const uint8_t* borrowed,
@@ -10106,9 +10856,10 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     Scratch scratch = use_persistent ? (Scratch){ 0 } : reuse ? (Scratch){ .arena = workspace, .length = workspace->length } : scratch_begin(0);
     uint8_t* staged_bytes = use_persistent ? persistent_stage : do_stage ? arena_push(scratch.arena, end - begin, 64) : 0;
     const bool debug_tiled = do_stage && staged_bytes != 0 && parts && begin >= shared->debug_begin && end <= shared->debug_end;
-    const FixupId failed = !do_stage ? (skip_stage ? 0 : executable_patch_chunk(link, patch, pieces, layout->piece_count, begin, end))
+    const ExecutableFramePool* pool = shared->frame_pool;
+    const FixupId failed = !do_stage ? (skip_stage ? 0 : executable_patch_chunk(link, patch, pool, pieces, layout->piece_count, begin, end))
                                      : (staged_bytes == 0 || debug_tiled ? 0
-                                                                         : executable_stage_chunk(link, layout, patch, pieces, layout->piece_count, piece_start, begin, end, staged_bytes));
+                                                                         : executable_stage_chunk(link, layout, patch, pool, pieces, layout->piece_count, piece_start, begin, end, staged_bytes));
     if (!skip_stage && !debug_tiled && parts && (!do_stage || staged_bytes != 0))
     {
         executable_debug_chunk_from(debug, pieces, layout->piece_count, piece_start, 0, 0, begin, end, staged_bytes, error);
@@ -10280,7 +11031,7 @@ static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, 
     {
         const bool use_stage = non_temporal && stage != 0 && length >= 4096 && length <= BUSTER_EXECUTABLE_STAGE_LIMIT;
         uint8_t* target = use_stage ? stage + (begin & 63) : dest;
-        const FixupId failed = executable_stage_chunk(link, layout, patch, pieces, layout->piece_count, piece_start, begin, end, target);
+        const FixupId failed = executable_stage_chunk(link, layout, patch, shared->frame_pool, pieces, layout->piece_count, piece_start, begin, end, target);
         if (parts)
         {
             executable_debug_chunk_from(debug, pieces, layout->piece_count, piece_start, cached_part, cached_reloc, begin, end, target, error);
@@ -10427,7 +11178,7 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
 // This lane's part of .eh_frame_hdr's table (see "Unwind tables"): the entries of its share of the .eh_frame atoms'
 // FDEs, which executable_count_frames counted, from the lanes' before it, each atom's from its fixups
 // (executable_eh_frame_entries), by its marks if the walk read it; an atom with an entry that doesn't fit fails the link.
-// And lane 0 the header's first 12 bytes.
+// An atom of a link that pools its CIEs gives them run by run. And lane 0 the header's first 12 bytes.
 static void executable_eh_frame_table(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableFrames* frames, uint32_t lane,
                                       uint32_t lanes, ExecutableLaneError* error)
 {
@@ -10442,14 +11193,34 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
         index += other < lane ? shared->counts[other].fdes : 0;
         fdes += shared->counts[other].fdes;
     }
-    for (uint32_t f = 0; f < frames->count; f += 1)
+    const ExecutableFramePool* pool = shared->frame_pool;
+    const ExecutableFrameRun* run = pool != 0 ? pool->runs : 0;
+    for (uint32_t other = 0; pool != 0 && other < lane; other += 1)
+    {
+        run += shared->counts[other].pieces[executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0)];
+    }
+    for (uint32_t f = 0; pool != 0 && f < frames->count; f += 1)
+    {
+        for (uint32_t r = 0; r < frames->pieces[f]; r += 1)
+        {
+            if (!executable_eh_frame_entries(link, run->fixup, run->fixup_count, run->fdes, run->marks, table + 2 * index, header->address, run->address))
+            {
+                executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND, EXECUTABLE_CAUSE_UNWIND_RANGE, header->address, INT32_MAX, frames->atoms[f], 0, 0);
+            }
+            index += run->fdes;
+            run += 1;
+        }
+    }
+    for (uint32_t f = 0; pool == 0 && f < frames->count; f += 1)
     {
         const AtomId atom = frames->atoms[f];
         const uint32_t count = frames->fdes[f] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
         const uint64_t address = link->atoms.address[atom];
         const bool walked = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
-        const bool fits = executable_eh_frame_entries(link, atom, count, walked ? frames->marks + marks : 0, table + 2 * index, header->address, address);
-        marks += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
+        const uint32_t fixup_count = link->atoms.fixup_count[atom];
+        const bool fits = executable_eh_frame_entries(link, link->atoms.fixup_begin[atom], fixup_count, count, walked ? frames->marks + marks : 0, table + 2 * index, header->address,
+                                                      address);
+        marks += walked ? (uint64_t)fixup_count + 1 : 0;
         if (!fits)
         {
             executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND, EXECUTABLE_CAUSE_UNWIND_RANGE, header->address, INT32_MAX, atom, 0, 0);
@@ -11163,6 +11934,21 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     lane_sync();
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_COUNT, lanes);
+    const bool pools = ok && shared->frame_pool != 0;
+    if (pools)
+    {
+        bool sections = false;
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            sections = sections || shared->frame_pool->shares[other].section_symbols;
+        }
+        if (sections)
+        {
+            executable_frame_references(link, shared->frame_pool);
+            lane_sync();
+        }
+        executable_pool_frames(link, shared, &frames, lane, lanes, scratch.arena, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
+    }
     if (ok)
     {
         executable_reduce_got(link, shared, lane, lanes);
@@ -11176,6 +11962,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_number_versions(shared, dynamic_options, lanes);
     }
     lane_sync();
+    ok = ok && !(pools && shared->frame_pool->failed);
     if (lane == 0)
     {
         result->phase_times[EXECUTABLE_PHASE_COUNT] = executable_now();
@@ -11369,7 +12156,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
-                                                       options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                                       executable_build_id_bytes(options),
                                                        options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
                 {
@@ -11391,7 +12178,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
-                                 options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                 executable_build_id_bytes(options),
                                  options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
     if (laid_out)
     {
@@ -11426,6 +12213,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (laid_out)
     {
         executable_place(link, shared, layout, lane, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
+        if (pools)
+        {
+            executable_place_frames(link, shared, layout, &frames, lane, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
+        }
     }
     // The sort's memory goes back before executable_prepare takes what stays.
     const uint64_t sorted = scratch.arena->length;
@@ -11579,6 +12370,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         shared->sequential = opened && file->write == EXECUTABLE_WRITE_SEQUENTIAL;
         // An output written in order has its chunks patched in place: a producer's debug sections' parts in copies.
         copied = !shared->sequential || shared->debug_sections == 0 || executable_debug_copies(scratch.arena, shared, layout);
+        copied = copied && (!pools || (options->stage && !shared->sequential) || executable_frame_copies(scratch.arena, shared, layout));
         if (!copied)
         {
             executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_OPEN, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
@@ -11735,8 +12527,12 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         if (written)
         {
             uint8_t* build_id = shared->headers.note + sizeof(Elf64_Nhdr) + 4;
-            const uint64_t descriptor_bytes = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size - sizeof(Elf64_Nhdr) - 4;
-            if (options->build_id_style == 1 || options->build_id_style == 2)
+            const uint64_t descriptor_bytes = executable_build_id_bytes(options);
+            if (descriptor_bytes == 0)
+            {
+                // --build-id=none: no note to fill.
+            }
+            else if (options->build_id_style == 1 || options->build_id_style == 2)
             {
                 const uint64_t descriptor = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
                 const uint64_t descriptor_end = descriptor + descriptor_bytes;
@@ -11794,7 +12590,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                     .iov_base = build_id,
                     .iov_len = descriptor_bytes,
                 };
-                const int error = executable_write_all(file->descriptor, &piece, 1, build_id_offset, false);
+                const int error = descriptor_bytes != 0 ? executable_write_all(file->descriptor, &piece, 1, build_id_offset, false) : 0;
                 written = error == 0;
                 if (!written)
                 {
@@ -11808,8 +12604,9 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                     .iov_len = descriptor_bytes,
                 };
                 // An output written in order gets every chunk now, the note's hash in place; another, the hash alone.
-                const int error = sequential ? executable_write_in_order(file->descriptor, layout, shared)
-                                             : executable_write_all(file->descriptor, &piece, 1, build_id_offset, false);
+                const int error = sequential              ? executable_write_in_order(file->descriptor, layout, shared)
+                                  : descriptor_bytes != 0 ? executable_write_all(file->descriptor, &piece, 1, build_id_offset, false)
+                                                          : 0;
                 written = error == 0;
                 if (!written)
                 {
@@ -13212,8 +14009,8 @@ static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* l
             result = count != UINT32_MAX;
             if (result && count != 0)
             {
-                result = executable_eh_frame_entries_from(link, references, atom, count, plain ? NULL : marks, table + 2 * written, 0x80000000ull,
-                                                          link->atoms.address[atom] - base);
+                result = executable_eh_frame_entries_from(link, references, link->atoms.fixup_begin[atom], link->atoms.fixup_count[atom], count, plain ? NULL : marks,
+                                                          table + 2 * written, 0x80000000ull, link->atoms.address[atom] - base);
                 written += count;
             }
         }
@@ -15202,7 +15999,8 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
     bool result = !layout->failed;
     const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
     const LinkerScriptPhdr* note_phdr = NULL;
-    for (uint32_t i = 0; note_phdr == NULL && i < script->phdr_count; i += 1)
+    const bool noted = layout->options->build_id_style != BUSTER_EXECUTABLE_BUILD_ID_NONE;
+    for (uint32_t i = 0; noted && note_phdr == NULL && i < script->phdr_count; i += 1)
     {
         note_phdr = script->phdrs[i].type == PT_NOTE ? &script->phdrs[i] : NULL;
     }

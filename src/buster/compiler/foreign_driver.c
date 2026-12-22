@@ -49,12 +49,16 @@ struct ForeignDriver
     RuntimeKind kind;
     // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
     uint32_t lanes;
+    // --threads's (#5848), or 0: the most lanes the choice above may take. The last of it and --lanes counts.
+    uint32_t most_lanes;
     bool gc;
     // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry or kinds).
     bool relink;
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
     bool merge_strings;
+    // Why --merge-strings merged nothing (foreign_strings_refusal), or null: set by the link, for its note.
+    const char* strings_refusal;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
     bool dedup_unwind;
@@ -122,7 +126,8 @@ struct ForeignDriver
     // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
     uint64_t image_base;
     bool has_image_base;
-    // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
+    // Pad the plain .text, .rodata, .data and .bss sections with slack, so that the daemon patches one that grew in
+    // place (foreign_driver_slot_sizes).
     bool incremental;
     // -Map/--Map's file (0 for none), --print-map (to stdout) and --cref (#5034): after a successful
     // write the driver emits GNU ld's map (memory configuration, output sections with their inputs,
@@ -796,10 +801,10 @@ static void foreign_driver_usage(void)
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-dT FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
-                    "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
+                    "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N|--threads N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
-                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
-                    "one per CPU); GC, string merging and unwind deduplication off.\n"
+                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N,\n"
+                    "--threads N at most N, and either at most one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
                     "a shared library (its entry is _start's, when it defines one); the last of -pie and -no-pie counts.\n"
@@ -810,7 +815,8 @@ static void foreign_driver_usage(void)
                     "static PIE's through _DYNAMIC).\n"
                     "Named regular symbols and the inputs' DWARF are emitted by default; -s/--strip-all omits both, preserving\n"
                     "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
-                    "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
+                    "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order. An object between\n"
+                    "--start-lib and --end-lib is loaded only where something needs a name it defines, as an archive's member is.\n"
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
                     "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
                     "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
@@ -835,6 +841,21 @@ static bool foreign_driver_count(const char* text, uint32_t* count)
     valid = valid && value != 0;
     *count = valid ? value : 0;
     return valid;
+}
+
+// --threads's value, lld's (#5848): a count from 1 of any size, more than the lanes there can be taken as all of them.
+static bool foreign_driver_threads(const char* text, uint32_t* count)
+{
+    uint32_t value = 0;
+    bool valid = text != 0 && text[0] != 0;
+    for (uint64_t i = 0; valid && text[i] != 0; i += 1)
+    {
+        valid = text[i] >= '0' && text[i] <= '9';
+        value = value * 10 + (uint32_t)(text[i] - '0');
+        value = value < BUSTER_LANE_MAX_COUNT ? value : BUSTER_LANE_MAX_COUNT;
+    }
+    *count = valid ? value : 0;
+    return valid && value != 0;
 }
 
 // Whether `path` names an LTO plugin whose options GCC's or LLVM's driver passes to the linker: GCC's
@@ -1159,7 +1180,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         const bool output = strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0 || foreign_starts_with(argument, "--output=") ||
                             (foreign_starts_with(argument, "-o") && argument[2] != 0);
         const bool interpreter = strcmp(argument, "-dynamic-linker") == 0 || strcmp(argument, "--dynamic-linker") == 0 || foreign_starts_with(argument, "--dynamic-linker=");
-        const bool lanes = strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
+        const bool threads = strcmp(argument, "--threads") == 0 || foreign_starts_with(argument, "--threads=");
+        const bool lanes = threads || strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
         if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
         {
             if (driver->linker.shlib_undefined_given)
@@ -1214,7 +1236,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else if (valid)
             {
-                valid = foreign_driver_count(value, &driver->lanes);
+                uint32_t lane_count = 0;
+                valid = threads ? foreign_driver_threads(value, &lane_count) : foreign_driver_count(value, &lane_count);
+                driver->lanes = threads ? 0 : lane_count;
+                driver->most_lanes = threads ? lane_count : 0;
             }
             if (!valid)
             {
@@ -1824,7 +1849,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         if (failure.error == FOREIGN_ERROR_ARGUMENTS)
         {
-            fprintf(stderr, "link-foreign: invalid input option: %s\n", inputs[failure.argument]);
+            fprintf(stderr, "link-foreign: invalid input option: %s%s%.*s\n", inputs[failure.argument], failure.detail_length != 0 ? ": " : "",
+                    (int)failure.detail_length, failure.detail);
         }
         // A shared library without -e keeps the default entry name: foreign_driver_entry reads it only when a
         // kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image needs it).
@@ -1949,7 +1975,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const ForeignObject* object = &foreign->objects[result.object];
         const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
         fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
-        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && !foreign->inputs[object->input].lone && foreign->inputs[object->input].item < foreign->archive_count)
         {
             const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
             if (object->member - 1 < archive->member_count)
@@ -2016,7 +2042,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const ForeignObject* object = &foreign->objects[result.object];
         const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
         fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
-        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && !foreign->inputs[object->input].lone && foreign->inputs[object->input].item < foreign->archive_count)
         {
             const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
             if (object->member - 1 < archive->member_count)
@@ -2136,6 +2162,16 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 fprintf(stderr, "\n");
             }
         }
+    }
+}
+
+// Says that --merge-strings merged nothing, and why (#5845). A note, not a warning, which --fatal-warnings would fail
+// the link on: the output is right, only larger. The daemon repeats it when an unchanged link needs no work.
+static void foreign_driver_strings_note(const ForeignDriver* driver)
+{
+    if (driver->strings_refusal != 0)
+    {
+        fprintf(stderr, "link-foreign: note: --merge-strings left the string literals unmerged: %s\n", driver->strings_refusal);
     }
 }
 
@@ -2445,7 +2481,6 @@ typedef enum ForeignDriverStage
     FOREIGN_DRIVER_STAGE_OPEN,
     FOREIGN_DRIVER_STAGE_RESOLVE,
     FOREIGN_DRIVER_STAGE_CONVERT,
-    FOREIGN_DRIVER_STAGE_DEDUP_UNWIND,
     FOREIGN_DRIVER_STAGE_MERGE_STRINGS,
     FOREIGN_DRIVER_STAGE_WRITE,
     FOREIGN_DRIVER_STAGE_RELEASE,
@@ -2459,9 +2494,17 @@ typedef enum ForeignDriverStage
 // one per core, and slower on the cores' SMT siblings (docs/linker-scaling.md, "Complete foreign links").
 #define BUSTER_FOREIGN_DRIVER_LANES 8
 
-// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's): one, and one more per
-// BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its thread's start and stop, its stack's and arenas'
-// first pages and the waits of every sync, which its share of the link must pay for (#594).
+// The lanes a link may take: --lanes's, or as many as its objects may pay for, at most --threads's.
+static uint32_t foreign_driver_asked_lanes(const ForeignDriver* driver)
+{
+    const uint32_t most = driver->most_lanes != 0 && driver->most_lanes < BUSTER_FOREIGN_DRIVER_LANES ? driver->most_lanes : BUSTER_FOREIGN_DRIVER_LANES;
+    return driver->lanes != 0 ? driver->lanes : most;
+}
+
+// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's, compressed sections counted
+// decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its
+// thread's start and stop, its stack's and arenas' first pages and the waits of every sync, which its share of the link
+// must pay for (#594).
 static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 {
     const uint64_t paid = 1 + bytes / BUSTER_FOREIGN_DRIVER_LANE_BYTES;
@@ -2523,7 +2566,6 @@ static void foreign_driver_report(uint32_t lanes, uint32_t session, uint32_t ask
         "open",
         "resolve",
         "convert",
-        "dedup-unwind",
         "merge-strings",
         "write",
         "release",
@@ -2698,7 +2740,7 @@ static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_
     const ForeignInput* input = &foreign->inputs[object->input];
     const String8 path = input->path.length != 0 ? input->path : input->name;
     fprintf(out, "%.*s", (int)path.length, path.pointer);
-    if (input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign->archive_count)
+    if (input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
     {
         const ForeignArchive* archive = &foreign->archives[input->item];
         if (object->member < archive->member_count)
@@ -2788,6 +2830,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                     continue;
                 }
                 const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
+                const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
                 if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
                     continue;
@@ -2810,7 +2853,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 fprintf(out, " ");
                 foreign_driver_map_object(out, foreign, unit);
                 fprintf(out, "(%.*s) 0x%016llx %8llx\n", (int)input_name.length, input_name.pointer != 0 ? input_name.pointer : "",
-                        (unsigned long long)address, (unsigned long long)link->atoms.size[atom]);
+                        (unsigned long long)address, (unsigned long long)size);
             }
         }
     }
@@ -2877,6 +2920,56 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
     }
 }
 
+// The largest section --incremental gives a slot (foreign_driver_slot_sizes): a larger one's edits relink in full.
+#define BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES (1ull << 28)
+
+// Whether --incremental gives a section of `class` a slot (#5843): a plain one, whose class alone doesn't tell. The
+// import keeps no name that starts with a dot, so a custom section (.mytab, a table its begin and end markers bracket)
+// has .data's class or .rodata's and no name in the link, and slack between its parts would be entries of the table.
+static bool foreign_driver_section_grows(uint8_t class, String8 name)
+{
+    const char* const base = class == BUSTER_LINK_CLASS_TEXT ? ".text" : class == BUSTER_LINK_CLASS_RODATA ? ".rodata" : class == BUSTER_LINK_CLASS_DATA ? ".data" : ".bss";
+    const bool plain = class == BUSTER_LINK_CLASS_TEXT || class == BUSTER_LINK_CLASS_RODATA || class == BUSTER_LINK_CLASS_DATA || class == BUSTER_LINK_CLASS_BSS;
+    return plain && import_section_family(name, base);
+}
+
+// --incremental's slot sizes, a column of the link's atoms (ExecutableOptions.slot_sizes): the size and slack of the
+// sections that may grow in place, 0 for every other atom, or null without room. Only an object of the command line's
+// own has slots: the daemon relinks for a changed archive.
+static uint64_t* foreign_driver_slot_sizes(const Foreign* foreign, const ForeignLink* converted, Arena* arena)
+{
+    const LinkAtoms* atoms = &converted->link.atoms;
+    uint64_t* result = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, atoms->count);
+    if (result != 0)
+    {
+        memset(result, 0, (uint64_t)atoms->count * sizeof(*result));
+        for (uint32_t unit = 1; unit < foreign->object_count; unit += 1)
+        {
+            const ForeignObject* input = &foreign->objects[unit];
+            const ImportObject* object = &converted->objects[unit];
+            const uint32_t sections = input->member == 0 && input->library == 0 && object->section_atoms != 0 ? object->section_count : 0;
+            for (uint32_t section = 1; section < sections; section += 1)
+            {
+                const AtomId atom = object->section_atoms[section];
+                const uint64_t size = atom < atoms->count ? atoms->size[atom] : 0;
+                String8 name = { 0 };
+                if (atom != 0 && size != 0 && size <= BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    if (import_section_name(&input->elf, &header, &name) && foreign_driver_section_grows(atoms->class[atom], name))
+                    {
+                        const uint64_t least = atoms->class[atom] == BUSTER_LINK_CLASS_TEXT ? 256 : 64;
+                        const uint64_t quarter = size / 4;
+                        const uint64_t slack = quarter < least ? least : quarter > 65536 ? 65536 : quarter;
+                        result[atom] = size + slack;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // The objects' section maps after a write that reordered the link's atoms (ExecutableOptions.atom_places): each
 // section's atom by its new id, as the link's columns, the slot sizes and the capture's addresses now are (#5397).
 static void foreign_driver_follow_places(const Foreign* foreign, ForeignLink* converted, const AtomId* places)
@@ -2930,7 +3023,7 @@ static void foreign_driver_failure_atom(const Foreign* foreign, const ForeignLin
     {
         const ForeignInput* input = &foreign->inputs[object->input];
         fprintf(stderr, " in %.*s", (int)input->path.length, input->path.pointer);
-        if (object->member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign->archive_count)
+        if (object->member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
         {
             const ForeignArchive* archive = &foreign->archives[input->item];
             if (object->member - 1 < archive->member_count)
@@ -2961,7 +3054,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
-    ForeignUnwindDedupLink deduplicated = { 0 };
     uint64_t convert[FOREIGN_LINK_PHASES] = { 0 };
     LaneFlow* const active_flow = run->flow_override != 0 ? run->flow_override : &run->flow;
     // The most lanes the link takes, which its session has (one if its threads couldn't start): --lanes's, or without it
@@ -3089,7 +3181,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 // GNU ld's and lld's words: "attempted static link of dynamic object PATH".
                 const char* const place = foreign.failure.error == FOREIGN_ERROR_STATIC ? " " : " in ";
                 fprintf(stderr, "%s%s%.*s", place, searched ? "-l" : "", (int)path.length, path.pointer);
-                if (foreign.failure.member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign.archive_count)
+                if (foreign.failure.member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign.archive_count)
                 {
                     const ForeignArchive* archive = &foreign.archives[input->item];
                     if (foreign.failure.member - 1 < archive->member_count)
@@ -3248,7 +3340,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
-            .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .skip_local_hashes = !driver.gc,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
@@ -3308,28 +3400,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
-    if (succeeded && !driver.help && !driver.relink && driver.dedup_unwind)
-    {
-        const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
-        const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
-        succeeded = result.error == FOREIGN_LINK_ERROR_NONE || result.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
-        if (result.error == FOREIGN_LINK_ERROR_NONE)
-        {
-            converted = deduplicated.converted;
-        }
-        else if (!succeeded)
-        {
-            fprintf(stderr, "link-foreign: unwind deduplication failed (%u, object %u, section %u, offset %llu)\n",
-                    (unsigned)result.error, result.object, result.import.section, (unsigned long long)result.import.offset);
-        }
-    }
-    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
     if (succeeded && !driver.help && driver.merge_strings)
     {
         ForeignStringsMerge merged = { 0 };
         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
-        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+        driver.strings_refusal = foreign_strings_refusal(error);
+        succeeded = error == FOREIGN_STRINGS_ERROR_NONE || driver.strings_refusal != 0;
+        foreign_driver_strings_note(&driver);
         if (!succeeded)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
@@ -3360,34 +3437,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
-            slot_sizes = BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, converted.link.atoms.count);
+            slot_sizes = foreign_driver_slot_sizes(&foreign, &converted, &arena);
             succeeded = slot_sizes != 0;
-            if (succeeded)
-            {
-                slot_sizes[0] = 0;
-                for (uint32_t a = 1; a < converted.link.atoms.count; a += 1)
-                {
-                    const uint8_t cls = converted.link.atoms.class[a];
-                    const uint64_t sz = converted.link.atoms.size[a];
-                    const String8 sec = converted.link.atoms.section[a];
-                    const bool plain_sec = sec.length == 0 || (sec.pointer[0] == '.' && !(sec.length >= 5 && memcmp(sec.pointer, ".note", 5) == 0));
-                    const bool paddable = plain_sec && sz > 0 && sz <= (1ull << 28) &&
-                                          (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA ||
-                                           cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS);
-                    if (paddable)
-                    {
-                        const uint64_t min_slack = cls == BUSTER_LINK_CLASS_TEXT ? 256ull : 64ull;
-                        const uint64_t raw_slack = sz / 4;
-                        const uint64_t slack = raw_slack < min_slack ? min_slack : raw_slack > 65536ull ? 65536ull : raw_slack;
-                        slot_sizes[a] = sz + slack;
-                    }
-                    else
-                    {
-                        slot_sizes[a] = 0;
-                    }
-                }
-            }
-            else
+            if (!succeeded)
             {
                 fprintf(stderr, "link-foreign: out of memory\n");
             }
@@ -3452,6 +3504,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .has_text_base = driver.linker.has_text_base,
                 .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
+                .pool_cies = driver.dedup_unwind,
                 .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
@@ -3642,7 +3695,7 @@ static int run_foreign_link(int argc, char** argv)
             foreign_driver_usage();
         }
         const uint32_t cpus = foreign_driver_cpus();
-        const uint32_t asked = run.driver.lanes != 0 ? run.driver.lanes : BUSTER_FOREIGN_DRIVER_LANES;
+        const uint32_t asked = foreign_driver_asked_lanes(&run.driver);
         run.most = asked < cpus ? asked : cpus;
         run.arguments_end = foreign_driver_now();
         uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
@@ -3655,6 +3708,11 @@ static int run_foreign_link(int argc, char** argv)
             const bool all_opened = run.foreign.input_count == 0 ||
                                     run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
                                     run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
+            if (all_opened && run.object_bytes >= BUSTER_FOREIGN_DRIVER_LANE_BYTES)
+            {
+                // Every input is open, but only one lane's bytes were asked for: the whole sum chooses the session.
+                run.object_bytes = foreign_open_first(&run.foreign, (uint64_t)(run.most - 1) * BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            }
             session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
                           all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
         }

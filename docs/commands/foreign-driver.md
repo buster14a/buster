@@ -125,7 +125,9 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
-  GC, literal pooling and CIE pooling are off by default; the debug
+  GC, literal pooling and CIE pooling are off by default, and
+  `--merge-strings` leaves a PIE's or a shared library's literals unmerged with
+  a note on standard error, not a warning (#5845); the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would
@@ -142,7 +144,8 @@ requirements. [Command index](README.md).
   report how a failed run ended: the spawn's error, the exit status or
   signal, a timeout, and the program's first line of standard error.
   It runs on the lanes its objects pay for (#594, `foreign_driver_lanes`): one,
-  and one more per 3 MB of its objects, at most 8 and one per core of the CPUs
+  and one more per 3 MB of its objects, their compressed sections counted at
+  their decompressed size (#5847), at most 8 and one per core of the CPUs
   it may run on, which lane 0 decides by opening the command line's first inputs
   (`foreign_open_first`) before starting session threads, so that a link of a
   few objects runs on one lane with zero worker threads (#4273); or with

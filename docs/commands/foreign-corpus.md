@@ -48,7 +48,8 @@ on eight lanes (`--lanes=8`), through the resolution's, the conversion's and
 the writer's lane paths, as on one. Each kind but the shared one is also linked
 with `--incremental` (#5397), whose slack slots must stay their own atoms' when
 the writer reorders the atoms for link order: its runs must be `link-foreign`'s
-own.
+own, and its `.text` at least 256 bytes larger, so that a link that reserves
+nothing fails (#5843).
 
 What a reference linker writes as its own valid choice is classified, counted
 and printed as documented ("differs, as documented"), never dropped silently

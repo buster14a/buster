@@ -312,9 +312,21 @@ with `changes.c`) once each, 17 of its report cases alone 63 s of its 109 s on a
 4-CPU VM; the fixtures now build it once per controller (`BENCH_READER_CACHE`,
 keyed by the sources' SHA-256; unset in the workflows), and the sanitized `bench.c`
 builds beside the plain one, 109 s to 62 s alone.
-The glue job has a 20-minute limit for the full offline fixture inventory,
+The glue job has a 10-minute limit for the full offline fixture inventory,
 including its deliberate timeout tests and cleanup. Every selected fixture
 must finish successfully; cancellation or timeout makes qualification fail.
+
+**Job limits bound a dead runner.** When a hosted runner dies, GitHub ends its
+job only at the job's `timeout-minutes`, and 5 minutes later: a glue job lost
+that way held the queue for 25 minutes and dropped #5911 (#5963). The glue
+job's limit is 10 minutes, and that of a drawn job (the vector pool's, the
+Wavefront gates', the fuzz items' and `build.yml`'s) is 15 on pull requests and
+merge-queue candidates. Other events keep the longer limits, since a dispatched
+fuzz item took 12 minutes. From 15 to 22 December 2026 the longest passing glue
+job took 5.4 minutes and the longest passing drawn job 6.3; one candidate of
+21,000 waited 5 minutes for its runner, and those of its draw may wait for it.
+The collectors (`collect-1` to `collect-4`) keep their 30 minutes: they wait up
+to 25 for candidates.
 Within a shard, a pull request's or a candidate's runner stops at its first
 failing command too (`parallel --fail-fast`, #2703): it starts nothing more and
 kills the commands running beside the failure, so the failure ends its job at
@@ -552,14 +564,15 @@ run on the pull requests whose paths their workflow lists, which include
 
 **The target.** `BUSTER_HOST_ARCH=vector` builds `-march=x86-64-v4 -maes
 -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg
--mavx512vnni`, exactly `host_isa.h`'s predicate, never `native` or `znver5`;
+-mavx512vnni -mtune=znver5`, exactly `host_isa.h`'s predicate, never `-march=native` or
+`-march=znver5`. `BUSTER_HOST_ARCH=znver5` builds the same flags (#5827), so the row runs what ships;
 configuring fails for a target `host_isa.h` refuses
 (`cmake/BusterSettings.cmake`; since #2924, every target without its features). `./build.sh print-host-flags` prints the host
 target, which the inventory's commands that compile for the build's host
 (`tools/ci/correctness.tests`) pass to clang and to the compiler, for every
-row. The row tests the vector
-path compiled for x86-64-v4 with generic tuning, not `znver5`'s code
-generation: the 9700X still runs native correctness of the measured `znver5`
+row. The probe is
+built with the feature flags alone, since the image's `cc` may not know the
+tuning. The 9700X still runs native correctness of the measured
 build in the nightly window.
 
 **Items.** An item is a configuration's initial and its shard: `m2` was
@@ -2016,10 +2029,14 @@ merge-queue candidates and on the daily and dispatched runs, not on pull
 requests, whose
 hosted job is the plain `vector` row. (The standalone Wavefront fuzzer target
 builds with clang at `-O0 -g`, like the Wavefront sanitizer driver.)
-The sanitizer rows' job limit is 360 minutes and each command's is 7200 seconds:
-the driver's in-process checks run the whole compiler per fixture and take tens
-of minutes each with a detector, while the plain rows have a 120-minute job
-limit and 600-second command limit.
+On daily and dispatched runs the sanitizer rows' job limit is 360 minutes and
+each command's is 7200 seconds, while the plain rows have a 120-minute job limit
+and a 600-second command limit. On pull requests and merge-queue candidates
+every row has 15 minutes and 600 seconds, so a hung command usually fails by name
+before its job's limit (#5963). That is best effort: the 15 minutes also cover
+the draw's wait, the build and the uploads, so in a job that spent more than 5
+minutes on those the limit comes first and the command goes unnamed.
+`tools/ci/changes.c` checks which events get which limits.
 
 | `BUSTER_SANITIZER` | Checks |
 | --- | --- |

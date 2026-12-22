@@ -423,7 +423,7 @@ enum WfTokKind
     WF_TOK_PRAGMA_PACK = 154,
     WF_TOK_RAW_BYTES = 155,
     WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
@@ -441,7 +441,15 @@ static inline uint32_t wf_source_bom_len(const uint8_t* p, uint64_t len)
     return result;
 }
 
-// The diagnostic for a stray byte that begins no C token (#5450).
+// Whether a token of this kind has no meaning after macro expansion: a stray byte (#5450), or a macro body's '#' or '##'
+// that no operand took (#5912).
+static inline bool wf_tok_is_stray(uint8_t k)
+{
+    return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
+}
+
+// The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
+// (#5912). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
 {
     const char* reason = "non-ASCII character outside a literal or comment is not supported";
@@ -456,6 +464,18 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '\\')
     {
         reason = "stray '\\' in program";
+    }
+    else if (c == '#')
+    {
+        reason = "stray '#' in program";
+    }
+    else if (c == '%')
+    {
+        reason = "stray '%:' in program";
+    }
+    else if (c == '"')
+    {
+        reason = "missing terminating '\"' character";
     }
     return reason;
 }
@@ -2230,6 +2250,57 @@ struct WfFnJob
     uint64_t kr_float_mask; // K&R float parameters whose incoming ABI value is promoted double
 };
 
+#define BUSTER_WF_ATTR_MEMOS 32u
+#define BUSTER_WF_TAIL_MEMOS 64u
+
+// An `__attribute__((...))` of up to 32 tokens and what it does to a file-scope function or typedef (#5928).
+typedef struct WfAttrMemo WfAttrMemo;
+struct WfAttrMemo
+{
+    uint32_t data[32] __attribute__((aligned(64)));
+    uint8_t kind[32];
+    uint32_t kind_mask; // the list's tokens
+    uint32_t data_mask; // the ones a value belongs to
+    uint32_t gen;
+    uint8_t len;
+    uint8_t effect; // WF_AMEMO_*
+    uint8_t vis;
+    uint8_t per_unit; // 1 for a list with a value of this unit alone: which of attr_memo_gen gen is about
+};
+
+#define BUSTER_WF_PHRASE_MEMOS 256u
+
+// What a phrase declares.
+enum WfPhraseUse
+{
+    WF_PHRASE_OTHER = 0u,
+    WF_PHRASE_FUNCTION = 1u,
+    WF_PHRASE_TYPEDEF = 2u,
+    WF_PHRASE_OBJECT = 3u, // an `extern` one
+};
+
+// The tokens of a declaration up to its first `(` or its `;`, such as `extern const char * f (` or `typedef size_t n ;`,
+// and what they say of its name (#5928). Positions count from that last token.
+// A C library's headers have some 400 of them.
+typedef struct WfPhraseMemo WfPhraseMemo;
+struct WfPhraseMemo
+{
+    uint64_t kinds;       // up to eight token kinds, 0 behind them
+    uint64_t first_bind;  // what is bound to the first name among or behind them
+    uint64_t bind[2];     // the binding of a function or typedef; the second is for a function without parameters
+    uint32_t ty;          // the type, or a function's return type
+    uint32_t around;      // the last token and the three behind it, where around_mask is set, must be these
+    uint32_t around_mask;
+    uint32_t name_at;     // the declared name
+    uint32_t params_at;   // a function's first parameter token
+    uint32_t fn_mask;     // all ones for a function
+    uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
+    uint8_t first_ex;     // ident_ty_extra of the first name
+    uint8_t ex;           // and of the declared name
+    uint8_t vis_mask;     // the bits of ident_ty_extra that a visibility goes to
+    uint8_t use;          // WF_PHRASE_*
+} __attribute__((aligned(64)));
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -2836,8 +2907,9 @@ struct WfEngine
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
-    // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
-    // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
+    // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
+    // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
+    // check to one predicted branch per tile.
     bool saw_stray;
     // Nonzero while lowering a function body (file-scope declarations and lazy file-scope struct materialization
     // see zero): local enumeration constants and tags then shadow outer bindings through the undo log.
@@ -2936,6 +3008,15 @@ struct WfEngine
     // initializer is being evaluated (wf_tls_init_swap_cold), when it is .data. Its relocation table is allocated by the
     // first relocation. At the tail so no hot field moves.
     WfInitSection init_other;
+    // What attribute lists do, by their tokens (c_wavefront_decl_phrase.c, #5928). An entry holds while its gen is one more
+    // than attr_memo_gen's: the first counts the times that identifiers' numbers were given anew, the second the units.
+    uint32_t attr_memo_gen[2];
+    WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
+    WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
+    WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
+    // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
+    // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
+    uint32_t lex_hash_pos;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -5268,8 +5349,6 @@ typedef enum WfCensusSkipArm
     WF_CSKIP_STRUCT_MEMBER_STALL,
     WF_CSKIP_STRUCT_NESTED_STALL,
     WF_CSKIP_ENUM_STALL,
-    WF_CSKIP_PARAM_BAD_TYPE,
-    WF_CSKIP_PARAM_STALL,
     WF_CSKIP_KR_PARAM_STALL,
     WF_CSKIP_CALL_ARG_STALL,
     WF_CSKIP_EXTENSION_TOK,

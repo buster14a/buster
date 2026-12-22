@@ -28,6 +28,7 @@ struct WfB2MopBuf
 {
     WfOptPhysMop* mops;
     WfOptPhysCert* certs; // NULL when !record_certs
+    uint32_t borrowed; // the most registers that one operation saved to use them
     uint64_t scratch_rmask; // registers written as scratch, which the allocation itself may never have used
     uint32_t count;
     uint32_t cap;
@@ -97,8 +98,8 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
         {
             pm.op = WF_MOP2_MOV_RI32;
             pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_IMM | eflag);
-            pm.imm32 = (int32_t)(int64_t)aux->imm_u64;
-            pm.cc_scale = wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(pm.imm32));
+            pm.disp = (int32_t)(int64_t)aux->imm_u64;
+            pm.cc_scale = wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(pm.disp));
         }
         else
         {
@@ -117,7 +118,7 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
     }
     else if (ins->op == WF_IR_OP_SYMADDR || ins->op == WF_IR_OP_BLOCKADDR)
     {
-        pm.op = WF_MOP2_LEA_RIP;
+        pm.op = ins->op == WF_IR_OP_SYMADDR ? WF_MOP2_LEA_RIP : WF_MOP2_LEA_BLOCK;
         pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP | eflag);
         pm.imm32 = (int32_t)wf_ir_aux_lo(aux->imm_u64);
     }

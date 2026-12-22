@@ -1005,7 +1005,7 @@ static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* out
     bool excluded = false;
     const uint32_t input = foreign->objects[object].input;
     const ForeignInput* archive = input < foreign->input_count ? &foreign->inputs[input] : NULL;
-    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE)
+    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE && !archive->lone)
     {
         const char* slash = archive->path.pointer != NULL ? strrchr(archive->path.pointer, '/') : NULL;
         const String8 base = slash != NULL ? (String8){ .pointer = (char*)(slash + 1), .length = archive->path.length - (uint32_t)(slash + 1 - archive->path.pointer) } :

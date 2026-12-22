@@ -200,6 +200,38 @@ static __attribute__((noinline)) void wf_ir_out_flags(WfIrOutBuf* ob, uint16_t f
     }
 }
 
+// The class of an aggregate parameter, return value or variable argument (BUSTER_WF_IR_ABI_SHIFT).
+static void wf_ir_out_abi(WfIrOutBuf* ob, uint32_t meta)
+{
+    if ((meta >> BUSTER_WF_IR_ABI_SHIFT) != 0u)
+    {
+        wf_ir_out_cstr(ob, " abi ");
+        wf_ir_out_u64(ob, (uint64_t)(meta >> BUSTER_WF_IR_ABI_SHIFT));
+    }
+}
+
+// What a call's meta says: `variadic`, `signed` and the arguments extended with their sign, and `abi` with the size and
+// class of the aggregate it returns and of each it passes.
+static void wf_ir_out_call_abi(WfIrOutBuf* ob, const WfOptFunc* fn, const WfOptInst* inst, const WfOptInstAux* aux)
+{
+    const uint32_t signs = (aux->meta >> BUSTER_WF_IR_CALL_SIGNED_SHIFT) & BUSTER_WF_IR_CALL_SIGNED_MASK;
+    const uint32_t first = aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
+    wf_ir_out_cstr(ob, (aux->meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u ? " variadic" : "");
+    if (signs != 0u)
+    {
+        wf_ir_out_cstr(ob, " signed ");
+        wf_ir_out_u64(ob, (uint64_t)signs);
+    }
+    const uint32_t described = first != 0u ? wf_ir_call_agg_count(fn, inst, aux) : 0u;
+    for (uint32_t k = 0u; k < described && first - 1u + k < fn->const_pool_count; k += 1u)
+    {
+        wf_ir_out_cstr(ob, k == 0u ? " abi " : ", ");
+        wf_ir_out_u64(ob, fn->const_pool[first - 1u + k].lo);
+        wf_ir_out_cstr(ob, ":");
+        wf_ir_out_u64(ob, fn->const_pool[first - 1u + k].hi);
+    }
+}
+
 static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOptFunc* fn, uint32_t iid)
 {
     const WfOptInst* const inst = &fn->insts[iid];
@@ -244,6 +276,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_cstr(ob, " size ");
                     wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
                 }
+                wf_ir_out_abi(ob, aux->meta);
                 break;
             case WF_IR_OP_ICONST:
                 wf_ir_out_str(ob, " ", 1u);
@@ -339,6 +372,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_cstr(ob, " size ");
                     wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
                 }
+                wf_ir_out_abi(ob, aux->meta);
                 break;
             case WF_IR_OP_LOAD:
             case WF_IR_OP_ATOMIC_LOAD:
@@ -458,6 +492,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_val(ob, off + k < fn->call_arg_count ? fn->call_args[off + k] : BUSTER_WF_IR_VAL_NONE);
                 }
                 wf_ir_out_str(ob, ")", 1u);
+                wf_ir_out_call_abi(ob, fn, inst, aux);
                 break;
             }
             case WF_IR_OP_CALL_IND:
@@ -481,6 +516,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_cstr(ob, " sig ");
                     wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
                 }
+                wf_ir_out_call_abi(ob, fn, inst, aux);
                 break;
             }
             case WF_IR_OP_BR:
@@ -548,6 +584,8 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_str(ob, " ", 1u);
                     wf_ir_out_val(ob, inst->op0);
                 }
+                wf_ir_out_cstr(ob, (aux->meta & BUSTER_WF_IR_RET_SIGNED) != 0u ? " signed" : "");
+                wf_ir_out_abi(ob, aux->meta);
                 break;
             default:
                 break;
@@ -590,6 +628,7 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
     {
         wf_ir_out_str(ob, " ", 1u);
         wf_ir_out_u64(ob, (uint64_t)fn->ret_agg_size);
+        wf_ir_out_cstr(ob, (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u ? " in_memory" : "");
     }
     wf_ir_out_cstr(ob, " [");
     bool need_comma = false;
@@ -1357,6 +1396,51 @@ static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, ui
     return out;
 }
 
+static uint32_t wf_ir_parse_abi(WfIrLex* lx)
+{
+    uint64_t cls = 0u;
+    if (wf_ir_consume_kw(lx, "abi") && !wf_ir_read_u64(lx, &cls))
+    {
+        wf_ir_lex_err(lx, "expected a class after 'abi'");
+    }
+    return (uint32_t)cls << BUSTER_WF_IR_ABI_SHIFT;
+}
+
+static bool wf_ir_parse_call_abi(WfIrLex* lx, WfOptFunc* fn, WfOptInstAux* aux)
+{
+    uint64_t signs = 0u;
+    bool ok = true;
+    aux->meta = wf_ir_consume_kw(lx, "variadic") ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u;
+    if (wf_ir_consume_kw(lx, "signed"))
+    {
+        ok = wf_ir_read_u64(lx, &signs) && signs <= BUSTER_WF_IR_CALL_SIGNED_MASK;
+        aux->meta |= (uint32_t)(signs & BUSTER_WF_IR_CALL_SIGNED_MASK) << BUSTER_WF_IR_CALL_SIGNED_SHIFT;
+    }
+    if (ok && wf_ir_consume_kw(lx, "abi"))
+    {
+        aux->meta |= (fn->const_pool_count + 1u) << BUSTER_WF_IR_CALL_ABI_SHIFT;
+        bool more = true;
+        while (ok && more)
+        {
+            uint64_t size = 0u;
+            uint64_t cls = 0u;
+            ok = wf_ir_read_u64(lx, &size) && wf_ir_consume_ch(lx, ':') && wf_ir_read_u64(lx, &cls) &&
+                 fn->const_pool_count < fn->const_pool_cap;
+            if (ok)
+            {
+                fn->const_pool[fn->const_pool_count] = (WfOptConst128){ .lo = size, .hi = cls };
+                fn->const_pool_count += 1u;
+                more = wf_ir_consume_ch(lx, ',');
+            }
+        }
+    }
+    if (!ok)
+    {
+        wf_ir_lex_err(lx, "expected signs, or sizes and classes, after a call");
+    }
+    return ok;
+}
+
 static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModule* mod, WfOptFunc* fn,
                                   bool explicit_cfg_flags)
 {
@@ -1577,6 +1661,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         }
                     }
                     aux->imm_u64 = wf_ir_aux_pack((uint32_t)idx, (uint32_t)asz);
+                    aux->meta = wf_ir_parse_abi(lx);
                     break;
                 }
                 case WF_IR_OP_ICONST:
@@ -1785,6 +1870,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                             aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, 0u);
                         }
                     }
+                    aux->meta = wf_ir_parse_abi(lx);
                     break;
                 case WF_IR_OP_LOAD:
                 case WF_IR_OP_ATOMIC_LOAD:
@@ -2044,6 +2130,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         aux->alias_id = sid;
                         aux->imm_u64 = wf_ir_aux_pack(off, cnt);
+                        body_ok = wf_ir_parse_call_abi(lx, &tmp, aux);
                     }
                     else
                     {
@@ -2065,6 +2152,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                             (void)wf_ir_read_u64(lx, &sig);
                             aux->alias_id = (uint32_t)sig;
                         }
+                        body_ok = wf_ir_parse_call_abi(lx, &tmp, aux);
                     }
                     else
                     {
@@ -2209,6 +2297,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     if (lx->pos < lx->len && lx->s[lx->pos] == '%')
                     {
                         inst->op0 = wf_ir_parse_val_id(lx);
+                        aux->meta = wf_ir_consume_kw(lx, "signed") ? BUSTER_WF_IR_RET_SIGNED : 0u;
+                        aux->meta |= wf_ir_parse_abi(lx);
                     }
                     break;
                 }
@@ -2638,6 +2728,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                 if (rty == WF_IR_TY_AGG)
                 {
                     fn_flags |= BUSTER_WF_IR_FN_RETURNS_AGG;
+                    fn_flags |= wf_ir_consume_kw(&lx, "in_memory") ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
                 }
                 uint32_t loop_count = 0u;
                 bool explicit_cfg_flags = false;

@@ -9,7 +9,7 @@ link order. It does not invoke a system linker to produce its output.
 ```text
 build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared]
     [-soname NAME] [--dynamic-linker PATH] [--no-dynamic-linker]
-    [--lanes N] [-s|--strip-all] [-S|--strip-debug] [--time]
+    [--lanes N|--threads N] [-s|--strip-all] [-S|--strip-debug] [--time]
     [--gc-sections|--no-gc-sections]
     [--merge-strings|--no-merge-strings]
     [--merge-debug-strings|--no-merge-debug-strings]
@@ -22,7 +22,13 @@ when the command line names a dynamic linker or a shared library, with neither
 `-static` nor `-pie`, #5050) named `a.out`, entry `_start`, the lanes
 its objects pay for (below), and all optional transformations disabled but the
 debug sections' strings' merge ("Merged debug strings";
-`--no-merge-debug-strings` concatenates them). `-pie` makes a dynamic PIE,
+`--no-merge-debug-strings` concatenates them). `--merge-strings` merges
+nothing where a PC-relative reference reaches a literal, as in a PIE or a
+shared library that compilers' objects make: the link succeeds with every copy
+kept and one note on standard error that names the reason, which
+`--fatal-warnings` doesn't count
+([#5845](https://github.com/buster14a/buster/issues/5845); [foreign string
+merging](foreign-string-merging.md)'s "Refusals"). `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of
@@ -40,10 +46,12 @@ dynamic symbol table and runtime dependencies, and `-S` and `--strip-debug`
 omit the DWARF alone. `--lanes N` runs the resolution,
 the conversion and the writer on N lanes, at most one per CPU the process
 may run on: lanes past those share CPUs, and each of their syncs waits for a
-lane the scheduler has set aside. Without it, a link runs on the lanes its
+lane the scheduler has set aside. `--threads N` is lld's: at most N of the lanes
+the link would take without either (#5848). Without `--lanes`, a link runs on the lanes its
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
-its objects and of the archives under `--whole-archive`
-(`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
+its objects, a compressed section counted at its decompressed size
+(`foreign_object_weight`, #5847), and of the archives under `--whole-archive`
+as stored (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
 scaling](linker-scaling.md)'s "Complete foreign links") and one per core of
@@ -85,7 +93,9 @@ start), the interpreter's discovery, the first inputs' opening, with their
 objects' bytes when they chose the lanes, the resolution with each of its phases on the
 slowest lane, the conversion, the optional passes, the write with each of the
 writer's phases on lane 0, and the release), as wild's `--time` and mold's
-`--perf` report theirs. `--startup-applies-irelative` says that a static link's own startup
+`--perf` report theirs. `--dedup-unwind` has no stage of its own since #5897:
+its cost is in the write's `count`, `layout` and `chunks`, and is the
+difference to the same link without the option. `--startup-applies-irelative` says that a static link's own startup
 applies its `IRELATIVE` relocations (below, "What a static executable and a
 static PIE hold"). `--help` describes the supported
 command forms. The entry is a forced undefined reference during resolution,
@@ -139,8 +149,8 @@ the output for them. `-z max-page-size=N` sets a scripted layout's segment
 alignment and `--orphan-handling=` is recorded for its orphans;
 `--fatal-warnings`, `--no-warn-rwx-segments` and `--discard-none` are taken as
 what the output already is (#4962); `--build-id=<kind>` selects `sha1`, `md5`,
-`uuid` or `0xHEX` (`none` is refused; an unrecognized style warns and keeps
-the writer's own hash, #5044).
+`uuid` or `0xHEX`, or with `none` no note (#5848); an unrecognized style warns
+and keeps the writer's own hash (#5044).
 
 Runtime search paths use `-rpath PATH`, `--rpath PATH`, either equals form,
 or `-R PATH` / `-RPATH`. `-R` follows lld's alias for `--rpath`; an existing
@@ -368,20 +378,23 @@ explicit, constructor/destructor, retained and dynamic-export roots. Its
 deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
-Optional CIE pooling follows GC and returns a terminal-executable link.
-Optional literal pooling follows CIE pooling. Unsupported pooling inputs
-leave the prior link intact; malformed input, memory and capacity failures
-stop the command. Literal pooling does not authorize replay of original
-relocations or unwind offsets. No such pass runs after it. The final writer
-uses the selected lane count.
+Optional literal pooling follows GC. Unsupported pooling inputs leave the
+prior link intact; malformed input, memory and capacity failures stop the
+command. Literal pooling does not authorize replay of original relocations or
+unwind offsets. No such pass runs after it. The final writer uses the selected
+lane count, and with `--dedup-unwind` pools the CIEs as it lays `.eh_frame`
+out ("Pooling CIEs" in `docs/object-writer-and-linker.md`): in executables and
+shared libraries, after literal pooling and with or without `.eh_frame_hdr`,
+but not with a linker script, in a 32-bit output or with `--emit-relocs`, which
+keep every CIE. (`--emit-relocs` has a fault of its own, pooling or not: on more
+than one lane its relocations' addresses are wrong,
+[#5932](https://github.com/buster14a/buster/issues/5932).)
 
 The original `Foreign`, its input mappings, the names arena, every compact
 link and the CIE history remain alive through writing. A caller that goes on
 running (the tests, and before #5156 the C source driver's mixed links) releases them after the
 writer returns, including error paths; `link-foreign`'s own process leaves
-them to its exit ("Memory and the process's exit"). The terminal CIE
-result is a caller contract, not a runtime type barrier; it must not go to
-ET_REL output or another GC/original-import pass.
+them to its exit ("Memory and the process's exit").
 
 ## Debug information
 
@@ -984,3 +997,41 @@ every input. The report retains all placement comparisons and phase costs.
 Its preserved executable matches every PR-head compiler source except the
 later benchmark-row change; the final four benchmark rows are separately
 qualified by [the successful PR-head hardware job](https://github.com/buster14a/buster/actions/runs/40577932661/job/122449332690).
+
+### Compressed inputs
+
+A `-gz` object is smaller in the file and more work: its streams are read,
+decompressed and written, so the sum above counts each `SHF_COMPRESSED`
+section at its `ch_size` (`foreign_object_weight`, #5847), which lane 0 reads
+from the opened objects' section headers. It does so only where their stored
+bytes don't already pay for the most lanes, so that a larger link reads none
+there. A header may say
+anything there: a section adds at most 4 GB, DWARF32's reach, a stream outside
+the file nothing, and the sum chooses the lanes and nothing else. Archives
+under `--whole-archive` and ELF32 objects count as stored.
+
+On the 9700X, SQLite's shell and `sqlite3.c` (`-O2 -g`) and buster's 10 Release
+objects, their debug sections compressed by `llvm-objcopy`, on
+main's `c03ccb09`: process wall ms, medians of 600 and 360 links, every lane
+count in turn in a new order each round, the fastest in bold:
+
+| Input | Stored | Decompressed | 2 | 3 | 4 | 5 | 6 | 7 | 8 | Default before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite, zlib | 4.9 MB | 6.9 MB | 4.060 | 3.242 | 2.929 | 2.882 | **2.686** | 2.728 | 2.746 | 2 lanes | 3 lanes |
+| SQLite, zstd | 5.0 MB | 6.9 MB | 7.037 | 5.276 | 4.816 | 4.791 | **4.577** | 4.626 | 4.651 | 2 lanes | 3 lanes |
+| buster, zlib | 15.8 MB | 22.3 MB | 14.183 | 11.256 | 9.860 | 8.963 | 7.545 | 7.347 | **7.319** | 6 lanes | 8 lanes |
+| buster, zstd | 15.9 MB | 22.3 MB | 22.526 | 16.997 | 14.160 | 12.408 | 10.526 | **10.447** | 10.489 | 6 lanes | 8 lanes |
+
+A stream decodes on one lane, so the longest bounds what lanes give:
+`.debug_loclists` of `sqlite3.o` takes 0.76 ms with zlib and 2.54 ms with zstd
+(its `.debug_info` 2.83 ms), and of buster's `native.o` 1.46 and 4.92 ms.
+SQLite's links are still fastest on 6 lanes: a decompressed byte is more work
+than a stored one, which this sum doesn't count.
+
+On its default lanes against main's, SQLite's link takes 21.6% less with zlib
+and 26.3% less with zstd, and buster's 3.1% and 0.6%. Links without compressed
+sections stay within the gate: over hello, SQLite's, buster's and two C++ links
+the highest 95% upper bound is +0.44%. Reading the headers of every opened
+object took 32 µs of lane 0's opening on a C++ link of 12,000 sections and 29 MB,
+which is why a link whose stored bytes pay for 8 lanes skips it ([the
+record](https://github.com/buster14a/buster-performance/tree/489097b9c436131d2fed9db96b4cab7d7590a893/docs/measurements/lanes-compressed-5847-2026-12-22)).
