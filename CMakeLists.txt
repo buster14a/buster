@@ -445,6 +445,35 @@ else()
     target_link_options(buster-ldc PRIVATE -nostdlib -static -Wl,--build-id=none)
 endif()
 
+# own-linker: the executable and buster-ld linked again, from the same objects by the lines above, but by the tree's own
+# buster-ld (#5848), into CONFIG/own/compiler and CONFIG/own/buster-ld. The correctness inventory runs their checks
+# (tools/ci/correctness.tests), so that a change of the linker that breaks buster's own link fails on the change. A
+# static build's alone: the sanitizers' dynamic links are the toolchain's lines rather than the build's.
+if(buster_static)
+    # The settings' linker replaced, whose path and level are lld's or another's; what buster-ld needs said besides.
+    function(buster_own_link target)
+        cmake_parse_arguments(PARSE_ARGV 1 own "" "" "OPTIONS;LIBRARIES")
+        list(FILTER own_OPTIONS EXCLUDE REGEX "^(--ld-path=.*|-Wl,-O0)$")
+        set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/own")
+        target_link_options(${target} PRIVATE ${own_OPTIONS} "--ld-path=$<TARGET_FILE:buster-ld>")
+        target_link_libraries(${target} PRIVATE ${own_LIBRARIES})
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:buster-ld>")
+        add_dependencies(${target} buster-ld)
+    endfunction()
+    buster_link_arguments(own_before own_after)
+    add_executable(compiler_own EXCLUDE_FROM_ALL ${objects})
+    set_target_properties(compiler_own PROPERTIES OUTPUT_NAME compiler)
+    buster_own_link(compiler_own OPTIONS ${own_before} LIBRARIES ${own_after})
+    if(buster_start_order)
+        set_property(TARGET compiler_own APPEND PROPERTY LINK_DEPENDS "${start_order_script}" "${start_order_symbols}")
+    endif()
+    add_executable(buster_ld_own EXCLUDE_FROM_ALL $<TARGET_OBJECTS:buster-ld>)
+    set_target_properties(buster_ld_own PROPERTIES OUTPUT_NAME buster-ld)
+    buster_own_link(buster_ld_own OPTIONS ${buster_link_mode} ${buster_linker_flags} -Wl,-e,buster_ld_entry -Wl,--startup-applies-irelative
+        LIBRARIES -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
+    add_custom_target(own-linker DEPENDS compiler_own buster_ld_own)
+endif()
+
 # build.sh shifts: the same objects linked again with BUSTER_SHIFTS' bytes of padding in .text before
 # BUSTER_SHIFT_SOURCE's (cmake/BusterShiftPadding.cmake), into CONFIG/shifts/compiler-SHIFT, for time-runs to compare
 # builds over their code's placements: the same code ran up to 2% faster or slower so on the 9700X (#509).

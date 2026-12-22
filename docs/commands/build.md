@@ -367,7 +367,11 @@ buster's own linker links both executables (#5848). `buster-ld`'s link then has
 `--startup-applies-irelative`: its entry is `buster_ld_entry`, which jumps to
 glibc's `_start`, and the linker accepts no entry but `_start` as one that
 applies the IFUNCs' relocations unless the line says so. Give a copy of
-`build/buster-ld`, since the build replaces that file. lld links at `-O0`, which keeps each
+`build/buster-ld`, since the build replaces that file. In a static tree built by
+any linker, `./build.sh build --config Release --target compiler --target
+buster-ld --target own-linker` links both again from the same objects with the
+tree's own `buster-ld`, into `CONFIG/own/`, which the correctness inventory
+tests on every change. lld links at `-O0`, which keeps each
 object's strings in its order rather than merging the objects' in their hashes'
 order: a compile's comparisons of its options against their names then read a
 few pages of the pool, which took 7% to 14% off a small compile from a cold
