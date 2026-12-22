@@ -6457,7 +6457,9 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // Request Execution, Server Loop & Lifecycle
 // ---------------------------------------------------------------------------------------------------------------------
 
-static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv)
+// `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
+// carry, so the client runs the line itself, as it does where no daemon answers (#5844).
+static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
     bool prep_valid = true;
@@ -6632,6 +6634,8 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 .result = 1,
             };
             run.succeeded = foreign_driver_arguments(&run.driver, (int)key_argc, persisted_argv, &run.arena);
+            *declined = run.driver.version || run.driver.linker.print_version;
+            run.succeeded = run.succeeded && !*declined;
             if (!run.succeeded || run.driver.help)
             {
                 foreign_driver_usage();
@@ -6829,11 +6833,12 @@ static void daemon_serve_loop(DaemonState* daemon)
                     raw_argv[req.argc] = 0;
 
                     int exit_code = 1;
+                    bool declined = false;
                     uint32_t err_len = 0;
                     uint8_t* err_bytes = 0;
                     if (parse_ok)
                     {
-                        exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv);
+                        exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv, &declined);
                         if (daemon->err_fd >= 0)
                         {
                             fflush(stderr);
@@ -6857,7 +6862,8 @@ static void daemon_serve_loop(DaemonState* daemon)
                         .exit_code = exit_code,
                         .stderr_bytes = err_len,
                     };
-                    if (daemon_write_exact(client, &resp, sizeof(resp), true) && err_len != 0)
+                    // A declined request gets no response, so its client runs the line itself.
+                    if (!declined && daemon_write_exact(client, &resp, sizeof(resp), true) && err_len != 0)
                     {
                         daemon_write_exact(client, err_bytes, err_len, true);
                     }

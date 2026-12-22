@@ -43,8 +43,12 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
-    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    // --version (#5033): print the version line and exit, whatever else the line holds.
     bool version;
+    // -v/-V (#5844): print the version line, then link the line's inputs; without inputs exit 0, as GNU ld does.
+    bool print_version;
+    // -V: the supported emulations after the version line.
+    bool print_emulations;
     // -z pack-relative-relocs / nopack-relative-relocs, last of them: RELATIVE relocations packed into DT_RELR.
     bool pack_relative_relocs;
     // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic, last of them (#5033): 0 none,
@@ -384,11 +388,17 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     {
         options->old_dtags = strcmp(argument, "--disable-new-dtags") == 0;
     }
-    else if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0 || strcmp(argument, "--version") == 0)
+    else if (strcmp(argument, "--version") == 0)
     {
         // The identification probes (libtool, Autoconf, Meson, CMake): the callers print the version line and
-        // exit before any link, as GNU ld's -v/--version do (#5033).
+        // exit before any link, as GNU ld's --version does (#5033).
         options->version = true;
+    }
+    else if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0)
+    {
+        // The callers print the version line and go on to the link, as GNU ld and lld do (#5844).
+        options->print_version = true;
+        options->print_emulations = options->print_emulations || argument[1] == 'V';
     }
     else if (argument[0] == '-' && argument[1] == 'O' && (argument[2] == 0 || (argument[2] >= '0' && argument[2] <= '9' && argument[3] == 0)))
     {

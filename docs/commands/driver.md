@@ -43,7 +43,9 @@ made a link, while its address space is past 96 TiB, since each link keeps its
 arenas' reservations (64 GiB for the resolution's, 64 GiB a resolution lane's
 and 80 GiB for the link's). A reservation that fails anyway takes the oldest
 links' room. The link just made or patched always stays. The inputs' mappings
-are a separate cache, which a link's eviction leaves.
+are a separate cache, which a link's eviction leaves. A line with `-v`, `-V` or
+`--version` gets no response, so its client runs it itself: the version goes to
+standard output, which a response doesn't carry (#5844).
 
 On the 9700X (#5397), a sweep of 220 small executables took 93 ms a pass with
 16 entries and 32 ms once warm with the defaults, at 205 MB; 220 links of
