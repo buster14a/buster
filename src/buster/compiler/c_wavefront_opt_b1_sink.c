@@ -551,10 +551,8 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         }
         else if (kind == WF_FLOAT_LIT_FLOAT)
         {
-            const float fv = (float)eng->f64_pool[idx];
-            uint32_t fb = 0u;
-            memcpy(&fb, &fv, 4u);
-            out = wf_b1_make_imm_f((uint64_t)fb, wf_ty_float(false));
+            // The pool holds a float literal's own 32 bits.
+            out = wf_b1_make_imm_f((uint64_t)(uint32_t)eng->f64_pool[idx], wf_ty_float(false));
         }
         else
         {
@@ -2733,6 +2731,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     else
                     {
                         uint32_t final_wty = v_wty;
+                        if (has_init)
+                        {
+                            wf_b1d_ensure_structured(eng, &sink->structured);
+                        }
                         const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
                                                                             has_init, init_s, init_e);
                         if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
