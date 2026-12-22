@@ -3422,7 +3422,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         uint32_t ret_wty = wf_ty_scalar(2u, false);
         uint32_t ret_opt_ty = 0u;
         const WfFnSig* wf_sig = NULL;
-        const uint32_t* plain_types = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
+        const uint32_t* plain_words = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
         bool fnptr_void_opt = false;
@@ -3449,7 +3449,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else if (wf_bind_fn_has_plain_sig(fb))
                     {
-                        plain_types = fc->eng->fn_sig_ext_types + wf_bind_fn_plain_off(fb);
+                        plain_words = fc->eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
                         fixed_params = wf_bind_fn_plain_nparams(fb);
                     }
                 }
@@ -3463,7 +3463,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         {
                             opt_sig = &fc->opt->fn_sigs[osidx];
                             ret_opt_ty = opt_sig->ret_ty;
-                            if (wf_sig == NULL && plain_types == NULL)
+                            if (wf_sig == NULL && plain_words == NULL)
                             {
                                 fixed_params = opt_sig->nparams;
                                 is_variadic = opt_sig->is_variadic != 0u;
@@ -3564,9 +3564,9 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 const uint32_t aty = wf_ty_strip_bitfield(av.wf_ty);
                 uint32_t passed_ty = aty;
                 (void)wf_b1_refuse_type(fc, aty);
-                if (i < fixed_params && (wf_sig != NULL || plain_types != NULL))
+                if (i < fixed_params && (wf_sig != NULL || plain_words != NULL))
                 {
-                    const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i) : plain_types[i];
+                    const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i) : wf_param_word_type(plain_words[i]);
                     if (!wf_b1_wfty_is_agg_val(fc->eng, pty))
                     {
                         aid = wf_b1_convert_id(fc, aid, aty, pty);
@@ -3616,7 +3616,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     fc->ssa->call_arg_count = arg_off + nargs;
                     const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
-                    const bool prototyped = (wf_sig != NULL || plain_types != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                    const bool prototyped = (wf_sig != NULL || plain_words != NULL || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
                     // The descriptors are made last: the arguments may have made calls, and so descriptors, of their own.
                     uint32_t described = 0u;
                     if (ret_irty == WF_IR_TY_AGG)

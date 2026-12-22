@@ -1860,6 +1860,17 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "s1.c", "s2.c", "s3.c", "s4.c", "s5.c", "s6.c" },
     },
+    // Types with qualifiers behind more than three pointers (#6008): two headers in turn give the same names different ones,
+    // and each unit adds its own, so the numbers a restored preamble and a remembered phrase keep must still be theirs.
+    {
+        .name = "quals",
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .object_text = "quals right",
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
+    },
 };
 
 // Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs) followed by
