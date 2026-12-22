@@ -1527,15 +1527,16 @@ jobs:
 
       - name: Benchmark the whole link by link-foreign
         id: c028
-        # Every other pull request's: the objects' writes and link-foreign's links of them, without the baselines'
-        # linkers, and its programs must still run as their models predict.
+        # Every other pull request's: the objects' writes and link-foreign's links of them, with its default options and
+        # with the merging the others do by default (#5898), without the baselines' linkers, and its programs must still
+        # run as their models predict.
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
         shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu" --linkers link-foreign
+          ./build/compiler benchmark-link --cpus "$cpu" --linkers link-foreign,link-foreign-merging
 
       - name: Benchmark the floors
         id: c029
