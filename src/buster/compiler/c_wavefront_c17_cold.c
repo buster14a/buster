@@ -3502,7 +3502,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     }
     else if (kind == WF_ATTR_ALWAYS_INLINE)
     {
-        eng->decl_is_inline = true;
+        eng->decl_link_attrs |= BUSTER_WF_LINK_ALWAYS_INLINE;
     }
     else if (kind == WF_ATTR_VECTOR_SIZE)
     {

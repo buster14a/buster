@@ -679,13 +679,15 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
                         .tok_off = tok_off,
                         .data_off = data_off,
                         .tok_count = body,
-                        .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u),
+                        .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u) |
+                                     (made_inline ? BUSTER_WF_INL_ALWAYS : 0u),
                         .emitted = false,
                         .pad = 0u,
                         .pack = eng->pragma_pack,
                     };
                     eng->inl_def_count += 1u;
                     wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, 0u);
+                    eng->binds[id] |= made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u;
                     next = end + 1u;
                 }
             }
