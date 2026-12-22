@@ -397,7 +397,8 @@ there at a time, so everything takes one lock:
   workflow, job, PR number and title (or a push's first line), the run's link
   and the PR's.
 - Hold the lock per run, never around a series of runs: a CI job waits for it
-  and times out after 10 minutes.
+  and times out after 10 minutes. One paired comparison of at most about 2
+  minutes counts as one run ([benchpress](benchpress.md#working-there)).
 - No pull request runs a 9700X job (#2055, the owner's decision on
   2026-11-10): its merged first-parent state is measured in the nightly window,
   where each job queues behind the others, so keep the job short. A state's
