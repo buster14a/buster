@@ -1,0 +1,85 @@
+// Cells of expected.tsv that buster-wf-cc is known to get wrong: issue TAB spelling TAB places (tools/wavefront/wf_pptok.c).
+// A fix removes its lines: wf_pptok fails on a listed cell that is right. A new wrong cell needs a fix, or an issue here.
+// #5564: a C17 constraint that is not checked.
+#5564	0x1p+3f	live-case
+#5564	5e-3	live-case
+#5564	1.0L	live-case
+#5564	""	live-list,live-case
+#5564	"a\\"b"	live-list,live-case
+#5564	"\\\\"	live-list,live-case
+#5564	"\\q"	live-list,live-case
+#5564	"\\x"	live-case
+#5564	"\\u12"	live-case
+#5564	"\\ud800"	live-case
+#5564	"\\u0041"	live-case
+#5564	"\\U00110000"	live-list,live-case
+#5564	"\xc3\xa9"	live-list,live-case
+#5564	u"\\x"	live-case
+#5564	L"\\x"	live-case
+#5564	U"\\ud800"	live-case
+#5564	"a\\\x0ab"	live-list,live-case
+#5564	$	live-case
+// #5836: tokens that a parser path steps over.
+#5836	...	live,live-argument,live-body,live-twice,live-function,live-static
+#5836	+ +	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case
+// #5893: white space and splices in a stringized argument.
+#5893	'''a'	str,str-nested,str-variadic,str-neighbours
+#5893	'\\\x0a'	str-variadic
+#5893	'a\\\x0ab'	str-variadic
+#5893	'\\x\\\x0a4'	str-variadic
+#5893	1\\\x0a2	str-variadic
+#5893	"a\\\x0ab"	str,str-nested,str-variadic,str-neighbours
+// #5912: a `#` anywhere on a line starts a directive.
+#5912	#	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
+#5912	##	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
+#5912	%:	str,str-nested,str-variadic,str-neighbours,drop,drop-nested,drop-neighbours,drop-rescan,drop-function,live,live-body
+// #5913: 0x1e+1 is read as three tokens.
+#5913	0x1e+1	str,str-nested,str-variadic,str-neighbours,live,live-argument,live-twice,live-list,live-function,live-static,live-case,if
+// #5914: a control byte is taken for white space.
+#5914	\x01	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-case
+// #5915: universal character names and UTF-8 in identifiers.
+#5915	\xc3\xa9	if,if-argument,if-body
+#5915	\\u00e9	str,str-nested,str-variadic,str-body,str-neighbours,if,if-argument,if-body
+#5915	\\ud800x	str,str-nested,str-variadic,str-body,str-neighbours,drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma
+// #5916: a malformed #if expression.
+#5916	0x1p+3f	if,if-argument,if-body
+#5916	5e-3	if,if-argument,if-body
+#5916	1.0L	if,if-argument,if-body
+#5916	""	if,if-argument,if-body
+#5916	"a\\"b"	if,if-argument,if-body
+#5916	"\\\\"	if,if-argument,if-body
+#5916	"\\q"	if,if-argument,if-body
+#5916	"\\x"	if,if-argument,if-body
+#5916	"\\xfff"	if,if-argument,if-body
+#5916	"\\400"	if,if-argument,if-body
+#5916	"\\u12"	if,if-argument,if-body
+#5916	"\\ud800"	if,if-argument,if-body
+#5916	"\\u0041"	if,if-argument,if-body
+#5916	"\\U00110000"	if,if-argument,if-body
+#5916	"\xc3\xa9"	if,if-argument,if-body
+#5916	u"\\x"	if,if-argument,if-body
+#5916	L"\\x"	if,if-argument,if-body
+#5916	U"\\ud800"	if,if-argument,if-body
+#5916	u8"\\xfff"	if,if-argument,if-body
+#5916	L"a" u"b"	if,if-argument,if-body
+#5916	"a\\\x0ab"	if,if-argument,if-body
+#5916	#	if,if-argument,if-body
+#5916	##	if,if-argument,if-body
+#5916	%:	if,if-argument,if-body
+#5916	...	if,if-argument,if-body
+#5916	+ +	if,if-argument,if-body
+#5916	a . b	if,if-argument,if-body
+#5916	\x01	if,if-argument,if-body
+// #5917: a malformed escape in a string literal.
+#5917	"\\x"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	"\\u12"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	"\\ud800"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	"\\u0041"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	u"\\x"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	L"\\x"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	U"\\ud800"	live,live-argument,live-body,live-list,live-function,live-static
+#5917	\\u12	str,str-nested,str-variadic,str-body,str-neighbours
+// #5921: the constraints on # and ## in a replacement list.
+#5921	#	unused-function
+#5921	##	str-body,drop-body,drop-if-body,unused-object,unused-function
+#5921	%:	str-body,unused-function

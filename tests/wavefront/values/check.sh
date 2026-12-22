@@ -1484,6 +1484,7 @@ int x = ''';
 int x = 'a;
 int x = 'a\';
 int x = '@@';
+int x = '\\@@@@';
 void f(void) { switch (0) { case L'ab': break; } }
 long x[] = { 1, u'\x12345' };
 #if u'ab'@@#endif

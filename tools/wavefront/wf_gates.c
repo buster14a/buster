@@ -2374,7 +2374,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[13] = {
+    } steps[14] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
@@ -2388,17 +2388,18 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_corpus__", "self-opt-corpus.log", 120u, "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; ms_abi, unsupported modes and others refused) PASS" },
+        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
     };
-    char script[13][PATH_MAX];
-    char log[13][PATH_MAX];
-    pid_t pid[13];
+    char script[14][PATH_MAX];
+    char log[14][PATH_MAX];
+    pid_t pid[14];
     // The diagnostic pairs' report, a TSV of every run (#5636).
     char diag_report[PATH_MAX];
     snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
     char wide_asm[PATH_MAX], wide_obj[PATH_MAX];
     snprintf(wide_asm, sizeof(wide_asm), "%s/enc_wide.s", cfg->tmp_dir);
     snprintf(wide_obj, sizeof(wide_obj), "%s/enc_wide.o", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < 13u; i += 1u)
+    for (uint32_t i = 0u; i < 14u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         char* av[8];
@@ -2472,7 +2473,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) : false;
     const bool opt_t3_ok = opt_b1_test_built ? wf_gate_self_t3(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < 13u; i += 1u)
+    for (uint32_t i = 0u; i < 14u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)
