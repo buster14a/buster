@@ -843,6 +843,78 @@ static bool wf_test_attr_memo_renumbered(void)
     return ok;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// #5959: a recording is the recorder's structures as they stand, so its version changes with them. Writes one and reads it
+// back as a program outside the compiler would: the header, the size the counts add up to, and each symbol's type extras
+// at their byte offset, as numbers, so that neither a structure nor a bit's meaning moves without this test.
+static bool wf_test_record_format(void)
+{
+    static const char unit[] = "extern volatile int* a; const char* const* const b = 0; signed char c; long long* d; int e;\n";
+    // One name a letter, in the order above.
+    static const uint16_t expected[5] = { 0x0200u, 0x001cu, 0x0001u, 0x0002u, 0x0000u };
+    static WfRecorder rec;
+    char path[] = "/tmp/wf-record-XXXXXX";
+    bool ok = false;
+    const int fd = mkstemp(path);
+    if (fd >= 0 && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        const uint64_t len = sizeof(unit) - 1u;
+        memset(&rec, 0, sizeof(rec));
+        eng.rec = &rec;
+        memcpy(eng.src_arena, unit, len);
+        memset(eng.src_arena + len, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = len;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = 8192u;
+        wf_init_src_frame_0(&eng, "<record>", len);
+        static uint8_t file[65536];
+        const bool written = wf_compile_memory(&eng, false) && wf_rec_write_file_cold(&rec, path);
+        const ssize_t got = written ? read(fd, file, sizeof(file)) : 0;
+        uint32_t head[12] = { 0u };
+        memcpy(head, file, sizeof(head));
+        const uint64_t size = sizeof(head) + (uint64_t)head[3] * sizeof(WfRecFunc) + (uint64_t)head[4] * 32u + (uint64_t)head[5] * sizeof(WfRecStruct) +
+                              (uint64_t)head[6] * sizeof(WfRecField) + (uint64_t)head[7] * 8u + (uint64_t)head[8] * 16u + (uint64_t)head[9] * 8u +
+                              (uint64_t)head[10] * 8u;
+        ok = got > 0 && head[0] == UINT32_C(0x31524657) && head[1] == 2u && head[2] == 1u && head[3] == 0u && (uint64_t)got == size;
+        uint32_t seen = 0u;
+        for (uint32_t i = 0u; ok && i < head[4]; i += 1u)
+        {
+            const uint8_t* const sym = file + sizeof(head) + (size_t)i * 32u;
+            uint32_t id = 0u;
+            uint16_t extras = 0u;
+            memcpy(&id, sym + 4u, sizeof(id));
+            memcpy(&extras, sym + 26u, sizeof(extras));
+            const uint32_t letter = id <= eng.ident_count && eng.ident_str_len[id] == 1u ? (uint32_t)wf_ident_ptr(&eng, id)[0] - 'a' : 5u;
+            if (letter < 5u)
+            {
+                seen |= 1u << letter;
+                ok = extras == expected[letter];
+            }
+        }
+        ok = ok && seen == 0x1fu;
+        if (ok)
+        {
+            printf("wf_test_record_format: version 2, %u symbols, five names' type extras as numbers\n", head[4]);
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: wf_test_record_format: written=%d bytes=%lld of %llu magic=%x version=%u names=%x\n", (int)written, (long long)got,
+                    (unsigned long long)size, head[0], head[1], seen);
+        }
+        eng.rec = NULL;
+        wf_rec_destroy_cold(&rec);
+        wf_engine_destroy(&eng);
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+        unlink(path);
+    }
+    return ok;
+}
+#endif
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -1733,6 +1805,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_census_skip() || !wf_test_seed_skip())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_record_format())
                                             {
                                                 result = 1;
                                                 done = true;

@@ -249,6 +249,9 @@
 # decl_phrase.c covers #5928: prototypes, typedefs, `extern` objects and inline functions with types, pointers,
 # qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
 # their calls; also checked at every tile target.
+# type_quals.c covers #5959: `const` and `volatile` at every level of a pointer, and `signed char` and `long long` behind
+# one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions; also
+# checked at every tile target.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
 # (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
 # conditional address initializers, using defined non-crashing checks only.
@@ -456,6 +459,7 @@ tiles
 tls_addr
 tls_label
 two_phase
+type_quals
 ucn
 uint_fold
 unity
@@ -566,6 +570,7 @@ tiles
 tls_addr
 tls_label
 two_phase
+type_quals
 unity
 va_opt
 zero_fill
