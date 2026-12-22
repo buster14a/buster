@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Seeded faults for the B2 checker (#5834), included by wf_opt_b2_test.c: wf_opt_b2_test --dump F.wfir --faults changes
+// one thing at a time in B2's finished output and runs the checker that owns it. b2_run_faults fails if one passes.
+// A fault may pass only where it changes nothing: a move whose destination already held the moved value, or a wrong
+// register that holds the right one. The test decides that with its own walk over the unchanged stream (B2FaultState),
+// not by asking the checker, and it checks after each function's faults that the output is accepted again.
+// A class with more sites than its budget is sampled at an even stride over the whole module.
+#pragma once
+
+enum B2FaultClass
+{
+    // K-RA's output
+    B2_FAULT_RA_SRC0,
+    B2_FAULT_RA_SRC1,
+    B2_FAULT_RA_SRC2,
+    B2_FAULT_RA_DROP_RELOAD,
+    B2_FAULT_RA_DROP_SPILL,
+    B2_FAULT_RA_DROP_FORWARD_MOVE,
+    B2_FAULT_RA_DROP_BACK_MOVE,
+    B2_FAULT_RA_DROP_STORE,
+    B2_FAULT_RA_ADD_SUB,
+    B2_FAULT_RA_CONDITION,
+    B2_FAULT_RA_WIDTH,
+    B2_FAULT_RA_DISP,
+    B2_FAULT_RA_IMMEDIATE,
+    B2_FAULT_RA_RELOAD_OFFSET,
+    B2_FAULT_RA_SPILL_OFFSET,
+    B2_FAULT_RA_FOLD_OFFSET,
+    B2_FAULT_RA_ARG_REG,
+    B2_FAULT_RA_RESULT_REG,
+    B2_FAULT_RA_SWAP_OPS,
+    B2_FAULT_RA_CALLEE_MASK,
+    B2_FAULT_RA_ENTRY_REG,
+    // K-Match's output
+    B2_FAULT_MATCH_DROP_STORE,
+    B2_FAULT_MATCH_ADD_SUB,
+    B2_FAULT_MATCH_CONDITION,
+    B2_FAULT_MATCH_SUB_SWAP,
+    B2_FAULT_MATCH_OPERAND,
+    B2_FAULT_MATCH_DISP,
+    B2_FAULT_MATCH_IMMEDIATE,
+    B2_FAULT_MATCH_SYMBOL,
+    B2_FAULT_MATCH_ARG_REG,
+    B2_FAULT_MATCH_BRANCH,
+    // K-LiveDCE's output
+    B2_FAULT_LIVE_BIT,
+    B2_FAULT_ORDER_COUNT,
+    B2_FAULT_ORDER_SWAP,
+    B2_FAULT_COUNT,
+};
+
+#define BUSTER_B2_FAULT_BUDGET 600u
+
+typedef struct B2FaultRow B2FaultRow;
+struct B2FaultRow
+{
+    const char* name;
+    uint32_t kernel; // whose checker must reject it, alone
+    uint32_t budget;
+};
+
+static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
+    [B2_FAULT_RA_SRC0] = { "K-RA: wrong src0 register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_SRC1] = { "K-RA: wrong src1 register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_SRC2] = { "K-RA: wrong third-operand (idx_reg) register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DROP_RELOAD] = { "K-RA: dropped reload", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DROP_SPILL] = { "K-RA: dropped spill store", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DROP_FORWARD_MOVE] = { "K-RA: dropped forward-edge phi move", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DROP_BACK_MOVE] = { "K-RA: dropped loop-carried (back-edge) phi move", WF_B2_K_RA, 4096u },
+    [B2_FAULT_RA_DROP_STORE] = { "K-RA: dropped store", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ADD_SUB] = { "K-RA: ADD_RR as SUB_RR", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_CONDITION] = { "K-RA: inverted condition", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDTH] = { "K-RA: half the width", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DISP] = { "K-RA: load or store displacement off by 8", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_IMMEDIATE] = { "K-RA: immediate off by 1", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_RELOAD_OFFSET] = { "K-RA: reload from the wrong frame offset", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_SPILL_OFFSET] = { "K-RA: spill store to the wrong frame offset", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_FOLD_OFFSET] = { "K-RA: folded spill at the wrong frame offset", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ARG_REG] = { "K-RA: ARG_MOV to the wrong ABI register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_RESULT_REG] = { "K-RA: call or division result in the wrong register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_SWAP_OPS] = { "K-RA: two selected operations swapped", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_CALLEE_MASK] = { "K-RA: used callee-saved register not in callee_saved_mask", WF_B2_K_RA, 1200u },
+    [B2_FAULT_RA_ENTRY_REG] = { "K-RA: wrong register in a block's entry state", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_DROP_STORE] = { "K-Match: dropped store", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ADD_SUB] = { "K-Match: ADD_RR as SUB_RR", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_CONDITION] = { "K-Match: inverted condition", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_SUB_SWAP] = { "K-Match: SUB_RR operands swapped", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_OPERAND] = { "K-Match: an earlier operation's value as src0", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_DISP] = { "K-Match: load or store displacement off by 8", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_IMMEDIATE] = { "K-Match: immediate off by 1", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_SYMBOL] = { "K-Match: load or store of another symbol", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ARG_REG] = { "K-Match: ARG_MOV to the wrong ABI register", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_BRANCH] = { "K-Match: conditional branch targets swapped", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_LIVE_BIT] = { "K-LiveDCE: live row marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_ORDER_COUNT] = { "K-LiveDCE: last block missing from the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_ORDER_SWAP] = { "K-LiveDCE: entry and second block swapped in the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
+};
+
+typedef struct B2FaultTally B2FaultTally;
+struct B2FaultTally
+{
+    uint64_t sites;
+    uint64_t seen;
+    uint64_t stride;
+    uint64_t tried;
+    uint64_t caught;
+    uint64_t harmless; // passed, and changed nothing
+};
+
+typedef struct B2Faults B2Faults;
+struct B2Faults
+{
+    B2FaultTally tally[B2_FAULT_COUNT];
+    WfOptIrArena* arena;
+    const WfOptModule* mod;
+    const WfOptFunc* fn;
+    WfOptB2FuncOut* out;
+    uint32_t fi;
+    bool counting;
+    bool ok;
+};
+
+// The value in each register and slot, by this file's own reading of the unchanged stream.
+#define BUSTER_B2_FAULT_SLOTS 4096u
+typedef struct B2FaultState B2FaultState;
+struct B2FaultState
+{
+    uint32_t reg[BUSTER_WF_B2_PHYS_REG_COUNT];
+    uint32_t slot[BUSTER_B2_FAULT_SLOTS];
+};
+
+static bool b2_fault_accepts(const B2Faults* f, uint32_t kernel)
+{
+    WfOptB2VerifyErr err;
+    memset(&err, 0, sizeof(err));
+    err.ok = true;
+    if ((kernel & WF_B2_K_LIVE) != 0u)
+    {
+        wf_b2_verify_live_dce(f->arena, f->fn, f->fi, f->out, &err);
+    }
+    if (err.ok && (kernel & WF_B2_K_MATCH) != 0u)
+    {
+        wf_b2_verify_match(f->arena, f->fn, f->fi, f->out, &err);
+    }
+    if (err.ok && (kernel & WF_B2_K_RA) != 0u)
+    {
+        wf_b2_verify_ra(f->arena, f->fn, f->fi, f->out, &err);
+    }
+    return err.ok;
+}
+
+// Whether this site of class C is one to try; counting only counts it.
+static bool b2_fault_take(B2Faults* f, uint32_t c)
+{
+    B2FaultTally* const t = &f->tally[c];
+    bool take = false;
+    if (f->counting)
+    {
+        t->sites += 1u;
+    }
+    else
+    {
+        take = t->seen % t->stride == 0u;
+        t->seen += 1u;
+    }
+    return take;
+}
+
+// Run the class's checker on the output as it is now, with the fault in it.
+static void b2_fault_try(B2Faults* f, uint32_t c, uint32_t b, uint32_t k, bool harmless)
+{
+    B2FaultTally* const t = &f->tally[c];
+    const bool passed = b2_fault_accepts(f, b2_fault_rows[c].kernel);
+    t->tried += 1u;
+    t->caught += passed ? 0u : 1u;
+    t->harmless += passed && harmless ? 1u : 0u;
+    if (passed && !harmless)
+    {
+        const WfOptSymbol* const sym = &f->mod->syms[f->fn->sym_id];
+        fprintf(stderr, "FAULT PASSED [%s] fn#%u (%.*s) bb=%u item=%u\n", b2_fault_rows[c].name, f->fi,
+                (int)sym->name_len, f->mod->str_pool + sym->name_off, b, k);
+        f->ok = false;
+    }
+}
+
+static void b2_fault_enter(const B2Faults* f, uint32_t b, B2FaultState* st)
+{
+    const WfOptB2FuncOut* const out = f->out;
+    memset(st->reg, 0xFF, sizeof(st->reg));
+    memset(st->slot, 0xFF, ((size_t)out->spill_slot_count + 2u) * sizeof(uint32_t));
+    for (uint32_t k = 0u; k < out->bb_entry_cnt[b]; k += 1u)
+    {
+        const WfOptB2EntryLoc* const el = &out->bb_entries[out->bb_entry_off[b] + k];
+        *(el->reg != BUSTER_WF_B2_REG_NONE ? &st->reg[el->reg] : &st->slot[el->slot]) = el->val;
+    }
+}
+
+// The location an inserted move writes and the value it puts there.
+static uint32_t* b2_fault_move(B2FaultState* st, const WfOptPhysMop* pm, const WfOptPhysCert* pc, uint32_t* v)
+{
+    uint32_t* const to = pm->op == WF_MOP2_SPILL_STORE ? &st->slot[pc->slot] : &st->reg[pm->dst_reg];
+    *v = pc->val;
+    if (pm->op == WF_MOP2_MOV_RR || pm->op == WF_MOP2_XCHG_RR || pm->op == WF_MOP2_SPILL_STORE)
+    {
+        *v = st->reg[pm->src0_reg];
+    }
+    else if (pm->op == WF_MOP2_RELOAD_LOAD)
+    {
+        *v = st->slot[pc->slot];
+    }
+    return to;
+}
+
+static void b2_fault_step(const B2Faults* f, const WfOptPhysMop* pm, const WfOptPhysCert* pc, B2FaultState* st)
+{
+    if (pc->vmop == BUSTER_WF_B2_VMOP_NONE)
+    {
+        uint32_t v = 0u;
+        uint32_t* const to = b2_fault_move(st, pm, pc, &v);
+        if (pm->op == WF_MOP2_XCHG_RR)
+        {
+            st->reg[pm->src0_reg] = *to;
+        }
+        *to = v;
+    }
+    else
+    {
+        const uint32_t dst = f->out->vmops[pc->vmop].v_dst;
+        const bool call = pm->op == WF_MOP2_CALL_REL || pm->op == WF_MOP2_CALL_IND;
+        const bool div = pm->op >= WF_MOP2_IDIV && pm->op <= WF_MOP2_UREM;
+        for (uint32_t r = 0u; call && r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
+        {
+            const bool kept = r == 3u || (r >= 12u && r <= 15u);
+            st->reg[r] = kept ? st->reg[r] : BUSTER_WF_IR_VAL_NONE;
+        }
+        if (div || pm->op == WF_MOP2_ATOMIC_CAS)
+        {
+            st->reg[BUSTER_WF_B2_GPR_RAX] = BUSTER_WF_IR_VAL_NONE;
+            st->reg[BUSTER_WF_B2_GPR_RDX] = div ? BUSTER_WF_IR_VAL_NONE : st->reg[BUSTER_WF_B2_GPR_RDX];
+        }
+        if (dst < f->fn->inst_count)
+        {
+            *(pm->dst_reg != BUSTER_WF_B2_REG_NONE ? &st->reg[pm->dst_reg] : &st->slot[pc->slot]) = dst;
+        }
+    }
+}
+
+// Take operation K out of a list of COUNT, try, and put it back.
+static void b2_fault_drop(B2Faults* f, uint32_t c, uint32_t b, WfOptPhysMop* pm, WfOptPhysCert* pc, uint32_t k,
+                          uint32_t* count, bool harmless)
+{
+    const WfOptPhysMop pm0 = pm[k];
+    const WfOptPhysCert pc0 = pc[k];
+    const size_t tail = (size_t)*count - k - 1u;
+    memmove(&pm[k], &pm[k + 1u], tail * sizeof(*pm));
+    memmove(&pc[k], &pc[k + 1u], tail * sizeof(*pc));
+    *count -= 1u;
+    b2_fault_try(f, c, b, k, harmless);
+    *count += 1u;
+    memmove(&pm[k + 1u], &pm[k], tail * sizeof(*pm));
+    memmove(&pc[k + 1u], &pc[k], tail * sizeof(*pc));
+    pm[k] = pm0;
+    pc[k] = pc0;
+}
+
+// One register field of a selected operation replaced by its class's first register, or by the second where it is that.
+static void b2_fault_operand(B2Faults* f, uint32_t c, uint32_t b, uint32_t k, uint8_t* field, const B2FaultState* st)
+{
+    const uint8_t was = *field;
+    if (was < BUSTER_WF_B2_KMASK_BASE && b2_fault_take(f, c))
+    {
+        const uint8_t first = was < BUSTER_WF_B2_XMM_BASE ? BUSTER_WF_B2_GPR_RAX : BUSTER_WF_B2_XMM_BASE;
+        const uint8_t now = was == first ? (uint8_t)(first + 1u) : first;
+        *field = now;
+        b2_fault_try(f, c, b, k, st->reg[now] == st->reg[was]);
+        *field = was;
+    }
+}
+
+static bool b2_fault_reads_flags(uint8_t op)
+{
+    return op == WF_MOP2_JCC || op == WF_MOP2_SETCC || op == WF_MOP2_CMOVCC;
+}
+
+static bool b2_fault_is_store(uint8_t op)
+{
+    return op == WF_MOP2_STORE || op == WF_MOP2_STORE_MI;
+}
+
+static bool b2_fault_has_imm(uint8_t op)
+{
+    return op == WF_MOP2_ADD_RI || op == WF_MOP2_SUB_RI || op == WF_MOP2_AND_RI || op == WF_MOP2_CMP_RI ||
+           op == WF_MOP2_SHL_RI;
+}
+
+// The faults in allocated operation K of block B, whose state before it is ST.
+static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptPhysMop* const list = &out->pmops[out->bb_pmop_off[b]];
+    WfOptPhysCert* const certs = &out->pcerts[out->bb_pmop_off[b]];
+    uint32_t* const count = &out->bb_pmop_cnt[b];
+    WfOptPhysMop* const pm = &list[k];
+    const WfOptPhysMop pm0 = *pm;
+    const uint8_t op = pm0.op;
+    const bool selected = certs[k].vmop != BUSTER_WF_B2_VMOP_NONE;
+    if (selected)
+    {
+        b2_fault_operand(f, B2_FAULT_RA_SRC0, b, k, &pm->src0_reg, st);
+        b2_fault_operand(f, B2_FAULT_RA_SRC1, b, k, &pm->src1_reg, st);
+        b2_fault_operand(f, B2_FAULT_RA_SRC2, b, k, &pm->idx_reg, st);
+    }
+    if (op == WF_MOP2_RELOAD_LOAD || op == WF_MOP2_SPILL_STORE)
+    {
+        const bool reload = op == WF_MOP2_RELOAD_LOAD;
+        const uint32_t drop = reload ? B2_FAULT_RA_DROP_RELOAD : B2_FAULT_RA_DROP_SPILL;
+        const uint32_t offset = reload ? B2_FAULT_RA_RELOAD_OFFSET : B2_FAULT_RA_SPILL_OFFSET;
+        if (b2_fault_take(f, drop))
+        {
+            uint32_t v = 0u;
+            const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);
+            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v);
+        }
+        if (b2_fault_take(f, offset))
+        {
+            pm->disp += 8;
+            b2_fault_try(f, offset, b, k, false);
+            *pm = pm0;
+        }
+    }
+    if (b2_fault_is_store(op) && b2_fault_take(f, B2_FAULT_RA_DROP_STORE))
+    {
+        b2_fault_drop(f, B2_FAULT_RA_DROP_STORE, b, list, certs, k, count, false);
+    }
+    if (op == WF_MOP2_ADD_RR && b2_fault_take(f, B2_FAULT_RA_ADD_SUB))
+    {
+        pm->op = WF_MOP2_SUB_RR;
+        b2_fault_try(f, B2_FAULT_RA_ADD_SUB, b, k, false);
+        *pm = pm0;
+    }
+    if (b2_fault_reads_flags(op) && b2_fault_take(f, B2_FAULT_RA_CONDITION))
+    {
+        pm->cc_scale ^= 1u;
+        b2_fault_try(f, B2_FAULT_RA_CONDITION, b, k, false);
+        *pm = pm0;
+    }
+    if (pm0.width >= 4u && pm0.width <= 8u && b2_fault_take(f, B2_FAULT_RA_WIDTH))
+    {
+        pm->width = pm0.width / 2u;
+        b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, false);
+        *pm = pm0;
+    }
+    if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE) && b2_fault_take(f, B2_FAULT_RA_DISP))
+    {
+        pm->disp += 8;
+        b2_fault_try(f, B2_FAULT_RA_DISP, b, k, false);
+        *pm = pm0;
+    }
+    if ((b2_fault_has_imm(op) || op == WF_MOP2_STORE_MI || op == WF_MOP2_MOV_RI32) &&
+        b2_fault_take(f, B2_FAULT_RA_IMMEDIATE))
+    {
+        // A selected register form has its immediate in disp; the others and an inserted constant have it in imm32.
+        const bool in_disp = selected && op != WF_MOP2_STORE_MI;
+        pm->disp ^= in_disp ? 1 : 0;
+        pm->imm32 ^= in_disp ? 0 : 1;
+        b2_fault_try(f, B2_FAULT_RA_IMMEDIATE, b, k, false);
+        *pm = pm0;
+    }
+    if ((pm0.flags & BUSTER_WF_PMOP_F_FOLDED_SPILL) != 0u && b2_fault_take(f, B2_FAULT_RA_FOLD_OFFSET))
+    {
+        pm->disp += 16;
+        b2_fault_try(f, B2_FAULT_RA_FOLD_OFFSET, b, k, false);
+        *pm = pm0;
+    }
+    if (op == WF_MOP2_ARG_MOV && b2_fault_take(f, B2_FAULT_RA_ARG_REG))
+    {
+        pm->imm32 = pm0.imm32 == BUSTER_WF_B2_GPR_RDI ? BUSTER_WF_B2_GPR_RSI : BUSTER_WF_B2_GPR_RDI;
+        b2_fault_try(f, B2_FAULT_RA_ARG_REG, b, k, false);
+        *pm = pm0;
+    }
+    if (selected && pm0.dst_reg < 16u &&
+        (op == WF_MOP2_CALL_REL || op == WF_MOP2_CALL_IND || (op >= WF_MOP2_IDIV && op <= WF_MOP2_UREM)) &&
+        b2_fault_take(f, B2_FAULT_RA_RESULT_REG))
+    {
+        pm->dst_reg = BUSTER_WF_B2_GPR_RCX;
+        b2_fault_try(f, B2_FAULT_RA_RESULT_REG, b, k, false);
+        *pm = pm0;
+    }
+    if (selected && k + 1u < *count && certs[k + 1u].vmop != BUSTER_WF_B2_VMOP_NONE &&
+        b2_fault_take(f, B2_FAULT_RA_SWAP_OPS))
+    {
+        const WfOptPhysCert pc0 = certs[k];
+        pm[0] = pm[1];
+        certs[k] = certs[k + 1u];
+        pm[1] = pm0;
+        certs[k + 1u] = pc0;
+        b2_fault_try(f, B2_FAULT_RA_SWAP_OPS, b, k, false);
+        certs[k + 1u] = certs[k];
+        certs[k] = pc0;
+        pm[1] = pm[0];
+        *pm = pm0;
+    }
+}
+
+// The faults in selected operation K of block B.
+static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptMop* const m = &out->vmops[out->bb_vmop_off[b] + k];
+    const WfOptMop m0 = *m;
+    const uint8_t op = m0.op;
+    const uint32_t ni = f->fn->inst_count;
+    const uint32_t before = k > 0u ? m[-1].v_dst : ni;
+    if (b2_fault_is_store(op) && b2_fault_take(f, B2_FAULT_MATCH_DROP_STORE))
+    {
+        const size_t tail = (size_t)out->bb_vmop_cnt[b] - k - 1u;
+        memmove(m, m + 1, tail * sizeof(*m));
+        out->bb_vmop_cnt[b] -= 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_DROP_STORE, b, k, false);
+        out->bb_vmop_cnt[b] += 1u;
+        memmove(m + 1, m, tail * sizeof(*m));
+        *m = m0;
+    }
+    if (op == WF_MOP2_ADD_RR && b2_fault_take(f, B2_FAULT_MATCH_ADD_SUB))
+    {
+        m->op = WF_MOP2_SUB_RR;
+        b2_fault_try(f, B2_FAULT_MATCH_ADD_SUB, b, k, false);
+        *m = m0;
+    }
+    if (b2_fault_reads_flags(op) && b2_fault_take(f, B2_FAULT_MATCH_CONDITION))
+    {
+        m->cc_scale ^= 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_CONDITION, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_SUB_RR && m0.v_src0 != m0.v_src1 && b2_fault_take(f, B2_FAULT_MATCH_SUB_SWAP))
+    {
+        m->v_src0 = m0.v_src1;
+        m->v_src1 = m0.v_src0;
+        b2_fault_try(f, B2_FAULT_MATCH_SUB_SWAP, b, k, false);
+        *m = m0;
+    }
+    if (m0.v_src0 < ni && before < ni && before != m0.v_src0 && b2_fault_take(f, B2_FAULT_MATCH_OPERAND))
+    {
+        m->v_src0 = before;
+        b2_fault_try(f, B2_FAULT_MATCH_OPERAND, b, k, false);
+        *m = m0;
+    }
+    if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE) && b2_fault_take(f, B2_FAULT_MATCH_DISP))
+    {
+        m->disp += 8;
+        b2_fault_try(f, B2_FAULT_MATCH_DISP, b, k, false);
+        *m = m0;
+    }
+    if (b2_fault_has_imm(op) && b2_fault_take(f, B2_FAULT_MATCH_IMMEDIATE))
+    {
+        m->disp ^= 1;
+        b2_fault_try(f, B2_FAULT_MATCH_IMMEDIATE, b, k, false);
+        *m = m0;
+    }
+    if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE) && (m0.flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u &&
+        b2_fault_take(f, B2_FAULT_MATCH_SYMBOL))
+    {
+        m->aux ^= 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_SYMBOL, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_ARG_MOV && b2_fault_take(f, B2_FAULT_MATCH_ARG_REG))
+    {
+        m->aux = m0.aux == BUSTER_WF_B2_GPR_RDI ? BUSTER_WF_B2_GPR_RSI : BUSTER_WF_B2_GPR_RDI;
+        b2_fault_try(f, B2_FAULT_MATCH_ARG_REG, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_JCC && (uint32_t)m0.disp != m0.aux && b2_fault_take(f, B2_FAULT_MATCH_BRANCH))
+    {
+        m->disp = (int32_t)m0.aux;
+        m->aux = (uint32_t)m0.disp;
+        b2_fault_try(f, B2_FAULT_MATCH_BRANCH, b, k, false);
+        *m = m0;
+    }
+}
+
+// Every move of the edges out of block B dropped in turn, from the state ST at its end.
+static void b2_fault_edges(B2Faults* f, uint32_t b, const B2FaultState* st, B2FaultState* walk)
+{
+    WfOptB2FuncOut* const out = f->out;
+    const WfOptBlock* const blk = &f->fn->blocks[b];
+    for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+    {
+        const uint32_t e = blk->succ_off + s;
+        const bool back = out->rpo_num[f->fn->succs[e]] <= out->rpo_num[b];
+        const uint32_t c = back ? B2_FAULT_RA_DROP_BACK_MOVE : B2_FAULT_RA_DROP_FORWARD_MOVE;
+        WfOptPhysMop* const list = &out->edge_mops[out->edge_mop_off[e]];
+        WfOptPhysCert* const certs = &out->edge_certs[out->edge_mop_off[e]];
+        if (!f->counting && out->edge_mop_cnt[e] != 0u)
+        {
+            memcpy(walk->reg, st->reg, sizeof(walk->reg));
+            memcpy(walk->slot, st->slot, ((size_t)out->spill_slot_count + 2u) * sizeof(uint32_t));
+        }
+        for (uint32_t k = 0u; k < out->edge_mop_cnt[e]; k += 1u)
+        {
+            if (b2_fault_take(f, c))
+            {
+                uint32_t v = 0u;
+                const uint32_t* const to = b2_fault_move(walk, &list[k], &certs[k], &v);
+                b2_fault_drop(f, c, b, list, certs, k, &out->edge_mop_cnt[e], *to == v);
+            }
+            if (!f->counting)
+            {
+                b2_fault_step(f, &list[k], &certs[k], walk);
+            }
+        }
+    }
+}
+
+// The faults that belong to the whole function or to one block's tables.
+static void b2_fault_tables(B2Faults* f)
+{
+    WfOptB2FuncOut* const out = f->out;
+    const uint16_t mask = out->callee_saved_mask;
+    if (mask != 0u && b2_fault_take(f, B2_FAULT_RA_CALLEE_MASK))
+    {
+        out->callee_saved_mask = (uint16_t)(mask & (mask - 1u));
+        b2_fault_try(f, B2_FAULT_RA_CALLEE_MASK, 0u, mask, false);
+        out->callee_saved_mask = mask;
+    }
+    for (uint32_t k = 0u; k < out->bb_entry_total; k += 1u)
+    {
+        WfOptB2EntryLoc* const el = &out->bb_entries[k];
+        if (el->reg < 16u && b2_fault_take(f, B2_FAULT_RA_ENTRY_REG))
+        {
+            const uint8_t was = el->reg;
+            el->reg = was == BUSTER_WF_B2_GPR_RAX ? BUSTER_WF_B2_GPR_RCX : BUSTER_WF_B2_GPR_RAX;
+            b2_fault_try(f, B2_FAULT_RA_ENTRY_REG, 0u, k, false);
+            el->reg = was;
+        }
+    }
+    for (uint32_t i = 0u; i < f->fn->inst_count; i += 1u)
+    {
+        if (wf_b2_bit_get(out->live_bits, i) && b2_fault_take(f, B2_FAULT_LIVE_BIT))
+        {
+            out->live_bits[i >> 6] ^= UINT64_C(1) << (i & 63u);
+            b2_fault_try(f, B2_FAULT_LIVE_BIT, 0u, i, false);
+            out->live_bits[i >> 6] ^= UINT64_C(1) << (i & 63u);
+        }
+    }
+    if (out->rpo_count > 1u && b2_fault_take(f, B2_FAULT_ORDER_COUNT))
+    {
+        out->rpo_count -= 1u;
+        b2_fault_try(f, B2_FAULT_ORDER_COUNT, 0u, out->rpo_count, false);
+        out->rpo_count += 1u;
+    }
+    if (out->rpo_count > 1u && b2_fault_take(f, B2_FAULT_ORDER_SWAP))
+    {
+        const uint32_t second = out->rpo_order[1];
+        out->rpo_order[1] = 0u;
+        out->rpo_order[0] = second;
+        out->rpo_num[0] = 1u;
+        out->rpo_num[second] = 0u;
+        b2_fault_try(f, B2_FAULT_ORDER_SWAP, 0u, second, false);
+        out->rpo_order[0] = 0u;
+        out->rpo_order[1] = second;
+        out->rpo_num[0] = 0u;
+        out->rpo_num[second] = 1u;
+    }
+}
+
+static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
+{
+    WfOptB2FuncOut* const out = f->out;
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        const uint32_t b = out->rpo_order[ri];
+        if (!f->counting)
+        {
+            b2_fault_enter(f, b, st);
+        }
+        for (uint32_t k = 0u; k < out->bb_pmop_cnt[b]; k += 1u)
+        {
+            b2_fault_pmop(f, b, k, st);
+            if (!f->counting)
+            {
+                b2_fault_step(f, &out->pmops[out->bb_pmop_off[b] + k], &out->pcerts[out->bb_pmop_off[b] + k], st);
+            }
+        }
+        b2_fault_edges(f, b, st, walk);
+        for (uint32_t k = 0u; k < out->bb_vmop_cnt[b]; k += 1u)
+        {
+            b2_fault_vmop(f, b, k);
+        }
+    }
+    b2_fault_tables(f);
+}
+
+// Seed every class of fault across the module, first counting the sites. EVERY_CLASS asks that each class has one.
+static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, WfOptB2Work* work, WfOptIrArena* arena,
+                          bool every_class, bool quiet)
+{
+    B2Faults f;
+    memset(&f, 0, sizeof(f));
+    f.arena = arena;
+    f.mod = mod;
+    f.ok = true;
+    B2FaultState* const st = (B2FaultState*)malloc(sizeof(B2FaultState) * 2u);
+    bool ran = st != NULL;
+    for (uint32_t pass = 0u; pass < 2u && ran; pass += 1u)
+    {
+        f.counting = pass == 0u;
+        for (uint32_t c = 0u; c < B2_FAULT_COUNT; c += 1u)
+        {
+            f.tally[c].stride = f.tally[c].sites / b2_fault_rows[c].budget + 1u;
+        }
+        for (uint32_t fi = 0u; fi < mod->func_count && ran; fi += 1u)
+        {
+            WfOptB2FuncOut out;
+            memset(&out, 0, sizeof(out));
+            ran = wf_b2_soa_run_func(work, &smod->funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+                  out.spill_slot_count + 2u <= BUSTER_B2_FAULT_SLOTS;
+            if (ran)
+            {
+                f.fn = &mod->funcs[fi];
+                f.fi = fi;
+                f.out = &out;
+                b2_fault_func(&f, &st[0], &st[1]);
+                // Every fault has been taken back.
+                ran = b2_fault_accepts(&f, WF_B2_K_ALL);
+            }
+            if (!ran)
+            {
+                fprintf(stderr, "wf_opt_b2_test: --faults could not run on fn#%u, or did not restore its output\n", fi);
+            }
+        }
+    }
+    uint64_t tried = 0u;
+    uint64_t caught = 0u;
+    for (uint32_t c = 0u; c < B2_FAULT_COUNT && ran; c += 1u)
+    {
+        const B2FaultTally* const t = &f.tally[c];
+        tried += t->tried;
+        caught += t->caught;
+        if (!quiet)
+        {
+            printf("%-60s sites=%7llu tried=%5llu caught=%5llu harmless=%4llu\n", b2_fault_rows[c].name,
+                   (unsigned long long)t->sites, (unsigned long long)t->tried, (unsigned long long)t->caught,
+                   (unsigned long long)t->harmless);
+        }
+        if (every_class && t->caught == 0u)
+        {
+            fprintf(stderr, "wf_opt_b2_test: no fault caught for '%s'\n", b2_fault_rows[c].name);
+            f.ok = false;
+        }
+    }
+    if (ran && f.ok)
+    {
+        printf("[FAULTS B2] PASS: %llu of %llu seeded faults rejected, the others changed nothing\n",
+               (unsigned long long)caught, (unsigned long long)tried);
+    }
+    free(st);
+    return ran && f.ok;
+}
