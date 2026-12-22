@@ -3499,7 +3499,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     {
                         (void)wf_opt_ssa_write_var(fc.ssa, vid, pv, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias);
                     }
-                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, (WfTyEx)(pids[pi] >> BUSTER_WF_PARAM_EX_SHIFT), poty, 0u);
+                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, wf_tyex_of(eng, pids[pi] >> BUSTER_WF_PARAM_EX_SHIFT), poty, 0u);
                 }
             }
         }
