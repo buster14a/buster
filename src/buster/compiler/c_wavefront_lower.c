@@ -11706,7 +11706,7 @@ static WfExprOut wf_eval_direct_call_after_materialize_cold(
     return result;
 }
 
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_UNLIKELY
 static WfExprOut wf_eval_always_inline_call_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase);
 

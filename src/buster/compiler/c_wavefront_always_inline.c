@@ -9,14 +9,17 @@
 // file-scope meaning back, and the body is lowered from a slice of the lazy tile. A body that can't stand inside another
 // function, or that is better off with registers of its own, is called as before.
 
+// These functions run once an expansion, hundreds of times in a unit that has any, and never in most units: away from the
+// hot text, but optimized for speed, which `cold` isn't.
+#define BUSTER_WF_AI_TEXT __attribute__((noinline, section(".text.unlikely.")))
+
 #define BUSTER_WF_AI_MAX_FNS 4095u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
-#define BUSTER_WF_AI_MAX_SLOTS 131072u
 #define BUSTER_WF_AI_MAX_DEFS 65535u
 #define BUSTER_WF_AI_MAX_DEPTH 8u
 // A longer body is called: its call is a small part of its time and its copies would be a large part of the text. These
 // two limits keep a program's text within 1% of what it is with calls, and fast ones as fast as with 512 and 1,024.
-#define BUSTER_WF_AI_MAX_TOKENS 96u
+#define BUSTER_WF_AI_MAX_TOKENS 48u
 // Nested calls multiply: BLAKE3's portable rounds hold 56 copies of one function. One outermost call expands this many
 // body tokens at most, then calls.
 #define BUSTER_WF_AI_MAX_CALL_TOKENS 256u
@@ -58,9 +61,8 @@ typedef struct WfAlwaysInline WfAlwaysInline;
 struct WfAlwaysInline
 {
     uint32_t unit;
-    uint32_t indexed; // the kept-back definitions that slots covers
-    uint32_t used;
-    uint32_t slot_mask;
+    uint32_t listed; // the kept-back definitions that def_names has the always_inline ones of
+    uint32_t def_count;
     uint32_t fn_count;
     uint32_t param_used;
     uint32_t tag_expansions;
@@ -69,72 +71,59 @@ struct WfAlwaysInline
     uint32_t fn_tokens;
     uint32_t depth;
     uint32_t active[BUSTER_WF_AI_MAX_DEPTH];
-    // A unit calls few of the functions its headers define, so a call finds its function by a look through these names,
-    // and the table of all definitions is read once a function.
+    // The functions read so far, then all definitions, by name. A unit calls few of the thousands that its headers define:
+    // a call looks through the first list, and the first call of a function through the second, 16 names at a time.
     uint32_t fn_names[BUSTER_WF_AI_MAX_FNS + 17u] __attribute__((aligned(64)));
-    uint16_t slots[BUSTER_WF_AI_MAX_SLOTS]; // by name: the definition's index plus one
+    uint32_t def_names[BUSTER_WF_AI_MAX_DEFS + 17u] __attribute__((aligned(64)));
+    uint16_t defs[BUSTER_WF_AI_MAX_DEFS + 1u];
     WfAlwaysInlineFn fns[BUSTER_WF_AI_MAX_FNS];
     uint32_t param_ids[BUSTER_WF_AI_MAX_PARAMS];
     uint32_t param_types[BUSTER_WF_AI_MAX_PARAMS];
 };
 
-static inline uint32_t wf_ai_hash(uint32_t name_id)
+// The place of name_id among the first count of names, or count. names is aligned and has 16 more after its last.
+static inline uint32_t wf_ai_find(const uint32_t* names, uint32_t count, uint32_t name_id)
 {
-    return (name_id * UINT32_C(0x9E3779B1)) >> 15;
-}
-
-// The slot of name_id, or the free one it would take.
-static uint16_t* wf_ai_slot(const WfEngine* eng, WfAlwaysInline* st, uint32_t name_id)
-{
-    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-    uint32_t at = wf_ai_hash(name_id) & st->slot_mask;
-    while (st->slots[at] != 0u && defs[st->slots[at] - 1u].name_id != name_id)
+    const __m512i want = _mm512_set1_epi32((int)name_id);
+    uint32_t result = count;
+    for (uint32_t i = 0u; i < count && result == count; i += 16u)
     {
-        at = (at + 1u) & st->slot_mask;
+        const uint32_t same = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)(names + i)), want);
+        const uint32_t at = i + _tzcnt_u32(same);
+        result = same != 0u && at < count ? at : result;
     }
-    return &st->slots[at];
+    return result;
 }
 
-// Brings the index up to the definitions kept back so far. The first call of a unit reads them all once, and a header
-// of intrinsics has thousands, so the table starts at twice their number. False when they are too many.
-BUSTER_WF_COLD
-static bool wf_ai_index_cold(const WfEngine* eng, WfAlwaysInline* st)
+// Brings def_names up to the definitions kept back so far. False when they are too many.
+BUSTER_WF_UNLIKELY_OZ
+static bool wf_ai_list_defs_cold(const WfEngine* eng, WfAlwaysInline* st)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
     const uint32_t count = eng->inl_def_count;
     const bool fits = count < BUSTER_WF_AI_MAX_DEFS;
-    if (fits && (st->slot_mask == 0u || st->used + (count - st->indexed) > st->slot_mask / 2u))
+    uint32_t n = st->def_count;
+    if (fits && st->listed == 0u)
     {
-        const uint32_t need = count * 2u < 256u ? 256u : count * 2u;
-        const uint32_t size = UINT32_C(1) << (32u - _lzcnt_u32(need - 1u));
-        const size_t bytes = (size_t)size * sizeof(uint16_t);
-        (void)madvise((void*)((uintptr_t)st->slots & ~(uintptr_t)4095u), bytes, BUSTER_WF_MADV_POPULATE_WRITE);
-        memset(st->slots, 0, bytes);
-        st->slot_mask = size - 1u;
-        st->used = 0u;
-        st->indexed = 0u;
+        // The list is written at once, and a page that faults costs several times one mapped here.
+        const uintptr_t start = (uintptr_t)st->def_names & ~(uintptr_t)4095u;
+        (void)madvise((void*)start, (uintptr_t)(st->def_names + count) - start, BUSTER_WF_MADV_POPULATE_WRITE);
     }
-    if (fits)
+    for (uint32_t i = st->listed; i < count && fits; i += 1u)
     {
-        // One at a time: an insertion's place depends on those before it.
-        for (uint32_t i = st->indexed; i < count; i += 1u)
-        {
-            if ((defs[i].inl_flags & BUSTER_WF_INL_ALWAYS) != 0u)
-            {
-                uint16_t* const slot = wf_ai_slot(eng, st, defs[i].name_id);
-                st->used += *slot == 0u ? 1u : 0u;
-                *slot = (uint16_t)(i + 1u);
-            }
-        }
-        st->indexed = count;
+        st->def_names[n] = defs[i].name_id;
+        st->defs[n] = (uint16_t)i;
+        n += (defs[i].inl_flags & BUSTER_WF_INL_ALWAYS) != 0u ? 1u : 0u;
     }
+    st->def_count = n;
+    st->listed = fits ? count : st->listed;
     return fits;
 }
 
 // Copies definition d's body into the lazy tile with its depths and masks. Returns the position of its `{`. The caller
 // has checked that it fits and gives lazy_tile_used back.
-BUSTER_WF_COLD
-static uint32_t wf_ai_place_body_cold(WfEngine* eng, const WfDeferredInline* d)
+BUSTER_WF_AI_TEXT
+static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
 {
     WfTile* const lt = eng->lazy_tile;
     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
@@ -215,8 +204,8 @@ static const uint8_t wf_ai_class[128] __attribute__((aligned(64))) = {
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok);
 
 // What the name at q of a body asks for: the flags it adds. Its caller's names are hidden.
-BUSTER_WF_COLD
-static uint32_t wf_ai_name_flags_cold(WfEngine* eng, WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t q)
+BUSTER_WF_AI_TEXT
+static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t q)
 {
     const uint8_t* const kinds = eng->lazy_tile->kind;
     const uint32_t id = eng->lazy_tile->data[q];
@@ -262,8 +251,8 @@ static uint32_t wf_ai_name_flags_cold(WfEngine* eng, WfAlwaysInline* st, const W
 }
 
 // Reads the body at base once: what it holds and where its last statement returns.
-BUSTER_WF_COLD
-static void wf_ai_read_body_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count, uint32_t ret_ty)
+BUSTER_WF_AI_TEXT
+static void wf_ai_read_body(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count, uint32_t ret_ty)
 {
     const WfTile* const lt = eng->lazy_tile;
     const uint8_t* const kinds = lt->kind;
@@ -310,7 +299,7 @@ static void wf_ai_read_body_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInli
         {
             const uint32_t q = i + (uint32_t)_tzcnt_u64(m);
             names |= UINT64_C(1) << (lt->data[q] & 63u);
-            flags |= wf_ai_name_flags_cold(eng, st, f, q);
+            flags |= wf_ai_name_flags(eng, st, f, q);
         }
     }
     flags |= (flags & WF_AI_TAGS) != 0u && braces > 1u ? WF_AI_NEW_TAGS : 0u;
@@ -338,8 +327,8 @@ static void wf_ai_read_body_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInli
 
 // Reads the function of definition def_idx: its parameters, then its body. The names of the function being lowered are
 // hidden meanwhile, as they are for its lazy parameter lists.
-BUSTER_WF_COLD
-static uint32_t wf_ai_read_fn_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
+BUSTER_WF_AI_TEXT
+static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
 {
     const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + def_idx;
     const uint32_t index = st->fn_count++;
@@ -392,8 +381,8 @@ static uint32_t wf_ai_read_fn_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t d
                 flags |= (st->param_types[f->param_off + a] & BUSTER_WF_TY_PTR_MASK) != 0u ? WF_AI_REACHES : 0u;
             }
             f->flags = (uint16_t)flags;
-            const uint32_t base = wf_ai_place_body_cold(eng, d);
-            wf_ai_read_body_cold(eng, st, f, base, d->tok_count, ret);
+            const uint32_t base = wf_ai_place_body(eng, d);
+            wf_ai_read_body(eng, st, f, base, d->tok_count, ret);
             f->flags &= (uint16_t)~WF_AI_BUSY;
             eng->lazy_tile_used = saved_used;
         }
@@ -406,18 +395,13 @@ static uint32_t wf_ai_read_fn_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t d
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok)
 {
     const uint32_t count = st->fn_count;
-    uint32_t result = count;
-    for (uint32_t i = 0u; i < count && result == count; i += 16u)
-    {
-        const uint32_t same = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)(st->fn_names + i)), _mm512_set1_epi32((int)name_id));
-        result = same != 0u && i + _tzcnt_u32(same) < count ? i + _tzcnt_u32(same) : result;
-    }
+    uint32_t result = wf_ai_find(st->fn_names, count, name_id);
     *ok = result < count;
     if (!*ok && eng->inl_def_count != 0u && count < BUSTER_WF_AI_MAX_FNS &&
-        (st->indexed == eng->inl_def_count || wf_ai_index_cold(eng, st)))
+        (st->listed == eng->inl_def_count || wf_ai_list_defs_cold(eng, st)))
     {
-        const uint32_t slot = *wf_ai_slot(eng, st, name_id);
-        *ok = slot != 0u;
+        const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
+        *ok = at < st->def_count;
         if (*ok)
         {
             const uint32_t saved_undo = eng->undo_count;
@@ -429,7 +413,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
                 wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
             }
             eng->local_scope_depth = 0u;
-            result = wf_ai_read_fn_cold(eng, st, slot - 1u);
+            result = wf_ai_read_fn(eng, st, st->defs[at]);
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
@@ -499,8 +483,8 @@ static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, 
 }
 
 // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.
-BUSTER_WF_COLD
-static void wf_ai_load_as_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
+BUSTER_WF_AI_TEXT
+static void wf_ai_load_as(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
 {
     const uint32_t vty = wf_val_type(v);
     if (wf_ty_is_float(ty) || wf_ty_is_float(vty) || wf_ty_is_ldouble(vty) || wf_ty_is_bool(ty) || wf_ty_is_i128(vty) ||
@@ -518,8 +502,8 @@ static void wf_ai_load_as_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
 
 // Evaluates the argument tokens [s, e) for a parameter of type pty and returns the parameter's binding. An argument that
 // nothing can change while the body runs is the parameter itself; any other is converted into a slot.
-BUSTER_WF_COLD
-static WfBind wf_ai_argument_cold(WfEngine* eng, const WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t s, uint32_t e, uint32_t pty)
+BUSTER_WF_AI_TEXT
+static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAlwaysInlineFn* f, uint32_t s, uint32_t e, uint32_t pty)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -589,7 +573,7 @@ static WfBind wf_ai_argument_cold(WfEngine* eng, const WfAlwaysInline* st, const
             }
             else
             {
-                wf_ai_load_as_cold(eng, v, pty, WF_REG_RAX);
+                wf_ai_load_as(eng, v, pty, WF_REG_RAX);
                 uint32_t store_size = 2u;
                 const uint32_t store = wf_store_op_for_type(pty, &store_size);
                 wf_emit_mop_fast(eng, wf_mop_pack(store, store_size, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
@@ -609,8 +593,8 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, uint32_t ex)
 
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
 // name may be another's, whose own meaning is then hidden from a body that doesn't use it.
-BUSTER_WF_COLD
-static void wf_ai_hide_caller_cold(WfEngine* eng, const WfAlwaysInlineFn* f)
+BUSTER_WF_AI_TEXT
+static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
 {
     const uint32_t mark = eng->undo_count;
     for (uint32_t u = 0u; u < mark; u += 1u)
@@ -649,8 +633,8 @@ static void wf_ai_hide_caller_cold(WfEngine* eng, const WfAlwaysInlineFn* f)
 }
 
 // The value v of a `return` as one of type ty in dst, or in the frame for a struct or vector.
-BUSTER_WF_COLD
-static WfVal wf_ai_returned_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
+BUSTER_WF_AI_TEXT
+static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
 {
     WfVal result = wf_val_pack(dst, 0u, ty, 0);
     const uint32_t vty = wf_val_type(v);
@@ -685,15 +669,15 @@ static WfVal wf_ai_returned_cold(WfEngine* eng, WfVal v, uint32_t ty, uint8_t ds
     }
     else
     {
-        wf_ai_load_as_cold(eng, v, ty, dst);
+        wf_ai_load_as(eng, v, ty, dst);
     }
     return result;
 }
 
 // Lowers the statements of the placed body from s to e, with the control state of the statement around the call kept: the
 // frames the body may write, of which a token opens one at most, behind the body's own.
-BUSTER_WF_COLD
-static void wf_ai_statements_cold(WfEngine* eng, uint32_t s, uint32_t e)
+BUSTER_WF_AI_TEXT
+static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
 {
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
@@ -741,7 +725,7 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     eng->fn_epilogue_label = label;
     eng->fn_return_jumps = false;
     eng->cleanup_count = 0u;
-    wf_ai_statements_cold(eng, base + 1u, end);
+    wf_ai_statements(eng, base + 1u, end);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)label));
     if (blocks)
     {
@@ -774,8 +758,8 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
 
 // The expansion of the call at p, whose arguments end at the `)` rp. It keeps what a call keeps: the registers of
 // save_mask are pushed and popped around it, and its value is in call_dst or in memory.
-BUSTER_WF_COLD
-static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32_t p, uint32_t rp, uint32_t save_mask, uint8_t call_dst)
+BUSTER_WF_AI_TEXT
+static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32_t p, uint32_t rp, uint32_t save_mask, uint8_t call_dst)
 {
     const WfAlwaysInlineFn* const f = &st->fns[fi];
     const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + f->def;
@@ -789,7 +773,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
         const uint32_t e = wf_ai_argument_end(caller, s, rp, p + 1u);
-        bound[a] = wf_ai_argument_cold(eng, st, f, s, e, st->param_types[f->param_off + a]);
+        bound[a] = wf_ai_argument(eng, st, f, s, e, st->param_types[f->param_off + a]);
         s = e + 1u;
     }
 
@@ -807,7 +791,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
     const WfTyEx saved_ex = eng->last_ty_extra;
-    wf_ai_hide_caller_cold(eng, f);
+    wf_ai_hide_caller(eng, f);
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
         const uint32_t word = st->param_ids[f->param_off + a];
@@ -823,7 +807,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
     st->fn_name = eng->cur_fn_name_id;
     st->depth += 1u;
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
-    const uint32_t base = wf_ai_place_body_cold(eng, d);
+    const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
     eng->tile = eng->lazy_tile;
     eng->tok_kind = eng->tile->kind;
@@ -848,12 +832,12 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
         const uint32_t ret = f->return_at != 0u ? base + f->return_at : end;
         if (ret > base + 1u)
         {
-            wf_ai_statements_cold(eng, base + 1u, ret);
+            wf_ai_statements(eng, base + 1u, ret);
         }
         result = wf_val_pack(dst, 0u, d->ret_ty, 0);
         if (ret + 1u < end - 1u)
         {
-            result = wf_ai_returned_cold(eng, wf_lower_expr_slice(eng, ret + 1u, end - 1u, dst), d->ret_ty, dst);
+            result = wf_ai_returned(eng, wf_lower_expr_slice(eng, ret + 1u, end - 1u, dst), d->ret_ty, dst);
         }
     }
     if (dst != call_dst && !wf_val_is_stack(result) && wf_val_reg(result) == dst)
@@ -898,7 +882,7 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
 
 // A direct call of an always_inline function, after wf_eval_direct_call_hot's set-up: its expansion, or the call it would
 // have been.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_PRESERVE_UNLIKELY
 static WfExprOut wf_eval_always_inline_call_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
 {
@@ -926,7 +910,7 @@ static WfExprOut wf_eval_always_inline_call_cold(
         // A wrong number of arguments is the call's to report.
         if (rp < end && nargs == st->fns[fi].nparams)
         {
-            result = (WfExprOut){ .v = wf_ai_expand_cold(eng, st, fi, p, rp, save_mask, call_dst), .next_p = rp + 1u, .cc = 0u };
+            result = (WfExprOut){ .v = wf_ai_expand(eng, st, fi, p, rp, save_mask, call_dst), .next_p = rp + 1u, .cc = 0u };
         }
     }
     if (result.cc != 0u)
