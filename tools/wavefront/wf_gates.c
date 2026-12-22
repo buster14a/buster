@@ -2906,24 +2906,25 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[9] = {
+    } steps[10] = {
         { NULL, false, "self.log", 120u, NULL },
         { "preamble", true, "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", false, "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", true, "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", true, "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", false, "self-driver.log", 300u, "driver options (rejected, ignored, include order, depfiles, manifest batch, ninja) PASS against clang" },
+        { "driver", true, "self-driver.log", 300u, "driver files (depfiles, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next) PASS against clang" },
         { "diag", true, "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
         { "attributes", true, "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "pptok", true, "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
+        { "options", true, "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier) PASS against clang" },
     };
-    char script[9][PATH_MAX];
-    char log[9][PATH_MAX];
-    pid_t pid[9];
+    char script[PATH_MAX];
+    char log[10][PATH_MAX];
+    pid_t pid[10];
     // The diagnostic pairs' report, a TSV of every run (#5636).
     char diag_report[PATH_MAX];
     snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < 9u; i += 1u)
+    for (uint32_t i = 0u; i < 10u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         char* av[8];
@@ -2935,14 +2936,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
         else if (!steps[i].suite)
         {
-            // The driver's checks take both drivers; the values, buster-wf-cc and clang.
-            snprintf(script[i], sizeof(script[i]), "%s/tests/wavefront/%s/check.sh", cfg->repo, steps[i].script);
+            // The one script left, the values'.
+            snprintf(script, sizeof(script), "%s/tests/wavefront/%s/check.sh", cfg->repo, steps[i].script);
             av[k++] = "/bin/sh";
-            av[k++] = script[i];
-            if (strcmp(steps[i].script, "driver") == 0)
-            {
-                av[k++] = (char*)cfg->wf_bin;
-            }
+            av[k++] = script;
             av[k++] = (char*)cfg->wf_cc_bin;
             av[k++] = (char*)cfg->clang_bin;
         }
@@ -2954,7 +2951,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             {
                 extra = diag_report;
             }
-            else if (strcmp(steps[i].script, "preamble") == 0)
+            else if (strcmp(steps[i].script, "preamble") == 0 || strcmp(steps[i].script, "options") == 0 || strcmp(steps[i].script, "driver") == 0)
             {
                 extra = cfg->wf_bin;
             }
@@ -2976,7 +2973,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < 9u; i += 1u)
+    for (uint32_t i = 0u; i < 10u; i += 1u)
     {
         const int rc = wf_wait_proc(pid[i]);
         if (rc != 0)
