@@ -364,6 +364,7 @@ static void write_fake_build(void)
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         "if [ \"${1:-}\" = print-output ]; then printf '%s/build/cmake/fixture/Release/compiler\\n' \"$PWD\"; exit 0; fi\n"
+        "if [ \"${1:-}\" = print-host-flags ]; then printf '%s\\0' -march=x86-64-v4 -mtune=znver5; exit 0; fi\n"
         "side=head\n"
         "if [ -f .git ]; then side=base; fi\n"
         "printf '%s %s\\n' \"$side\" \"$*\" >> \"$FIXTURE_LOG/calls\"\n"
@@ -393,6 +394,138 @@ static int copy_worker_into_repo(void)
     format_text(command, sizeof(command),
         "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"%s\" -o \"%s\"", source, path);
     return run_argv((char*[]) { "bash", "-c", command, NULL }, NULL);
+}
+
+// Builds HEAD and BASE, where it isn't empty, with a clang that only records its arguments in FIXTURE_LOG/clang: the
+// side before them, the output's directory left out. Returns the preparation's status.
+static int prepare_with_recorded_clang(const char* name, const char* base)
+{
+    reset_case(name);
+    export_env("GITHUB_EVENT_NAME", "pull_request");
+    export_env("AB_BASE_SHA", base);
+    char* arguments[] = { "bash", "-c", "PATH=\"$temporary/bin:$PATH\" \"$helper\" > \"$FIXTURE_LOG/output\" 2>&1", NULL };
+    return run_argv(arguments, NULL);
+}
+
+static void clean_recorded_builds(void)
+{
+    char* directory = env_line(getenv("GITHUB_ENV"), "BUSTER_BENCHMARK_BUILDS=");
+    char* arguments[] = { helper_path, "cleanup", directory, NULL };
+    if (run_argv(arguments, NULL) != 0)
+    {
+        fail_fixture("recorded builds' cleanup failed");
+    }
+    free(directory);
+}
+
+static char* commit_driver_flags(void)
+{
+    must_bash("git -C \"$repo\" add build.sh tools/wavefront && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm flags", "driver flags commit");
+    return cap_bash("git -C \"$repo\" rev-parse HEAD");
+}
+
+static void expect_recorded(const char* line)
+{
+    char command[8192];
+    format_text(command, sizeof(command), "test \"$(grep -cxF -- '%s' \"$FIXTURE_LOG/clang\")\" = 1 || { cat \"$FIXTURE_LOG/clang\" >&2; false; }", line);
+    must_bash(command, "a tree's drivers are built with its own flags");
+}
+
+// Each tree's drivers are built with that tree's drivers.flags and its build.sh's host flags (#5964). BEFORE has no
+// drivers.flags: it gets the fixed copy, and the log and the summary say so.
+static void driver_flags_cases(const char* before)
+{
+    must_bash("mkdir \"$temporary/bin\"", "recording clang's directory");
+    char path[4096];
+    format_text(path, sizeof(path), "%s/bin/clang", temporary);
+    write_text(path,
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "line=head\n"
+        "if [ -f .git ]; then line=base; fi\n"
+        "previous=\n"
+        "for word in \"$@\"; do\n"
+        "    if [ \"$previous\" = -o ]; then printf '#!/bin/sh\\n' > \"$word\"; chmod +x \"$word\"; word=${word##*/}; fi\n"
+        "    line+=\" $word\"\n"
+        "    previous=$word\n"
+        "done\n"
+        "printf '%s\\n' \"$line\" >> \"$FIXTURE_LOG/clang\"\n");
+    must_bash("chmod +x \"$temporary/bin/clang\"", "recording clang");
+    char summary[4096];
+    format_text(summary, sizeof(summary), "%s/summary", temporary);
+    export_env("GITHUB_STEP_SUMMARY", summary);
+    write_text(summary, "");
+    char list[4096];
+    format_text(list, sizeof(list), "%s/tools/wavefront/drivers.flags", repo);
+    write_text(list,
+        "# base\n"
+        "buster-wf compile -O1 -DBASE_WF\n"
+        "buster-wf link -no-pie -lm\n"
+        "buster-wf-cc compile -O1 -mllvm -base\n"
+        "buster-wf-cc link -static -Wl,-e,base\n");
+    char* base = commit_driver_flags();
+    write_text(list,
+        "# head\n"
+        "buster-wf compile -O3 -DHEAD_WF\n"
+        "buster-wf link -no-pie -lm\n"
+        "buster-wf-cc compile -O3 -mllvm -head -mllvm -more\n"
+        "buster-wf-cc link -static -Wl,-e,head\n");
+    must_bash("sed -i 's/-mtune=znver5/-mtune=znver6/' \"$repo/build.sh\"", "head's host flags");
+    char* head = commit_driver_flags();
+    if (prepare_with_recorded_clang("driver-flags", base) != 0)
+    {
+        fail_fixture("driver flags prepare failed");
+    }
+    expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O1 -DBASE_WF -static -Wno-unused-command-line-argument -Isrc tools/wavefront/wf_driver.c -o buster-wf -no-pie -lm");
+    expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O1 -mllvm -base -Isrc tools/wavefront/wf_cc.c -o buster-wf-cc -static -Wl,-e,base");
+    expect_recorded("head -march=x86-64-v4 -mtune=znver6 -O3 -DHEAD_WF -static -Wno-unused-command-line-argument -Isrc tools/wavefront/wf_driver.c -o buster-wf -no-pie -lm");
+    expect_recorded("head -march=x86-64-v4 -mtune=znver6 -O3 -mllvm -head -mllvm -more -Isrc tools/wavefront/wf_cc.c -o buster-wf-cc -static -Wl,-e,head");
+    must_bash("test ! -s \"$GITHUB_STEP_SUMMARY\" && ! grep -q 'fixed copy' \"$FIXTURE_LOG/output\"", "two trees with their own flags need no note");
+    clean_recorded_builds();
+
+    if (prepare_with_recorded_clang("driver-flags-before", before) != 0)
+    {
+        fail_fixture("prepare failed with a base from before drivers.flags");
+    }
+    // The fixed copy is the first drivers.flags' lists, whatever the file says now.
+    expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra "
+        "-mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement "
+        "-mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o buster-wf-cc -static -Wl,--wrap=__register_frame_info "
+        "-Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start");
+    expect_recorded("head -march=x86-64-v4 -mtune=znver6 -O3 -mllvm -head -mllvm -more -Isrc tools/wavefront/wf_cc.c -o buster-wf-cc -static -Wl,-e,head");
+    must_bash("test \"$(cat \"$GITHUB_STEP_SUMMARY\")\" = \"$(grep 'fixed copy' \"$FIXTURE_LOG/output\")\" && "
+        "grep -q \"^The base's .* fixed copy\" \"$GITHUB_STEP_SUMMARY\" && "
+        "directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' \"$GITHUB_ENV\") && "
+        "test \"$(\"$helper\" driver-flags \"$directory/base\")\" = 'fixed copy' && "
+        "test \"$(\"$helper\" driver-flags \"$repo\")\" = tree", "the report names the tree with the fixed copy");
+    clean_recorded_builds();
+
+    // A list that is there and can't be used fails, and never falls back.
+#define BUSTER_FIXTURE_FLAGS "buster-wf compile -O3\nbuster-wf link -lm\nbuster-wf-cc link -static\n"
+#define BUSTER_FIXTURE_TEN " -a -a -a -a -a -a -a -a -a -a"
+    static const char* const broken[] = {
+        "",
+        BUSTER_FIXTURE_FLAGS,
+        BUSTER_FIXTURE_FLAGS "buster-wf-cc compile\n",
+        BUSTER_FIXTURE_FLAGS "buster-wf-cc compile -O3\nbuster-wf-cc compile -O2\n",
+        BUSTER_FIXTURE_FLAGS "buster-wf-cc compile -O3\nbuster-wf-cc flags -O2\n",
+        BUSTER_FIXTURE_FLAGS "buster-wf-cc compile" BUSTER_FIXTURE_TEN BUSTER_FIXTURE_TEN BUSTER_FIXTURE_TEN BUSTER_FIXTURE_TEN BUSTER_FIXTURE_TEN "\n",
+    };
+    for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i += 1)
+    {
+        write_text(list, broken[i]);
+        char name[64];
+        format_text(name, sizeof(name), "driver-flags-broken-%zu", i);
+        if (prepare_with_recorded_clang(name, "") == 0 || nonempty(getenv("GITHUB_ENV")))
+        {
+            fail_fixture("unusable driver flags %zu were accepted", i);
+        }
+        must_bash("grep -q 'drivers.flags has no usable list' \"$FIXTURE_LOG/output\"", "unusable driver flags are named");
+    }
+    one_worktree(repo);
+    unsetenv("GITHUB_STEP_SUMMARY");
+    free(base);
+    free(head);
 }
 
 int main(void)
@@ -859,6 +992,7 @@ int main(void)
     }
     one_worktree(source_repo);
     free(source_directory);
+    driver_flags_cases(base_sha);
     free(base_sha);
     free(new_sha);
     free(base_config);

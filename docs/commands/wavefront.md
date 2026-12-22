@@ -206,12 +206,17 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
-clang -O3 -g "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -no-pie -lm
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
+
+The first two lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
+for each driver ([#5964](https://github.com/buster14a/buster/issues/5964)). `wf_gates`, `tools/ci/build-benchmarks.c` and
+CI's analyzer job read that file, so change a flag there and copy it here: the selector's self-test
+(`tools/ci/changes.c`) fails when the two differ. To compare a flag change by hand, build each tree with its own list.
 
 `zen5` is the Zen 5 version's flags ([#5827](https://github.com/buster14a/buster/issues/5827)): `-march=x86-64-v4`,
 `host_isa.h`'s other features and `-mtune=znver5`, `cmake/BusterSettings.cmake`'s for `BUSTER_HOST_ARCH=znver5` and
@@ -224,7 +229,7 @@ CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
 it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
-and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465). The engine builds with
+and its analysis covers `wf_cc.c` and `wf_driver.c` with their lists' compile flags (#5465). The engine builds with
 `-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
 does not assume the trampoline clobbers nothing (#5746).
 `-fno-pie`: the drivers are linked at a fixed address, and clang compiles for any address by default. With it a table's
@@ -239,8 +244,10 @@ changes: a removed one fails the build, but one whose meaning changes fails noth
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
-and `wf_bench` with the Zen 5 version's flags alongside the Release compiler and `buster-ld` on
-the 9700X; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
+and `wf_bench` alongside the Release compiler and `buster-ld` on
+the 9700X, each tree with its own `drivers.flags` and its own `build.sh`'s host flags, so a paired run measures a flag
+change (#5964). A tree from before `drivers.flags` gets a fixed copy of the flags the file started with, and the report
+says so; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
 binaries for its campaign consumers (#5469). The 9700X campaign runs `wf_gates`
 natively in `benchmark-prepare` and measures `wf_bench` on the pinned corpora in
 its `wavefront` block; `/bench wavefront` uses the same corpora in paired
@@ -2003,10 +2010,12 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
   pads="0 528 1056 1584 2112 2640 3168 3696"
   for arm in base head; do
+    read -r -a compile < <(sed -n 's/^buster-wf-cc compile //p' $arm/tools/wavefront/drivers.flags)
+    read -r -a link < <(sed -n 's/^buster-wf-cc link //p' $arm/tools/wavefront/drivers.flags)
     for n in $pads; do
-      clang -O3 "${zen5[@]}" -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/tools/wavefront/wf_cc.c -o build/$arm-p$n.o
+      clang "${zen5[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/tools/wavefront/wf_cc.c -o build/$arm-p$n.o
       clang -DWF_PAD_BYTES=$n -c $arm/tools/wavefront/wf_pad.c -o build/$arm-pad$n.o
-      clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n
+      clang build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n "${link[@]}"
     done
   done
   build/wf_bench --check-placements $(printf 'build/base-cc-p%s ' $pads) ::: $(printf 'build/head-cc-p%s ' $pads)

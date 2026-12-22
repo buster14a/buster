@@ -194,6 +194,16 @@ pinned to it; the checker comparison (`build.sh shifts
 --checker-placements`), the Tier 1 comparison and the pragma oracle it also
 prepared went with the C compile path (#5156).
 
+Each tree's wavefront drivers are built with that tree's flags (#5964): the
+lists in its `tools/wavefront/drivers.flags`, and the host target's as its own
+`build.sh print-host-flags` prints them. A change to either is measured like a
+change to the source. A tree from before `drivers.flags` gets a fixed copy of
+the flags the file started with. The log and the job summary then say so, as do
+`/bench`'s table and the bundle's `records/preparation.tsv`
+(`head_wavefront_flags`, `base_wavefront_flags`: `tree` or `fixed copy`). A list that
+is there and can't be read fails the build. `build-benchmarks driver-flags DIR`
+prints which of the two a tree has.
+
 The base worktree remains alive until the benchmark job's final cleanup step;
 executables may still need their revision's source-tree resources. Failed
 preparation removes it immediately. The cleanup step is idempotent and runs

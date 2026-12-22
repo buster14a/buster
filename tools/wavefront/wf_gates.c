@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "wf_driver_flags.h"
 
 typedef struct WfGateCfg WfGateCfg;
 // The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 and vector (#5827);
@@ -67,6 +68,11 @@ struct WfGateCfg
     char host_flag_text[1024];
     char* host_flags[32];
     uint32_t host_flag_count;
+    // buster-wf's and buster-wf-cc's own flags, from the tree's drivers.flags (#5964).
+    char wf_flag_text[8192];
+    char cc_flag_text[8192];
+    WfDriverFlags wf_flags;
+    WfDriverFlags cc_flags;
     // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
     // fetch-raddebugger.sh's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
     // with --rad-system-headers (taken when rad_root/headers/gui is absent) this host's, as on a hosted Ubuntu runner.
@@ -772,6 +778,16 @@ static uint32_t wf_host_args(const WfGateCfg* cfg, char** av, uint32_t k)
     return k;
 }
 
+// Appends LIST's flags to AV at K; returns the new count.
+static uint32_t wf_flag_args(const WfFlagList* list, char** av, uint32_t k)
+{
+    for (uint32_t i = 0u; i < list->count; i += 1u)
+    {
+        av[k++] = list->items[i];
+    }
+    return k;
+}
+
 // A RAD Debugger unit's compile line after its compiler and leading options, from AV's K on: the Linux build's
 // defines, the include options of cfg's layout, the unit (relative to the tree's build directory, the compiles'
 // working directory) and its object, then NULL. Returns the count without the NULL.
@@ -1335,58 +1351,28 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
     snprintf(opt_cc_undef, sizeof(opt_cc_undef), "%s/wf_opt_cc.undef", cfg->tmp_dir);
 
-    // The compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (the guide's one
-    // command as compile and link, so that the object can be looked at in between), the ASan+UBSan driver, whose
+    // The compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (drivers.flags' two
+    // lists as compile and link, so that the object can be looked at in between), the ASan+UBSan driver, whose
     // build also fails any compile with a branch to a label that is never placed (#4961), buster-ld, from this
     // tree with the build's production semantics (-fwrapv, unsigned char, no strict aliasing) so that it is never
     // stale (#5398), the MSan and TSan drivers when their gates run (#5467), and buster-wf-opt + opt tests (#5522/#5523/#5524).
-    char* av[21][64];
+    // A row holds the host target's flags, a driver's two lists and 16 arguments more.
+    char* av[21][16u + sizeof(cfg->host_flags) / sizeof(cfg->host_flags[0]) + 2u * BUSTER_WF_DRIVER_FLAGS_MAX];
     uint32_t k = 0u;
     av[0][k++] = (char*)cfg->clang_bin;
-    av[0][k++] = "-O3";
     av[0][k++] = "-g";
     k = wf_host_args(cfg, av[0], k);
-    av[0][k++] = "-fno-strict-aliasing";
-    av[0][k++] = "-Wall";
-    av[0][k++] = "-Wextra";
-    av[0][k++] = "-Werror";
-    av[0][k++] = "-mllvm";
-    av[0][k++] = "-enable-ipra";
-    av[0][k++] = "-mllvm";
-    av[0][k++] = "-phi-node-folding-threshold=8";
-    av[0][k++] = "-mllvm";
-    av[0][k++] = "-two-entry-phi-node-folding-threshold=16";
-    av[0][k++] = "-mllvm";
-    av[0][k++] = "-enable-ext-tsp-block-placement";
-    av[0][k++] = "-mllvm";
-    av[0][k++] = "-inline-threshold=100";
-    av[0][k++] = "-fno-pie";
-    av[0][k++] = "-no-pie";
+    k = wf_flag_args(&cfg->wf_flags.compile, av[0], k);
     av[0][k++] = src_inc;
     av[0][k++] = drv_c;
     av[0][k++] = "-o";
     av[0][k++] = (char*)cfg->wf_bin;
-    av[0][k++] = "-lm";
+    k = wf_flag_args(&cfg->wf_flags.link, av[0], k);
     av[0][k] = NULL;
     k = 0u;
     av[1][k++] = (char*)cfg->clang_bin;
-    av[1][k++] = "-O3";
     k = wf_host_args(cfg, av[1], k);
-    av[1][k++] = "-fno-strict-aliasing";
-    av[1][k++] = "-Wall";
-    av[1][k++] = "-Wextra";
-    av[1][k++] = "-Werror";
-    av[1][k++] = "-mllvm";
-    av[1][k++] = "-enable-ipra";
-    av[1][k++] = "-mllvm";
-    av[1][k++] = "-phi-node-folding-threshold=8";
-    av[1][k++] = "-mllvm";
-    av[1][k++] = "-two-entry-phi-node-folding-threshold=16";
-    av[1][k++] = "-mllvm";
-    av[1][k++] = "-enable-ext-tsp-block-placement";
-    av[1][k++] = "-mllvm";
-    av[1][k++] = "-inline-threshold=100";
-    av[1][k++] = "-fno-pie";
+    k = wf_flag_args(&cfg->cc_flags.compile, av[1], k);
     av[1][k++] = src_inc;
     av[1][k++] = "-c";
     av[1][k++] = cc_c;
@@ -1416,7 +1402,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[3][k++] = (char*)cfg->clang_bin;
     av[3][k++] = "-O3";
     k = wf_host_args(cfg, av[3], k);
+    // CMake's static link (cmake/BusterSettings.cmake): the define gives buster_ld.c the wrapped functions (#5964).
+    av[3][k++] = "-DBUSTER_HOST_STATIC=1";
     av[3][k++] = "-static";
+    av[3][k++] = "-Wl,--wrap=__register_frame_info,--wrap=__deregister_frame_info";
     av[3][k++] = "-Wl,-e,buster_ld_entry";
     av[3][k++] = "-fwrapv";
     av[3][k++] = "-funsigned-char";
@@ -1771,10 +1760,9 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
             "sh", cc_obj, cc_undef, NULL,
         };
-        char* argv_link[] = {
-            (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
-            "-Wl,-e,wf_cc_start", cc_obj, "-o", (char*)cfg->wf_cc_bin, NULL,
-        };
+        char* argv_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
+        k = wf_flag_args(&cfg->cc_flags.link, argv_link, 4u);
+        argv_link[k] = NULL;
         if (wf_run_proc(argv_undef, cfg->repo, NULL, log[1], log[1], NULL, 0u, 60u) != 0)
         {
             fprintf(stderr, "[build] FAIL: buster-wf-cc asks glibc for functions that c_wavefront_sys.h does not gate:\n");
@@ -5665,6 +5653,22 @@ static bool wf_host_target(WfGateCfg* cfg, const char* arch, const char* flags)
     return result;
 }
 
+// The drivers' own flags, from the tree's drivers.flags.
+static bool wf_driver_flags(WfGateCfg* cfg)
+{
+    char path[PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/" BUSTER_WF_DRIVER_FLAGS_PATH, cfg->repo);
+    const bool result = wf_driver_flags_read(path, cfg->wf_flag_text, sizeof(cfg->wf_flag_text)) &&
+                        wf_driver_flags_parse(cfg->wf_flag_text, "buster-wf", &cfg->wf_flags) &&
+                        wf_driver_flags_read(path, cfg->cc_flag_text, sizeof(cfg->cc_flag_text)) &&
+                        wf_driver_flags_parse(cfg->cc_flag_text, "buster-wf-cc", &cfg->cc_flags);
+    if (!result)
+    {
+        fprintf(stderr, "fatal: %s isn't the drivers' flag lists\n", path);
+    }
+    return result;
+}
+
 // Every input a selected gate reads, before any gate runs (#5466): a missing corpus, script or tree fails the run
 // naming it, never skips the gate or a unit of it. Also sets up the RAD Debugger's layout and build directory.
 static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
@@ -5905,7 +5909,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "fatal: cannot create %s\n", cfg.tmp_dir);
         result = 1;
     }
-    else if (!wf_host_target(&cfg, arch, host_flags))
+    else if (!wf_host_target(&cfg, arch, host_flags) || !wf_driver_flags(&cfg))
     {
         result = 1;
     }
