@@ -6,9 +6,10 @@ in registers: the IR's rows, the machine records, the registers, the spill slots
 are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
 
-Three things need it: [SPMD code](spmd.md), whose S1 builds it; a loop engine that vectorizes with masks, if there is
-one; and C's own `__m256i`, `__m512i` and vector types. Today a 16-byte vector is in a register
-([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory, and a mask is an integer.
+Three things need it: [SPMD code](spmd.md), whose S1 builds it; the loop vectorizer of
+[#6091](https://github.com/buster14a/buster/issues/6091); and C's own `__m256i`, `__m512i` and vector types. Today a
+16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory, and
+a mask is an integer.
 
 **Wide** means 32 or 64 bytes here. B1 turns C into the IR, K-Match selects machine records, K-RA allocates registers,
 K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-RA with their checker.
@@ -473,8 +474,8 @@ Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`
 | --- | --- | --- | --- |
 | **1a** | Registers, both sizes of slots, saves at whole width, eviction of masks, the checker's rules, a fixture for values across `wf_ke_x86_wide`. No new operations | S1 | The objects of SQLite, Lua and RAD byte for byte the same. Compile time within 1% |
 | **1b** | The table, the features, masks, K-Emit, K-Enc, both interpreters, `vzeroupper` and VEX forms | S1 | S1's gate in [the SPMD contract](spmd.md#milestones), and the cases above |
-| **2** | Loops: K-Gang, and a loop engine if there is one | Their own plans | Theirs |
-| **3** | C's `__m256i`, `__m512i`, vector types and builtins in registers, on [#5849](https://github.com/buster14a/buster/issues/5849)'s convention. After inlining, since each `_mm512_add_epi32` is a call until then | Unclaimed | #5994's 32-byte loop at most 1.25 times clang's cycles at the same `-march`. It is 7.7 times today, both for baseline |
+| **2** | Loops: K-Gang ([#6082](https://github.com/buster14a/buster/issues/6082)) and the loop vectorizer ([#6091](https://github.com/buster14a/buster/issues/6091)) | Their own plans | Theirs |
+| **3** | C's `__m256i`, `__m512i`, vector types and builtins in registers, on [#5849](https://github.com/buster14a/buster/issues/5849)'s convention. After inlining ([#6090](https://github.com/buster14a/buster/issues/6090)), since each `_mm512_add_epi32` is a call until then | Unclaimed | #5994's 32-byte loop at most 1.25 times clang's cycles at the same `-march`. It is 7.7 times today, both for baseline |
 | **4** | More blends folded into their operations. Three-operand forms for scalars with AVX | Unclaimed | Runtime on the 9700X |
 
 Every stage keeps 1a's gate for code without wide values. Stage 1a has no other effect to measure than its compile time.
