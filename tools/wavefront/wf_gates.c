@@ -728,11 +728,11 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467) and the csmith gate (#5524) run only where the list names them: `all` is the twelve gates every pull request
-// runs, msan and tsan are the merge queue's items, and csmith, which needs Csmith, runs beside tsan.
+// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the twelve gates every
+// pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, runs beside tsan, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
-    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0;
+    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "gen") == 0;
     const bool every = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
     return ((every && !explicit_only) || wf_list_holds(cfg->only, name)) && !wf_list_holds(cfg->except, name);
 }
@@ -1131,7 +1131,7 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,tsan,csmith",
+    BUSTER_WF_PROGRAM_GATES ",objcheck,tsan,csmith,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
@@ -1152,7 +1152,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "objcheck,csmith",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "msan", "tsan", "csmith",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "msan", "tsan", "csmith", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -6106,6 +6106,7 @@ static int wf_gates_main(int argc, char** argv)
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },
+            { "gen", wf_gate_gen },
         };
 
         bool all_ok = true;

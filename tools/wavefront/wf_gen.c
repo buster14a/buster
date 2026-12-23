@@ -1,0 +1,2761 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Generated C expressions and initializers, from a compiler under test against clang and gcc (#5638).
+//
+//   wf_gen run --mode init|expr --cases A..B [options]    the cases A to B; what fails is shrunk and printed with its token
+//   wf_gen replay TOKEN [options]                         one program, and what each compiler makes of it
+//   wf_gen self-test [options]                            a sound compiler passes, and planted faults are found and shrunk
+//
+// Options: --wf-cc BIN, --wf-arg ARG (repeated: the arguments that BIN gets first, such as --wf-opt and -O2), --clang BIN, --gcc BIN,
+// --known FILE, --no-shrink, --jobs N, --dir DIR (kept).
+//
+// The tape. Every random choice is a small integer that gen_pick takes from a tape, and 0 is always the simplest choice. A case's
+// number seeds its tape. A program is a function of its tape alone, so the tape, written as a token, replays it, and a failure
+// shrinks by editing the integers and generating again: every candidate is a valid program too (gen_shrink). A tape that ends
+// goes on with zeros. The idea is that of std/tape.blood in github.com/anomalyco/blood; nothing is copied from it.
+//
+// A case is one line of a unit with a function f<N>(out), which writes what it observed and returns how many bytes that is:
+//   init   an object's bytes, from a random type and an initializer for it: file-scope, static local or automatic.
+//   expr   an expression's value and that of each variable that it assigns, eight bytes each. The generator evaluates each node as
+//          it draws it and takes another operator where the result would be undefined, so a program is defined by construction,
+//          and clang and gcc must both give the generator's value.
+//
+// The judge (gen_judge) puts many cases in a unit. clang and gcc drop the lines that they refuse. The compiler under test must
+// accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
+// behind a signal handler. Before each case the stack is filled with a byte that differs from compiler to compiler, so a byte
+// that C leaves unspecified (padding of an automatic object) differs between clang and gcc, and isn't compared. Pointers are
+// replaced by what they point to. What fails is judged again in a unit of its own, since one wrong case can damage another.
+//
+// --known has `MODE TAB CASE TAB RESULT TAB #ISSUE` for each failure that is known, RESULT being wrong, crash or refused. A
+// failure that it doesn't list fails the run, and so does a listed one that is right, that fails in another way, or that the run
+// leaves out. A run whose compilers completed fewer than half of its cases fails.
+//
+// Layout: processes and files; the tape and text; initializers (gen_init); expressions (gen_expr); programs (gen_program); the
+// judge; shrinking; runs (gen_run); the faulty compiler and the self-test; main.
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define BUSTER_GEN_TAPE 1024u
+#define BUSTER_GEN_DIGITS 62u // a choice is one letter or digit of a token
+#define BUSTER_GEN_TEXT (96u * 1024u)
+#define BUSTER_GEN_UNIT 200u // cases in a unit
+#define BUSTER_GEN_SPANS 512u
+#define BUSTER_GEN_NODES 256u
+#define BUSTER_GEN_VARS 128u
+#define BUSTER_GEN_SLOTS (BUSTER_GEN_VARS + 1u) // an expression's value and its variables'
+#define BUSTER_GEN_OUT 65536u
+#define BUSTER_GEN_ARGS 16u
+#define BUSTER_GEN_JOBS 64u
+#define BUSTER_GEN_KNOWN 4096u
+#define BUSTER_GEN_SEEN 65536u
+#define BUSTER_GEN_REASON 200u
+#define BUSTER_GEN_SECONDS 60u
+#define BUSTER_GEN_IMAGE "-Wl,-Ttext-segment=0x5a000000" // no constant that a program can hold has these bytes, so none looks like an address; lld has no such option
+#define BUSTER_GEN_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+
+typedef enum GenMode GenMode;
+enum GenMode
+{
+    GEN_INIT,
+    GEN_EXPR,
+};
+
+static const char* const gen_mode_names[] = { "init", "expr" };
+
+typedef struct GenCfg GenCfg;
+struct GenCfg
+{
+    char self[PATH_MAX];
+    const char* wf_cc;
+    const char* wf_args[BUSTER_GEN_ARGS];
+    uint32_t wf_arg_count;
+    const char* clang;
+    const char* gcc;
+    const char* known;
+    const char* token;
+    char dir[PATH_MAX - 512];
+    bool keep_dir;
+    uint32_t shrink; // the failures to shrink at most, the first ones
+    bool quiet;
+    GenMode mode;
+    bool has_mode;
+    bool has_cases;
+    uint32_t first;
+    uint32_t last;
+    uint32_t jobs;
+};
+
+// ---------------------------------------------------------------------------
+// 1. Processes and files
+// ---------------------------------------------------------------------------
+
+// ARGV's exit status, 128 and its signal, or -1. OUT gets what it prints and ERR its messages.
+static int gen_exec(char* const argv[], const char* out, const char* err, uint32_t seconds)
+{
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const int in = open("/dev/null", O_RDONLY);
+        const int fd_out = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const int fd_err = open(err, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in >= 0 && fd_out >= 0 && fd_err >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(fd_out, STDOUT_FILENO) >= 0 && dup2(fd_err, STDERR_FILENO) >= 0)
+        {
+            (void)alarm(seconds);
+            (void)execvp(argv[0], argv);
+        }
+        _exit(127);
+    }
+    int status = -1;
+    pid_t got = -1;
+    do
+    {
+        got = pid > 0 ? waitpid(pid, &status, 0) : -1;
+    }
+    while (got < 0 && pid > 0 && errno == EINTR);
+    return got != pid || pid <= 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+}
+
+// PATH's bytes with a NUL after them, or NULL.
+static char* gen_read(const char* path, size_t* bytes)
+{
+    char* data = NULL;
+    *bytes = 0u;
+    FILE* const file = fopen(path, "rb");
+    struct stat st;
+    if (file != NULL && fstat(fileno(file), &st) == 0)
+    {
+        data = malloc((size_t)st.st_size + 1u);
+        if (data != NULL)
+        {
+            *bytes = fread(data, 1u, (size_t)st.st_size, file);
+            data[*bytes] = '\0';
+        }
+    }
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    return data;
+}
+
+// Removes DIR, which this program made, and what is in it: files, and directories that hold only files.
+static void gen_remove_dir(const char* dir, uint32_t depth)
+{
+    DIR* const d = opendir(dir);
+    const struct dirent* entry = NULL;
+    while (d != NULL && (entry = readdir(d)) != NULL)
+    {
+        if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0 && unlinkat(dirfd(d), entry->d_name, 0) != 0 && depth > 0u)
+        {
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+            gen_remove_dir(path, depth - 1u);
+        }
+    }
+    if (d != NULL)
+    {
+        (void)closedir(d);
+    }
+    (void)rmdir(dir);
+}
+
+// ---------------------------------------------------------------------------
+// 2. The tape and text
+// ---------------------------------------------------------------------------
+
+typedef struct GenTape GenTape;
+struct GenTape
+{
+    uint8_t draws[BUSTER_GEN_TAPE];
+    uint32_t count; // choices given; after them come random ones, or zeros
+    uint32_t at;
+    uint64_t random; // 0: no random choices
+};
+
+// The choices that a node of a program took. Shrinking removes a node, or puts one of its inner nodes in its place.
+typedef struct GenSpan GenSpan;
+struct GenSpan
+{
+    uint32_t begin;
+    uint32_t end;
+};
+
+// A type of the init mode: a scalar, an array of `child`, or a record whose members are linked from `child` by `next`.
+typedef enum GenKind GenKind;
+enum GenKind
+{
+    GEN_SCALAR,
+    GEN_BITS,
+    GEN_PAD_BITS, // an unnamed bit-field, which no initializer reaches
+    GEN_ARRAY,
+    GEN_STRUCT,
+    GEN_UNION,
+};
+
+typedef struct GenNode GenNode;
+struct GenNode
+{
+    GenKind kind;
+    uint32_t scalar; // an index of gen_scalars
+    uint32_t count;  // elements, or a bit-field's width
+    uint32_t child;
+    uint32_t next;
+    bool named;
+    bool packed;
+};
+
+typedef struct GenVar GenVar;
+struct GenVar
+{
+    char name[40];
+    uint8_t type;
+    bool assigned;
+    bool local;
+    __int128 i;
+    double f;
+};
+
+typedef struct Gen Gen;
+struct Gen
+{
+    GenTape* tape;
+    uint32_t id;
+    bool overflow; // a limit was reached: the program is left out
+    GenSpan spans[BUSTER_GEN_SPANS];
+    uint32_t span_count;
+
+    char* text; // the case's line
+    size_t length;
+
+    GenNode nodes[BUSTER_GEN_NODES]; // init; node 0 is none
+    uint32_t node_count;
+    bool automatic;
+
+    GenVar vars[BUSTER_GEN_VARS]; // expr
+    uint32_t var_count;
+    bool live;     // the node being drawn is evaluated: not in an arm that isn't taken
+    char* globals; // declarations before and in the function
+    size_t globals_length;
+    char* locals;
+    size_t locals_length;
+    char* strings; // the nodes' text
+    size_t strings_length;
+    uint64_t expect[BUSTER_GEN_SLOTS];
+    uint32_t expect_count;
+};
+
+static uint64_t gen_random(uint64_t* state)
+{
+    *state += UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t z = *state;
+    z = (z ^ (z >> 30u)) * UINT64_C(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27u)) * UINT64_C(0x94d049bb133111eb);
+    return z ^ (z >> 31u);
+}
+
+static void gen_seed(GenTape* tape, GenMode mode, uint32_t number)
+{
+    memset(tape, 0, sizeof(*tape));
+    tape->random = ((uint64_t)number << 8u) | ((uint64_t)mode << 1u) | 1u;
+}
+
+// A choice below N. A given choice that is too large for this place becomes 0.
+static uint32_t gen_pick(Gen* g, uint32_t n)
+{
+    GenTape* const t = g->tape;
+    uint32_t value = 0u;
+    if (t->at < BUSTER_GEN_TAPE)
+    {
+        if (t->at < t->count)
+        {
+            value = t->draws[t->at] < n ? t->draws[t->at] : 0u;
+        }
+        else if (t->random != 0u)
+        {
+            value = (uint32_t)(gen_random(&t->random) % n);
+        }
+        t->draws[t->at] = (uint8_t)value;
+        t->at += 1u;
+    }
+    else
+    {
+        g->overflow = true;
+    }
+    return value;
+}
+
+static void gen_span(Gen* g, uint32_t begin)
+{
+    if (g->span_count < BUSTER_GEN_SPANS && g->tape->at > begin)
+    {
+        g->spans[g->span_count] = (GenSpan){
+            .begin = begin,
+            .end = g->tape->at,
+        };
+        g->span_count += 1u;
+    }
+}
+
+// Appends to one of the program's buffers of BUSTER_GEN_TEXT bytes.
+static void __attribute__((format(printf, 4, 5))) gen_put(Gen* g, char* text, size_t* length, const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    const size_t room = BUSTER_GEN_TEXT - *length;
+    const int n = vsnprintf(text + *length, room, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= room)
+    {
+        g->overflow = true;
+        text[*length] = '\0';
+    }
+    else
+    {
+        *length += (size_t)n;
+    }
+}
+
+#define BUSTER_GEN_PUT(g, ...) gen_put((g), (g)->text, &(g)->length, __VA_ARGS__)
+
+static char gen_digit(uint32_t value)
+{
+    return "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[value % BUSTER_GEN_DIGITS];
+}
+
+// `init:` or `expr:`, and a digit for each choice. The zeros at the end are left out.
+static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TAPE + 8u])
+{
+    uint32_t n = (uint32_t)sprintf(out, "%s:", gen_mode_names[mode]);
+    for (uint32_t i = 0u; i < tape->count; i += 1u)
+    {
+        out[n] = gen_digit(tape->draws[i]);
+        n += 1u;
+    }
+    out[n] = '\0';
+}
+
+static bool gen_parse_token(const char* token, GenMode* mode, GenTape* tape)
+{
+    memset(tape, 0, sizeof(*tape));
+    bool ok = strncmp(token, "init:", 5u) == 0 || strncmp(token, "expr:", 5u) == 0;
+    *mode = token[0] == 'i' ? GEN_INIT : GEN_EXPR;
+    for (const char* p = token + 5; ok && *p != '\0'; p += 1)
+    {
+        uint32_t value = 0u;
+        while (value < BUSTER_GEN_DIGITS && gen_digit(value) != *p)
+        {
+            value += 1u;
+        }
+        ok = value < BUSTER_GEN_DIGITS && tape->count < BUSTER_GEN_TAPE;
+        if (ok)
+        {
+            tape->draws[tape->count] = (uint8_t)value;
+            tape->count += 1u;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Initializers
+// ---------------------------------------------------------------------------
+
+typedef enum GenClass GenClass;
+enum GenClass
+{
+    GEN_CLASS_INT,
+    GEN_CLASS_UNSIGNED,
+    GEN_CLASS_BOOL,
+    GEN_CLASS_FLOAT,
+    GEN_CLASS_POINTER,
+    GEN_CLASS_STRING,
+};
+
+typedef struct GenScalar GenScalar;
+struct GenScalar
+{
+    const char* name;
+    GenClass class;
+};
+
+static const GenScalar gen_scalars[] = {
+    { "int", GEN_CLASS_INT },
+    { "char", GEN_CLASS_INT },
+    { "unsigned char", GEN_CLASS_UNSIGNED },
+    { "short", GEN_CLASS_INT },
+    { "unsigned short", GEN_CLASS_UNSIGNED },
+    { "unsigned", GEN_CLASS_UNSIGNED },
+    { "long", GEN_CLASS_INT },
+    { "unsigned long", GEN_CLASS_UNSIGNED },
+    { "_Bool", GEN_CLASS_BOOL },
+    { "float", GEN_CLASS_FLOAT },
+    { "double", GEN_CLASS_FLOAT },
+    { "long double", GEN_CLASS_FLOAT },
+    { "int *", GEN_CLASS_POINTER },
+    { "const char *", GEN_CLASS_STRING },
+};
+
+#define BUSTER_GEN_CHAR 1u // gen_scalars' index of char
+
+// Types of bit-fields, as indexes of gen_scalars.
+static const uint8_t gen_bit_types[] = { 0u, 5u, 2u, 6u, 8u };
+
+static uint32_t gen_node(Gen* g, GenKind kind)
+{
+    uint32_t index = 0u;
+    if (g->node_count < BUSTER_GEN_NODES)
+    {
+        index = g->node_count;
+        g->node_count += 1u;
+        g->nodes[index] = (GenNode){
+            .kind = kind,
+            .named = true,
+        };
+    }
+    else
+    {
+        g->overflow = true;
+    }
+    return index;
+}
+
+// A random type. The recursion here and in the initializer's functions is bounded by DEPTH, which is at most 3.
+static uint32_t gen_type(Gen* g, uint32_t depth)
+{
+    const uint32_t begin = g->tape->at;
+    const uint32_t choice = depth > 0u ? gen_pick(g, 7u) : 0u;
+    uint32_t index = 0u;
+    if (choice <= 1u)
+    {
+        index = gen_node(g, GEN_SCALAR);
+        g->nodes[index].scalar = gen_pick(g, BUSTER_GEN_COUNT(gen_scalars));
+    }
+    else if (choice == 2u)
+    {
+        index = gen_node(g, GEN_ARRAY);
+        g->nodes[index].count = 1u + gen_pick(g, 3u);
+        const uint32_t child = gen_type(g, depth - 1u);
+        g->nodes[index].child = child;
+    }
+    else if (choice == 3u)
+    {
+        index = gen_node(g, GEN_ARRAY);
+        g->nodes[index].count = 2u + gen_pick(g, 4u);
+        const uint32_t child = gen_node(g, GEN_SCALAR);
+        g->nodes[child].scalar = BUSTER_GEN_CHAR;
+        g->nodes[index].child = child;
+    }
+    else
+    {
+        index = gen_node(g, choice == 6u ? GEN_UNION : GEN_STRUCT);
+        g->nodes[index].packed = gen_pick(g, 12u) == 11u;
+        const uint32_t count = 1u + gen_pick(g, 4u);
+        uint32_t previous = 0u;
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            const uint32_t member_begin = g->tape->at;
+            const uint32_t form = gen_pick(g, 8u);
+            uint32_t member = 0u;
+            if (form == 6u || (form == 7u && i > 0u && gen_pick(g, 3u) == 2u))
+            {
+                member = gen_node(g, form == 6u ? GEN_BITS : GEN_PAD_BITS);
+                const uint32_t type = gen_bit_types[gen_pick(g, BUSTER_GEN_COUNT(gen_bit_types))];
+                g->nodes[member].scalar = type;
+                g->nodes[member].count = gen_scalars[type].class == GEN_CLASS_BOOL ? 1u : 1u + gen_pick(g, 8u);
+            }
+            else
+            {
+                member = gen_type(g, depth - 1u);
+                const GenKind kind = g->nodes[member].kind;
+                g->nodes[member].named = !((kind == GEN_STRUCT || kind == GEN_UNION) && gen_pick(g, 4u) == 3u);
+            }
+            if (previous == 0u)
+            {
+                g->nodes[index].child = member;
+            }
+            else
+            {
+                g->nodes[previous].next = member;
+            }
+            previous = member;
+            gen_span(g, member_begin);
+        }
+    }
+    gen_span(g, begin);
+    return index;
+}
+
+// NODE's declaration of NAME, without a semicolon. OPEN leaves out the outer array's length.
+static void gen_declare(Gen* g, uint32_t node, const char* name, bool open)
+{
+    char suffix[96] = "";
+    size_t length = 0u;
+    uint32_t at = node;
+    while (g->nodes[at].kind == GEN_ARRAY)
+    {
+        const int n = at == node && open ? snprintf(suffix + length, sizeof(suffix) - length, "[]") : snprintf(suffix + length, sizeof(suffix) - length, "[%u]", g->nodes[at].count);
+        length += (size_t)n;
+        at = g->nodes[at].child;
+    }
+    const GenNode* const base = &g->nodes[at];
+    if (base->kind == GEN_STRUCT || base->kind == GEN_UNION)
+    {
+        BUSTER_GEN_PUT(g, "%s%s { ", base->kind == GEN_STRUCT ? "struct" : "union", base->packed ? " __attribute__((packed))" : "");
+        for (uint32_t m = base->child; m != 0u; m = g->nodes[m].next)
+        {
+            char member[24];
+            snprintf(member, sizeof(member), "m%u", m);
+            gen_declare(g, m, g->nodes[m].named && g->nodes[m].kind != GEN_PAD_BITS ? member : "", false);
+            BUSTER_GEN_PUT(g, "; ");
+        }
+        BUSTER_GEN_PUT(g, "}");
+    }
+    else
+    {
+        BUSTER_GEN_PUT(g, "%s", gen_scalars[base->scalar].name);
+    }
+    BUSTER_GEN_PUT(g, "%s%s%s", name[0] != '\0' ? " " : "", name, suffix);
+    if (base->kind == GEN_BITS || base->kind == GEN_PAD_BITS)
+    {
+        BUSTER_GEN_PUT(g, " : %u", base->count);
+    }
+}
+
+static void gen_init_scalar(Gen* g, uint32_t scalar)
+{
+    static const char* const whole[] = { "1", "0", "2", "'a'", "3 + 4", "sizeof(int)", "2.9", "\"ab\"[1]", "1 ? 5 : 6", "(unsigned char)300", "0x7f", "-1", "~5", "(short)70000", "gi", "gi + 2", "gc" };
+    static const char* const boolean[] = { "1", "0", "2", "0.5", "gi", "gc" };
+    static const char* const real[] = { "1", "0", "0.5", "-2.25f", "1.5L", "(1 + 2) / 2.0", "'a'", "-3", "gd", "gi" };
+    static const char* const pointer[] = { "&gi", "0", "&ga[1]", "ga", "(int *)0", "ga + 2", "&(int){7}" };
+    static const char* const string[] = { "\"abc\"", "0", "\"x\" \"yz\"", "\"q\" + 1", "&\"hello\"[2]" };
+    const char* const* list = whole;
+    uint32_t count = 0u; // the choices for a static object; `more` follow for an automatic one
+    uint32_t more = 0u;
+    switch (gen_scalars[scalar].class)
+    {
+        case GEN_CLASS_INT:
+        case GEN_CLASS_UNSIGNED:
+            count = 14u;
+            more = 3u;
+            break;
+        case GEN_CLASS_BOOL:
+            list = boolean;
+            count = 4u;
+            more = 2u;
+            break;
+        case GEN_CLASS_FLOAT:
+            list = real;
+            count = 8u;
+            more = 2u;
+            break;
+        case GEN_CLASS_POINTER:
+            list = pointer;
+            count = g->automatic ? 6u : 7u; // an automatic object's compound literal is gone when its bytes are read
+            break;
+        case GEN_CLASS_STRING:
+            list = string;
+            count = 5u;
+            break;
+    }
+    BUSTER_GEN_PUT(g, "%s", list[gen_pick(g, count + (g->automatic ? more : 0u))]);
+}
+
+static bool gen_is_char_array(const Gen* g, uint32_t node)
+{
+    return g->nodes[node].kind == GEN_ARRAY && g->nodes[g->nodes[node].child].kind == GEN_SCALAR && g->nodes[g->nodes[node].child].scalar == BUSTER_GEN_CHAR;
+}
+
+// A record's first member from MEMBER on that an initializer reaches, or 0.
+static uint32_t gen_reached(const Gen* g, uint32_t member)
+{
+    uint32_t at = member;
+    while (at != 0u && g->nodes[at].kind == GEN_PAD_BITS)
+    {
+        at = g->nodes[at].next;
+    }
+    return at;
+}
+
+static void gen_braced(Gen* g, uint32_t node);
+
+// One object's initializer: a scalar, a string, a braced list or, unless WHOLE, the items of a list without its braces. Those
+// items reach every element, so what follows them is the next object's. Where the first of them starts with a brace, C gives the
+// brace to the whole list: then the program means something else, or clang refuses it and it is left out (about 3% of the cases).
+static void gen_item(Gen* g, uint32_t node, bool whole)
+{
+    const uint32_t begin = g->tape->at;
+    const GenNode n = g->nodes[node];
+    if (n.kind == GEN_SCALAR || n.kind == GEN_BITS)
+    {
+        const bool braces = gen_pick(g, 12u) == 11u;
+        BUSTER_GEN_PUT(g, "%s", braces ? "{ " : "");
+        gen_init_scalar(g, n.scalar);
+        BUSTER_GEN_PUT(g, "%s", braces ? " }" : "");
+    }
+    else if (gen_is_char_array(g, node) && gen_pick(g, 2u) == 0u)
+    {
+        const bool braces = gen_pick(g, 6u) == 5u;
+        const uint32_t length = gen_pick(g, n.count + 1u);
+        BUSTER_GEN_PUT(g, "%s\"%.*s\"%s", braces ? "{ " : "", (int)length, "abcdefgh", braces ? " }" : "");
+    }
+    else if (whole || gen_pick(g, 2u) == 0u)
+    {
+        gen_braced(g, node);
+    }
+    else if (n.kind == GEN_ARRAY)
+    {
+        for (uint32_t i = 0u; i < n.count; i += 1u)
+        {
+            BUSTER_GEN_PUT(g, "%s", i > 0u ? ", " : "");
+            gen_item(g, n.child, false);
+        }
+    }
+    else
+    {
+        bool first = true;
+        for (uint32_t m = gen_reached(g, n.child); m != 0u; m = n.kind == GEN_UNION ? 0u : gen_reached(g, g->nodes[m].next))
+        {
+            BUSTER_GEN_PUT(g, "%s", first ? "" : ", ");
+            gen_item(g, m, false);
+            first = false;
+        }
+    }
+    gen_span(g, begin);
+}
+
+// The rest of a designator that starts at NODE, whose own part is written: `.m3[1]`. Returns the object that it names.
+static uint32_t gen_path(Gen* g, uint32_t node)
+{
+    uint32_t at = node;
+    bool more = true;
+    while (more)
+    {
+        const GenNode n = g->nodes[at];
+        more = !n.named || ((n.kind == GEN_ARRAY || n.kind == GEN_STRUCT || n.kind == GEN_UNION) && gen_pick(g, 3u) == 2u);
+        if (more && n.kind == GEN_ARRAY)
+        {
+            BUSTER_GEN_PUT(g, "[%u]", gen_pick(g, n.count));
+            at = n.child;
+        }
+        else if (more)
+        {
+            uint32_t member = gen_reached(g, n.child);
+            for (uint32_t skip = gen_pick(g, 4u); skip > 0u && gen_reached(g, g->nodes[member].next) != 0u; skip -= 1u)
+            {
+                member = gen_reached(g, g->nodes[member].next);
+            }
+            if (g->nodes[member].named)
+            {
+                BUSTER_GEN_PUT(g, ".m%u", member);
+            }
+            at = member;
+        }
+    }
+    return at;
+}
+
+// A list in braces for an array or a record. A designator can go into the element that it names; then the list goes on only
+// with another one, because without it the next item belongs inside that element.
+static void gen_braced(Gen* g, uint32_t node)
+{
+    const GenNode n = g->nodes[node];
+    const bool array = n.kind == GEN_ARRAY;
+    uint32_t index = 0u;
+    uint32_t member = array ? n.child : gen_reached(g, n.child);
+    bool inside = false;
+    bool more = true;
+    bool first = true;
+    BUSTER_GEN_PUT(g, "{ ");
+    while (more)
+    {
+        const uint32_t begin = g->tape->at;
+        const uint32_t form = gen_pick(g, 9u);
+        const bool ended = array ? index >= n.count : member == 0u;
+        if ((form == 8u && !first) || ((inside || ended) && form < 5u))
+        {
+            more = false;
+        }
+        else
+        {
+            uint32_t target = member;
+            bool whole = false;
+            BUSTER_GEN_PUT(g, "%s", first ? "" : ", ");
+            if (form >= 5u && form < 8u)
+            {
+                if (array)
+                {
+                    index = gen_pick(g, n.count);
+                    const uint32_t last = form == 7u ? index + gen_pick(g, n.count - index) : index;
+                    if (form == 7u)
+                    {
+                        BUSTER_GEN_PUT(g, "[%u ... %u]", index, last);
+                    }
+                    else
+                    {
+                        BUSTER_GEN_PUT(g, "[%u]", index);
+                    }
+                    index = last;
+                    whole = form == 7u;
+                    target = whole ? n.child : gen_path(g, n.child);
+                    inside = target != n.child;
+                }
+                else
+                {
+                    // The path of a record starts in it, so its first step is a member.
+                    member = gen_reached(g, n.child);
+                    for (uint32_t skip = gen_pick(g, 4u); skip > 0u && gen_reached(g, g->nodes[member].next) != 0u; skip -= 1u)
+                    {
+                        member = gen_reached(g, g->nodes[member].next);
+                    }
+                    if (g->nodes[member].named)
+                    {
+                        BUSTER_GEN_PUT(g, ".m%u", member);
+                    }
+                    target = gen_path(g, member);
+                    inside = target != member;
+                }
+                BUSTER_GEN_PUT(g, " = ");
+            }
+            gen_item(g, target, whole);
+            first = false;
+            index += 1u;
+            member = array ? n.child : n.kind == GEN_UNION ? 0u : gen_reached(g, g->nodes[member].next);
+            more = more && (n.kind != GEN_UNION);
+            gen_span(g, begin);
+        }
+    }
+    BUSTER_GEN_PUT(g, " }");
+}
+
+static void gen_init(Gen* g)
+{
+    g->node_count = 1u;
+    const uint32_t storage = gen_pick(g, 4u); // file scope, automatic, static local, external
+    g->automatic = storage == 1u;
+    const uint32_t type = gen_type(g, 1u + gen_pick(g, 3u));
+    uint32_t object = type;
+    if (g->nodes[type].kind == GEN_SCALAR)
+    {
+        object = gen_node(g, GEN_ARRAY);
+        g->nodes[object].count = 3u;
+        g->nodes[object].child = type;
+    }
+    const bool open = g->nodes[object].kind == GEN_ARRAY && gen_pick(g, 4u) == 3u;
+    char name[24];
+    snprintf(name, sizeof(name), "o%u", g->id);
+    if (storage == 1u || storage == 2u)
+    {
+        BUSTER_GEN_PUT(g, "unsigned long f%u(unsigned char *out) { %s", g->id, storage == 2u ? "static " : "");
+    }
+    else
+    {
+        BUSTER_GEN_PUT(g, "%s", storage == 0u ? "static " : "");
+    }
+    gen_declare(g, object, name, open);
+    BUSTER_GEN_PUT(g, " = ");
+    gen_braced(g, object);
+    BUSTER_GEN_PUT(g, "; ");
+    if (storage == 0u || storage == 3u)
+    {
+        BUSTER_GEN_PUT(g, "unsigned long f%u(unsigned char *out) { ", g->id);
+    }
+    BUSTER_GEN_PUT(g, "memcpy(out, &%s, sizeof %s); return sizeof %s; }", name, name, name);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Expressions
+// ---------------------------------------------------------------------------
+
+typedef enum GenType GenType;
+enum GenType
+{
+    GEN_T_INT,
+    GEN_T_LONG,
+    GEN_T_UNSIGNED,
+    GEN_T_ULONG,
+    GEN_T_CHAR,
+    GEN_T_UCHAR,
+    GEN_T_SHORT,
+    GEN_T_USHORT,
+    GEN_T_BOOL,
+    GEN_T_FLOAT,
+    GEN_T_DOUBLE,
+    GEN_T_COUNT,
+    GEN_T_BITS = GEN_T_COUNT, // `int m : 20` and `unsigned m : 20`
+    GEN_T_UBITS,
+};
+
+typedef struct GenTypeInfo GenTypeInfo;
+struct GenTypeInfo
+{
+    const char* name;
+    uint32_t bits;
+    bool is_signed;
+};
+
+static const GenTypeInfo gen_types[] = {
+    [GEN_T_INT] = { "int", 32u, true },
+    [GEN_T_LONG] = { "long", 64u, true },
+    [GEN_T_UNSIGNED] = { "unsigned", 32u, false },
+    [GEN_T_ULONG] = { "unsigned long", 64u, false },
+    [GEN_T_CHAR] = { "signed char", 8u, true },
+    [GEN_T_UCHAR] = { "unsigned char", 8u, false },
+    [GEN_T_SHORT] = { "short", 16u, true },
+    [GEN_T_USHORT] = { "unsigned short", 16u, false },
+    [GEN_T_BOOL] = { "_Bool", 1u, false },
+    [GEN_T_FLOAT] = { "float", 32u, true },
+    [GEN_T_DOUBLE] = { "double", 64u, true },
+    [GEN_T_BITS] = { "int", 20u, true },
+    [GEN_T_UBITS] = { "unsigned", 20u, false },
+};
+
+// A drawn expression: its text, and its type and value. Integers are in `i` and floating values in `f`.
+typedef struct GenValue GenValue;
+struct GenValue
+{
+    const char* text;
+    uint32_t type;
+    __int128 i;
+    double f;
+};
+
+static bool gen_is_float(uint32_t type)
+{
+    return type == GEN_T_FLOAT || type == GEN_T_DOUBLE;
+}
+
+static __int128 gen_min(uint32_t type)
+{
+    return gen_types[type].is_signed ? -((__int128)1 << (gen_types[type].bits - 1u)) : 0;
+}
+
+static __int128 gen_max(uint32_t type)
+{
+    return ((__int128)1 << (gen_types[type].bits - (gen_types[type].is_signed ? 1u : 0u))) - 1;
+}
+
+static __int128 gen_wrap(__int128 value, uint32_t type)
+{
+    const unsigned __int128 mask = ((unsigned __int128)1 << gen_types[type].bits) - 1u;
+    const __int128 low = (__int128)((unsigned __int128)value & mask);
+    return low > gen_max(type) ? low - ((__int128)1 << gen_types[type].bits) : low;
+}
+
+// Converts VALUE's type and value, not its text. False where C leaves the result undefined.
+static bool gen_convert(GenValue* value, uint32_t to)
+{
+    bool ok = true;
+    const bool from_float = gen_is_float(value->type);
+    if (gen_is_float(to))
+    {
+        const bool is_ulong = value->type == GEN_T_ULONG;
+        double wide = value->f;
+        float narrow = (float)value->f;
+        if (!from_float)
+        {
+            wide = is_ulong ? (double)(uint64_t)value->i : (double)(int64_t)value->i;
+            narrow = is_ulong ? (float)(uint64_t)value->i : (float)(int64_t)value->i;
+        }
+        value->f = to == GEN_T_FLOAT ? (double)narrow : wide;
+        ok = isfinite(value->f);
+    }
+    else if (to == GEN_T_BOOL)
+    {
+        value->i = from_float ? value->f != 0.0 : value->i != 0;
+    }
+    else if (from_float)
+    {
+        const double whole = trunc(value->f);
+        ok = whole > -0x1p100 && whole < 0x1p100 && (__int128)whole >= gen_min(to) && (__int128)whole <= gen_max(to);
+        value->i = ok ? (__int128)whole : 0;
+    }
+    else
+    {
+        value->i = gen_wrap(value->i, to);
+    }
+    value->type = to;
+    return ok;
+}
+
+static uint32_t gen_promote(uint32_t type)
+{
+    return !gen_is_float(type) && gen_types[type].bits < 32u ? (uint32_t)GEN_T_INT : type;
+}
+
+static uint32_t gen_common(uint32_t a, uint32_t b)
+{
+    const uint32_t x = gen_promote(a);
+    const uint32_t y = gen_promote(b);
+    uint32_t result = x;
+    if (x == GEN_T_DOUBLE || y == GEN_T_DOUBLE)
+    {
+        result = GEN_T_DOUBLE;
+    }
+    else if (x == GEN_T_FLOAT || y == GEN_T_FLOAT)
+    {
+        result = GEN_T_FLOAT;
+    }
+    else if (gen_types[x].bits == gen_types[y].bits)
+    {
+        result = gen_types[x].is_signed ? y : x;
+    }
+    else
+    {
+        result = gen_types[x].bits > gen_types[y].bits ? x : y;
+    }
+    return result;
+}
+
+typedef enum GenOp GenOp;
+enum GenOp
+{
+    GEN_ADD,
+    GEN_SUB,
+    GEN_MUL,
+    GEN_DIV,
+    GEN_REM,
+    GEN_AND,
+    GEN_OR,
+    GEN_XOR,
+    GEN_SHL,
+    GEN_SHR,
+    GEN_LT,
+    GEN_GT,
+    GEN_LE,
+    GEN_GE,
+    GEN_EQ,
+    GEN_NE,
+    GEN_OP_COUNT,
+};
+
+static const char* const gen_op_text[] = { "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", ">", "<=", ">=", "==", "!=" };
+
+// A floating result that both a `float` and a `double` hold without a subnormal, so no rounding of a rounding matters.
+static bool gen_real(GenValue* out, uint32_t type, double value)
+{
+    out->type = type;
+    out->f = type == GEN_T_FLOAT ? (double)(float)value : value;
+    return isfinite(out->f) && (value == 0.0 || fabs(out->f) > 1e-30);
+}
+
+// X OP Y by C's rules. False where the result is undefined or OP doesn't take these types.
+static bool gen_apply(GenOp op, GenValue x, GenValue y, GenValue* out)
+{
+    const bool is_shift = op == GEN_SHL || op == GEN_SHR;
+    const uint32_t type = is_shift ? gen_promote(x.type) : gen_common(x.type, y.type);
+    const bool real = gen_is_float(x.type) || gen_is_float(y.type);
+    bool ok = !(real && (is_shift || op == GEN_REM || op == GEN_AND || op == GEN_OR || op == GEN_XOR));
+    ok = ok && gen_convert(&x, type) && gen_convert(&y, is_shift ? gen_promote(y.type) : type);
+    __int128 i = 0;
+    out->type = type;
+    out->i = 0;
+    out->f = 0.0;
+    if (ok && op >= GEN_LT)
+    {
+        const int order = real ? (x.f > y.f) - (x.f < y.f) : (x.i > y.i) - (x.i < y.i);
+        const bool holds[] = { order < 0, order > 0, order <= 0, order >= 0, order == 0, order != 0 };
+        out->type = GEN_T_INT;
+        out->i = holds[op - GEN_LT];
+    }
+    else if (ok && real)
+    {
+        ok = op != GEN_DIV || y.f != 0.0;
+        const double value = !ok ? 0.0 : op == GEN_ADD ? x.f + y.f : op == GEN_SUB ? x.f - y.f : op == GEN_MUL ? x.f * y.f : x.f / y.f;
+        ok = ok && gen_real(out, type, value);
+    }
+    else if (ok)
+    {
+        switch (op)
+        {
+            case GEN_ADD:
+                i = x.i + y.i;
+                break;
+            case GEN_SUB:
+                i = x.i - y.i;
+                break;
+            case GEN_MUL:
+                ok = !__builtin_mul_overflow(x.i, y.i, &i);
+                i = ok ? i : (__int128)((unsigned __int128)x.i * (unsigned __int128)y.i);
+                ok = ok || !gen_types[type].is_signed;
+                break;
+            case GEN_DIV:
+            case GEN_REM:
+                ok = y.i != 0 && !(gen_types[type].is_signed && x.i == gen_min(type) && y.i == -1);
+                i = !ok ? 0 : op == GEN_DIV ? x.i / y.i : x.i % y.i;
+                break;
+            case GEN_AND:
+                i = x.i & y.i;
+                break;
+            case GEN_OR:
+                i = x.i | y.i;
+                break;
+            case GEN_XOR:
+                i = x.i ^ y.i;
+                break;
+            case GEN_SHL:
+                ok = y.i >= 0 && y.i < (__int128)gen_types[type].bits && x.i >= 0;
+                i = ok ? x.i << (uint32_t)y.i : 0;
+                break;
+            case GEN_SHR:
+                ok = y.i >= 0 && y.i < (__int128)gen_types[type].bits;
+                i = ok ? x.i >> (uint32_t)y.i : 0;
+                break;
+            default:
+                ok = false;
+                break;
+        }
+        ok = ok && (!gen_types[type].is_signed || (i >= gen_min(type) && i <= gen_max(type)));
+        out->i = gen_wrap(i, type);
+    }
+    return ok;
+}
+
+// The text of a node, which stays until the program is written.
+static const char* __attribute__((format(printf, 2, 3))) gen_string(Gen* g, const char* format, ...)
+{
+    char* const text = g->strings + g->strings_length;
+    const size_t room = 4u * BUSTER_GEN_TEXT - g->strings_length;
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf(text, room, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= room)
+    {
+        g->overflow = true;
+        text[0] = '\0';
+    }
+    else
+    {
+        g->strings_length += (size_t)n + 1u;
+    }
+    return text;
+}
+
+static GenValue gen_constant(Gen* g, uint32_t type)
+{
+    static const double reals[] = { 1.0, 0.0, -1.0, 0.5, 2.25, 100.0 };
+    static const char* const texts[] = { "1.0", "0.0", "(-1.0)", "0.5", "2.25", "100.0" };
+    static const char* const narrow[] = { "1.0f", "0.0f", "(-1.0f)", "0.5f", "2.25f", "100.0f" };
+    GenValue v = {
+        .type = type,
+    };
+    const uint32_t choice = gen_pick(g, 6u);
+    if (gen_is_float(type))
+    {
+        v.f = reals[choice];
+        v.text = type == GEN_T_FLOAT ? narrow[choice] : texts[choice];
+    }
+    else
+    {
+        const __int128 low = gen_min(type);
+        const __int128 high = gen_max(type);
+        const __int128 small = choice == 5u ? 2 + (__int128)gen_pick(g, 60u) : 0;
+        const __int128 values[] = { 1, 0, low < 0 ? -1 : high, high, low, small < high ? small : high };
+        v.i = values[choice];
+        const char* const suffix = type == GEN_T_LONG ? "L" : type == GEN_T_ULONG ? "ul" : type == GEN_T_UNSIGNED || type == GEN_T_UBITS ? "u" : "";
+        if (v.i < 0 && v.i == low && gen_types[type].bits >= 32u)
+        {
+            v.text = gen_string(g, "(-%ld%s - 1)", (long)high, suffix);
+        }
+        else if (v.i < 0)
+        {
+            v.text = gen_string(g, "(%ld%s)", (long)v.i, suffix);
+        }
+        else
+        {
+            v.text = gen_string(g, "%lu%s", (unsigned long)v.i, suffix);
+        }
+    }
+    return v;
+}
+
+// A new variable of a drawn type, storage and value. Each is used once, so no two unsequenced accesses meet.
+static GenValue gen_variable(Gen* g, GenVar** out)
+{
+    static GenVar spare;
+    uint32_t type = gen_pick(g, GEN_T_COUNT);
+    uint32_t storage = gen_pick(g, 7u);
+    if (storage == 5u)
+    {
+        type = type == GEN_T_INT ? GEN_T_BITS : type == GEN_T_UNSIGNED ? GEN_T_UBITS : type;
+        storage = type >= GEN_T_COUNT ? storage : 3u;
+    }
+    GenValue v = gen_constant(g, type);
+    GenVar* var = &spare;
+    const uint32_t n = g->var_count;
+    if (n < BUSTER_GEN_VARS)
+    {
+        var = &g->vars[n];
+        g->var_count += 1u;
+    }
+    else
+    {
+        g->overflow = true;
+    }
+    const char* const c = gen_types[type].name;
+    char name[24];
+    snprintf(name, sizeof(name), "v%u_%u", g->id, n);
+    snprintf(var->name, sizeof(var->name), "%s", name);
+    var->local = storage == 0u || storage == 6u;
+#define BUSTER_GEN_GLOBAL(...) gen_put(g, g->globals, &g->globals_length, __VA_ARGS__)
+#define BUSTER_GEN_LOCAL(...) gen_put(g, g->locals, &g->locals_length, __VA_ARGS__)
+    switch (storage)
+    {
+        case 0u:
+            BUSTER_GEN_LOCAL("%s %s = %s; ", c, name, v.text);
+            break;
+        case 1u:
+            BUSTER_GEN_GLOBAL("static %s %s = %s; ", c, name, v.text);
+            break;
+        case 2u:
+            BUSTER_GEN_GLOBAL("static %s %s_ = %s; static %s *%s = &%s_; ", c, name, v.text, c, name, name);
+            snprintf(var->name, sizeof(var->name), "(*%s)", name);
+            break;
+        case 3u:
+            BUSTER_GEN_GLOBAL("static struct { char c; %s m; } %s = { 1, %s }; ", c, name, v.text);
+            snprintf(var->name, sizeof(var->name), "%s.m", name);
+            break;
+        case 4u:
+            BUSTER_GEN_GLOBAL("static %s %s[4] = { 0, 0, %s, 0 }; static int i%s = 2; ", c, name, v.text, name);
+            snprintf(var->name, sizeof(var->name), "%s[i%s]", name, name);
+            break;
+        case 5u:
+            BUSTER_GEN_GLOBAL("static struct { %s a : 5; %s m : 20; } %s = { 1, %s }; ", c, c, name, v.text);
+            snprintf(var->name, sizeof(var->name), "%s.m", name);
+            break;
+        default:
+            BUSTER_GEN_LOCAL("volatile %s %s = %s; ", c, name, v.text);
+            break;
+    }
+#undef BUSTER_GEN_GLOBAL
+#undef BUSTER_GEN_LOCAL
+    var->type = (uint8_t)type;
+    var->assigned = false;
+    var->i = v.i;
+    var->f = v.f;
+    v.text = var->name;
+    *out = var;
+    return v;
+}
+
+static void gen_store(const Gen* g, GenVar* var, const GenValue* value)
+{
+    var->assigned = true;
+    if (g->live)
+    {
+        var->i = value->i;
+        var->f = value->f;
+    }
+}
+
+static GenValue gen_leaf(Gen* g)
+{
+    GenVar* var = NULL;
+    GenValue v;
+    if (gen_pick(g, 3u) == 1u)
+    {
+        const uint32_t type = gen_pick(g, GEN_T_COUNT);
+        v = gen_constant(g, type);
+        v.text = gen_types[type].bits < 32u ? gen_string(g, "(%s)%s", gen_types[type].name, v.text) : v.text;
+    }
+    else
+    {
+        v = gen_variable(g, &var);
+    }
+    return v;
+}
+
+// A OP B, or the first operator after OP that is defined for them; a comma when none is.
+static GenValue gen_combine(Gen* g, GenOp op, const GenValue* a, const GenValue* b)
+{
+    const GenOp tries[] = { op, GEN_SUB, GEN_AND, GEN_LT };
+    GenValue v = *b;
+    v.text = NULL;
+    for (uint32_t i = 0u; i < BUSTER_GEN_COUNT(tries) && v.text == NULL; i += 1u)
+    {
+        GenValue result;
+        if (gen_apply(tries[i], *a, *b, &result))
+        {
+            v = result;
+            v.text = gen_string(g, "(%s %s %s)", a->text, gen_op_text[tries[i]], b->text);
+        }
+    }
+    v.text = v.text != NULL ? v.text : gen_string(g, "(%s, %s)", a->text, b->text);
+    return v;
+}
+
+static GenValue gen_expr(Gen* g, uint32_t depth);
+
+static GenValue gen_assign(Gen* g, uint32_t depth)
+{
+    static const uint8_t ops[] = { GEN_OP_COUNT, GEN_ADD, GEN_SUB, GEN_MUL, GEN_DIV, GEN_REM, GEN_AND, GEN_OR, GEN_XOR, GEN_SHL, GEN_SHR };
+    const uint32_t op = ops[gen_pick(g, BUSTER_GEN_COUNT(ops))];
+    GenVar* var = NULL;
+    const GenValue left = gen_variable(g, &var);
+    const GenValue right = gen_expr(g, depth);
+    GenValue v = right;
+    const char* text = "=";
+    bool ok = true;
+    if (op != GEN_OP_COUNT)
+    {
+        ok = gen_apply((GenOp)op, left, right, &v);
+        text = gen_op_text[op];
+    }
+    ok = ok && gen_convert(&v, left.type);
+    if (ok)
+    {
+        v.text = gen_string(g, "(%s %s%s %s)", left.text, op != GEN_OP_COUNT ? text : "", "=", right.text);
+        gen_store(g, var, &v);
+    }
+    else
+    {
+        v = right;
+        v.text = gen_string(g, "(%s, %s)", left.text, right.text);
+    }
+    return v;
+}
+
+static GenValue gen_step(Gen* g)
+{
+    const uint32_t form = gen_pick(g, 4u);
+    GenVar* var = NULL;
+    const GenValue old = gen_variable(g, &var);
+    const GenValue one = {
+        .type = GEN_T_INT,
+        .i = 1,
+    };
+    GenValue v = old;
+    if (gen_apply((form & 1u) != 0u ? GEN_SUB : GEN_ADD, old, one, &v) && gen_convert(&v, old.type))
+    {
+        const char* const op = (form & 1u) != 0u ? "--" : "++";
+        gen_store(g, var, &v);
+        v = (form & 2u) != 0u ? old : v;
+        v.text = (form & 2u) != 0u ? gen_string(g, "(%s%s)", old.text, op) : gen_string(g, "(%s%s)", op, old.text);
+    }
+    else
+    {
+        v = old;
+    }
+    return v;
+}
+
+static GenValue gen_unary(Gen* g, uint32_t depth)
+{
+    const uint32_t op = gen_pick(g, 3u);
+    const GenValue a = gen_expr(g, depth);
+    GenValue v = a;
+    bool ok = gen_convert(&v, gen_promote(a.type));
+    if (op == 0u)
+    {
+        v.f = -v.f;
+        v.i = -v.i;
+        ok = ok && (gen_is_float(v.type) || !gen_types[v.type].is_signed || v.i <= gen_max(v.type));
+        v.i = gen_is_float(v.type) ? 0 : gen_wrap(v.i, v.type);
+    }
+    else if (op == 1u)
+    {
+        ok = ok && !gen_is_float(v.type);
+        v.i = ok ? gen_wrap(~v.i, v.type) : 0;
+    }
+    else
+    {
+        v.i = gen_is_float(v.type) ? v.f == 0.0 : v.i == 0;
+        v.type = GEN_T_INT;
+    }
+    if (ok)
+    {
+        v.text = gen_string(g, "(%c%s)", "-~!"[op], a.text);
+    }
+    return ok ? v : a;
+}
+
+// && and ||, whose right side is evaluated only where the left one doesn't decide.
+static GenValue gen_logical(Gen* g, uint32_t depth)
+{
+    const bool is_or = gen_pick(g, 2u) == 1u;
+    const bool live = g->live;
+    const GenValue a = gen_expr(g, depth);
+    const bool x = gen_is_float(a.type) ? a.f != 0.0 : a.i != 0;
+    g->live = live && x != is_or;
+    const GenValue b = gen_expr(g, depth);
+    const bool y = gen_is_float(b.type) ? b.f != 0.0 : b.i != 0;
+    g->live = live;
+    return (GenValue){
+        .text = gen_string(g, "(%s %s %s)", a.text, is_or ? "||" : "&&", b.text),
+        .type = GEN_T_INT,
+        .i = is_or ? x || y : x && y,
+    };
+}
+
+static GenValue gen_conditional(Gen* g, uint32_t depth)
+{
+    const bool live = g->live;
+    const GenValue c = gen_expr(g, depth);
+    const bool taken = gen_is_float(c.type) ? c.f != 0.0 : c.i != 0;
+    g->live = live && taken;
+    const GenValue a = gen_expr(g, depth);
+    g->live = live && !taken;
+    const GenValue b = gen_expr(g, depth);
+    g->live = live;
+    GenValue v = taken ? a : b;
+    (void)gen_convert(&v, gen_common(a.type, b.type)); // to a wider or equal type: always defined
+    v.text = gen_string(g, "(%s ? %s : %s)", c.text, a.text, b.text);
+    return v;
+}
+
+// Up to twelve operands that wait for the one drawn first: (a + (b + (c + e))).
+static GenValue gen_pending(Gen* g, uint32_t depth)
+{
+    GenValue v = gen_expr(g, depth);
+    for (uint32_t count = 1u + gen_pick(g, 12u); count > 0u; count -= 1u)
+    {
+        const uint32_t begin = g->tape->at;
+        const GenOp op = (GenOp)gen_pick(g, GEN_SHL);
+        const GenValue left = gen_leaf(g);
+        v = gen_combine(g, op, &left, &v);
+        gen_span(g, begin);
+    }
+    return v;
+}
+
+static GenValue gen_cast(Gen* g, uint32_t depth, bool call)
+{
+    const uint32_t type = gen_pick(g, GEN_T_COUNT);
+    const GenValue a = gen_expr(g, depth);
+    GenValue v = a;
+    if (gen_convert(&v, type))
+    {
+        v.text = call ? gen_string(g, "id%u(%s)", type, a.text) : gen_string(g, "(%s)%s", gen_types[type].name, a.text);
+    }
+    else
+    {
+        v = a;
+    }
+    return v;
+}
+
+// An expression of at most DEPTH levels (5), which bounds the recursion.
+static GenValue gen_expr(Gen* g, uint32_t depth)
+{
+    const uint32_t begin = g->tape->at;
+    const uint32_t form = depth > 0u ? gen_pick(g, 20u) : 0u;
+    GenValue v;
+    if (form == 0u)
+    {
+        v = gen_leaf(g);
+    }
+    else if (form <= 7u)
+    {
+        const GenOp op = (GenOp)gen_pick(g, GEN_OP_COUNT);
+        const GenValue a = gen_expr(g, depth - 1u);
+        const GenValue b = gen_expr(g, depth - 1u);
+        v = gen_combine(g, op, &a, &b);
+    }
+    else if (form <= 9u)
+    {
+        v = gen_unary(g, depth - 1u);
+    }
+    else if (form <= 11u)
+    {
+        v = gen_cast(g, depth - 1u, false);
+    }
+    else if (form == 12u)
+    {
+        v = gen_cast(g, depth - 1u, true);
+    }
+    else if (form == 13u)
+    {
+        v = gen_logical(g, depth - 1u);
+    }
+    else if (form == 14u)
+    {
+        v = gen_conditional(g, depth - 1u);
+    }
+    else if (form <= 16u)
+    {
+        v = gen_assign(g, depth - 1u);
+    }
+    else if (form == 17u)
+    {
+        v = gen_step(g);
+    }
+    else if (form == 18u)
+    {
+        const GenValue a = gen_expr(g, depth - 1u);
+        v = gen_expr(g, depth - 1u);
+        v.text = gen_string(g, "(%s, %s)", a.text, v.text);
+    }
+    else
+    {
+        v = gen_pending(g, depth - 1u);
+    }
+    gen_span(g, begin);
+    return v;
+}
+
+// Writes one value as eight bytes, a `long` or a `double`, and expects them.
+static void gen_observe(Gen* g, const char* text, uint32_t type, __int128 i, double f)
+{
+    const char* const wide = gen_is_float(type) ? "double" : "long";
+    BUSTER_GEN_PUT(g, "{ %s t = %s; memcpy(out + %u, &t, 8); } ", wide, text, g->expect_count * 8u);
+    uint64_t bits = (uint64_t)i;
+    if (gen_is_float(type))
+    {
+        memcpy(&bits, &f, sizeof(bits));
+    }
+    if (g->expect_count < BUSTER_GEN_SLOTS)
+    {
+        g->expect[g->expect_count] = bits;
+        g->expect_count += 1u;
+    }
+}
+
+static void gen_expression(Gen* g)
+{
+    static const uint8_t results[] = { GEN_T_LONG, GEN_T_INT, GEN_T_ULONG, GEN_T_DOUBLE, GEN_T_FLOAT, GEN_T_UNSIGNED, GEN_T_SHORT, GEN_T_BOOL, GEN_T_UCHAR };
+    const uint32_t context = gen_pick(g, 6u); // initializer, assignment, return, argument, condition, element
+    uint32_t type = results[gen_pick(g, BUSTER_GEN_COUNT(results))];
+    g->live = true;
+    const GenValue e = gen_expr(g, 1u + gen_pick(g, 5u));
+    GenValue r = e;
+    if (context == 4u)
+    {
+        type = GEN_T_INT;
+        r.i = gen_is_float(e.type) ? e.f != 0.0 : e.i != 0;
+        r.type = GEN_T_INT;
+    }
+    else if (!gen_convert(&r, type))
+    {
+        type = gen_promote(e.type);
+        r = e;
+        (void)gen_convert(&r, type);
+    }
+    const char* const c = gen_types[type].name;
+    BUSTER_GEN_PUT(g, "%s", g->globals);
+    if (context == 2u)
+    {
+        BUSTER_GEN_PUT(g, "static %s g%u(void) { %sreturn %s; } unsigned long f%u(unsigned char *out) { %s r = g%u(); ", c, g->id, g->locals, e.text, g->id, c, g->id);
+    }
+    else
+    {
+        BUSTER_GEN_PUT(g, "unsigned long f%u(unsigned char *out) { %s", g->id, g->locals);
+        switch (context)
+        {
+            case 0u:
+                BUSTER_GEN_PUT(g, "%s r = %s; ", c, e.text);
+                break;
+            case 1u:
+                BUSTER_GEN_PUT(g, "%s r; r = %s; ", c, e.text);
+                break;
+            case 3u:
+                BUSTER_GEN_PUT(g, "%s r = id%u(%s); ", c, type, e.text);
+                break;
+            case 4u:
+                BUSTER_GEN_PUT(g, "int r = 0; if (%s) r = 1; ", e.text);
+                break;
+            default:
+                BUSTER_GEN_PUT(g, "%s a[2]; a[1] = %s; %s r = a[1]; ", c, e.text, c);
+                break;
+        }
+    }
+    gen_observe(g, "r", type, r.i, r.f);
+    for (uint32_t i = 0u; i < g->var_count; i += 1u)
+    {
+        const GenVar* const var = &g->vars[i];
+        if (var->assigned && !(var->local && context == 2u))
+        {
+            gen_observe(g, var->name, var->type, var->i, var->f);
+        }
+    }
+    BUSTER_GEN_PUT(g, "return %u; }", g->expect_count * 8u);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Programs
+// ---------------------------------------------------------------------------
+
+static const char gen_prelude[] = "typedef __SIZE_TYPE__ size_t; void *memcpy(void *, const void *, size_t); extern int gi, ga[4]; extern char gc; extern double gd; "
+                                  "static int id0(int x) { return x; } static long id1(long x) { return x; } static unsigned id2(unsigned x) { return x; } "
+                                  "static unsigned long id3(unsigned long x) { return x; } static signed char id4(signed char x) { return x; } "
+                                  "static unsigned char id5(unsigned char x) { return x; } static short id6(short x) { return x; } "
+                                  "static unsigned short id7(unsigned short x) { return x; } static _Bool id8(_Bool x) { return x; } "
+                                  "static float id9(float x) { return x; } static double id10(double x) { return x; }\n";
+
+static Gen* gen_new(void)
+{
+    Gen* const g = calloc(1u, sizeof(Gen));
+    if (g != NULL)
+    {
+        g->text = malloc(BUSTER_GEN_TEXT);
+        g->globals = malloc(BUSTER_GEN_TEXT);
+        g->locals = malloc(BUSTER_GEN_TEXT);
+        g->strings = malloc(4u * BUSTER_GEN_TEXT);
+    }
+    if (g == NULL || g->text == NULL || g->globals == NULL || g->locals == NULL || g->strings == NULL)
+    {
+        fprintf(stderr, "wf_gen: out of memory\n");
+        exit(2);
+    }
+    return g;
+}
+
+static void gen_delete(Gen* g)
+{
+    free(g->text);
+    free(g->globals);
+    free(g->locals);
+    free(g->strings);
+    free(g);
+}
+
+// TAPE's program as the case ID, in g->text. TAPE becomes the choices that the program took, without the zeros at the end.
+static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
+{
+    g->tape = tape;
+    g->id = id;
+    g->overflow = false;
+    g->span_count = 0u;
+    g->length = 0u;
+    g->globals_length = 0u;
+    g->locals_length = 0u;
+    g->strings_length = 0u;
+    g->var_count = 0u;
+    g->expect_count = 0u;
+    g->text[0] = '\0';
+    g->globals[0] = '\0';
+    g->locals[0] = '\0';
+    tape->at = 0u;
+    if (mode == GEN_INIT)
+    {
+        gen_init(g);
+    }
+    else
+    {
+        gen_expression(g);
+    }
+    tape->random = 0u;
+    tape->count = tape->at;
+    while (tape->count > 0u && tape->draws[tape->count - 1u] == 0u)
+    {
+        tape->count -= 1u;
+    }
+    return !g->overflow;
+}
+
+// ---------------------------------------------------------------------------
+// 6. The judge
+// ---------------------------------------------------------------------------
+
+typedef enum GenResult GenResult;
+enum GenResult
+{
+    GEN_RIGHT,
+    GEN_WRONG,
+    GEN_CRASH,
+    GEN_REFUSED,
+    GEN_INVALID,  // left out: clang or gcc refuses it, or it is too large
+    GEN_DISAGREE, // left out: clang and gcc differ
+    GEN_MODEL,    // clang and gcc agree against the generator: a fault of this program
+    GEN_RESULTS,
+};
+
+static const char* const gen_result_names[] = { "right", "wrong", "crash", "refused", "invalid", "disagree", "model" };
+
+typedef struct GenVerdict GenVerdict;
+struct GenVerdict
+{
+    GenResult result;
+    bool beside; // it failed in a unit with others, and not alone
+    char reason[BUSTER_GEN_REASON];
+};
+
+static bool gen_failed(GenResult result)
+{
+    return result == GEN_WRONG || result == GEN_CRASH || result == GEN_REFUSED;
+}
+
+// What one executable printed: for each case the offset of its bytes, and their count, or -1 for a crash, -2 for no answer.
+typedef struct GenAnswers GenAnswers;
+struct GenAnswers
+{
+    char* data;
+    size_t offset[BUSTER_GEN_UNIT];
+    int32_t size[BUSTER_GEN_UNIT];
+};
+
+typedef struct GenUnit GenUnit;
+struct GenUnit
+{
+    const GenCfg* cfg;
+    GenMode mode;
+    const char* dir;
+    uint32_t count;
+    char* lines[BUSTER_GEN_UNIT];
+    bool in_reference[BUSTER_GEN_UNIT];
+    bool in_test[BUSTER_GEN_UNIT];
+    uint64_t* expect[BUSTER_GEN_UNIT];
+    uint32_t expect_count[BUSTER_GEN_UNIT];
+    GenVerdict* verdicts;
+};
+
+// The program around the cases. It prints each one's number, size and bytes. A pointer becomes what it points to: 0x1000 and the
+// offset in gi or ga, or a hash of the bytes up to a NUL. The images are linked at BUSTER_GEN_IMAGE's address, so a value in their range is a pointer, at
+// any offset, since a packed struct can hold one anywhere.
+static const char gen_main[] =
+    "#include <setjmp.h>\n#include <signal.h>\n#include <string.h>\n#include <stdlib.h>\n#include <unistd.h>\n"
+    "int gi = 5, ga[4]; char gc = -3; double gd = 6.5; extern char __executable_start[], end[];\n"
+    "static sigjmp_buf jump; static unsigned char out[65536 + 16];\n"
+    "static void caught(int s) { siglongjmp(jump, s); }\n"
+    "static __attribute__((noinline)) void fill(int v) { volatile unsigned char b[16384]; for (unsigned i = 0; i < sizeof b; i++) b[i] = (unsigned char)v; }\n"
+    "static void print(const void *p, size_t n) { const char *c = p; while (n) { ssize_t w = write(1, c, n); if (w <= 0) _exit(3); c += w; n -= (size_t)w; } }\n"
+    "static void pointers(size_t n) { for (size_t i = 0; i + 8 <= n; i++) { unsigned long v; memcpy(&v, out + i, 8);\n"
+    "  if (v >= (unsigned long)__executable_start && v < (unsigned long)end) { unsigned long h = 0;\n"
+    "    if (v >= (unsigned long)ga && v <= (unsigned long)(ga + 4)) h = 0x2000 + v - (unsigned long)ga; else if (v == (unsigned long)&gi) h = 0x1000;\n"
+    "    else { const char *s = (const char *)v; h = 0x5000000000000000; for (int k = 0; k < 8 && s[k]; k++) h = h * 131 + (unsigned char)s[k]; }\n"
+    "    memcpy(out + i, &h, 8); i += 7; } } }\n"
+    "typedef unsigned long F(unsigned char *);\n";
+
+static void gen_write_main(const GenUnit* u, const char* path)
+{
+    FILE* const file = fopen(path, "w");
+    if (file != NULL)
+    {
+        fputs(gen_main, file);
+        for (uint32_t i = 0u; i < BUSTER_GEN_UNIT; i += 1u)
+        {
+            fprintf(file, "extern F f%u __attribute__((weak));\n", i);
+        }
+        fputs("static F *const all[] = { ", file);
+        for (uint32_t i = 0u; i < BUSTER_GEN_UNIT; i += 1u)
+        {
+            fprintf(file, "f%u, ", i);
+        }
+        fprintf(file,
+                "};\nint main(int argc, char **argv) { int v = argc > 1 ? atoi(argv[1]) : 0; struct sigaction a; memset(&a, 0, sizeof a); a.sa_handler = caught; a.sa_flags = SA_NODEFER;\n"
+                "  int s[] = { SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGABRT, SIGTRAP }; for (int i = 0; i < 6; i++) sigaction(s[i], &a, 0);\n"
+                "  for (volatile int i = 0; i < %u; i++) { if (!all[i]) continue; int h[2] = { i, -1 };\n"
+                "    if (!sigsetjmp(jump, 1)) { memset(out, v, 4096); fill(v); unsigned long n = all[i](out); if (n <= 65536) { %sh[1] = (int)n; } }\n"
+                "    print(h, 8); if (h[1] > 0) print(out, (size_t)h[1]); }\n  return 0; }\n",
+                BUSTER_GEN_UNIT, u->mode == GEN_INIT ? "pointers(n); " : "");
+        (void)fclose(file);
+    }
+}
+
+// The cases of the unit that MASK has, one a line, so that a message's line tells the case. A case that is left out has an empty line.
+static bool gen_write_unit(const GenUnit* u, const bool* mask, uint32_t first, uint32_t count, const char* path)
+{
+    FILE* const file = fopen(path, "w");
+    if (file != NULL)
+    {
+        fputs(gen_prelude, file);
+        for (uint32_t i = 0u; i < u->count; i += 1u)
+        {
+            fprintf(file, "%s\n", mask[i] && i >= first && i < first + count ? u->lines[i] : "");
+        }
+    }
+    return file != NULL && fclose(file) == 0;
+}
+
+// Takes the cases whose lines have an error in LOG out of the unit. Returns how many.
+static uint32_t gen_drop_refused(GenUnit* u, const char* log, const char* by)
+{
+    size_t bytes = 0u;
+    uint32_t dropped = 0u;
+    char* const text = gen_read(log, &bytes);
+    char* save = NULL;
+    for (char* line = text != NULL ? strtok_r(text, "\n", &save) : NULL; line != NULL; line = strtok_r(NULL, "\n", &save))
+    {
+        const char* const error = strstr(line, "error: ");
+        const char* const place = strstr(line, ".c:");
+        const unsigned long number = error != NULL && place != NULL && place < error ? strtoul(place + 3, NULL, 10) : 0u;
+        if (number >= 2u && number - 2u < u->count && u->in_reference[number - 2u])
+        {
+            u->in_reference[number - 2u] = false;
+            u->verdicts[number - 2u].result = GEN_INVALID;
+            snprintf(u->verdicts[number - 2u].reason, BUSTER_GEN_REASON, "%s: %.150s", by, error + 7);
+            dropped += 1u;
+        }
+    }
+    free(text);
+    return dropped;
+}
+
+// clang's object, and with BOTH gcc's, of the cases that they accept.
+static bool gen_reference(GenUnit* u, bool both)
+{
+    char source[PATH_MAX], clang_object[PATH_MAX], gcc_object[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/ref.c", u->dir);
+    snprintf(clang_object, sizeof(clang_object), "%s/clang.o", u->dir);
+    snprintf(gcc_object, sizeof(gcc_object), "%s/gcc.o", u->dir);
+    snprintf(out, sizeof(out), "%s/ref.out", u->dir);
+    snprintf(log, sizeof(log), "%s/ref.log", u->dir);
+    char* const clang[] = {
+        (char*)u->cfg->clang, "-std=gnu17", "-O0", "-fno-pie", "-ferror-limit=0", "-fno-caret-diagnostics", "-Wno-everything", "-Werror=excess-initializers", "-c", source, "-o", clang_object, NULL,
+    };
+    char* const gcc[] = {
+        (char*)u->cfg->gcc, "-std=gnu17", "-O0", "-fno-pie", "-fno-diagnostics-show-caret", "-w", "-c", source, "-o", gcc_object, NULL,
+    };
+    bool ok = false;
+    bool again = true;
+    while (again)
+    {
+        again = false;
+        ok = gen_write_unit(u, u->in_reference, 0u, u->count, source) && gen_exec(clang, out, log, BUSTER_GEN_SECONDS) == 0;
+        if (!ok)
+        {
+            again = gen_drop_refused(u, log, "clang") > 0u;
+        }
+        else if (both)
+        {
+            ok = gen_exec(gcc, out, log, BUSTER_GEN_SECONDS) == 0;
+            again = !ok && gen_drop_refused(u, log, "gcc") > 0u;
+        }
+    }
+    return ok;
+}
+
+// Compiles COUNT cases from FIRST with the compiler under test.
+static int gen_compile(const GenUnit* u, uint32_t first, uint32_t count, const char* object, const char* log)
+{
+    char source[PATH_MAX], out[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/test.c", u->dir);
+    snprintf(out, sizeof(out), "%s/test.out", u->dir);
+    char* argv[BUSTER_GEN_ARGS + 8u];
+    uint32_t n = 0u;
+    argv[n] = (char*)u->cfg->wf_cc;
+    n += 1u;
+    for (uint32_t i = 0u; i < u->cfg->wf_arg_count; i += 1u)
+    {
+        argv[n] = (char*)u->cfg->wf_args[i];
+        n += 1u;
+    }
+    argv[n] = "-c";
+    argv[n + 1u] = source;
+    argv[n + 2u] = "-o";
+    argv[n + 3u] = (char*)object;
+    argv[n + 4u] = NULL;
+    (void)unlink(object);
+    return gen_write_unit(u, u->in_test, first, count, source) ? gen_exec(argv, out, log, BUSTER_GEN_SECONDS) : -1;
+}
+
+// The object under test, without the cases that its compiler refuses: a refused range is halved until one case is left.
+static bool gen_test_object(GenUnit* u)
+{
+    char object[PATH_MAX], log[PATH_MAX];
+    snprintf(object, sizeof(object), "%s/test.o", u->dir);
+    snprintf(log, sizeof(log), "%s/test.log", u->dir);
+    uint32_t stack[2u * BUSTER_GEN_UNIT][2];
+    uint32_t top = 0u;
+    int status = gen_compile(u, 0u, u->count, object, log);
+    if (status != 0)
+    {
+        stack[0][0] = 0u;
+        stack[0][1] = u->count;
+        top = 1u;
+    }
+    while (top > 0u)
+    {
+        top -= 1u;
+        const uint32_t first = stack[top][0];
+        const uint32_t count = stack[top][1];
+        if (count > 1u)
+        {
+            // The halves; a half that compiles is done.
+            const uint32_t half = count / 2u;
+            const uint32_t parts[2][2] = {
+                { first, half },
+                { first + half, count - half },
+            };
+            for (uint32_t p = 0u; p < 2u; p += 1u)
+            {
+                if (gen_compile(u, parts[p][0], parts[p][1], object, log) != 0)
+                {
+                    stack[top][0] = parts[p][0];
+                    stack[top][1] = parts[p][1];
+                    top += 1u;
+                }
+            }
+        }
+        else if (u->in_test[first])
+        {
+            size_t bytes = 0u;
+            status = gen_compile(u, first, 1u, object, log);
+            char* const text = gen_read(log, &bytes);
+            if (text != NULL)
+            {
+                text[strcspn(text, "\n")] = '\0';
+            }
+            const char* const place = text != NULL ? strstr(text, "): ") : NULL;
+            u->in_test[first] = false;
+            u->verdicts[first].result = status > 128 ? GEN_CRASH : GEN_REFUSED;
+            snprintf(u->verdicts[first].reason, BUSTER_GEN_REASON, "compiler's status %d: %.150s", status, place != NULL ? place + 3 : text != NULL ? text : "");
+            free(text);
+        }
+    }
+    return gen_compile(u, 0u, u->count, object, log) == 0;
+}
+
+// Links NAME.o with the program around it and runs it, the stack filled with FILL.
+static bool gen_answers(const GenUnit* u, const char* name, const char* fill, GenAnswers* a)
+{
+    char object[PATH_MAX], around[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(object, sizeof(object), "%s/%s.o", u->dir, name);
+    snprintf(around, sizeof(around), "%s/%s_main.o", u->dir, gen_mode_names[u->mode]);
+    snprintf(exe, sizeof(exe), "%s/%s.x", u->dir, name);
+    snprintf(out, sizeof(out), "%s/%s.bytes", u->dir, name);
+    snprintf(log, sizeof(log), "%s/%s.link.log", u->dir, name);
+    char* const link[] = { (char*)u->cfg->clang, "-no-pie", "-fuse-ld=bfd", BUSTER_GEN_IMAGE, around, object, "-o", exe, NULL };
+    char* const run[] = { exe, (char*)fill, NULL };
+    a->data = NULL;
+    for (uint32_t i = 0u; i < u->count; i += 1u)
+    {
+        a->size[i] = -2;
+    }
+    const bool ok = gen_exec(link, out, log, BUSTER_GEN_SECONDS) == 0;
+    if (ok)
+    {
+        size_t bytes = 0u;
+        (void)gen_exec(run, out, log, BUSTER_GEN_SECONDS); // what it printed counts, however it ends
+        a->data = gen_read(out, &bytes);
+        size_t at = 0u;
+        while (a->data != NULL && at + 8u <= bytes)
+        {
+            int32_t head[2];
+            memcpy(head, a->data + at, sizeof(head));
+            at += 8u;
+            const size_t size = head[1] > 0 ? (size_t)head[1] : 0u;
+            if (head[0] >= 0 && (uint32_t)head[0] < u->count && at + size <= bytes)
+            {
+                a->offset[head[0]] = at;
+                a->size[head[0]] = head[1];
+            }
+            at += size;
+        }
+    }
+    return ok;
+}
+
+static void gen_hex(char* out, size_t cap, const char* data, uint32_t size, uint32_t from)
+{
+    size_t n = 0u;
+    for (uint32_t i = from; i < size && i < from + 16u && n + 3u < cap; i += 1u)
+    {
+        n += (size_t)snprintf(out + n, cap - n, "%02x", (unsigned char)data[i]);
+    }
+    out[n] = '\0';
+}
+
+// The verdict of the case I, which all three compilers accepted.
+static void gen_compare(const GenUnit* u, uint32_t i, const GenAnswers* clang, const GenAnswers* gcc, const GenAnswers* test)
+{
+    GenVerdict* const v = &u->verdicts[i];
+    const int32_t size = clang->size[i];
+    const char* const c = size > 0 ? clang->data + clang->offset[i] : "";
+    const char* const g = size > 0 && gcc->size[i] == size ? gcc->data + gcc->offset[i] : "";
+    uint32_t agreed = 0u;
+    v->result = GEN_RIGHT;
+    if (size < 0 || gcc->size[i] != size)
+    {
+        v->result = GEN_DISAGREE;
+        snprintf(v->reason, sizeof(v->reason), "clang's size is %d and gcc's %d", size, gcc->size[i]);
+    }
+    for (int32_t b = 0; v->result == GEN_RIGHT && b < size; b += 1)
+    {
+        agreed += c[b] == g[b] ? 1u : 0u;
+    }
+    if (v->result == GEN_RIGHT && u->mode == GEN_EXPR && agreed != (uint32_t)size)
+    {
+        v->result = GEN_DISAGREE;
+        snprintf(v->reason, sizeof(v->reason), "clang and gcc give different values");
+    }
+    else if (v->result == GEN_RIGHT && u->mode == GEN_EXPR && ((uint32_t)size != u->expect_count[i] * 8u || memcmp(c, u->expect[i], (size_t)size) != 0))
+    {
+        v->result = GEN_MODEL;
+        snprintf(v->reason, sizeof(v->reason), "clang and gcc agree on another value than the generator's");
+    }
+    else if (v->result == GEN_RIGHT && test->size[i] < 0)
+    {
+        v->result = GEN_CRASH;
+        snprintf(v->reason, sizeof(v->reason), "%s", test->size[i] == -1 ? "the code stops with a signal" : "the program ended before this case");
+    }
+    else if (v->result == GEN_RIGHT && test->size[i] != size)
+    {
+        v->result = GEN_WRONG;
+        snprintf(v->reason, sizeof(v->reason), "the size is %d, clang's %d", test->size[i], size);
+    }
+    const char* const t = v->result == GEN_RIGHT && size > 0 ? test->data + test->offset[i] : NULL;
+    for (int32_t b = 0; t != NULL && v->result == GEN_RIGHT && b < size; b += 1)
+    {
+        if (c[b] == g[b] && t[b] != c[b])
+        {
+            const uint32_t from = (uint32_t)b & ~7u;
+            char right[40], wrong[40];
+            gen_hex(right, sizeof(right), c, (uint32_t)size, from);
+            gen_hex(wrong, sizeof(wrong), t, (uint32_t)size, from);
+            v->result = GEN_WRONG;
+            snprintf(v->reason, sizeof(v->reason), "bytes from %u: %s, clang's %s", from, wrong, right);
+        }
+    }
+}
+
+// The generator's own values in the place of a reference compiler's answers.
+static bool gen_expected(const GenUnit* u, GenAnswers* a)
+{
+    const size_t each = BUSTER_GEN_SLOTS * sizeof(uint64_t);
+    a->data = malloc(BUSTER_GEN_UNIT * each);
+    for (uint32_t i = 0u; a->data != NULL && i < u->count; i += 1u)
+    {
+        a->offset[i] = i * each;
+        a->size[i] = (int32_t)(u->expect_count[i] * sizeof(uint64_t));
+        memcpy(a->data + a->offset[i], u->expect[i], u->expect_count[i] * sizeof(uint64_t));
+    }
+    return a->data != NULL;
+}
+
+// The object of the program around the cases. It serves every unit of its mode, so a directory needs it once.
+static bool gen_main_object(const GenUnit* u)
+{
+    char source[PATH_MAX], object[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/%s_main.c", u->dir, gen_mode_names[u->mode]);
+    snprintf(object, sizeof(object), "%s/%s_main.o", u->dir, gen_mode_names[u->mode]);
+    snprintf(out, sizeof(out), "%s/main.out", u->dir);
+    snprintf(log, sizeof(log), "%s/main.log", u->dir);
+    bool ok = access(object, R_OK) == 0;
+    if (!ok)
+    {
+        gen_write_main(u, source);
+        char* const argv[] = { (char*)u->cfg->clang, "-O1", "-fno-pie", "-w", "-c", source, "-o", object, NULL };
+        ok = gen_exec(argv, out, log, BUSTER_GEN_SECONDS) == 0;
+    }
+    return ok;
+}
+
+// Judges COUNT tapes in one unit. False when a step that has to work failed. QUICK is for candidates that are judged again: without
+// gcc, and an expression without clang too, since the generator has its value.
+static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool quick, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
+{
+    Gen* const g = gen_new();
+    GenUnit* const u = calloc(1u, sizeof(GenUnit));
+    GenAnswers* const answers = calloc(3u, sizeof(GenAnswers));
+    bool ok = u != NULL && answers != NULL;
+    if (ok)
+    {
+        u->cfg = cfg;
+        u->mode = mode;
+        u->dir = dir;
+        u->count = count;
+        u->verdicts = verdicts;
+    }
+    for (uint32_t i = 0u; ok && i < count; i += 1u)
+    {
+        verdicts[i] = (GenVerdict){
+            .result = GEN_RIGHT,
+        };
+        const bool fits = gen_program(g, mode, &tapes[i], i);
+        u->lines[i] = strdup(g->text);
+        u->expect[i] = malloc(sizeof(g->expect));
+        ok = u->lines[i] != NULL && u->expect[i] != NULL;
+        if (ok)
+        {
+            memcpy(u->expect[i], g->expect, sizeof(g->expect));
+        }
+        u->expect_count[i] = g->expect_count;
+        u->in_reference[i] = fits;
+        if (!fits)
+        {
+            verdicts[i].result = GEN_INVALID;
+            snprintf(verdicts[i].reason, BUSTER_GEN_REASON, "too large");
+        }
+    }
+    const bool expected = quick && mode == GEN_EXPR;
+    ok = ok && gen_main_object(u) && (expected || gen_reference(u, !quick));
+    if (ok)
+    {
+        memcpy(u->in_test, u->in_reference, sizeof(u->in_test));
+        ok = gen_test_object(u) && gen_answers(u, "test", "195", &answers[2]);
+        ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
+        ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
+    }
+    for (uint32_t i = 0u; ok && i < count; i += 1u)
+    {
+        if (u->in_test[i])
+        {
+            gen_compare(u, i, &answers[0], &answers[1], &answers[2]);
+        }
+    }
+    for (uint32_t i = 0u; u != NULL && i < count; i += 1u)
+    {
+        free(u->lines[i]);
+        free(u->expect[i]);
+    }
+    for (uint32_t i = 0u; answers != NULL && i < 3u; i += 1u)
+    {
+        free(answers[i].data);
+    }
+    free(answers);
+    free(u);
+    gen_delete(g);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Shrinking
+// ---------------------------------------------------------------------------
+
+// Shorter first, then smaller choices first.
+static int gen_order(const GenTape* a, const GenTape* b)
+{
+    return a->count != b->count ? (a->count < b->count ? -1 : 1) : memcmp(a->draws, b->draws, a->count);
+}
+
+typedef struct GenShrink GenShrink;
+struct GenShrink
+{
+    const GenCfg* cfg;
+    GenMode mode;
+    const char* dir;
+    GenResult result; // a candidate must fail in the same way
+    GenTape best;
+    GenTape batch[BUSTER_GEN_UNIT];
+    uint32_t batch_count;
+    uint64_t* seen; // hashes of the tapes that were judged
+    Gen* g;
+    uint32_t judged;
+    bool moved;
+    char reason[BUSTER_GEN_REASON];
+};
+
+static int gen_order_tapes(const void* a, const void* b)
+{
+    return gen_order(a, b);
+}
+
+// Judges the batch. Its least candidate that fails, alone too, is the new best.
+static void gen_flush(GenShrink* s)
+{
+    GenVerdict* const verdicts = calloc(BUSTER_GEN_UNIT, sizeof(GenVerdict));
+    if (verdicts != NULL && s->batch_count > 0u && !s->moved)
+    {
+        qsort(s->batch, s->batch_count, sizeof(s->batch[0]), gen_order_tapes);
+        const bool ok = gen_judge(s->cfg, s->mode, s->dir, true, s->batch, s->batch_count, verdicts);
+        s->judged += s->batch_count;
+        for (uint32_t i = 0u; ok && i < s->batch_count && !s->moved; i += 1u)
+        {
+            GenVerdict alone;
+            if (verdicts[i].result == s->result && gen_judge(s->cfg, s->mode, s->dir, false, &s->batch[i], 1u, &alone) && alone.result == s->result)
+            {
+                s->best = s->batch[i];
+                s->moved = true;
+                memcpy(s->reason, alone.reason, sizeof(s->reason));
+            }
+        }
+    }
+    s->batch_count = 0u;
+    free(verdicts);
+}
+
+// BEST with the choices from BEGIN to END replaced by COUNT choices from WITH, if that is a program less than BEST and new.
+static void gen_try(GenShrink* s, uint32_t begin, uint32_t end, const uint8_t* with, uint32_t count)
+{
+    const GenTape* const best = &s->best;
+    const uint32_t stop = end < best->count ? end : best->count;
+    if (!s->moved && begin < best->count && begin + count + (best->count - stop) <= BUSTER_GEN_TAPE)
+    {
+        GenTape t;
+        memset(&t, 0, sizeof(t));
+        memcpy(t.draws, best->draws, begin);
+        memcpy(t.draws + begin, with, count);
+        memcpy(t.draws + begin + count, best->draws + stop, best->count - stop);
+        t.count = begin + count + best->count - stop;
+        if (gen_program(s->g, s->mode, &t, 0u) && gen_order(&t, best) < 0)
+        {
+            uint64_t hash = UINT64_C(0xcbf29ce484222325);
+            for (uint32_t i = 0u; i < t.count; i += 1u)
+            {
+                hash = (hash ^ (t.draws[i] + 1u)) * UINT64_C(0x100000001b3);
+            }
+            hash |= 1u;
+            uint32_t at = (uint32_t)(hash >> 32u) % BUSTER_GEN_SEEN;
+            uint32_t probes = 0u;
+            while (probes < 64u && s->seen[at] != 0u && s->seen[at] != hash)
+            {
+                at = (at + 1u) % BUSTER_GEN_SEEN;
+                probes += 1u;
+            }
+            if (s->seen[at] != hash)
+            {
+                s->seen[at] = hash;
+                s->batch[s->batch_count] = t;
+                s->batch_count += 1u;
+                if (s->batch_count == BUSTER_GEN_UNIT)
+                {
+                    gen_flush(s);
+                }
+            }
+        }
+    }
+}
+
+// Makes TAPE, which fails with RESULT alone, as small as edits of it that still fail can: a node removed or replaced by one inside
+// it, runs of choices removed, single choices lowered. Every round's candidates go in units of BUSTER_GEN_UNIT cases, so a round takes
+// a few compiles. It ends when no edit is a smaller failure.
+static uint32_t gen_shrink(const GenCfg* cfg, GenMode mode, const char* dir, GenTape* tape, GenResult result, char reason[BUSTER_GEN_REASON])
+{
+    GenShrink* const s = calloc(1u, sizeof(GenShrink));
+    uint64_t* const seen = calloc(BUSTER_GEN_SEEN, sizeof(uint64_t));
+    GenSpan* const spans = malloc(BUSTER_GEN_SPANS * sizeof(GenSpan));
+    uint32_t judged = 0u;
+    if (s != NULL && seen != NULL && spans != NULL)
+    {
+        *s = (GenShrink){
+            .cfg = cfg,
+            .mode = mode,
+            .dir = dir,
+            .result = result,
+            .best = *tape,
+            .seen = seen,
+            .g = gen_new(),
+            .moved = true,
+        };
+        memcpy(s->reason, reason, BUSTER_GEN_REASON);
+        while (s->moved)
+        {
+            static const uint8_t zeros[2];
+            s->moved = false;
+            (void)gen_program(s->g, mode, &s->best, 0u);
+            const uint32_t span_count = s->g->span_count;
+            memcpy(spans, s->g->spans, span_count * sizeof(GenSpan));
+            for (uint32_t i = 0u; i < span_count; i += 1u)
+            {
+                const GenSpan outer = spans[i];
+                gen_try(s, outer.begin, outer.end, zeros, 0u);
+                gen_try(s, outer.begin, outer.end, zeros, 1u);
+                gen_try(s, outer.begin, outer.end, zeros, 2u);
+                for (uint32_t j = 0u; j < i; j += 1u)
+                {
+                    if (spans[j].begin >= outer.begin && spans[j].end <= outer.end && spans[j].end - spans[j].begin < outer.end - outer.begin)
+                    {
+                        const GenTape best = s->best;
+                        gen_try(s, outer.begin, outer.end, best.draws + spans[j].begin, spans[j].end - spans[j].begin);
+                    }
+                }
+            }
+            gen_flush(s);
+            for (uint32_t run = 16u; run > 0u; run /= 2u)
+            {
+                for (uint32_t i = 0u; i < s->best.count; i += 1u)
+                {
+                    gen_try(s, i, i + run, zeros, 0u);
+                }
+            }
+            for (uint32_t i = 0u; i < s->best.count; i += 1u)
+            {
+                const uint8_t value = s->best.draws[i];
+                for (uint8_t lower = 0u; lower < value; lower += 1u)
+                {
+                    gen_try(s, i, i + 1u, &lower, 1u);
+                }
+            }
+            gen_flush(s);
+        }
+        *tape = s->best;
+        memcpy(reason, s->reason, BUSTER_GEN_REASON);
+        judged = s->judged;
+        gen_delete(s->g);
+    }
+    free(spans);
+    free(seen);
+    free(s);
+    return judged;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Runs
+// ---------------------------------------------------------------------------
+
+typedef struct GenCase GenCase;
+struct GenCase
+{
+    GenVerdict verdict;
+    GenTape tape; // of a failure, shrunk
+    bool judged;
+};
+
+typedef struct GenKnown GenKnown;
+struct GenKnown
+{
+    uint32_t number;
+    char result[12];
+    char issue[16];
+    bool met;
+};
+
+// Reads the lines of KNOWN that are for the run's mode, or returns UINT32_MAX.
+static uint32_t gen_read_known(const GenCfg* cfg, GenKnown* known)
+{
+    uint32_t count = 0u;
+    FILE* const file = fopen(cfg->known, "r");
+    char line[512];
+    bool ok = file != NULL;
+    while (ok && fgets(line, sizeof(line), file) != NULL)
+    {
+        char mode[8];
+        GenKnown k = { 0 };
+        if (line[0] != '/' && line[0] != '\n')
+        {
+            ok = sscanf(line, "%7[^\t]\t%u\t%11[^\t]\t%15s", mode, &k.number, k.result, k.issue) == 4 && k.issue[0] == '#' && count < BUSTER_GEN_KNOWN;
+            if (ok && strcmp(mode, gen_mode_names[cfg->mode]) == 0)
+            {
+                known[count] = k;
+                count += 1u;
+            }
+        }
+    }
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gen: %s can't be read, or this line isn't MODE TAB CASE TAB RESULT TAB #ISSUE: %s\n", cfg->known, file != NULL ? line : "");
+    }
+    return ok ? count : UINT32_MAX;
+}
+
+static GenKnown* gen_find_known(GenKnown* known, uint32_t count, uint32_t number)
+{
+    GenKnown* found = NULL;
+    for (uint32_t i = 0u; i < count && found == NULL; i += 1u)
+    {
+        found = known[i].number == number ? &known[i] : NULL;
+    }
+    return found;
+}
+
+// One job: judges units of cases until none is left (FAILURES NULL), or shrinks the cases in FAILURES.
+static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/job%u", cfg->dir, job);
+    bool ok = mkdir(dir, 0755) == 0 || errno == EEXIST;
+    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / BUSTER_GEN_UNIT + 1u;
+    GenTape* const tapes = malloc(BUSTER_GEN_UNIT * sizeof(GenTape));
+    GenVerdict* const verdicts = malloc(BUSTER_GEN_UNIT * sizeof(GenVerdict));
+    ok = ok && tapes != NULL && verdicts != NULL;
+    uint32_t at = __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED);
+    while (ok && at < total)
+    {
+        if (failures != NULL)
+        {
+            GenCase* const c = &cases[failures[at]];
+            (void)gen_shrink(cfg, cfg->mode, dir, &c->tape, c->verdict.result, c->verdict.reason);
+        }
+        else
+        {
+            const uint32_t begin = at * BUSTER_GEN_UNIT;
+            const uint32_t left = cfg->last - cfg->first + 1u - begin;
+            const uint32_t count = left < BUSTER_GEN_UNIT ? left : BUSTER_GEN_UNIT;
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                gen_seed(&tapes[i], cfg->mode, cfg->first + begin + i);
+            }
+            ok = gen_judge(cfg, cfg->mode, dir, false, tapes, count, verdicts);
+            for (uint32_t i = 0u; ok && i < count; i += 1u)
+            {
+                GenCase* const c = &cases[begin + i];
+                c->verdict = verdicts[i];
+                c->tape = tapes[i];
+                if (gen_failed(verdicts[i].result))
+                {
+                    ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
+                    c->verdict.beside = !gen_failed(c->verdict.result);
+                }
+                c->judged = ok;
+            }
+        }
+        at = ok ? __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED) : at;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gen: a unit's reference compile, link or files failed; see %s\n", dir);
+    }
+    free(tapes);
+    free(verdicts);
+    return ok;
+}
+
+static bool gen_jobs(const GenCfg* cfg, GenCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+{
+    *next = 0u;
+    uint32_t started = 0u;
+    bool ok = true;
+    (void)fflush(NULL);
+    for (uint32_t job = 0u; job < cfg->jobs; job += 1u)
+    {
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            _exit(gen_job(cfg, job, cases, next, failures, failure_count) ? 0 : 1);
+        }
+        started += pid > 0 ? 1u : 0u;
+        ok = ok && pid > 0;
+    }
+    for (uint32_t i = 0u; i < started; i += 1u)
+    {
+        int status = 0;
+        ok = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+    }
+    return ok;
+}
+
+static void gen_print_program(GenMode mode, const GenTape* tape)
+{
+    Gen* const g = gen_new();
+    GenTape copy = *tape;
+    (void)gen_program(g, mode, &copy, 0u);
+    printf("    %s\n", g->text);
+    gen_delete(g);
+}
+
+// Prints the failures, one of each shrunk program with the cases that came to it, and the totals. True when nothing is unexpected.
+static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, GenKnown* known, uint32_t known_count)
+{
+    uint32_t totals[GEN_RESULTS] = { 0u };
+    uint32_t beside = 0u;
+    uint32_t listed = 0u;
+    uint32_t unexpected = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const GenVerdict* const v = &cases[i].verdict;
+        const uint32_t number = cfg->first + i;
+        GenKnown* const k = gen_find_known(known, known_count, number);
+        const bool failed = gen_failed(v->result);
+        totals[v->result] += 1u;
+        beside += v->beside ? 1u : 0u;
+        if (k != NULL)
+        {
+            k->met = true;
+        }
+        if (k != NULL && strcmp(k->result, gen_result_names[v->result]) == 0)
+        {
+            listed += 1u;
+        }
+        else if (k != NULL)
+        {
+            unexpected += 1u;
+            (void)fflush(stdout);
+            fprintf(stderr, "case %u is listed as %s (%s) and is %s: update %s\n", number, k->result, k->issue, gen_result_names[v->result], cfg->known);
+        }
+        else if (failed || v->result == GEN_MODEL)
+        {
+            unexpected += 1u;
+            uint32_t first = 0u;
+            while (first < i && !(cases[first].verdict.result == v->result && gen_find_known(known, known_count, cfg->first + first) == NULL && gen_order(&cases[first].tape, &cases[i].tape) == 0))
+            {
+                first += 1u;
+            }
+            char token[BUSTER_GEN_TAPE + 8u];
+            gen_token(cfg->mode, &cases[i].tape, token);
+            if (!cfg->quiet)
+            {
+                printf("%s\t%u\t%s\t%s\n", gen_mode_names[cfg->mode], number, gen_result_names[v->result], token);
+            }
+            if (!cfg->quiet && first == i)
+            {
+                printf("    %s\n", v->reason);
+                gen_print_program(cfg->mode, &cases[i].tape);
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < known_count; i += 1u)
+    {
+        if (!known[i].met)
+        {
+            unexpected += 1u;
+            fprintf(stderr, "case %u is listed (%s) and isn't in the run\n", known[i].number, known[i].issue);
+        }
+    }
+    const uint32_t completed = totals[GEN_RIGHT] + totals[GEN_WRONG];
+    const uint32_t references = count - totals[GEN_INVALID];
+    printf("wf_gen %s: %u cases; clang and gcc completed %u and agree on %u; the compiler under test completed %u: %u right, %u wrong; %u crashed, %u refused\n", gen_mode_names[cfg->mode], count, references,
+           references - totals[GEN_DISAGREE], completed, totals[GEN_RIGHT], totals[GEN_WRONG], totals[GEN_CRASH], totals[GEN_REFUSED]);
+    printf("wf_gen %s: %u failures are known; %u cases failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, beside, unexpected);
+    const bool enough = completed >= (count + 1u) / 2u;
+    if (!enough)
+    {
+        fprintf(stderr, "wf_gen %s: FAIL: fewer than half of the cases were compared\n", gen_mode_names[cfg->mode]);
+    }
+    return unexpected == 0u && enough;
+}
+
+// Judges the configured cases. CASES, if given, gets a copy of the results.
+static bool gen_run(const GenCfg* cfg, GenCase* copy)
+{
+    const uint32_t count = cfg->last - cfg->first + 1u;
+    const size_t bytes = (size_t)count * sizeof(GenCase) + sizeof(uint32_t);
+    GenKnown* const known = calloc(BUSTER_GEN_KNOWN, sizeof(GenKnown));
+    uint32_t* const failures = malloc(count * sizeof(uint32_t));
+    GenCase* const cases = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    const uint32_t known_count = cfg->known != NULL && known != NULL ? gen_read_known(cfg, known) : 0u;
+    bool ok = known != NULL && failures != NULL && cases != MAP_FAILED && known_count != UINT32_MAX;
+    if (ok)
+    {
+        uint32_t* const next = (uint32_t*)(void*)(cases + count);
+        ok = gen_jobs(cfg, cases, next, NULL, 0u);
+        uint32_t failure_count = 0u;
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            const GenKnown* const k = gen_find_known(known, known_count, cfg->first + i);
+            if (gen_failed(cases[i].verdict.result) && (k == NULL || strcmp(k->result, gen_result_names[cases[i].verdict.result]) != 0))
+            {
+                failures[failure_count] = i;
+                failure_count += 1u;
+            }
+            ok = cases[i].judged;
+        }
+        ok = ok && (cfg->shrink == 0u || failure_count == 0u || gen_jobs(cfg, cases, next, failures, failure_count < cfg->shrink ? failure_count : cfg->shrink));
+        ok = ok && gen_report(cfg, cases, count, known, known_count);
+        if (copy != NULL)
+        {
+            memcpy(copy, cases, count * sizeof(GenCase));
+        }
+    }
+    if (cases != MAP_FAILED)
+    {
+        (void)munmap(cases, bytes);
+    }
+    free(failures);
+    free(known);
+    return ok;
+}
+
+static bool gen_replay(const GenCfg* cfg)
+{
+    GenTape tape;
+    GenMode mode = GEN_INIT;
+    GenVerdict verdict = { 0 };
+    bool ok = gen_parse_token(cfg->token, &mode, &tape);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gen: %s is no token\n", cfg->token);
+    }
+    else
+    {
+        gen_print_program(mode, &tape);
+        ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+        printf("%s%s%s\n", ok ? gen_result_names[verdict.result] : "a reference compile, link or file failed", verdict.reason[0] != '\0' ? ": " : "", verdict.reason);
+        ok = ok && verdict.result == GEN_RIGHT;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 9. The faulty compiler and the self-test
+// ---------------------------------------------------------------------------
+
+typedef struct GenFault GenFault;
+struct GenFault
+{
+    const char* name;
+    GenMode mode;
+    const char* find; // the text that the faulty compiler reads as `replace`; with no `replace` it refuses the unit
+    const char* replace;
+    GenResult result;
+    uint32_t longest; // the choices that a shrunk failure can have at most
+    uint32_t cases;
+    bool lists; // also run with a list of known failures
+};
+
+static const GenFault gen_faults[] = {
+    { "sound", GEN_INIT, NULL, NULL, GEN_RIGHT, 0u, 200u, false },
+    { "sound", GEN_EXPR, NULL, NULL, GEN_RIGHT, 0u, 200u, false },
+    { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true },
+    { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false },
+    { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false },
+    { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false },
+    { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false }, // the run must fail for want of results
+};
+
+// `fault NAME CLANG -c SOURCE -o OBJECT`: clang on SOURCE with the fault's text replaced.
+static int gen_faulty_cc(int argc, char** argv)
+{
+    const GenFault* fault = NULL;
+    int status = 2;
+    for (uint32_t i = 0u; argc == 8 && i < BUSTER_GEN_COUNT(gen_faults); i += 1u)
+    {
+        fault = strcmp(argv[2], gen_faults[i].name) == 0 ? &gen_faults[i] : fault;
+    }
+    size_t bytes = 0u;
+    char* const source = fault != NULL ? gen_read(argv[5], &bytes) : NULL;
+    const char* const cases = source != NULL ? strchr(source, '\n') : NULL; // the line before them is the prelude
+    if (cases != NULL && fault->find != NULL && fault->replace == NULL && strstr(cases, fault->find) != NULL)
+    {
+        fprintf(stderr, "a planted refusal\n");
+        status = 1;
+    }
+    else if (cases != NULL)
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s.fault.c", argv[7]);
+        FILE* const file = fopen(path, "w");
+        const char* at = cases;
+        if (file != NULL)
+        {
+            (void)fwrite(source, 1u, (size_t)(cases - source), file);
+            const char* hit = fault->replace != NULL ? strstr(at, fault->find) : NULL;
+            while (hit != NULL)
+            {
+                (void)fwrite(at, 1u, (size_t)(hit - at), file);
+                fputs(fault->replace, file);
+                at = hit + strlen(fault->find);
+                hit = strstr(at, fault->find);
+            }
+            fputs(at, file);
+            (void)fclose(file);
+            char* const clang[] = { argv[3], "-std=gnu17", "-w", "-c", path, "-o", argv[7], NULL };
+            status = gen_exec(clang, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+        }
+    }
+    free(source);
+    return status;
+}
+
+// Runs CFG quietly with the fault INDEX planted, and checks what the run finds.
+static bool gen_check_fault(GenCfg cfg, uint32_t index)
+{
+    const GenFault* const fault = &gen_faults[index];
+    const uint32_t count = fault->cases;
+    GenCase* const cases = calloc(count, sizeof(GenCase));
+    cfg.wf_cc = cfg.self;
+    cfg.wf_args[0] = "fault";
+    cfg.wf_args[1] = fault->name;
+    cfg.wf_args[2] = cfg.clang;
+    cfg.wf_arg_count = 3u;
+    cfg.mode = fault->mode;
+    cfg.first = 1u;
+    cfg.last = count;
+    cfg.known = NULL;
+    cfg.quiet = true;
+    cfg.shrink = fault->longest > 0u ? 3u : 0u;
+    const bool passed = cases != NULL && gen_run(&cfg, cases);
+    uint32_t found = 0u;
+    uint32_t hits = 0u;
+    uint32_t model = 0u;
+    uint32_t longest = 0u;
+    for (uint32_t i = 0u; cases != NULL && i < count; i += 1u)
+    {
+        const GenResult result = cases[i].verdict.result;
+        const bool hit = gen_failed(result);
+        hits += hit ? 1u : 0u;
+        found += hit && result == fault->result ? 1u : 0u;
+        model += result == GEN_MODEL ? 1u : 0u;
+        longest = hit && hits <= cfg.shrink && cases[i].tape.count > longest ? cases[i].tape.count : longest;
+    }
+    bool ok = passed == (fault->result == GEN_RIGHT) && model == 0u && (found > 0u) == (fault->result != GEN_RIGHT);
+    ok = ok && (fault->longest == 0u || longest <= fault->longest);
+    printf("  %s %s: %u found, the longest of %u choices: %s\n", gen_mode_names[fault->mode], fault->name, found, longest, ok ? "PASS" : "FAIL");
+
+    // The list of known failures: a run with each failure listed passes, and with a right case listed it doesn't.
+    if (ok && fault->lists)
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/known.tsv", cfg.dir);
+        for (uint32_t extra = 0u; ok && extra < 2u; extra += 1u)
+        {
+            FILE* const file = fopen(path, "w");
+            bool spare = extra == 1u;
+            for (uint32_t i = 0u; file != NULL && i < count; i += 1u)
+            {
+                const GenResult result = cases[i].verdict.result;
+                if (gen_failed(result) || (spare && result == GEN_RIGHT))
+                {
+                    fprintf(file, "%s\t%u\t%s\t#1\n", gen_mode_names[cfg.mode], i + 1u, gen_result_names[gen_failed(result) ? result : GEN_WRONG]);
+                    spare = spare && gen_failed(result);
+                }
+            }
+            ok = file != NULL && fclose(file) == 0;
+            cfg.known = path;
+            cfg.shrink = 0u;
+            ok = ok && gen_run(&cfg, NULL) == (extra == 0u);
+        }
+        printf("  %s %s, with its failures listed: %s\n", gen_mode_names[fault->mode], fault->name, ok ? "PASS" : "FAIL");
+    }
+    free(cases);
+    return ok;
+}
+
+// A token must give its tape back, and a tape its program, whatever its choices were.
+static bool gen_check_tokens(void)
+{
+    Gen* const a = gen_new();
+    Gen* const b = gen_new();
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < 4000u; i += 1u)
+    {
+        GenTape tape;
+        GenTape again;
+        GenMode mode = GEN_INIT;
+        char token[BUSTER_GEN_TAPE + 8u];
+        gen_seed(&tape, (GenMode)(i & 1u), i);
+        if (gen_program(a, (GenMode)(i & 1u), &tape, 0u))
+        {
+            gen_token((GenMode)(i & 1u), &tape, token);
+            ok = gen_parse_token(token, &mode, &again) && gen_program(b, mode, &again, 0u) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+        }
+    }
+    printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
+    gen_delete(a);
+    gen_delete(b);
+    return ok;
+}
+
+static bool gen_self_test(const GenCfg* cfg)
+{
+    bool ok = gen_check_tokens();
+    for (uint32_t i = 0u; i < BUSTER_GEN_COUNT(gen_faults); i += 1u)
+    {
+        ok = gen_check_fault(*cfg, i) && ok;
+    }
+    printf("wf_gen self-test: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Main
+// ---------------------------------------------------------------------------
+
+static bool gen_option(GenCfg* cfg, const char* name, const char* value)
+{
+    bool ok = true;
+    if (strcmp(name, "--mode") == 0)
+    {
+        cfg->mode = strcmp(value, "expr") == 0 ? GEN_EXPR : GEN_INIT;
+        cfg->has_mode = strcmp(value, "expr") == 0 || strcmp(value, "init") == 0;
+        ok = cfg->has_mode;
+    }
+    else if (strcmp(name, "--cases") == 0)
+    {
+        int end = 0;
+        ok = sscanf(value, "%u..%u%n", &cfg->first, &cfg->last, &end) == 2 && value[end] == '\0' && cfg->first <= cfg->last && cfg->last - cfg->first < 10000000u;
+        cfg->has_cases = ok;
+    }
+    else if (strcmp(name, "--wf-arg") == 0)
+    {
+        ok = cfg->wf_arg_count < BUSTER_GEN_ARGS;
+        if (ok)
+        {
+            cfg->wf_args[cfg->wf_arg_count] = value;
+            cfg->wf_arg_count += 1u;
+        }
+    }
+    else if (strcmp(name, "--jobs") == 0)
+    {
+        cfg->jobs = (uint32_t)strtoul(value, NULL, 10);
+        ok = cfg->jobs >= 1u && cfg->jobs <= BUSTER_GEN_JOBS;
+    }
+    else if (strcmp(name, "--dir") == 0)
+    {
+        ok = (size_t)snprintf(cfg->dir, sizeof(cfg->dir), "%s", value) < sizeof(cfg->dir);
+        cfg->keep_dir = true;
+    }
+    else
+    {
+        const char** const slot = strcmp(name, "--wf-cc") == 0 ? &cfg->wf_cc : strcmp(name, "--clang") == 0 ? &cfg->clang : strcmp(name, "--gcc") == 0 ? &cfg->gcc : strcmp(name, "--known") == 0 ? &cfg->known : NULL;
+        ok = slot != NULL;
+        if (ok)
+        {
+            *slot = value;
+        }
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    static GenCfg cfg = {
+        .wf_cc = "build/buster-wf-cc",
+        .clang = "clang",
+        .gcc = "gcc",
+        .shrink = UINT32_MAX,
+    };
+    int status = 2;
+    const char* const command = argc > 1 ? argv[1] : "";
+    if (strcmp(command, "fault") == 0)
+    {
+        status = gen_faulty_cc(argc, argv);
+    }
+    else
+    {
+        const bool replay = strcmp(command, "replay") == 0;
+        const bool run = strcmp(command, "run") == 0;
+        bool ok = replay || run || strcmp(command, "self-test") == 0;
+        int at = 2;
+        cpu_set_t cpus;
+        cfg.jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
+        cfg.jobs = cfg.jobs < BUSTER_GEN_JOBS ? cfg.jobs : BUSTER_GEN_JOBS;
+        if (replay)
+        {
+            ok = argc > 2;
+            cfg.token = ok ? argv[2] : "";
+            at = 3;
+        }
+        while (ok && at < argc)
+        {
+            if (strcmp(argv[at], "--no-shrink") == 0)
+            {
+                cfg.shrink = 0u;
+                at += 1;
+            }
+            else
+            {
+                ok = at + 1 < argc && gen_option(&cfg, argv[at], argv[at + 1]);
+                at += 2;
+            }
+        }
+        const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
+        ok = ok && length > 0 && (!run || (cfg.has_mode && cfg.has_cases));
+        if (!ok)
+        {
+            fprintf(stderr, "usage: wf_gen run --mode init|expr --cases A..B | replay TOKEN | self-test\n"
+                            "       [--wf-cc BIN] [--wf-arg ARG]... [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
+        }
+        else
+        {
+            const char* const tmp = getenv("TMPDIR");
+            if (!cfg.keep_dir)
+            {
+                snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_gen.XXXXXX", tmp != NULL ? tmp : "/tmp");
+            }
+            ok = cfg.keep_dir ? mkdir(cfg.dir, 0755) == 0 || errno == EEXIST : mkdtemp(cfg.dir) != NULL;
+            if (!ok)
+            {
+                fprintf(stderr, "wf_gen: can't make %s\n", cfg.dir);
+            }
+            else
+            {
+                status = (replay ? gen_replay(&cfg) : run ? gen_run(&cfg, NULL) : gen_self_test(&cfg)) ? 0 : 1;
+                if (!cfg.keep_dir)
+                {
+                    gen_remove_dir(cfg.dir, 1u);
+                }
+            }
+        }
+    }
+    return status;
+}

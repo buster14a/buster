@@ -79,6 +79,7 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([below](#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
+| `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([below](#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
@@ -664,8 +665,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the twelve gates; `--only msan`, `--only tsan` (#5467) and `--only csmith`
-  ([below](#differential-runs-wf_opt_diff-5524)) run only when named and build only their own drivers (plus `buster-wf-cc`
+  The default (`all`) runs the twelve gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  ([below](#differential-runs-wf_opt_diff-5524)) and `--only gen`
+  ([below](#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
@@ -2196,6 +2198,43 @@ that function was optimized. The search has to name each one's function in time,
 **The `csmith` gate** (`wf_gates --only csmith`) runs the seeds 1 to 160 with `tests/wavefront/opt_exec/csmith_known.tsv`, about a
 minute on four CPUs. The merge queue has it in `t1`. New seeds find new faults: run other ranges after a change to B1, B2 or
 K-Emit.
+
+## Generated expressions and initializers (`wf_gen`, #5638)
+
+`tools/wavefront/wf_gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-wf-cc`, or any other
+compiler, with clang and gcc at `-O0`.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gen.c -o build/wf_gen -lm
+build/wf_gen run --mode init --cases 1..2000 --known tests/wavefront/gen/known.tsv    # build/buster-wf-cc unless --wf-cc names another
+build/wf_gen run --mode expr --cases 6001..12000                                      # new cases: every failure is shrunk
+build/wf_gen run --mode expr --cases 1..2000 --wf-cc build/buster-wf-opt --wf-arg --wf-opt --wf-arg -O2
+build/wf_gen replay init:01213007011                                                  # one program, and the verdict
+build/wf_gen self-test
+```
+
+- **`init`** draws a type (scalars, arrays, nested and anonymous structs and unions, bit-fields, `packed`) and an initializer for
+  it (inner braces left out, designators with paths, ranges, overrides, strings, address constants), for an object at file scope, a
+  static local or an automatic one, and compares the object's bytes.
+- **`expr`** draws an expression: every binary and unary operator, casts, calls, `&&`, `||`, `?:`, comma, assignments, `++` and
+  `--` over eleven types and two bit-field types, operands in seven storage forms, up to twelve pending operands, in six contexts.
+  It compares the value and that of each variable that was assigned. The generator evaluates each node as it draws it and never
+  keeps an undefined one, and clang and gcc must both give its value (`model` is the verdict when they don't).
+- **Tape.** A program follows from a list of small choices, 0 being the simplest. A case's number seeds the list, and a token holds
+  it. Shrinking edits the list and generates again, up to 200 candidates in a unit, so it takes seconds, and each candidate is a valid
+  program. Equal shrunk programs are printed once.
+- **Unspecified bytes** aren't compared: the stack holds another value before each case for each compiler, so the padding of an
+  automatic object differs between clang and gcc.
+- **A failure counts only alone:** it is judged again in a unit of its own, since one wrong case can damage its neighbours.
+- **`--known FILE`** has `MODE TAB CASE TAB RESULT TAB #ISSUE`. A failure that isn't listed fails the run, and so does a listed one that is
+  right, fails in another way or isn't in the run. A fix removes its lines; `replay` or a run without `--known` shows a case's
+  program. A change to what the generator draws needs a new list.
+- **The last lines** count the cases that each compiler completed. A run that compares fewer than half of its cases fails.
+
+`self-test` plants a wrong constant, a wrong operator, a crash and refusals in clang, and each must be found, shrunk and, with a list,
+accepted. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
+expressions. It runs only when named, and no CI job names it yet. Not covered: `__int128`, `long double` and
+vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
 
 ## Switch dispatch: jump tables (#5744)
 
