@@ -13101,6 +13101,9 @@ static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     return wf_val_pack(treg, 0u, rty, 0);
 }
 
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg);
+
 // GNU `a ?: b` is `a ? a : b` with `a` evaluated once: `a` stays in `rreg` as the result, and a nonzero `a` jumps to
 // the join. Returns the join state the colon of `a ? a : b` would have saved.
 BUSTER_WF_PRESERVE_COLD
@@ -13108,13 +13111,24 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
 {
     const uint32_t lbl_end = eng->label_count++;
     const uint32_t cty = wf_ty_promote_bitfield(wf_val_type(cond));
-    if (wf_ty_is_ldouble(cty) || (!wf_ty_is_arith(cty) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u))
+    const bool wide = wf_ty_is_ldouble(cty) || wf_ty_is_i128(cty) || wf_ty_is_complex(eng, cty);
+    if (!wide && !wf_ty_is_arith(cty) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
-        wf_fail_cold(eng, "GNU ?: with an omitted operand needs an integer, floating or pointer condition");
+        wf_fail_cold(eng, "GNU ?: with an omitted operand needs an arithmetic or pointer condition");
     }
-    wf_emit_load_lval(eng, cond, rreg);
-    if (wf_ty_is_float(cty))
+    if (wide)
     {
+        // An arm of this type is passed by address (wf_ty_tern_in_memory). The object is read once, into a slot, which
+        // is what is tested and what the join gets (#6111). The test may use rax, so the address is taken after it: lea
+        // keeps the flags.
+        const int32_t slot = wf_copy_struct_to_slot_warm(eng, cond, wf_type_byte_size(eng, cty));
+        const WfVal copy = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
+        wf_expr_sc_test_rare_cold(eng, copy, rreg);
+        wf_emit_tern_addr(eng, copy, rreg);
+    }
+    else if (wf_ty_is_float(cty))
+    {
+        wf_emit_load_lval(eng, cond, rreg);
         // Nonzero unless +0.0 or -0.0: the bits shifted left by one (NaN stays nonzero, as a condition must).
         const uint32_t fsz = wf_ty_is_f64(cty) ? 3u : 2u;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, fsz, WF_REG_R11, rreg, 0u, 0u, 0));
@@ -13123,6 +13137,7 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
     else
     {
         const uint32_t csz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
+        wf_emit_load_lval(eng, cond, rreg);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, csz, rreg, rreg, 0u, 0u, 0));
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
@@ -14237,9 +14252,6 @@ static WfVal wf_expr_deep_binop_cold(WfEngine* eng)
     eng->expr_io[3] = 0u; // a setcc is no longer the last mop
     return result;
 }
-
-BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg);
 
 // Shared warm short-circuit test+branch emitter (used by BOTH sc_push and sc_reduce -> eliminates duplicate branch code!)
 BUSTER_WF_WARM_OZ
