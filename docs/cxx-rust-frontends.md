@@ -80,10 +80,17 @@ Proposed rows, which X1 fixes:
 
 Types need ids of their own because C's 24-bit type word has room for 8,191 structs.
 
-**One packed area.** All tables of a unit lie in one reserved stretch of address space, in 2 MiB pages, one behind the
-other. X0's prototype left gaps between and inside its tables and used 4 KiB pages, and the kernel took 5.3 to 6.8 M
-cycles to supply them (*measured*). The same data, packed, should cost 0.6 to 1.1 M. The lookup tables are sized from what
-the text stage has counted, so that their lines fill up: the prototype's held 1.1 to 1.3 names where five fit.
+**One packed area.** All tables of a unit lie in one reserved stretch of address space, one behind the other. X0's
+prototype left gaps between and inside its tables and used 4 KiB pages, and the kernel took 5.3 to 6.8 M cycles to supply
+them (*measured*). Packed into 2 MiB pages, the same data should cost 0.6 to 1.1 M. That is an estimate from timings of the
+pages alone. The lookup tables are sized from what the text stage has counted, so that their lines fill up: the prototype's
+held 1.1 to 1.3 names where five fit.
+
+**A small unit doesn't pay for large pages.** A 2 MiB page costs the kernel about 101 K cycles to supply and take back, a
+4 KiB page 1,500 (*measured*), so it pays only where about 70 small pages, 270 KiB, would be touched. The area therefore
+starts in small pages and goes on in 2 MiB ones once a unit has grown past that.
+[#6142](https://github.com/buster14a/buster/issues/6142) shows the cost of doing otherwise: Lua's small units take 2.1 times
+as long at `-O2`.
 
 ## How a C++ unit compiles
 
@@ -265,7 +272,7 @@ A header image and a crate file are the tables, written out and mapped. Both nee
 | two loads a cycle, 64-byte lines | a table probe is one line and one compare | works in the prototype. Its tables must be fuller |
 | 6 K-op op cache, 32 KiB L1I | emission is a phase of its own. The semantic code nests, so it must fit as a whole | the main risk: in the text stages and in the reader, 27% to 38% of the dispatch slots are empty because the front end delivers nothing (*measured*) |
 | 1 MiB L2 | the tape doesn't fit (1.7 to 2.9 MiB). While declarations are read, 68% to 73% of the visits to it go to L3 | open |
-| 2 MiB pages | all tables in one packed area | X1 |
+| 2 MiB pages | all tables in one packed area, from about 270 KiB on | X1 |
 
 Two ideas were measured and dropped. Prefetching the lines where the next names will be looked up gains nothing in
 declarations and costs 2% to 3% in bodies. Filtering overload candidates in vectors has too few to work on: 2.2 to 3.6 a
@@ -301,7 +308,7 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 | Instances copied | *measured* | 1.6 | 0.8 | 4.5 | 0.3 |
 | Arguments put into declarations | *measured* | 1.6 | 0.7 | 4.8 | 0.3 |
 | Pauses | *measured* | 2.4 | 1.2 | 10.5 | 0.9 |
-| Fresh memory | *measured* | 0.6 | 0.4 | 1.1 | 0.7 |
+| Fresh memory, packed | guess | 0.6 | 0.4 | 1.1 | 0.7 |
 | Overloads and conversions | guess | 1.6 | 0.3 | 8.0 | 0.2 |
 | Classes found and set up | guess | 1.5 | 0.7 | 7.1 | 0.6 |
 | Constraint checks | guess | 5.1 | 1.0 | 0.7 | 0 |
@@ -311,7 +318,7 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 | Before X0 | | 8.5 ms | 4.4 ms | 16.0 ms | 5.9 ms |
 | With a header image | | 7.8 = 1.4 ms (1.0 to 2.7) | | 2.6 = 0.5 ms (0.3 to 0.8) | |
 
-- **82% of the default totals rests on measured rates,** 34% before X0. The prototype leaves out checks that a real reader
+- **81% of the default totals rests on measured rates,** 34% before X0. The prototype leaves out checks that a real reader
   makes (access, redeclarations, attributes), so its rows may cost half as much again. The ranges allow for that.
 - **Reading declarations costs more than the text.** Only `--unchecked` or a header image avoids it.
 - **`--unchecked`** takes its counts from X0's graph of what the object needs: 1,007 classes on the containers unit, 836 on
@@ -329,7 +336,7 @@ The record has the method, the checks and the scripts of each.
 | --- | --- |
 | X0.1 Text | 30.8 user cycles a token over 17 C++ units. The stop rule was 45, so C's lexer, interner and preprocessor stay. Every unit's expanded tokens equal clang's |
 | X0.2 Templates | The template tape wins on all five units. A table of settled results beside the tokens loses. Of 1,093,874 expressions in 17 units, none that clang lets wait was taken for settled, and 0.17% wait for nothing |
-| X0.3 Requests | The model is sound: nothing is missing at emission, and no body is worked out twice. Pauses take 4.2% of the containers unit's budget and 9.7% of llvm's. The limit was 5% |
+| X0.3 Requests | The model is sound: nothing is missing at emission, and no body is worked out twice. **Pauses fail their limit on one unit of two:** they take 4.2% of the containers unit's budget and 9.7% of llvm's, and the limit is 5%. X2 has to meet it |
 | X0.4 ABI | Feasible. 64 of 72 links with clang++'s and g++'s objects pass, and the other 8 are `buster-ld` with `-fno-pie` objects ([#6147](https://github.com/buster14a/buster/issues/6147), [#5885](https://github.com/buster14a/buster/issues/5885)). 205,985 class layouts and 55,381 mangled names equal clang's |
 | X0.5 Budget | [Above](#budget) |
 
@@ -337,7 +344,7 @@ The record has the method, the checks and the scripts of each.
 
 1. The reader stops once for all that a call needs, and instances that need others don't go back to it
    ([work on request](#work-on-request)).
-2. All tables share one packed area of 2 MiB pages ([shared machinery](#shared-machinery)).
+2. All tables share one packed area, in 2 MiB pages where a unit is large enough ([shared machinery](#shared-machinery)).
 3. The default check has no index pass ([how a unit compiles](#how-a-c-unit-compiles)).
 4. Prefetching later names and filtering overload candidates in vectors are dropped ([Zen 5](#how-it-uses-zen-5)).
 5. A value can wait while its type is settled ([templates](#templates)).
@@ -350,8 +357,8 @@ Each starts only when the owner says so, keeps C's objects identical and keeps C
 
 | Step | Builds | Passes when |
 | --- | --- | --- |
-| X1 | shared machinery, C++ text, the index for `--unchecked` | tokens and declarations equal clang's. The text costs at most 1.25 times X0's rate, 38.5 cycles a token |
-| X2 | requests, C++ meaning, the constant evaluator, the default check | valid units are accepted and invalid tests rejected as clang does. Types and chosen declarations equal clang's, and no expression that waits is taken for settled. Recursive `constexpr` functions, and one function evaluated with different arguments, give clang's values. Within twice the budget above |
+| X1 | shared machinery, C++ text, the index for `--unchecked` | tokens and declarations equal clang's. The text costs at most 1.25 times X0's rate, 38.5 cycles a token. A tiny unit gets no 2 MiB page for the tables |
+| X2 | requests, C++ meaning, the constant evaluator, the default check | valid units are accepted and invalid tests rejected as clang does. Types and chosen declarations equal clang's, and no expression that waits is taken for settled. Recursive `constexpr` functions, and one function evaluated with different arguments, give clang's values. **Pauses take at most 5% of the cycles on the containers and llvm units,** measured, or the owner approves another limit with its reason. Within twice the budget above |
 | X3 | `-O0` emission, exceptions, objects | json, fmt and pugixml pass their own tests, and objects mix with clang's and g++'s. `--unchecked` gives the same bytes |
 | X4 | LLVM with clang: PIC, EH, RTTI and the LLVM dylib off | the same `check-llvm` tests pass as in a clang build with the same flags, and both clangs compile `sqlite3.c` to the same object |
 | X5 | the header image | #5254's stale-file tests pass, and objects are identical |
