@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The rest of each program of wf_sema's matrices `convert` and `into` (tools/wavefront/wf_sema_cells.c). It holds the
 // operands, takes the values and runs the unit's functions, for ten values each. Its line has a checksum for each source
-// over all destinations, and one for each destination over all sources: `b:3f1 c:09a ... / b:7c2 ...`. So a wrong pair
+// over all destinations, and one for each destination over all sources: `b:3f1c09a2 c:... / b:7c2...`. So a wrong pair
 // shows in both halves. With an argument it prints every value instead, to compare two compilers' programs:
 //   wf_sema --unit convert '-g_##s' argument > unit.c
 //   CC -Itests/wavefront/sema -c unit.c && clang -no-pie unit.o tests/wavefront/sema/convert.c -latomic && ./a.out all
@@ -429,11 +429,11 @@ int main(int argc, char** argv)
     }
     for (int s = 0; !all && s < sources; s += 1)
     {
-        printf("%s:%03x ", source[s], (by_source[s] ^ by_source[s] >> 12) & 0xFFF);
+        printf("%s:%08x ", source[s], by_source[s]);
     }
     for (int d = 0; !all && d < destinations; d += 1)
     {
-        printf("%s%s:%03x%s", d == 0 ? "/ " : "", destination[d], (by_destination[d] ^ by_destination[d] >> 12) & 0xFFF, d + 1 < destinations ? " " : "\n");
+        printf("%s%s:%08x%s", d == 0 ? "/ " : "", destination[d], by_destination[d], d + 1 < destinations ? " " : "\n");
     }
     return 0;
 }

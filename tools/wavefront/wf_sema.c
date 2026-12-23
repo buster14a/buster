@@ -49,12 +49,14 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "wf_sema_cells.c"
 
-#define BUSTER_SEMA_ANSWER_BYTES 448u
+#define BUSTER_SEMA_ANSWER_BYTES 768u
 #define BUSTER_SEMA_UNIT_BYTES 16384u
 #define BUSTER_SEMA_PATH_BYTES 4096u
 #define BUSTER_SEMA_MAX_JOBS 64u
@@ -571,7 +573,7 @@ struct SemaDriver
     const char* arguments[BUSTER_SEMA_MAX_ARGUMENTS];
     uint32_t argument_count;
     const char* linker;        // clang, which links the cells that run
-    const char* link_argument; // what their link needs beside the object, or NULL
+    const char* link_argument; // the sanitizer that their link needs, or NULL
     const char* expected;      // EXPECTED's path, or NULL: the files with the rest of a matrix's programs stand beside it
 };
 
@@ -583,37 +585,75 @@ static void sema_directory(const SemaDriver* driver, char dst[static BUSTER_SEMA
     snprintf(dst, BUSTER_SEMA_PATH_BYTES, "%.*s", slash != NULL ? (int)(slash - path) : 1, slash != NULL ? path : ".");
 }
 
-// Runs argv with its output in log, for at most `seconds`: SIGALRM ends it then. Its wait status, or -1. A fork would copy the
-// page tables of all the lists for each of these 50,000 processes; posix_spawn doesn't.
-static int sema_spawn(const char* const* argv, const char* log, uint32_t seconds)
+static int64_t sema_milliseconds(void)
+{
+    struct timespec now = { 0 };
+    (void)clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// Waits for the process for at most LIMIT milliseconds, then ends it with SIGALRM, and after as long again with SIGKILL. PIDFD is
+// readable once the process has ended; without one (-1) this looks every millisecond. A signal only makes it look again: the
+// deadline stays. The wait status, or -1.
+static int sema_wait(pid_t pid, int pidfd, uint32_t limit)
+{
+    static const int endings[] = {
+        SIGALRM,
+        SIGKILL,
+    };
+    int status = -1;
+    int64_t deadline = sema_milliseconds() + limit;
+    uint32_t sent = 0u;
+    pid_t got = waitpid(pid, &status, WNOHANG);
+    while (got == 0 || (got < 0 && errno == EINTR))
+    {
+        const int64_t left = deadline - sema_milliseconds();
+        if (left <= 0 && sent < BUSTER_SEMA_COUNT(endings))
+        {
+            (void)kill(pid, endings[sent]);
+            sent += 1u;
+            deadline += limit;
+        }
+        else
+        {
+            struct pollfd ended = {
+                .fd = pidfd,
+                .events = POLLIN,
+            };
+            (void)poll(&ended, pidfd >= 0 ? 1u : 0u, pidfd >= 0 && left > 0 ? (int)left : 1);
+        }
+        got = waitpid(pid, &status, WNOHANG);
+    }
+    return got == pid ? status : -1;
+}
+
+// Runs argv with its output in log, for at most LIMIT milliseconds. Its wait status, or -1. A fork would copy the page tables of
+// all the lists for each of these 50,000 processes; posix_spawn doesn't.
+static int sema_spawn_by(const char* const* argv, const char* log, uint32_t limit, bool with_pidfd)
 {
     int status = -1;
     pid_t pid = -1;
     posix_spawn_file_actions_t files;
-    (void)posix_spawn_file_actions_init(&files);
-    (void)posix_spawn_file_actions_addopen(&files, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    (void)posix_spawn_file_actions_adddup2(&files, 1, 2);
-    if (posix_spawnp(&pid, argv[0], &files, NULL, (char* const*)argv, environ) == 0)
+    if (posix_spawn_file_actions_init(&files) == 0)
     {
-        // Readable once the process has ended.
-        struct pollfd ended = {
-            .fd = (int)syscall(SYS_pidfd_open, pid, 0u),
-            .events = POLLIN,
-        };
-        if (ended.fd >= 0 && poll(&ended, 1u, (int)seconds * 1000) == 0)
+        const bool ready = posix_spawn_file_actions_addopen(&files, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 && posix_spawn_file_actions_adddup2(&files, 1, 2) == 0;
+        if (ready && posix_spawnp(&pid, argv[0], &files, NULL, (char* const*)argv, environ) == 0)
         {
-            (void)kill(pid, SIGALRM);
+            const int pidfd = with_pidfd ? (int)syscall(SYS_pidfd_open, pid, 0u) : -1;
+            status = sema_wait(pid, pidfd, limit);
+            if (pidfd >= 0)
+            {
+                (void)close(pidfd);
+            }
         }
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-        {
-        }
-        if (ended.fd >= 0)
-        {
-            (void)close(ended.fd);
-        }
+        (void)posix_spawn_file_actions_destroy(&files);
     }
-    (void)posix_spawn_file_actions_destroy(&files);
     return status;
+}
+
+static int sema_spawn(const char* const* argv, const char* log, uint32_t seconds)
+{
+    return sema_spawn_by(argv, log, seconds * 1000u, true);
 }
 
 // Runs a program: the line it prints, or how it ended.
@@ -785,7 +825,7 @@ static void sema_remove_files(const char* dir, uint32_t job)
     }
 }
 
-// Compiles in dir what the matrices' programs have in common.
+// Compiles in dir what the matrices' programs have in common, with the sanitizer that their link has.
 static bool sema_compile_rests(const SemaDriver* driver, const char* dir)
 {
     char directory[BUSTER_SEMA_PATH_BYTES];
@@ -811,6 +851,8 @@ static bool sema_compile_rests(const SemaDriver* driver, const char* dir)
                 source,
                 "-o",
                 object,
+                driver->link_argument,
+                driver->link_argument != NULL ? "-fno-sanitize-recover=all" : NULL,
                 NULL,
             };
             ok = access(object, F_OK) == 0 || sema_spawn(argv, log, BUSTER_SEMA_TIMEOUT_SECONDS) == 0;
@@ -1862,6 +1904,61 @@ static bool sema_test_files(void)
     return ok;
 }
 
+static void sema_do_nothing(int signal)
+{
+    (void)signal;
+}
+
+// The time limit, with a pidfd and without, and while signals keep interrupting the wait: a process that hangs is ended after
+// its time, also one that ignores SIGALRM, and one that takes a while is left alone.
+static bool sema_test_wait(void)
+{
+    static const char* const hangs[] = {
+        "sleep",
+        "60",
+        NULL,
+    };
+    static const char* const ignores[] = {
+        "sh",
+        "-c",
+        "trap '' ALRM; exec sleep 60",
+        NULL,
+    };
+    static const char* const slow[] = {
+        "sh",
+        "-c",
+        "sleep 0.1; exit 7",
+        NULL,
+    };
+    const struct sigaction act = {
+        .sa_handler = sema_do_nothing,
+    };
+    const struct itimerval often = {
+        .it_interval = { .tv_usec = 20000 },
+        .it_value = { .tv_usec = 20000 },
+    };
+    const struct itimerval never = { 0 };
+    struct sigaction before;
+    bool ok = sigaction(SIGALRM, &act, &before) == 0;
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        const bool pidfd = (i & 1u) == 0u;
+        ok = setitimer(ITIMER_REAL, i >= 2u ? &often : &never, NULL) == 0 && ok;
+        const int64_t start = sema_milliseconds();
+        const int hung = sema_spawn_by(hangs, "/dev/null", 200u, pidfd);
+        const int64_t took = sema_milliseconds() - start;
+        const int done = sema_spawn_by(slow, "/dev/null", 5000u, pidfd);
+        ok = sema_expect(hung > 0 && WIFSIGNALED(hung) && WTERMSIG(hung) == SIGALRM && took >= 200 && took < 2000, "a process that hangs must be ended after its time") && ok;
+        ok = sema_expect(done > 0 && WIFEXITED(done) && WEXITSTATUS(done) == 7, "a process within its time must end by itself") && ok;
+    }
+    (void)setitimer(ITIMER_REAL, &never, NULL);
+    (void)sigaction(SIGALRM, &before, NULL);
+    const int stubborn = sema_spawn_by(ignores, "/dev/null", 200u, true);
+    ok = sema_expect(stubborn > 0 && WIFSIGNALED(stubborn) && WTERMSIG(stubborn) == SIGKILL, "a process that ignores SIGALRM must be killed") && ok;
+    ok = sema_expect(sema_spawn_by(hangs, "/no/such/directory/log", 200u, true) != 0, "a process without its log must not count as run") && ok;
+    return ok;
+}
+
 // Each planted fault has to be found as what it is, and a driver that does nothing must not read as one that refuses.
 static int sema_self_test(const char* clang)
 {
@@ -1869,13 +1966,7 @@ static int sema_self_test(const char* clang)
     bool ok = sema_expect(mkdtemp(dir) != NULL, "a scratch directory");
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
-    const char* const hangs[] = {
-        "sleep",
-        "60",
-        NULL,
-    };
-    const int status = sema_spawn(hangs, "/dev/null", 1u);
-    ok = sema_expect(status > 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM, "a process that hangs must be ended") && ok;
+    ok = sema_test_wait() && ok;
     ok = sema_answers("true", clang, dir, "int s = 1;\n", false, NULL, "broken") && ok;
     ok = sema_answers("false", clang, dir, "int s = 1;\n", false, NULL, "broken") && ok;
     ok = sema_answers(clang, clang, dir, "int s = -2;\n", false, NULL, "-2") && ok;
