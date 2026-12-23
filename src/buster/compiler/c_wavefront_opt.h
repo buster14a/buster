@@ -230,7 +230,7 @@ struct WfOptType
     uint8_t kind;
     uint8_t quals;
     uint8_t flags;
-    uint8_t pad0;
+    uint8_t meta_flags; // bit 0: volatile/atomic/func anywhere in pointer/array chain
     uint32_t target;
     uint32_t aux;
     uint32_t tbaa_class;
@@ -430,6 +430,7 @@ struct WfOptUnitStore
     uint32_t tok_data_used;
     bool tok_huge;
     bool tok_owned;
+    bool tok_tail_dirty;
 
     WfOptFnDesc* fns;
     uint32_t fn_count;
@@ -462,6 +463,8 @@ struct WfOptCtx
     WfOptCaptureStats stats;
 
     // Single contiguous mmap backing slab (1 mmap + 1 munmap -> minimal kernel VMA overhead).
+    uint8_t* slab_raw;
+    size_t slab_raw_bytes;
     uint8_t* slab_base;
     size_t slab_bytes;
 
@@ -471,6 +474,7 @@ struct WfOptCtx
     uint32_t type_cap;
     uint32_t* type_hash;
     uint32_t type_hash_cap;
+    uint32_t type_hash_used;
 
     WfOptFnSig* fn_sigs;
     uint32_t fn_sig_count;

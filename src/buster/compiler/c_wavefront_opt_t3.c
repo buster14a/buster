@@ -160,10 +160,9 @@ static void wf_t3_work_destroy(WfT3Work* work)
     memset(work, 0, sizeof(*work));
 }
 
-// Per-function scratch from one arena, reset per function: every table is fully written before it is read.
+// Per-function scratch from one arena, reset per function by caller: every table is fully written before it is read.
 static bool wf_t3_work_reserve(WfT3Work* work, uint32_t blocks, uint32_t insts)
 {
-    wf_opt_ir_arena_reset(&work->arena);
     const size_t nb = (size_t)blocks + 1u;
     const size_t ni = (size_t)insts + 1u;
     work->rpo_order = (uint32_t*)wf_opt_ir_arena_alloc(&work->arena, nb * 4u, 64u);
@@ -1248,7 +1247,7 @@ static void wf_t3_report_row(FILE* tsv, const char* unit, const char* fn_name, c
 static void wf_t3_census_func(const WfOptModule* mod, uint32_t fi, WfT3Work* work, WfT3Census* census, FILE* tsv,
                               const char* unit)
 {
-    const WfOptFunc* const fn = &mod->funcs[fi];
+    const WfOptFunc* fn = &mod->funcs[fi];
     char name[BUSTER_WF_T3_NAME_MAX];
     const WfOptSymbol* const sym = fn->sym_id < mod->sym_count ? &mod->syms[fn->sym_id] : NULL;
     const uint32_t name_len = sym != NULL && sym->name_len < BUSTER_WF_T3_NAME_MAX ? sym->name_len : 0u;
@@ -1262,56 +1261,70 @@ static void wf_t3_census_func(const WfOptModule* mod, uint32_t fi, WfT3Work* wor
     {
         census->irreducible_functions += 1u;
     }
-    else if (fn->loop_count != 0u && fn->block_count != 0u && wf_t3_work_reserve(work, fn->block_count, fn->inst_count))
+    else if (fn->loop_count != 0u && fn->block_count != 0u)
     {
-        for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+        wf_opt_ir_arena_reset(&work->arena);
+        WfOptFunc ssa_fn;
+        bool ssa_ok = true;
+        if (fn->home_count > 0u)
         {
-            const WfOptBlock* const blk = &fn->blocks[b];
-            for (uint32_t j = 0u; j < blk->inst_count; j += 1u)
+            ssa_ok = wf_opt_homes_to_ssa(&work->arena, fn, &ssa_fn);
+            if (ssa_ok)
             {
-                work->inst_block[blk->inst_off + j] = b;
+                fn = &ssa_fn;
             }
         }
-        wf_t3_count_uses(fn, work);
-        const uint32_t post = wf_t3_dominators(fn, work);
-        // Headers in block order: B1 creates a loop's header at its keyword, so the ordinal follows the source.
-        uint32_t ordinal = 0u;
-        for (uint32_t h = 0u; h < fn->block_count; h += 1u)
+        if (ssa_ok && wf_t3_work_reserve(work, fn->block_count, fn->inst_count))
         {
-            if (work->rpo_num[h] < post && wf_t3_is_header(fn, work, h, post))
+            for (uint32_t b = 0u; b < fn->block_count; b += 1u)
             {
-                work->header_of[h] = ordinal;
-                ordinal += 1u;
-            }
-        }
-        for (uint32_t h = 0u; h < fn->block_count; h += 1u)
-        {
-            if (work->header_of[h] == UINT32_MAX)
-            {
-                continue;
-            }
-            WfT3Loop lp;
-            memset(&lp, 0, sizeof(lp));
-            lp.header = h;
-            lp.ordinal = work->header_of[h];
-            lp.block_count = wf_t3_natural_loop(fn, work, h, post);
-            bool innermost = true;
-            for (uint32_t bi = 0u; bi < lp.block_count && innermost; bi += 1u)
-            {
-                innermost = work->body[bi] == h || work->header_of[work->body[bi]] == UINT32_MAX;
-            }
-            census->loops += 1u;
-            if (innermost)
-            {
-                census->innermost += 1u;
-                wf_t3_classify_loop(fn, work, h, lp.block_count, &lp);
-                census->verdicts[lp.verdict] += 1u;
-                if (lp.verdict == WF_T3_SCAN)
+                const WfOptBlock* const blk = &fn->blocks[b];
+                for (uint32_t j = 0u; j < blk->inst_count; j += 1u)
                 {
-                    census->scans[lp.form][lp.bounded][wf_t3_log2_elem(lp.elem_size)] += 1u;
+                    work->inst_block[blk->inst_off + j] = b;
                 }
             }
-            wf_t3_report_row(tsv, unit, name, &lp, innermost);
+            wf_t3_count_uses(fn, work);
+            const uint32_t post = wf_t3_dominators(fn, work);
+            // Headers in block order: B1 creates a loop's header at its keyword, so the ordinal follows the source.
+            uint32_t ordinal = 0u;
+            for (uint32_t h = 0u; h < fn->block_count; h += 1u)
+            {
+                if (work->rpo_num[h] < post && wf_t3_is_header(fn, work, h, post))
+                {
+                    work->header_of[h] = ordinal;
+                    ordinal += 1u;
+                }
+            }
+            for (uint32_t h = 0u; h < fn->block_count; h += 1u)
+            {
+                if (work->header_of[h] == UINT32_MAX)
+                {
+                    continue;
+                }
+                WfT3Loop lp;
+                memset(&lp, 0, sizeof(lp));
+                lp.header = h;
+                lp.ordinal = work->header_of[h];
+                lp.block_count = wf_t3_natural_loop(fn, work, h, post);
+                bool innermost = true;
+                for (uint32_t bi = 0u; bi < lp.block_count && innermost; bi += 1u)
+                {
+                    innermost = work->body[bi] == h || work->header_of[work->body[bi]] == UINT32_MAX;
+                }
+                census->loops += 1u;
+                if (innermost)
+                {
+                    census->innermost += 1u;
+                    wf_t3_classify_loop(fn, work, h, lp.block_count, &lp);
+                    census->verdicts[lp.verdict] += 1u;
+                    if (lp.verdict == WF_T3_SCAN)
+                    {
+                        census->scans[lp.form][lp.bounded][wf_t3_log2_elem(lp.elem_size)] += 1u;
+                    }
+                }
+                wf_t3_report_row(tsv, unit, name, &lp, innermost);
+            }
         }
     }
 }

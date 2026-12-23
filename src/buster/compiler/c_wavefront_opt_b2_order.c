@@ -19,6 +19,69 @@ static inline size_t wf_b2_order_align64(size_t n)
     return (n + 63u) & ~(size_t)63u;
 }
 
+// Compute immediate dominators from RPO using Cooper-Harvey-Kennedy when B1 leaves dom_parent unset (#5601).
+static __attribute__((noinline)) void wf_b2_compute_idom(const WfOptFunc* fn, const uint32_t* restrict rpo_order,
+                                                         const uint32_t* restrict rpo_num, uint32_t rpo_count,
+                                                         uint32_t* restrict idom)
+{
+    const uint32_t nb = fn->block_count;
+    const WfOptBlock* const restrict blocks = fn->blocks;
+    const uint32_t* const restrict preds = fn->preds;
+    memset(idom, 0xFF, (size_t)nb * sizeof(uint32_t));
+    if (rpo_count > 0u)
+    {
+        idom[rpo_order[0]] = rpo_order[0];
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            BUSTER_B2_ORDER_NOVEC
+            for (uint32_t ri = 1u; ri < rpo_count; ri += 1u)
+            {
+                const uint32_t b = rpo_order[ri];
+                const WfOptBlock* const blk = &blocks[b];
+                const uint32_t po = blk->pred_off;
+                const uint32_t pc = blk->pred_count;
+                uint32_t new_idom = UINT32_MAX;
+                BUSTER_B2_ORDER_NOVEC
+                for (uint32_t p = 0u; p < pc; p += 1u)
+                {
+                    const uint32_t pr = preds[po + p];
+                    if (pr < nb && idom[pr] != UINT32_MAX)
+                    {
+                        if (new_idom == UINT32_MAX)
+                        {
+                            new_idom = pr;
+                        }
+                        else
+                        {
+                            uint32_t f1 = pr;
+                            uint32_t f2 = new_idom;
+                            while (f1 != f2)
+                            {
+                                while (rpo_num[f1] > rpo_num[f2])
+                                {
+                                    f1 = idom[f1];
+                                }
+                                while (rpo_num[f2] > rpo_num[f1])
+                                {
+                                    f2 = idom[f2];
+                                }
+                            }
+                            new_idom = f1;
+                        }
+                    }
+                }
+                if (new_idom != UINT32_MAX && idom[b] != new_idom)
+                {
+                    idom[b] = new_idom;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 // Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer).
 static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn,
                                                                      const uint32_t* restrict rpo_order,
@@ -39,10 +102,12 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
         const WfOptBlock* const restrict blocks = fn->blocks;
         const uint32_t* const restrict succs = fn->succs;
         const uint32_t* const restrict preds = fn->preds;
+        const bool need_idom = (rpo_count > 1u && blocks[rpo_order[1]].dom_parent == UINT32_MAX);
         const uint32_t max_be = fn->succ_count + 1u;
         const size_t sz_nb = wf_b2_order_align64((size_t)nb * sizeof(uint32_t));
         const size_t sz_be = wf_b2_order_align64((size_t)max_be * sizeof(uint32_t));
-        uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 4u + sz_be * 2u, 64u);
+        const size_t sz_idom = need_idom ? sz_nb : 0u;
+        uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 4u + sz_be * 2u + sz_idom, 64u);
         if (slab == NULL)
         {
             ok = false;
@@ -55,6 +120,11 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
             uint32_t* const restrict wl = (uint32_t*)(slab + sz_nb * 3u);
             uint32_t* const restrict be_src = (uint32_t*)(slab + sz_nb * 4u);
             uint32_t* const restrict be_next = (uint32_t*)(slab + sz_nb * 4u + sz_be);
+            uint32_t* const restrict idom = need_idom ? (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u) : NULL;
+            if (idom != NULL)
+            {
+                wf_b2_compute_idom(fn, rpo_order, rpo_num, rpo_count, idom);
+            }
             memset(hdr_head, 0xFF, (size_t)nb * sizeof(uint32_t));
             uint32_t be_cnt = 0u;
             uint32_t nhdr = 0u;
@@ -70,14 +140,14 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                     const uint32_t h = succs[so + s];
                     if (h < nb && rpo_num[h] <= ri)
                     {
-                        // Check if h dominates u via stored dom_parent chain; also record back-edge for irreducible headers.
+                        // Check if h dominates u via dom_parent (or computed idom) chain; also record back-edge for irreducible headers.
                         uint32_t cur = u;
                         uint32_t steps = 0u;
                         bool doms = (cur == h);
                         BUSTER_B2_ORDER_NOVEC
                         while (!doms && cur != 0u && cur < nb && steps < nb)
                         {
-                            cur = blocks[cur].dom_parent;
+                            cur = idom != NULL ? idom[cur] : blocks[cur].dom_parent;
                             if (cur == h)
                             {
                                 doms = true;

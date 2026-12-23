@@ -14314,38 +14314,45 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
 // d_osp packs: osp[5:0] | comma_ok[6] | has_ol[7] | dst_reg[11:8] | vtop_cc[15:12] | reg_base[19:16] | cast_sp[23:20] | rel_p[31:24].
 // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-__attribute__((section(".text.wf_opt_b1")))
-static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+__attribute__((noinline, section(".text.wf_opt_b1")))
+static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 {
     const uint8_t* const restrict kinds = eng->tok_kind;
     const uint32_t* const restrict datas = eng->tok_data;
     WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
-    WfExprOut result;
     const uint32_t sb = eng->expr_stk_top;
     const uint32_t cast_base = sink->cast_top;
     WfB1Val vtop = { 0u, wf_ty_scalar(2u, false), (uint32_t)WF_B1_V_IMM_I };
 
-    if (BUSTER_UNLIKELY(sb >= (BUSTER_WF_EXPR_STACK_CAP - 32u) || sink->expr_depth >= 120u ||
-                        sink->failed || *sink->refused_ptr != 0u))
+    if (BUSTER_UNLIKELY(sb >= (BUSTER_WF_EXPR_STACK_CAP - 32u) || sink->expr_depth >= 120u || *sink->refused_ptr != 0u))
     {
-        if (!sink->failed && *sink->refused_ptr == 0u)
+        if (*sink->refused_ptr == 0u)
         {
             wf_sink_refuse_cap(sink, "expression stack/depth capacity exceeded");
         }
-        sink->expr_ret = vtop;
-        result = (WfExprOut){ .v = 0u, .next_p = p, .cc = 0u };
+        sink->expr_next_p = p;
     }
     else
     {
-        sink->expr_depth += 1u;
+        const uint32_t ed = sink->expr_depth;
+        sink->vstk_sb[ed] = (uint16_t)sb;
+        sink->vstk_vsp[ed] = 0u;
+        sink->expr_depth = ed + 1u;
         uint32_t vsp = 0u;
         uint32_t otop = 0u;
         bool done = false;
+        bool skip_atom = false;
+        if (BUSTER_UNLIKELY((sink->pre_vtop.meta & 0x0Fu) != WF_B1_V_NONE))
+        {
+            vtop = sink->pre_vtop;
+            sink->pre_vtop = (WfB1Val){ 0u, 0u, 0u };
+            skip_atom = true;
+        }
 
         for (;;)
         {
             // 1. Atom (sentinel-terminated: WF_TOK_RBRACE / WF_TOK_EOF exits cleanly!)
-            for (;;)
+            for (; !skip_atom;)
             {
                 const uint8_t k = kinds[p];
                 if (BUSTER_LIKELY(k == WF_TOK_IDENT))
@@ -14356,19 +14363,29 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint32_t osp_c = d_osp & 0x3fu;
                         eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
                         sink->cast_top = cast_base + ((d_osp >> 20) & 15u);
+                        sink->vstk_vsp[ed] = (uint16_t)vsp;
                         vtop = wf_sink_eval_direct_call(sink, id, &p);
                         eng->expr_stk_top = sb;
                         sink->cast_top = cast_base;
+                        if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
+                        {
+                            done = true;
+                        }
                         break;
                     }
-                    if (BUSTER_LIKELY(id < sink->ident_cap && sink->loc_var[id] != UINT32_MAX && sink->loc_opt_ty[id] == 0u))
+                    const WfB1LocFast lf = sink->loc_fast[id];
+                    if (BUSTER_LIKELY(lf.meta_fast != 0u))
                     {
-                        vtop = (WfB1Val){ (uint64_t)sink->loc_var[id], sink->loc_wf_ty[id], (uint32_t)WF_B1_V_VAR };
+                        vtop = (WfB1Val){ (uint64_t)lf.var_id, lf.wf_ty, lf.meta_fast };
                         p += 1u;
                         break;
                     }
                     vtop = wf_sink_eval_ident(sink, id, p);
                     p += 1u;
+                    if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
+                    {
+                        done = true;
+                    }
                     break;
                 }
                 if (BUSTER_LIKELY(k == WF_TOK_INT))
@@ -14406,10 +14423,16 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint32_t osp_c = d_osp & 0x3fu;
                         eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
                         sink->cast_top = cast_base;
+                        sink->vstk_vsp[ed] = (uint16_t)vsp;
                         WfB1Val lp_val = vtop;
                         const uint32_t lrc = wf_sink_eval_lparen_type(sink, &p, &d_osp, &otop, sb, &lp_val);
                         eng->expr_stk_top = sb;
                         sink->cast_top = cast_base;
+                        if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
+                        {
+                            done = true;
+                            break;
+                        }
                         if (lrc != 0u)
                         {
                             if (lrc == 1u)
@@ -14437,14 +14460,20 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     const uint32_t osp_c = d_osp & 0x3fu;
                     eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
                     sink->cast_top = cast_base + ((d_osp >> 20) & 15u);
+                    sink->vstk_vsp[ed] = (uint16_t)vsp;
                     vtop = wf_sink_eval_rare_atom(sink, &p);
                     eng->expr_stk_top = sb;
                     sink->cast_top = cast_base;
+                    if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
+                    {
+                        done = true;
+                    }
                     break;
                 }
                 break;
             }
-            if (BUSTER_UNLIKELY(done || sink->failed || *sink->refused_ptr != 0u))
+            skip_atom = false;
+            if (BUSTER_UNLIKELY(done))
             {
                 break;
             }
@@ -14452,35 +14481,42 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
             // 2. Postfix loop (`->`, `.` inline; `[i]`/`++`/`--`/indirect call via cold handler)
             for (;;)
             {
-#pragma clang loop vectorize(disable) unroll(disable)
-                while ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
+                uint8_t ik = kinds[p];
+                if ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u)
                 {
-                    const uint8_t pk = kinds[p];
-                    if (BUSTER_LIKELY(pk == WF_TOK_ARROW || pk == WF_TOK_DOT))
+#pragma clang loop vectorize(disable) unroll(disable)
+                    do
                     {
-                        vtop = wf_sink_eval_member(sink, vtop, datas[p + 1u], pk == WF_TOK_ARROW);
-                        p += 2u;
-                        continue;
+                        if (BUSTER_LIKELY(ik == WF_TOK_ARROW || ik == WF_TOK_DOT))
+                        {
+                            vtop = wf_b1_emit_member((WfB1FnCtx*)sink->fc_ptr, vtop, ik == WF_TOK_ARROW, datas[p + 1u]);
+                            p += 2u;
+                        }
+                        else
+                        {
+                            const uint32_t osp_c = d_osp & 0x3fu;
+                            eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
+                            sink->cast_top = cast_base + ((d_osp >> 20) & 15u);
+                            sink->vstk_vsp[ed] = (uint16_t)vsp;
+                            vtop = wf_sink_eval_postfix_slow(sink, vtop, &p);
+                            eng->expr_stk_top = sb;
+                            sink->cast_top = cast_base;
+                        }
+                        if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
+                        {
+                            done = true;
+                            break;
+                        }
+                        ik = kinds[p];
                     }
-                    const uint32_t osp_c = d_osp & 0x3fu;
-                    eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
-                    sink->cast_top = cast_base + ((d_osp >> 20) & 15u);
-                    vtop = wf_sink_eval_postfix_slow(sink, vtop, &p);
-                    eng->expr_stk_top = sb;
-                    sink->cast_top = cast_base;
-                    if (BUSTER_UNLIKELY(sink->failed || *sink->refused_ptr != 0u))
+                    while ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u);
+                    if (BUSTER_UNLIKELY(done))
                     {
                         break;
                     }
                 }
-                if (BUSTER_UNLIKELY(sink->failed || *sink->refused_ptr != 0u))
-                {
-                    done = true;
-                    break;
-                }
 
                 // 3. Infix / closing parens / stop (exact c_wavefront_lower.c single-LUT dispatch!)
-                uint8_t ik = kinds[p];
                 if (BUSTER_UNLIKELY(((uint32_t)(ik == WF_TOK_RPAREN) & (uint32_t)(d_osp >= 0x01000000u)) != 0u))
                 {
 #pragma clang loop vectorize(disable) unroll(disable)
@@ -14498,7 +14534,7 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 }
 
                 uint32_t push_op = wf_op_lut32[ik];
-                if (BUSTER_UNLIKELY((push_op | otop) == 0u))
+                if ((push_op | otop) == 0u)
                 {
                     done = true;
                     break;
@@ -14528,15 +14564,12 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 while (otop > thresh)
                 {
                     const uint32_t op_packed = otop;
-                    if ((d_osp & 0x3fu) != 0u)
-                    {
-                        d_osp -= 1u;
-                        otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
-                    }
-                    else
-                    {
-                        otop = 0u;
-                    }
+                    const uint32_t has_o = (uint32_t)((d_osp & 0x3fu) != 0u);
+                    d_osp -= has_o;
+                    const uint32_t popped = eng->expr_ostk[sb + (d_osp & 0x3fu)];
+                    uint32_t mo = 0u - has_o;
+                    __asm__("" : "+r"(mo));
+                    otop = popped & mo;
                     if (BUSTER_LIKELY((op_packed & 0x180u) == 0u))
                     {
                         if (BUSTER_UNLIKELY(vsp == 0u))
@@ -14546,7 +14579,8 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         vsp -= 1u;
                         const WfB1Val lv = sink->vstk[sb + vsp];
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
-                        vtop = wf_sink_eval_binop_or_assign(sink, tok, lv, vtop);
+                        vtop = tok == WF_TOK_ASSIGN ? wf_b1_store_to_lval((WfB1FnCtx*)sink->fc_ptr, lv, vtop)
+                                                    : wf_sink_eval_binop_or_assign(sink, tok, lv, vtop);
                     }
                     else if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))
                     {
@@ -14566,7 +14600,7 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     {
                         vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, sb);
                     }
-                    if (BUSTER_UNLIKELY(sink->failed || *sink->refused_ptr != 0u))
+                    if (BUSTER_UNLIKELY(*sink->refused_ptr != 0u))
                     {
                         done = true;
                         break;
@@ -14586,7 +14620,7 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     break;
                 }
-                if (BUSTER_UNLIKELY((push_op & 0xffffu) == 0u))
+                if ((push_op & 0xffffu) == 0u)
                 {
                     if (push_op == 0u)
                     {
@@ -14596,18 +14630,17 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     continue;
                 }
-                if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
+                if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP ||
+                                    (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
+                                    sb + (d_osp & 0x3fu) >= BUSTER_WF_EXPR_STACK_CAP))
                 {
                     wf_sink_refuse_cap(sink, "expression value/op stack capacity exceeded");
                     done = true;
                     break;
                 }
                 sink->vstk[sb + vsp++] = vtop;
-                if (otop != 0u)
-                {
-                    eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
-                    d_osp += 1u;
-                }
+                eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                d_osp += (uint32_t)(otop != 0u);
                 otop = push_op & ~UINT32_C(0x8000);
                 break;
             }
@@ -14619,10 +14652,9 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 
         sink->expr_depth -= 1u;
         sink->cast_top = cast_base;
-        sink->expr_ret = vtop;
-        result = (WfExprOut){ .v = 0u, .next_p = p, .cc = 0u };
+        sink->expr_next_p = p;
     }
-    return result;
+    return vtop;
 }
 #endif
 
@@ -15121,7 +15153,17 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #undef wf_eval_expr
 static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 {
-    return eng->opt != NULL && eng->opt->b1_sink != NULL ? wf_sink_walk_expr(eng, p, d_osp) : wf_eval_expr_base(eng, p, d_osp);
+    WfExprOut out;
+    if (eng->opt != NULL && eng->opt->b1_sink != NULL)
+    {
+        (void)wf_sink_walk_expr(eng, p, d_osp);
+        out = (WfExprOut){ .v = 0u, .next_p = ((WfB1SinkCtx*)eng->opt->b1_sink)->expr_next_p, .cc = 0u };
+    }
+    else
+    {
+        out = wf_eval_expr_base(eng, p, d_osp);
+    }
+    return out;
 }
 #endif
 
@@ -30246,57 +30288,113 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 // The body's way into the IR while the B1 sink is attached (#5523), and into -O0's code otherwise (#5829).
-__attribute__((section(".text.wf_opt_b1")))
+__attribute__((noinline, section(".text.wf_opt_b1")))
 static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 {
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict bdepths = tile->brace_depth;
     const uint32_t* const restrict datas = tile->data;
     WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
+    const uint8_t* const refused_ptr = sink->refused_ptr;
+    const bool* const cur_term_ptr = sink->cur_term_ptr;
     const uint32_t cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
     eng->ctrl[cbase - 1u].target_bdepth = 0u;
     eng->ctrl[cbase - 1u].kind = 0u;
     uint32_t ctrl_st = cbase << 8;
 
-    while (p < body_end && BUSTER_LIKELY(!sink->failed && *sink->refused_ptr == 0u))
+    while (p < body_end && BUSTER_LIKELY(*refused_ptr == 0u))
     {
         const uint8_t k = kinds[p];
 
-        // #1 hottest: IDENT (label, typedef/_Atomic decl, fast `x = imm/y;`, or general expr stmt)
+        // #1 hottest: IDENT (fast assign/member-store/inc-dec/call-assign, direct call stmt, label, decl, or expr stmt)
         if (BUSTER_LIKELY(k == WF_TOK_IDENT))
         {
+            const uint32_t id = datas[p];
             const uint8_t k1 = kinds[p + 1u];
-            if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
+            if (BUSTER_UNLIKELY(*cur_term_ptr && k1 != WF_TOK_COLON))
             {
-                wf_sink_handle_label(sink, datas[p]);
+                wf_sink_ensure_open_bb(sink);
+            }
+            if (k1 == WF_TOK_ASSIGN ||
+                (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
+                ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
+            {
+                const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
+                if (BUSTER_LIKELY(next_p != 0u))
+                {
+                    p = next_p;
+                }
+                else
+                {
+                    const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                    {
+                        sink->stmt_last_val = ev;
+                    }
+                    p = sink->expr_next_p;
+                    if (p < body_end && kinds[p] == WF_TOK_SEMI)
+                    {
+                        p += 1u;
+                    }
+                }
+            }
+            else if (k1 == WF_TOK_LPAREN && (sink->loc_fast[id].aux & BUSTER_WF_B1_LOC_ANY_MASK) == 0u &&
+                     wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+            {
+                WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
+                if (BUSTER_LIKELY(p < body_end && kinds[p] == WF_TOK_SEMI))
+                {
+                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                    {
+                        sink->stmt_last_val = ev;
+                    }
+                    p += 1u;
+                }
+                else if (BUSTER_LIKELY(*refused_ptr == 0u))
+                {
+                    sink->pre_vtop = ev;
+                    ev = wf_sink_walk_expr(eng, p, 0x40u);
+                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                    {
+                        sink->stmt_last_val = ev;
+                    }
+                    p = sink->expr_next_p;
+                    if (p < body_end && kinds[p] == WF_TOK_SEMI)
+                    {
+                        p += 1u;
+                    }
+                }
+            }
+            else if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
+            {
+                wf_sink_handle_label(sink, id, ctrl_st);
                 p += 2u;
                 continue;
             }
-            if (BUSTER_UNLIKELY(wf_sink_is_decl_ident(sink, datas[p])))
+            else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&
+                     (sink->loc_fast[id].aux & BUSTER_WF_B1_LOC_ANY_MASK) == BUSTER_WF_B1_LOC_TYPEDEF)
             {
-                if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
-                {
-                    wf_sink_ensure_open_bb(sink);
-                }
                 p = wf_sink_local_decl(sink, p, body_end, false);
             }
             else
             {
-                if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+                const bool maybe_decl = (k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR ||
+                                         (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u ||
+                                         k1 == WF_TOK_LPAREN) &&
+                                        (sink->loc_fast[id].aux & BUSTER_WF_B1_LOC_BIND_MASK) == 0u &&
+                                        (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF || id == eng->opt->id_atomic);
+                if (BUSTER_UNLIKELY(maybe_decl && wf_sink_is_decl_ident(sink, id)))
                 {
-                    wf_sink_ensure_open_bb(sink);
-                }
-                if (k1 == WF_TOK_ASSIGN && p + 3u < body_end && kinds[p + 3u] == WF_TOK_SEMI &&
-                    (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT) &&
-                    wf_sink_try_fast_assign(sink, p, body_end))
-                {
-                    p += 4u;
+                    p = wf_sink_local_decl(sink, p, body_end, false);
                 }
                 else
                 {
-                    const WfExprOut er = wf_eval_expr(eng, p, 0x40u);
-                    sink->stmt_last_val = sink->expr_ret;
-                    p = er.next_p;
+                    const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                    {
+                        sink->stmt_last_val = ev;
+                    }
+                    p = sink->expr_next_p;
                     if (p < body_end && kinds[p] == WF_TOK_SEMI)
                     {
                         p += 1u;
@@ -30324,7 +30422,7 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
         // #3 hottest: `if` / `while` (single merged test!)
         else if (BUSTER_LIKELY(((uint32_t)(k - WF_TOK_KW_IF) & ~UINT32_C(2)) == 0u))
         {
-            if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+            if (BUSTER_UNLIKELY(*cur_term_ptr))
             {
                 wf_sink_ensure_open_bb(sink);
             }
@@ -30352,13 +30450,16 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
             }
             else
             {
-                if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+                if (BUSTER_UNLIKELY(*cur_term_ptr))
                 {
                     wf_sink_ensure_open_bb(sink);
                 }
-                const WfExprOut er = wf_eval_expr(eng, p, 0x40u);
-                sink->stmt_last_val = sink->expr_ret;
-                p = er.next_p;
+                const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+                if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                {
+                    sink->stmt_last_val = ev;
+                }
+                p = sink->expr_next_p;
                 if (p < body_end && kinds[p] == WF_TOK_SEMI)
                 {
                     p += 1u;
@@ -30368,7 +30469,7 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
         // #5 hottest: `return`
         else if (k == WF_TOK_KW_RETURN)
         {
-            if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+            if (BUSTER_UNLIKELY(*cur_term_ptr))
             {
                 wf_sink_ensure_open_bb(sink);
             }
@@ -30377,7 +30478,7 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
         // #6: local declaration keywords
         else if ((wf_role_lut[k] & BUSTER_WF_ROLE_DECL_KW) != 0u)
         {
-            if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+            if (BUSTER_UNLIKELY(*cur_term_ptr))
             {
                 wf_sink_ensure_open_bb(sink);
             }
@@ -30396,8 +30497,7 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
             if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
             {
                 const uint8_t nbd = bdepths[p];
-                wf_ctrl_push(&eng->ctrl[csp], 5u, nbd, 0u, 0u, 0u, 0u, eng->undo_count);
-                wf_sink_push_block_ctrl(sink, csp);
+                wf_sink_push_block_ctrl(sink, csp, nbd);
                 csp += 1u;
                 ctrl_st = (csp << 8) | (uint32_t)nbd;
             }
@@ -30410,13 +30510,16 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
         }
         else if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u)
         {
-            if (BUSTER_UNLIKELY(*sink->cur_term_ptr))
+            if (BUSTER_UNLIKELY(*cur_term_ptr))
             {
                 wf_sink_ensure_open_bb(sink);
             }
-            const WfExprOut er = wf_eval_expr(eng, p, 0x40u);
-            sink->stmt_last_val = sink->expr_ret;
-            p = er.next_p;
+            const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+            if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+            {
+                sink->stmt_last_val = ev;
+            }
+            p = sink->expr_next_p;
             if (p < body_end && kinds[p] == WF_TOK_SEMI)
             {
                 p += 1u;
@@ -30430,14 +30533,14 @@ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uin
             continue;
         }
 
-        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u && !sink->failed && *sink->refused_ptr == 0u))
+        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u && *refused_ptr == 0u))
         {
             const uint64_t cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
             p = (uint32_t)cr;
             ctrl_st = (uint32_t)(cr >> 32);
         }
     }
-    while ((ctrl_st >> 8) > cbase && !sink->failed && *sink->refused_ptr == 0u)
+    while ((ctrl_st >> 8) > cbase && *refused_ptr == 0u)
     {
         const uint64_t cr = wf_sink_close_brace(sink, body_end, body_end, ctrl_st, 0u);
         ctrl_st = (uint32_t)(cr >> 32);

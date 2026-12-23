@@ -2117,19 +2117,76 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
     WfOptModule mod;
     WfOptSsaBuilder ssa;
     WfOptIrArena vscratch;
-    if (!wf_opt_mod_init_ex(&mod, UINT64_C(512) << 20, 131072u, 32768u, 524288u, 8u << 20, 32u << 20, 262144u) ||
-        !wf_opt_ssa_init(&ssa, UINT64_C(128) << 20) ||
-        !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&vscratch, 0, sizeof(vscratch));
+    if (b1_eng_inited)
     {
-        fprintf(stderr, "[%s] FAIL: large WfOptModule init failed\n", label);
+        wf_engine_destroy(&b1_eng);
+        memset(&b1_eng, 0, sizeof(b1_eng));
+        b1_eng_inited = false;
+    }
+    const WfOptCfg cfg = b1_default_opt_cfg();
+    WfCli cli;
+    memset(&cli, 0, sizeof(cli));
+    cli.tool = "wf_opt_b1_test";
+    char* argv_copy[128];
+    uint32_t ac = 0u;
+    argv_copy[ac++] = (char*)"wf_opt_b1_test";
+    for (uint32_t i = 0u; i < extra_argc && ac + 2u < 128u; i += 1u)
+    {
+        argv_copy[ac++] = extra_args[i];
+    }
+    argv_copy[ac++] = (char*)path;
+    argv_copy[ac] = NULL;
+    cli.in_files = argv_copy + 1;
+    for (int ai = 1; ai < (int)ac; ai += 1)
+    {
+        wf_cli_take(&cli, (int)ac, argv_copy, &ai);
+    }
+
+    if (cli.error_count != 0u ||
+        !wf_engine_init_ex(&b1_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) ||
+        !wf_opt_init_cold(&b1_eng, &b1_opt, &cfg))
+    {
+        fprintf(stderr, "[%s] FAIL: engine init failed\n", label);
     }
     else
     {
+        b1_eng_inited = true;
+        wf_cli_apply(&cli, &b1_eng);
+        b1_eng.lazy_static_fns = unity_lazy_static;
+        if (b1_close_hdr_fds)
+        {
+            b1_eng.hdr_fd_checked = true;
+            b1_eng.hdr_fd_keep = 0u;
+        }
+        const uint64_t t0 = b1_now_ns();
+        const bool fe_ok = wf_read_source_into_slab(&b1_eng, path) && wf_compile_memory(&b1_eng, false);
+        const uint64_t t1 = b1_now_ns();
         WfB1Stats st;
         memset(&st, 0, sizeof(st));
-        uint64_t fe_ns = 0u;
-        uint64_t b1_ns = 0u;
-        if (!b1_compile_and_build_file(path, extra_args, extra_argc, unity_lazy_static, &mod, &ssa, &st, &fe_ns, &b1_ns))
+        bool built_ok = fe_ok;
+        if (fe_ok && !b1_fe_only)
+        {
+            const uint32_t tok_tot = b1_eng.opt != NULL ? b1_eng.opt->store.tok_kind_used : 0u;
+            const size_t arena_sz = tok_tot > 800000u ? (UINT64_C(512) << 20) : (UINT64_C(128) << 20);
+            const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(64) << 20) : (UINT64_C(32) << 20);
+            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz) ||
+                !wf_opt_ssa_init_sub_top(&ssa, &mod, ssa_sz))
+            {
+                fprintf(stderr, "[%s] FAIL: WfOptModule single-slab init failed\n", label);
+                built_ok = false;
+            }
+            else
+            {
+                built_ok = b1_build_unit(&b1_eng, &mod, &ssa, &st);
+            }
+        }
+        const uint64_t t2 = b1_now_ns();
+        const uint64_t fe_ns = t1 - t0;
+        const uint64_t b1_ns = t2 - t1;
+        if (!built_ok)
         {
             fprintf(stderr, "[%s] FAIL: compile/build failed (%s)\n",
                     label, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -2143,7 +2200,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
             {
                 vr.ok = true;
             }
-            else
+            else if (wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
             {
                 vr = wf_opt_verify_module(&vscratch, &mod);
             }
@@ -2171,11 +2228,11 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
                 printf("\n");
             }
             ok = vr.ok && tok_cov >= min_tok_cov_pct;
-            if (vr.ok)
+            if (vr.ok && !b1_fe_only)
             {
                 b1_t3_unit(&mod, label);
             }
-            if (vr.ok && b1_t1_report)
+            if (vr.ok && !b1_fe_only && b1_t1_report)
             {
                 b1_t1_scan(label, &mod, true);
             }

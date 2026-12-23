@@ -2365,7 +2365,10 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
     const uint32_t term = blk->inst_off + blk->inst_count - 1u;
     const uint32_t count = wf_ir_aux_hi(e->fn->aux[term].imm_u64);
     const uint32_t index_id = e->fn->insts[term].op0;
-    const uint8_t width = wf_b2_type_width(e->fn->insts[index_id].ty);
+    const uint8_t index_ty = index_id < e->fn->inst_count
+                                 ? e->fn->insts[index_id].ty
+                                 : (index_id < e->fn->inst_count + e->fn->home_count ? e->fn->home_tys[index_id - e->fn->inst_count] : WF_IR_TY_VOID);
+    const uint8_t width = wf_b2_type_width(index_ty);
     WfEmitCase* const r = (WfEmitCase*)wf_opt_ir_arena_alloc(arena, (size_t)(count + 1u) * 2u * sizeof(WfEmitCase), 64u);
     if (r == NULL)
     {
@@ -2406,7 +2409,8 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
 // Ops that are not one instruction as they stand, or not always.
 #define BUSTER_WF_EMIT_X 1u
 static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
-    [WF_MOP2_NOP] = BUSTER_WF_EMIT_X,          [WF_MOP2_MOV_RI32] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_NOP] = BUSTER_WF_EMIT_X,          [WF_MOP2_HOME_MOV] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_MOV_RI32] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MOV_RI64] = BUSTER_WF_EMIT_X,     [WF_MOP2_MOV_FCONST] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MOV_UNDEF] = BUSTER_WF_EMIT_X,    [WF_MOP2_XCHG_RR] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ARG_MOV] = BUSTER_WF_EMIT_X,      [WF_MOP2_STK_ARG] = BUSTER_WF_EMIT_X,
@@ -2423,7 +2427,7 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_VLOAD_PAGE] = BUSTER_WF_EMIT_X,   [WF_MOP2_VBROADCAST] = BUSTER_WF_EMIT_X,
     [WF_MOP2_VEXTRACT] = BUSTER_WF_EMIT_X,     [WF_MOP2_VINSERT] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MEMCPY] = BUSTER_WF_EMIT_X,       [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_MEMSET] = BUSTER_WF_EMIT_X,       [WF_MOP2_AGG_LOAD] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_MEMSET] = BUSTER_WF_EMIT_X,
     [WF_MOP2_AGG_STORE] = BUSTER_WF_EMIT_X,    [WF_MOP2_ATOMIC_LOAD] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_STORE] = BUSTER_WF_EMIT_X, [WF_MOP2_ATOMIC_RMW] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_CAS] = BUSTER_WF_EMIT_X,   [WF_MOP2_FENCE] = BUSTER_WF_EMIT_X,
@@ -2447,6 +2451,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
     switch (m.op)
     {
         case WF_MOP2_NOP:
+        case WF_MOP2_HOME_MOV:
         case WF_MOP2_MOV_UNDEF:
         case WF_MOP2_VA_END:
         case WF_MOP2_INLINE_ASM: // the empty template

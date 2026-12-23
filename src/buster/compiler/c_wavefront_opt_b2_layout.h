@@ -273,7 +273,7 @@ enum WfOptMopOp
     WF_MOP2_MEMCPY = 97,  // [src0] or, with MEM_FRAME, [rbp + disp] = [src1], idx bytes or, with HAS_IMM, imm32; clobbers
     WF_MOP2_MEMMOVE = 98, // what a call does, as the next two, ATOMIC_RMW, VA_START, VA_ARG, VA_COPY and WIDE do
     WF_MOP2_MEMSET = 99,
-    WF_MOP2_AGG_LOAD = 100,  // never selected: an aggregate is the address of a copy, made by COPY or MEMCPY
+    WF_MOP2_HOME_MOV = 100, // virtual block-exit parallel home assignment (v_dst = home, v_src0 = value); lowered by K-RA
     WF_MOP2_AGG_STORE = 101,
     WF_MOP2_ATOMIC_LOAD = 102,
     WF_MOP2_ATOMIC_STORE = 103,
@@ -313,7 +313,6 @@ enum WfOptMopOp
     WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
                             // for a prefetch or pause
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
-
     WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, for vec.bin, src1; cc_scale is a
                             // vec.un's operand's width
 
@@ -449,6 +448,7 @@ struct WfOptB2FuncOut
     uint32_t func_idx;
     uint32_t block_count;
     uint32_t inst_count;
+    uint32_t val_count; // inst_count + home_count + terminator snapshot temps (vmops sentinel)
     uint32_t rpo_count;
 
     // K-LiveDCE outputs

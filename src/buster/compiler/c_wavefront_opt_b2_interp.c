@@ -228,7 +228,7 @@ static const char* const wf_b2i_op_names[WF_MOP2_OP_COUNT] = {
     BUSTER_WF_B2I_NAME(VLOAD_PAGE),   BUSTER_WF_B2I_NAME(VBROADCAST),   BUSTER_WF_B2I_NAME(VEXTRACT),
     BUSTER_WF_B2I_NAME(VINSERT),      BUSTER_WF_B2I_NAME(LOAD),         BUSTER_WF_B2I_NAME(STORE),
     BUSTER_WF_B2I_NAME(STORE_MI),     BUSTER_WF_B2I_NAME(MEMCPY),       BUSTER_WF_B2I_NAME(MEMMOVE),
-    BUSTER_WF_B2I_NAME(MEMSET),       BUSTER_WF_B2I_NAME(AGG_LOAD),     BUSTER_WF_B2I_NAME(AGG_STORE),
+    BUSTER_WF_B2I_NAME(MEMSET),       BUSTER_WF_B2I_NAME(HOME_MOV),     BUSTER_WF_B2I_NAME(AGG_STORE),
     BUSTER_WF_B2I_NAME(ATOMIC_LOAD),  BUSTER_WF_B2I_NAME(ATOMIC_STORE), BUSTER_WF_B2I_NAME(ATOMIC_RMW),
     BUSTER_WF_B2I_NAME(ATOMIC_CAS),   BUSTER_WF_B2I_NAME(FENCE),        BUSTER_WF_B2I_NAME(CALL_REL),
     BUSTER_WF_B2I_NAME(CALL_IND),     BUSTER_WF_B2I_NAME(INLINE_ASM),   BUSTER_WF_B2I_NAME(VA_START),
@@ -1118,6 +1118,13 @@ static void wf_b2i_scalar_result(WfB2iVal* result, WfB2iVal x, uint8_t ty)
     }
 }
 
+static inline uint8_t wf_b2i_val_ty(const WfOptFunc* fn, uint32_t vid)
+{
+    return vid < fn->inst_count ? fn->insts[vid].ty
+                                : (vid < fn->inst_count + fn->home_count ? fn->home_tys[vid - fn->inst_count]
+                                                                         : (uint8_t)WF_IR_TY_VOID);
+}
+
 // The classes and sizes of the aggregates that call row ROW passes, from the descriptors that B1 made; false without any.
 // *FIRST is the first argument's, after the result's own.
 static bool wf_b2i_descriptors(const WfOptFunc* fn, uint32_t row, const WfOptConst128** first, uint8_t* result)
@@ -1165,7 +1172,7 @@ static void wf_b2i_call_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row
     WfB2iAbi at = { .gprs = wf_ir_abi_in_memory(ret_cls) ? 1u : 0u };
     for (uint32_t k = 0u; k < count && abi && m->st.res->ok; k += 1u)
     {
-        const uint8_t ty = fn->insts[fn->call_args[off + k]].ty;
+        const uint8_t ty = wf_b2i_val_ty(fn, fn->call_args[off + k]);
         const bool agg = ty == WF_IR_TY_AGG;
         abi = wf_b2i_abi_type(ty) && (!agg || described);
         spots[k] = wf_b2i_next_arg(&at, ty, agg && abi ? (uint8_t)next->hi : 0u, agg && abi ? (uint32_t)next->lo : 0u);
@@ -1785,7 +1792,7 @@ static uint32_t wf_b2i_source_bytes(WfB2iMachine* m, const WfOptPhysMop* pm, uin
 {
     const WfOptFunc* const fn = wf_b2i_fn(m);
     const uint32_t named = wf_b2_unpack_cc(pm->cc_scale);
-    return named != 0u ? named : wf_ir_type_bytes(fn->insts[fn->insts[row].op0].ty);
+    return named != 0u ? named : wf_ir_type_bytes(wf_b2i_val_ty(fn, fn->insts[row].op0));
 }
 
 // Between float and double.
@@ -2098,7 +2105,7 @@ static void wf_b2i_block_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t ro
     const bool sized = few || (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
     const bool outgoing = !fill && pm->cc_scale == BUSTER_WF_B2_OUTGOING;
     const bool frame = !fill && (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const WfB2iVal len = sized ? wf_b2i_const((uint32_t)pm->imm32) : wf_b2i_reg(m, pm->idx_reg, wf_ir_type_bytes(fn->insts[fn->insts[row].op2].ty));
+    const WfB2iVal len = sized ? wf_b2i_const((uint32_t)pm->imm32) : wf_b2i_reg(m, pm->idx_reg, wf_ir_type_bytes(wf_b2i_val_ty(fn, fn->insts[row].op2)));
     const WfB2iMem src = wf_b2i_where(fill ? 0u : wf_b2i_pointer(m, pm->src1_reg, "block source"));
     const WfB2iVal byte = pm->op == WF_MOP2_MEMSET ? wf_b2i_reg(m, pm->src1_reg, 1u) : wf_b2i_const(fill ? (uint8_t)pm->disp : 0u);
     const WfB2iMem dst = outgoing ? (WfB2iMem){ 0 }
@@ -2348,7 +2355,7 @@ static void wf_b2i_take_edge(WfB2iMachine* m, uint32_t slot, uint32_t target)
 static void wf_b2i_switch_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 {
     const WfOptFunc* const fn = wf_b2i_fn(m);
-    const uint32_t bytes = wf_ir_type_bytes(fn->insts[fn->insts[row].op0].ty);
+    const uint32_t bytes = wf_ir_type_bytes(wf_b2i_val_ty(fn, fn->insts[row].op0));
     const WfB2iVal index = wf_b2i_reg_or_slot(m, pm, bytes);
     const uint32_t first = wf_ir_aux_lo(fn->aux[row].imm_u64);
     const uint32_t cases = wf_ir_aux_hi(fn->aux[row].imm_u64);
@@ -2651,6 +2658,7 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
     switch ((enum WfOptMopOp)pm->op)
     {
         case WF_MOP2_NOP:
+        case WF_MOP2_HOME_MOV:
             break;
         case WF_MOP2_MOV_RR:
         case WF_MOP2_TRUNC:
@@ -2817,7 +2825,6 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
             break; // the empty template
         case WF_MOP2_VEC: wf_b2i_vec_op(m, pm); break;
         // No B1 unit makes these, and an aggregate is moved by copies.
-        case WF_MOP2_AGG_LOAD:
         case WF_MOP2_AGG_STORE:
         case WF_MOP2_VLOAD_PAGE:
         case WF_MOP2_VBROADCAST:
