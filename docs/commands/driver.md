@@ -94,8 +94,8 @@ the edit also ([#5884](https://github.com/buster14a/buster/issues/5884)):
 A link with `-Map` or `--print-map` is relinked for every change of a size, and
 one with `--gc-sections` for every edit.
 
-**A link that merges** (`--dedup-unwind`, `--merge-strings`) is patched where a
-fresh link would merge the same (`buster_ld_merged.c`,
+**A link that merges**, as every link does but one with `--no-dedup-unwind` and
+`--no-merge-strings` (#5841), is patched where a fresh link would merge the same (`buster_ld_merged.c`,
 [#5900](https://github.com/buster14a/buster/issues/5900)). The daemon keeps what
 the merges left: the CIEs of each `.eh_frame` section that lost one, with where
 its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
@@ -112,6 +112,15 @@ its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
 - a string changes in a link that keeps a section whole after its pool
   ([foreign string merging](../foreign-string-merging.md)), or whose pool has
   32 MB or more.
+
+With `--no-merge-strings` and `--no-dedup-unwind` the daemon patches those too, if
+every section keeps its size: a letter of a string that another object has, or a
+byte of a constant, takes it 0.6 ms on the 9700X, and by default as long as the
+whole link, 20 to 52 ms for three large inputs
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23)).
+An edit of code or of an unwind record takes the same either way, and one of a
+string that no other object has up to 0.1 ms more with the merges. A string that
+grows is a full link with them and without: string sections have no slot.
 
 A reference to another string or constant of the object is patched. Every changed
 `.eh_frame` section's entries in `.eh_frame_hdr` are rewritten, for one object or

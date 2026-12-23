@@ -126,8 +126,11 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
-  GC, literal merging (`--merge-strings`, [guide](foreign-literals.md)) and CIE
-  pooling are off by default; the debug sections' strings are merged by default (`--no-merge-debug-strings`). Its process
+  Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled
+  and the debug sections' strings merged by default, as the other linkers do
+  (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
+  `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
+  and refuses `--merge-strings` and `--dedup-unwind`. Section GC is off by default. Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would
   hold the output open for writing (`ETXTBSY`) until the address space's

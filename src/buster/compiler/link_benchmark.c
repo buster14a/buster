@@ -20,8 +20,8 @@
 // /tmp by default):
 //   - The objects: each unit's, as -c writes them, by object_prepare and object_write_units on the same lanes, over the
 //     files of the run before, with their bytes, symbols and relocations.
-//   - Each linker of --linkers (by default ld.bfd, ld.lld, mold, wild, link-foreign, and link-foreign with the merging
-//     that the others do by default) links the objects with the appendix's command, the clang driver's with the matched options: --hash-style=gnu --build-id --eh-frame-hdr -m elf_x86_64
+//   - Each linker of --linkers (by default ld.bfd, ld.lld, mold, wild, link-foreign, and link-foreign without the merging
+//     that it and the others do by default) links the objects with the appendix's command, the clang driver's with the matched options: --hash-style=gnu --build-id --eh-frame-hdr -m elf_x86_64
 //     -z now --no-gc-sections, -pie and the loader, Scrt1.o, crti.o and crtbeginS.o, -L for GCC's directory and
 //     libc.so's, the objects, -lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc --as-needed -lgcc_s --no-as-needed,
 //     then crtendS.o and crtn.o. A static executable's is the driver's -static one: -static, crt1.o, crti.o and
@@ -156,8 +156,8 @@ struct LinkBenchmarkLinker
     // Whether it also links on one thread on every CPU this process may use, as its threads' runs place it: link-foreign,
     // whose default runs one lane below the bytes that pay for more, wherever the scheduler puts it.
     bool one_unpinned;
-    // Whether it is link-foreign with --merge-strings and --dedup-unwind.
-    bool merging;
+    // Whether it is link-foreign with --no-merge-strings and --no-dedup-unwind.
+    bool plain;
 };
 
 // The ways a linker links the objects: with its own threads, as it takes them by default; with the most it takes by
@@ -210,13 +210,13 @@ static const LinkBenchmarkLinker link_benchmark_linkers[] = {
         .most_name = "8 lanes",
         .one_unpinned = true,
     },
-    // The same with the options that do what the others do by default: each string literal and each CIE once.
+    // The same without what it and the others do by default: each string literal and each CIE as often as its objects have it.
     {
-        .name = "link-foreign-merging",
+        .name = "link-foreign-plain",
         .one_thread = "--lanes=1",
         .no_fork = 0,
         .slow = false,
-        .merging = true,
+        .plain = true,
     },
 };
 
@@ -454,16 +454,16 @@ static uint32_t link_benchmark_arguments(char** arguments, const LinkBenchmarkLi
         "--no-as-needed",
     };
     uint32_t count = 0;
-    const bool ours = linker->merging || strcmp(linker->name, "link-foreign") == 0;
+    const bool ours = linker->plain || strcmp(linker->name, "link-foreign") == 0;
     arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker->name;
     if (ours)
     {
         arguments[count++] = (char*)"link-foreign";
     }
-    if (linker->merging)
+    if (linker->plain)
     {
-        arguments[count++] = (char*)"--merge-strings";
-        arguments[count++] = (char*)"--dedup-unwind";
+        arguments[count++] = (char*)"--no-merge-strings";
+        arguments[count++] = (char*)"--no-dedup-unwind";
     }
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(matched); i += 1)
     {
@@ -1138,7 +1138,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     for (uint32_t l = 0; made && result && l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
     {
-        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_linkers[l].merging && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
+        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_linkers[l].plain && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
         {
             result = link_benchmark_version(&settings, &link_benchmark_linkers[l]);
         }

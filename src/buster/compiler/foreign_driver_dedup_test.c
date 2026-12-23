@@ -510,7 +510,8 @@ static void foreign_driver_dedup_test_rules(ForeignTestTally* tally, const char*
         }
         char name[80];
         snprintf(name, sizeof(name), "dedup_%s_plain", fixture->name);
-        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena) : (String8){ 0 };
+        arguments[count] = (char*)"--no-dedup-unwind";
+        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 1, true, 42, arena) : (String8){ 0 };
         String8 first = { 0 };
         ForeignTestPath map;
         snprintf(map, sizeof(map), "%s/fdedup_%s.map", directory, fixture->name);
@@ -519,12 +520,13 @@ static void foreign_driver_dedup_test_rules(ForeignTestTally* tally, const char*
             char lanes[16];
             snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
             snprintf(name, sizeof(name), "dedup_%s_lanes%u", fixture->name, foreign_test_lanes[l]);
-            arguments[count] = (char*)"--dedup-unwind";
-            arguments[count + 1] = (char*)"--lanes";
-            arguments[count + 2] = lanes;
-            arguments[count + 3] = (char*)"-Map";
-            arguments[count + 4] = map;
-            const String8 pooled = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 5, true, 42, arena);
+            arguments[count] = (char*)"--lanes";
+            arguments[count + 1] = lanes;
+            arguments[count + 2] = (char*)"-Map";
+            arguments[count + 3] = map;
+            arguments[count + 4] = (char*)"--dedup-unwind";
+            // The first by the option, and the others, which must have its bytes, by default.
+            const String8 pooled = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (l == 0 ? 5 : 4), true, 42, arena);
             foreign_test_expect(tally, foreign_driver_dedup_map(foreign_test_read(arena, map)), "the map gives each input's frames their place and what is left of them", name);
             if (l == 0)
             {
@@ -698,6 +700,7 @@ static void foreign_driver_dedup_test_exceptions(ForeignTestTally* tally, const 
             foreign_test_add(line, (char*)"-lm", true, false);
             foreign_test_pie_end(line, system);
         }
+        foreign_test_add(line, (char*)"--no-dedup-unwind", true, false);
         const uint32_t count = line->our_count;
         char name[64];
         snprintf(name, sizeof(name), "dedup_cpp_%s_plain", names[kind]);
@@ -753,11 +756,12 @@ static void foreign_driver_dedup_test_composition(ForeignTestTally* tally, const
         {
             arguments[count++] = (char*)"--gc-sections";
         }
-        if (mode == 1 || mode == 2 || mode == 5 || mode == 6 || mode == 7)
+        // Modes 1 and 6 pool by default.
+        if (mode == 2 || mode == 5 || mode == 7)
         {
             arguments[count++] = (char*)"--dedup-unwind";
         }
-        if (mode == 2 || mode == 3 || mode == 4)
+        if (mode == 0 || mode == 2 || mode == 3 || mode == 4)
         {
             arguments[count++] = (char*)"--no-dedup-unwind";
         }
@@ -781,7 +785,7 @@ static void foreign_driver_dedup_test_composition(ForeignTestTally* tally, const
         }
         else if (mode == 2)
         {
-            foreign_test_expect(tally, foreign_driver_test_same(baseline[0], bytes), "last disabling option preserves the default output", name);
+            foreign_test_expect(tally, foreign_driver_test_same(baseline[0], bytes), "last disabling option gives the output without pooling", name);
         }
         else
         {

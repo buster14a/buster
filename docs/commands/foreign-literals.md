@@ -6,7 +6,8 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign_literals.c` is `--merge-strings`: a round of the
+- `src/buster/compiler/foreign_literals.c` is `--merge-strings`, on by default
+  (#5841; `--no-merge-strings` turns it off, and `-r` leaves it out): a round of the
   link's own lanes between the conversion, or section GC, and the write. The
   debug strings' kernel (`foreign_debug_strings.c`, #4444) merges the loaded
   sections of one-byte strings, and `foreign_constants.c` those of constants and

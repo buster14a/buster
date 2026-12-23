@@ -10,8 +10,7 @@
 // a PIE and as a position-dependent executable, plain and --incremental. The daemon used to patch other atoms than the
 // edited ones once the writer had reordered the atoms, and --incremental to pad .init_array with null entries. Then a
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
-// edit after must still match a fresh link. Links with --merge-strings keep a literal of two objects once through the
-// daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). An edit of a unit's unwind
+// edit after must still match a fresh link. Links keep a literal of two objects once through the daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). An edit of a unit's unwind
 // records, some of which the link drops, must match a fresh link too (#5987). And one or two units of a program are edited
 // before one relink, whose output must be a fresh link's, patched or not as the edit asks (#5873). Last, -v, -V and
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
@@ -19,12 +18,12 @@
 //
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
-// any slack, as a PIE, a position-dependent executable and a shared library, plain, with --incremental, --gc-sections
-// and --dedup-unwind. --incremental must reserve slack in .text, .rodata, .data and .bss, and the daemon must patch the
+// any slack, as a PIE, a position-dependent executable and a shared library, by default, with --incremental and
+// --gc-sections, and without the merging. --incremental must reserve slack in .text, .rodata, .data and .bss, and the daemon must patch the
 // edits that fit it: the C unit after stays where it was, while a fresh link of the grown unit moves it, since the
 // slack grows with the section. So a patched output's bytes are its own, and its runs, its symbols, its line tables and
 // llvm-dwarfdump --verify's verdict must be the fresh link's. Every other output must be the fresh link's bytes, with
-// --incremental beside --gc-sections, --dedup-unwind, --merge-strings and -Map too, whose map must match as well. A link
+// --incremental beside --gc-sections, one merge or neither, and -Map too, whose map must match as well. A link
 // that reserves nothing, or a daemon that relinks for each growth, writes correct outputs and fails here.
 //
 // daemon BUSTER_LD [CLANG]
@@ -868,10 +867,10 @@ static uint32_t daemon_test_count(const char* path, const char* needle)
     return count;
 }
 
-// --merge-strings through the daemon, under --fatal-warnings: two objects that share a literal are linked by one command
+// Literals merged through the daemon, under --fatal-warnings: two objects that share a literal are linked by one command
 // into one output, first compiled with PC-relative references to it (#5845), then with absolute ones, each twice, the
-// second time unchanged. Every link must keep the literal once and say nothing. Without the option it is there twice, and
-// not a kept link's output.
+// second time unchanged. Every link must keep the literal once and say nothing, the first two by default. With
+// --no-merge-strings it is there twice, and not a kept link's output.
 static void daemon_test_strings(DaemonTest* test)
 {
     static const char literal[] = "a literal both objects have";
@@ -892,17 +891,17 @@ static void daemon_test_strings(DaemonTest* test)
     char* link[] = { (char*)test->clang, "-no-pie", ld_path, "strings-first.o", "strings-second.o", "-o", "strings", "-Wl,--fatal-warnings", "-Wl,--merge-strings", NULL };
     for (uint32_t step = 0; written && step < 5; step += 1)
     {
-        static const char* const whats[] = { "PC-relative", "PC-relative, unchanged", "absolute", "absolute, unchanged", "without the option" };
-        const bool asked = step < 4;
-        if (step % 2 == 0 && asked)
+        static const char* const whats[] = { "PC-relative", "PC-relative, unchanged", "absolute", "absolute, unchanged", "not to merge" };
+        const bool merged = step < 4;
+        if (step % 2 == 0 && merged)
         {
             char* compile[] = { (char*)test->clang, "-O1", step == 0 ? "-fPIE" : "-fno-pie", "-c", "strings-first.c", "strings-second.c", NULL };
             daemon_test_expect(test, daemon_test_spawn(test, compile, environ, NULL) == 0, "the literal's objects compile", whats[step]);
         }
-        link[8] = asked ? "-Wl,--merge-strings" : NULL;
+        link[8] = step < 2 ? NULL : merged ? "-Wl,--merge-strings" : "-Wl,--no-merge-strings";
         daemon_test_expect(test, daemon_test_spawn(test, link, test->client_environment, log) == 0, "a link of literals succeeds", whats[step]);
         daemon_test_expect(test, daemon_test_count(log, "link-foreign") == 0 && daemon_test_count(log, "merge-strings") == 0, "a link says nothing of its literals", whats[step]);
-        daemon_test_expect(test, daemon_test_count(output, literal) == (asked ? 1 : 2), "the output has the literal once merged and twice otherwise", whats[step]);
+        daemon_test_expect(test, daemon_test_count(output, literal) == (merged ? 1 : 2), "the output has the literal once merged and twice otherwise", whats[step]);
     }
 }
 
@@ -999,9 +998,11 @@ struct DaemonTestPair
     DaemonTestUnit after[2];
 };
 
-#define DAEMON_TEST_MERGE "--merge-strings"
-#define DAEMON_TEST_POOL "--dedup-unwind"
+// One of what a link merges by default, both, and neither.
+#define DAEMON_TEST_MERGE "--merge-strings,--no-dedup-unwind"
+#define DAEMON_TEST_POOL "--dedup-unwind,--no-merge-strings"
 #define DAEMON_TEST_BOTH "--merge-strings,--dedup-unwind"
+#define DAEMON_TEST_PLAIN "--no-merge-strings,--no-dedup-unwind"
 // References that no loaded section has, for the object to have the symbols whichever the edit uses.
 #define DAEMON_TEST_PERSONS ".section .note.names,\"\",@progbits\n.quad person_one, person_two\n"
 #define DAEMON_TEST_FRAME(target) ".section .note.names,\"\",@progbits\n.quad .eh_frame, person_one\n.section .rodata,\"a\"\n.long " target " - .\n"
@@ -1017,11 +1018,11 @@ struct DaemonTestPair
 
 static const DaemonTestPair daemon_test_pairs[] = {
     // A function moves in its section, so its unit's entries in .eh_frame_hdr change: one unit's, or both units' (#5873).
-    { "a moved function", "-pie", "--incremental", 1, true, { { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } } } },
-    { "a moved function in both units", "-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a moved function", "-pie", DAEMON_TEST_PLAIN ",--incremental", 1, true, { { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } } } },
+    { "a moved function in both units", "-pie", DAEMON_TEST_PLAIN ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-shared", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
-    { "functions that start together", "-pie", "--eh-frame-hdr", 1, false, { { .nops = { 1, 1 }, .more = DAEMON_TEST_TIE("4", "8") } }, { { .nops = { 1, 1 }, .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
+    { "functions that start together", "-pie", DAEMON_TEST_PLAIN, 1, false, { { .nops = { 1, 1 }, .more = DAEMON_TEST_TIE("4", "8") } }, { { .nops = { 1, 1 }, .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
     { "functions that start together in both units", "-pie", DAEMON_TEST_POOL, 2, false, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
       { { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") }, { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
     { "functions that move toward each other", "-pie", DAEMON_TEST_POOL, 2, true, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
@@ -1554,7 +1555,7 @@ int main(int argc, char** argv)
         }
         // The edits of a size of their own, one daemon for them all: each kind and option is a link of its own.
         static const char* const resize_kinds[] = { "-pie", "-no-pie", "-shared" };
-        static const char* const resize_options[] = { NULL, "--incremental", "--gc-sections", "--dedup-unwind" };
+        static const char* const resize_options[] = { NULL, "--incremental", "--gc-sections", DAEMON_TEST_PLAIN };
         const bool resizable = daemon_test_resize_prepare(&test);
         daemon_test_expect(&test, resizable, "the units of the edits of a size of their own compile", test.clang);
         const bool resizing = resizable && daemon_test_start(&test, NULL);
@@ -1563,13 +1564,13 @@ int main(int argc, char** argv)
         {
             daemon_test_resize_case(&test, resize_kinds[i % 3], resize_options[i / 3], i % 3 == 1 ? "sections" : "whole");
         }
-        // --incremental beside the options that merge, which the daemon patches as well, and beside those with which it
-        // doesn't patch a new size: each on one kind of output, then all on another.
+        // --incremental beside a merge of one kind and of none, which the daemon patches as well, and beside the options
+        // with which it doesn't patch a new size: each on one kind of output, then those on another.
         static const char* const resize_combined[] = {
-            "--incremental,--dedup-unwind", "--incremental,--merge-strings", "--incremental,-Map=resize.map",
-            "--incremental,--gc-sections,--dedup-unwind,--merge-strings,-Map=resize.map",
+            "--incremental," DAEMON_TEST_POOL, "--incremental," DAEMON_TEST_MERGE, "--incremental,-Map=resize.map",
+            "--incremental,--gc-sections,-Map=resize.map", "--incremental," DAEMON_TEST_PLAIN,
         };
-        for (uint32_t i = 0; resizing && i < 4; i += 1)
+        for (uint32_t i = 0; resizing && i < 5; i += 1)
         {
             daemon_test_resize_case(&test, resize_kinds[i % 3], resize_combined[i], i % 3 == 1 ? "sections" : "whole");
         }
