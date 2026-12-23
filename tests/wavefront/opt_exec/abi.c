@@ -102,6 +102,23 @@ EACH_TYPE(DEFINE_PICK)
 EACH_VECTOR(DECLARE_VECTOR_PICK)
 EACH_VECTOR(DEFINE_VECTOR_PICK)
 
+// A function that returns an object in memory gets the object's address before its own arguments, and returns it in rax (#6145).
+// Its callers here know the address, so only a call of a type that says so sees it. C doesn't define that call, but any compiler
+// makes it the same way, and the pointer is volatile so that none sees which function it is.
+#define EACH_IN_MEMORY(X) X(Memory24, 24) X(Memory72, 72) X(Memory32, 10)
+#define DEFINE_ADDRESS(T, bytes)                                                                                             \
+    static void address##T(void)                                                                                             \
+    {                                                                                                                        \
+        typedef void* Raw(struct T*, int, struct T, double, struct T);                                                       \
+        Raw* volatile const raw = (Raw*)(void*)THEIRS(pick##T);                                                              \
+        struct T v, w, got;                                                                                                  \
+        memset(&v, 3, sizeof(v));                                                                                            \
+        memset(&w, 5, sizeof(w));                                                                                            \
+        CHECK(raw(&got, 1, v, 2.0, w) == &got);                                                                              \
+        CHECK(memcmp(&got, &v, bytes) == 0);                                                                                 \
+    }
+EACH_IN_MEMORY(DEFINE_ADDRESS)
+
 // More vectors than the eight that go in registers, beside a double that takes one of those and an integer that goes to the stack
 // before them; and as variable arguments, past the registers too.
 Int4x4 THEIRS(vectors)(Int4x4 a, Real8x2 b, double c, Char1x8 d, Int4x4 e, Real4x2 f, Int4x4 g, Char1x16 h, int i, int j, int k, int l, int m, int n, int o,
@@ -266,6 +283,8 @@ int MINE(run)(void)
 #define CALL_CHECK(T, bytes) check##T();
     EACH_TYPE(CALL_CHECK)
     EACH_VECTOR(CALL_CHECK)
+#define CALL_ADDRESS(T, bytes) address##T();
+    EACH_IN_MEMORY(CALL_ADDRESS)
     const Int4x4 v = { 1, 20, 300, 4000 };
     const Short2x4 h = { 1, 2, 3, 4 };
     const struct Vector16 in = { v };
