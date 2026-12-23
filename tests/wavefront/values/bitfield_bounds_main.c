@@ -8,7 +8,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#define BB_CASES(X) X(One) X(Two) X(Three) X(Four) X(Five) X(Six) X(Seven) X(Whole) X(Pack2)
+#define BB_CASES(X) X(One) X(Two) X(Three) X(Four) X(Five) X(Six) X(Seven) X(Whole) X(Pack2) \
+    X(UnionOne) X(UnionThree) X(UnionSeven) X(UnionPack2)
 
 #define BB_DECLARE(NAME) \
     unsigned long bb_size_##NAME(void); \

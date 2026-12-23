@@ -41,10 +41,16 @@ Part of [the wavefront guide](wavefront.md).
   last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
   static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
   structs right before a `PROT_NONE` page.
-- `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs whose bits
-  lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
-  field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
-  compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+- `record_layout.c` ([#6117](https://github.com/buster14a/buster/issues/6117),
+  [#6118](https://github.com/buster14a/buster/issues/6118), [#6119](https://github.com/buster14a/buster/issues/6119)):
+  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`
+  ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
+  objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
+  compilers. At every tile target too.
+- `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and unions
+  whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks
+  such a field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+  compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the records right
   before a `PROT_NONE` page too. At every tile target.
   A named bit-field of type `__int128` is refused, whatever its width: the type word has six bits each for a field's
   offset and width, over `__int128`'s flag. One without a name is laid out

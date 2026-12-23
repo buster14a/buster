@@ -113,8 +113,11 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
-// bitfield_bounds.c reads and writes bit-fields of packed structs whose bits need one to seven bytes, fewer than their
-// type's unit has, right before a PROT_NONE page: no access may leave the struct (#6006). Every tile target too.
+// record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
+// and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
+// #6119); checked at every tile target too.
+// bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
+// than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -537,6 +540,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "prefetch", false },
     { "builtin_args", false },
     { "paren_declarators", false },
+    { "record_layout", true },
     { "request_align", false },
     { "return_expressions", false },
     { "scalar_excess", true },
