@@ -262,6 +262,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 5u, "", 0u },
     { "always_inline_needed", 15u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "atomic_paths", 66u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
@@ -846,6 +847,79 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
+// How many of OBJECT's functions named PREFIX* have an atomic access (a lock, an xchg with memory or an mfence) or, with
+// ATOMIC false, have none. The first of the others goes to WRONG.
+static uint32_t wf_opt_count_atomic(const char* object, const char* prefix, bool atomic, char wrong[static 128])
+{
+    char cmd[PATH_MAX + 64], line[1024], fn[128] = "";
+    uint32_t count = 0u;
+    bool seen = false;
+    bool more = true;
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", object);
+    FILE* const fp = popen(cmd, "r");
+    while (fp != NULL && more)
+    {
+        more = fgets(line, sizeof(line), fp) != NULL;
+        const char* const name = more && line[0] != ' ' ? strchr(line, '<') : NULL;
+        if (!more || name != NULL)
+        {
+            // The end of the function before this line.
+            const bool ours = strncmp(fn, prefix, strlen(prefix)) == 0;
+            count += ours && seen == atomic ? 1u : 0u;
+            if (ours && seen != atomic && wrong[0] == '\0')
+            {
+                snprintf(wrong, 128u, "%s", fn);
+            }
+            snprintf(fn, sizeof(fn), "%.*s", name != NULL ? (int)strcspn(name + 1, ">") : 0, name != NULL ? name + 1 : "");
+            seen = false;
+        }
+        else
+        {
+            seen = seen || strstr(line, "lock ") != NULL || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
+        }
+    }
+    return fp != NULL && pclose(fp) == 0 ? count : 0u;
+}
+
+// An _Atomic scalar's accesses are atomic whatever expression leads to it (#6229). Threads miss a lock only by luck, so the
+// functions of values/atomic_paths.c say by their names whether they have to have one. At -O1 and without strict aliasing the
+// optimizer knows less of a struct's members than at -O2.
+static bool wf_opt_atomic(const WfGateCfg* cfg)
+{
+    static const char* const options[][2] = { { "-O1", NULL }, { "-O2", NULL }, { "-O2", "-fno-strict-aliasing" }, { NULL, NULL } };
+    static const uint32_t locked = 286u;
+    static const uint32_t plain = 84u;
+    char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/values/atomic_paths.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_atomic.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(options) / sizeof(options[0]); i += 1u)
+    {
+        const char* const* const o = options[i];
+        const char* const driver = o[0] != NULL ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin;
+        char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
+        char wrong[128] = "";
+        const bool compiled = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+        const uint32_t with = compiled ? wf_opt_count_atomic(obj, "locked_", true, wrong) : 0u;
+        const uint32_t without = compiled ? wf_opt_count_atomic(obj, "plain_", false, wrong) : 0u;
+        if (with != locked || without != plain)
+        {
+            fprintf(stderr, "[self] FAIL: %s %s %s on values/atomic_paths.c: %u of %u locked_* functions have a lock or a fence, and %u of %u plain_* have none; the first other is %s\n",
+                    driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", with, locked, without, plain, wrong);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] _Atomic scalars (#6229): %u functions reach one by 11 kinds of expression and access it with a lock or a fence, and %u that load or initialize "
+               "one don't, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from buster-wf-cc PASS\n",
+               locked, plain);
+    }
+    return ok;
+}
+
 // The scan has to see an instruction outside the baseline: a variable shift is shlx for x86-64-v3 and shl by %cl for x86-64.
 // And it has to say whose it is: the popcnt that -O0's lowering has for x86-64-v3 is known only in a function that the
 // report has.
@@ -1292,6 +1366,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
+    const bool atomic = wf_opt_atomic(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
@@ -1299,7 +1374,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
