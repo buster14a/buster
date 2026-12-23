@@ -138,6 +138,7 @@ struct WfB2SoaCtx
     uint32_t* alloca_off;
     uint32_t* phi_rpo_blocks;
     uint8_t* hw_live;
+    uint32_t* xbb_id; // for a value that crosses blocks its bit in live_in_bits' rows, else UINT32_MAX; with wf_b2_soa_iota64 every value has one
     uint32_t phi_bb_count;
     uint32_t static_alloca_bytes;
     uint32_t total_phi_count;
@@ -210,6 +211,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
     out->live_in_use_bitset = true;
     out->live_in_xbb_val = wf_b2_soa_iota64;
     out->live_in_xbb_count = ni;
+    ctx->xbb_id = wf_b2_soa_iota64;
 
     if (nb == 1u)
     {
@@ -1376,7 +1378,7 @@ static inline size_t wf_b2_soa_align64(size_t n)
 }
 
 // Single-pass xbb_id assignment + 64-bit native dataflow (falls back to ZMM strips ONLY if nx > 64!).
-static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, const WfOptFunc* fn, const WfB2SoaCtx* ctx,
+static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, const WfOptFunc* fn, WfB2SoaCtx* ctx,
                                                        WfOptB2FuncOut* out, const WfB2SoaXbbAcc* xacc, uint32_t ni,
                                                        uint32_t nval, uint32_t vp, bool is_acyc)
 {
@@ -1395,6 +1397,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
         uint64_t* const restrict b_in = (uint64_t*)(slab + sz_x1 * 2u + sz_row * 2u);
         memset(xbb_id, 0xFF, (size_t)nval * sizeof(uint32_t));
         memset(b_gen, 0, sz_row * 3u);
+        ctx->xbb_id = xbb_id;
 
         const uint32_t* const restrict inst_bb = ctx->inst_bb;
         const uint64_t* const restrict up_pairs = xacc->up_pairs;
@@ -6502,6 +6505,167 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_hazards(const uint32_t* restric
     }
 }
 
+// Whether an operation in [FROM, TO) names value V in one of FIELDS, a bit for each of its eight words.
+static inline bool wf_b2_soa_names(const WfOptMop* vmops, uint32_t from, uint32_t to, uint32_t v, uint32_t fields)
+{
+    const __m512i want = _mm512_set1_epi32((int)v);
+    uint32_t hit = 0u;
+    for (uint32_t k = from; k < to && hit == 0u; k += 2u)
+    {
+        const __mmask16 in = (__mmask16)(to - k == 1u ? fields : fields * 0x101u);
+        hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, (const void*)(vmops + k)), want);
+    }
+    return hit != 0u;
+}
+
+// The values of word Q of a row that live phis of block TO take from block B.
+static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_phis_take(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, uint32_t to, uint32_t b, uint32_t q)
+{
+    const WfOptFunc* const fn = sf->base_fn;
+    const WfOptBlock* const blk = &fn->blocks[to];
+    uint64_t word = 0u;
+    for (uint32_t a = 0u; a < blk->pred_count; a += 1u)
+    {
+        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count && fn->preds[blk->pred_off + a] == b; i += 1u)
+        {
+            const uint32_t v = wf_b2_soa_phi_arg(sf, fn, i, a);
+            const uint32_t x = v < sf->val_count && wf_b2_bit_get(out->live_bits, i) ? ctx->xbb_id[v] : UINT32_MAX;
+            word |= x != UINT32_MAX && x >> 6 == q ? UINT64_C(1) << (x & 63u) : 0u;
+        }
+    }
+    return word;
+}
+
+// What of TODO, values of word Q that are alive in block B, is alive over a call in it. ON is what goes on alive behind B.
+static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_over_calls(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const uint32_t* restrict psum,
+                                                       uint32_t b, uint32_t q, uint64_t todo, uint64_t in, uint64_t on)
+{
+    const WfOptFunc* const fn = sf->base_fn;
+    const WfOptBlock* const blk = &fn->blocks[b];
+    const uint32_t m0 = out->bb_vmop_off[b];
+    const uint32_t m1 = m0 + out->bb_vmop_cnt[b];
+    // A home that the block writes isn't one value on both sides of it. It is written behind every call.
+    uint64_t written = 0u;
+    for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+    {
+        const uint32_t x = ctx->hw_live[blk->hw_off + k] != 0u ? ctx->xbb_id[sf->inst_count + fn->home_writes[blk->hw_off + k].home] : UINT32_MAX;
+        written |= x != UINT32_MAX && x >> 6 == q ? UINT64_C(1) << (x & 63u) : 0u;
+    }
+    uint64_t over = todo & in & on & ~written;
+    uint64_t rest = todo & ~over & (in | ~written);
+    if (rest != 0u)
+    {
+        // One that dies here is used behind the first call, one that starts here defined before the last.
+        uint32_t first = m0;
+        uint32_t last = m1 - 1u;
+        while (((psum[first + 1u] ^ psum[m0]) & 0xFFFFu) == 0u)
+        {
+            first += 1u;
+        }
+        while (((psum[last] ^ psum[m1]) & 0xFFFFu) == 0u)
+        {
+            last -= 1u;
+        }
+        for (; rest != 0u; rest &= rest - 1u)
+        {
+            const uint64_t bit = rest & (0u - rest);
+            const uint32_t v = out->live_in_xbb_val[(q << 6) + (uint32_t)__builtin_ctzll(rest)];
+            const bool phi = v >= blk->inst_off && v < blk->inst_off + blk->phi_count;
+            const bool hit = (in & bit) != 0u ? wf_b2_soa_names(out->vmops, first + 1u, m1, v, 0x38u) : phi || wf_b2_soa_names(out->vmops, m0, last, v, 0x04u);
+            over |= hit ? bit : 0u;
+        }
+    }
+    return over;
+}
+
+// Clears from HAZ_FLAGS the hazards that a value isn't alive at, for the values that several blocks use. Those flags count every
+// call, division and compare-exchange between a value's first and last position, also on paths where it isn't alive, so a rare
+// path with a call would cost it its register on all others. A division or an exchange counts for its whole block.
+static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                          const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint8_t* restrict haz_flags)
+{
+    const size_t saved = arena->used;
+    const WfOptFunc* const fn = sf->base_fn;
+    const uint32_t stride = out->live_in_stride_u64;
+    const uint32_t nx = out->live_in_xbb_count;
+    const uint32_t* const restrict xbb_id = ctx->xbb_id;
+    const uint32_t* const restrict psum = rs->haz_psum;
+    const uint64_t* const restrict rows = out->live_in_bits;
+    // For each value a bit: whether it has a call's flag that no block has confirmed yet, and the same for the other flags.
+    uint64_t* const slab = rows != NULL && nx != 0u ? (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)stride * 2u * sizeof(uint64_t) + (size_t)nx * sizeof(uint32_t), 64u) : NULL;
+    uint32_t count = 0u;
+    uint32_t left = 0u;
+    if (slab != NULL)
+    {
+        uint32_t* const restrict at = (uint32_t*)(slab + (size_t)stride * 2u);
+        memset(slab, 0, (size_t)stride * 2u * sizeof(uint64_t));
+        // In a function of few rows every value has a bit, but only those in a block's row cross blocks.
+        uint64_t few = xbb_id == wf_b2_soa_iota64 ? 0u : ~UINT64_C(0);
+        for (uint32_t ri = 0u; ri < out->rpo_count && xbb_id == wf_b2_soa_iota64; ri += 1u)
+        {
+            few |= rows[out->rpo_order[ri]];
+        }
+        for (uint32_t k = 0u; k < rs->nv; k += 64u)
+        {
+            const uint32_t n = rs->nv - k;
+            const __m512i flags = _mm512_maskz_loadu_epi8(n >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << n) - 1u, (const void*)(haz_flags + k));
+            for (uint64_t set = _mm512_test_epi8_mask(flags, flags); set != 0u; set &= set - 1u)
+            {
+                const uint32_t idx = k + (uint32_t)__builtin_ctzll(set);
+                const uint32_t x = xbb_id[rs->sorted_v[idx]];
+                if (x != UINT32_MAX && (few >> (x & 63u) & 1u) != 0u)
+                {
+                    const uint64_t call = haz_flags[idx] & 1u;
+                    const uint64_t other = (haz_flags[idx] & 6u) != 0u ? 1u : 0u;
+                    slab[x >> 6] |= call << (x & 63u);
+                    slab[stride + (x >> 6)] |= other << (x & 63u);
+                    left += (uint32_t)(call + other);
+                    at[count] = idx;
+                    count += 1u;
+                }
+            }
+        }
+    }
+    for (uint32_t ri = 0u; ri < out->rpo_count && left != 0u; ri += 1u)
+    {
+        const uint32_t b = out->rpo_order[ri];
+        const uint32_t m0 = out->bb_vmop_off[b];
+        const uint32_t kinds = psum[m0 + out->bb_vmop_cnt[b]] - psum[m0];
+        for (uint32_t q = 0u; kinds != 0u && q < stride; q += 1u)
+        {
+            const uint64_t calls = (kinds & 0xFFFFu) != 0u ? slab[q] : 0u;
+            const uint64_t others = kinds >> 16 != 0u ? slab[stride + q] : 0u;
+            if ((calls | others) != 0u)
+            {
+                const WfOptBlock* const blk = &fn->blocks[b];
+                const uint64_t in = rows[(size_t)b * stride + q];
+                uint64_t on = 0u;
+                for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+                {
+                    const uint32_t to = fn->succs[blk->succ_off + s];
+                    on |= rows[(size_t)to * stride + q] | (BUSTER_UNLIKELY(fn->blocks[to].phi_count != 0u) ? wf_b2_soa_phis_take(sf, ctx, out, to, b, q) : 0u);
+                }
+                const uint64_t todo = calls & (in | on);
+                const uint64_t over = todo != 0u ? wf_b2_soa_over_calls(sf, ctx, out, psum, b, q, todo, in, on) : 0u;
+                const uint64_t met = others & (in | on);
+                slab[q] &= ~over;
+                slab[stride + q] &= ~met;
+                left -= (uint32_t)(__builtin_popcountll(over) + __builtin_popcountll(met));
+            }
+        }
+    }
+    // What no block has confirmed goes.
+    for (uint32_t k = 0u; k < count && left != 0u; k += 1u)
+    {
+        const uint32_t idx = ((const uint32_t*)(slab + (size_t)stride * 2u))[k];
+        const uint32_t x = xbb_id[rs->sorted_v[idx]];
+        const uint32_t call = (uint32_t)(slab[x >> 6] >> (x & 63u)) & 1u;
+        const uint32_t other = (uint32_t)(slab[stride + (x >> 6)] >> (x & 63u)) & 1u;
+        haz_flags[idx] &= (uint8_t)~(call | other * 6u);
+    }
+    arena->used = saved;
+}
+
 // Cold >4096-interval zero-hazard fallback (0% on SQLite/Lua; keeps memset stub out of ra_alloc!).
 static BUSTER_B2_COLD void wf_b2_soa_ra_zero_haz_flags(uint8_t* haz_flags, uint32_t nv)
 {
@@ -6589,6 +6753,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         {
             // Then every value is kept as if over a call: more spills, never a clobbered value.
             memset(rs->haz_flags, 1, nv);
+        }
+        else
+        {
+            wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
         }
     }
     else if (BUSTER_UNLIKELY(nv > 4096u))
