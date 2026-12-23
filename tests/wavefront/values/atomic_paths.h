@@ -29,7 +29,8 @@
     };
 TYPES(STRUCTS)
 
-// Every path to an object: *p is one, s->in the struct around it for `inner`, s for the others, and v any of them.
+// Every path to an object: p points to one, s to the struct around the others. v points to the union for `either`, to an object
+// for `same_type`, and to a struct Local_##n for `in_body`, which only that function's body declares here.
 #define PATHS(X, T, n)                                                       \
     X(T, n, object, object_##n)                                              \
     X(T, n, pointer, *p)                                                     \
@@ -41,16 +42,16 @@ TYPES(STRUCTS)
     X(T, n, gnu_arm, *(p ?: &object_##n))                                    \
     X(T, n, address, *&s->a)                                                 \
     X(T, n, same_type, *(__typeof__(object_##n)*)v)                          \
-    X(T, n, in_body, ((struct { char id; _Atomic T m; }*)v)->m)
+    X(T, n, in_body, ((struct Local_##n { char id; _Atomic T m; }*)v)->m)
 
 #define ARGUMENTS(T, n) (struct Outer_##n * s, _Atomic T * p, void* v, int one, T x)
 
 #define DECLARE(T, n, path, e)                       \
-    T locked_set_##n##_##path ARGUMENTS(T, n);       \
-    T locked_add_##n##_##path ARGUMENTS(T, n);       \
-    T locked_post_##n##_##path ARGUMENTS(T, n);      \
+    T store_set_##n##_##path ARGUMENTS(T, n);        \
+    T update_add_##n##_##path ARGUMENTS(T, n);       \
+    T update_post_##n##_##path ARGUMENTS(T, n);      \
     T plain_get_##n##_##path ARGUMENTS(T, n);
-#define DECLARE_INTEGER(T, n, path, e) T locked_or_##n##_##path ARGUMENTS(T, n);
+#define DECLARE_INTEGER(T, n, path, e) T update_or_##n##_##path ARGUMENTS(T, n);
 #define DECLARE_ALL(T, n)      \
     extern _Atomic T object_##n; \
     PATHS(DECLARE, T, n)       \

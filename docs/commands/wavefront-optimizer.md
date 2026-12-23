@@ -445,8 +445,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   the object.
 - The locks and fences of `_Atomic` scalars, which threads miss only by luck (`wf_opt_atomic`, #6229). The functions of
   `values/atomic_paths.c` reach an object of seven types by eleven kinds of expression. The gate reads its object from `-O1`,
-  `-O2` and `-O2 -fno-strict-aliasing`, and from `buster-wf-cc`: a function `locked_*` has to have one, a `plain_*`, which
-  loads or initializes, none. Atomic pointers and wider types are still plain (#5754).
+  `-O2` and `-O2 -fno-strict-aliasing`, and from `buster-wf-cc`: a function `update_*` has to have an instruction with a `lock`,
+  a `store_*` an `xchg` with memory or an `mfence`, and a `plain_*`, which loads or initializes, neither. Atomic pointers and
+  wider types are still plain (#5754).
 - Every error that `buster-wf-cc` finds in the invalid units of the other suites and of `tests/wavefront/diag/errors.txt`, with
   its message, and what else is held to both drivers
   ([the checks guide](wavefront-checks.md#errors-names-and-references-from-both-drivers-6089)).

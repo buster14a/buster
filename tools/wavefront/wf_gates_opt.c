@@ -847,13 +847,30 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
-// How many of OBJECT's functions named PREFIX* have an atomic access (a lock, an xchg with memory or an mfence) or, with
-// ATOMIC false, have none. The first of the others goes to WRONG.
-static uint32_t wf_opt_count_atomic(const char* object, const char* prefix, bool atomic, char wrong[static 128])
+// What a function of values/atomic_paths.c has to have, by the start of its name.
+typedef struct WfOptAccess WfOptAccess;
+struct WfOptAccess
+{
+    const char* prefix;
+    const char* what;
+    uint32_t count;
+    bool fence; // an xchg with memory or an mfence
+    bool lock;  // an instruction with a lock, not on the stack's top, where it would be a fence
+};
+
+static const WfOptAccess wf_opt_accesses[] = {
+    { "update_", "an update has a lock", 209u, false, true },
+    { "store_", "a store has an xchg or an mfence", 77u, true, false },
+    { "plain_", "a load or an initializer has neither", 84u, false, false },
+};
+#define BUSTER_WF_OPT_ACCESSES (sizeof(wf_opt_accesses) / sizeof(wf_opt_accesses[0]))
+
+// How many of OBJECT's functions of each kind have what their name asks for, and the first of the kind that doesn't.
+static bool wf_opt_count_atomic(const char* object, uint32_t right[static BUSTER_WF_OPT_ACCESSES], char wrong[static BUSTER_WF_OPT_ACCESSES][128])
 {
     char cmd[PATH_MAX + 64], line[1024], fn[128] = "";
-    uint32_t count = 0u;
-    bool seen = false;
+    bool fence = false;
+    bool lock = false;
     bool more = true;
     snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", object);
     FILE* const fp = popen(cmd, "r");
@@ -864,58 +881,92 @@ static uint32_t wf_opt_count_atomic(const char* object, const char* prefix, bool
         if (!more || name != NULL)
         {
             // The end of the function before this line.
-            const bool ours = strncmp(fn, prefix, strlen(prefix)) == 0;
-            count += ours && seen == atomic ? 1u : 0u;
-            if (ours && seen != atomic && wrong[0] == '\0')
+            for (uint32_t i = 0u; i < BUSTER_WF_OPT_ACCESSES; i += 1u)
             {
-                snprintf(wrong, 128u, "%s", fn);
+                const WfOptAccess* const a = &wf_opt_accesses[i];
+                const bool ours = strncmp(fn, a->prefix, strlen(a->prefix)) == 0;
+                const bool ok = a->lock ? lock : a->fence ? fence : !lock && !fence;
+                right[i] += ours && ok ? 1u : 0u;
+                if (ours && !ok && wrong[i][0] == '\0')
+                {
+                    snprintf(wrong[i], sizeof(wrong[i]), "%s", fn);
+                }
             }
             snprintf(fn, sizeof(fn), "%.*s", name != NULL ? (int)strcspn(name + 1, ">") : 0, name != NULL ? name + 1 : "");
-            seen = false;
+            fence = false;
+            lock = false;
         }
         else
         {
-            seen = seen || strstr(line, "lock ") != NULL || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
+            const bool locked = strstr(line, "lock ") != NULL;
+            lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
+            fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
         }
     }
-    return fp != NULL && pclose(fp) == 0 ? count : 0u;
+    return fp != NULL && pclose(fp) == 0;
+}
+
+// The rules have to tell apart what looks alike: a load and a fenced store aren't an update, and a plain store isn't a store of
+// an _Atomic object. None of these functions has what its name asks for.
+static bool wf_opt_atomic_control(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
+    char wrong[BUSTER_WF_OPT_ACCESSES][128] = { { 0 } };
+    uint32_t right[BUSTER_WF_OPT_ACCESSES] = { 0u };
+    snprintf(src, sizeof(src), "%s/opt_atomic_control.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_atomic_control.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
+    char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+    const bool read = wf_write_text(src, "int update_split(_Atomic int* p) { return *p = *p + 1; }\n"
+                                         "int store_plain(int* p) { return *p = 1; }\n"
+                                         "int plain_store(_Atomic int* p) { return *p = 1; }\n") &&
+                      wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_count_atomic(obj, right, wrong);
+    const bool ok = read && right[0] == 0u && right[1] == 0u && right[2] == 0u && strcmp(wrong[0], "update_split") == 0 &&
+                    strcmp(wrong[1], "store_plain") == 0 && strcmp(wrong[2], "plain_store") == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: the check of _Atomic accesses takes a load and a store for an update, or a plain store for an atomic one\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
 }
 
 // An _Atomic scalar's accesses are atomic whatever expression leads to it (#6229). Threads miss a lock only by luck, so the
-// functions of values/atomic_paths.c say by their names whether they have to have one. At -O1 and without strict aliasing the
+// functions of values/atomic_paths.c say by their names what they have to have. At -O1 and without strict aliasing the
 // optimizer knows less of a struct's members than at -O2.
 static bool wf_opt_atomic(const WfGateCfg* cfg)
 {
     static const char* const options[][2] = { { "-O1", NULL }, { "-O2", NULL }, { "-O2", "-fno-strict-aliasing" }, { NULL, NULL } };
-    static const uint32_t locked = 286u;
-    static const uint32_t plain = 84u;
     char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tests/wavefront/values/atomic_paths.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_atomic.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
-    bool ok = true;
+    bool ok = wf_opt_atomic_control(cfg);
     for (uint32_t i = 0u; i < sizeof(options) / sizeof(options[0]); i += 1u)
     {
         const char* const* const o = options[i];
         const char* const driver = o[0] != NULL ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin;
         char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
-        char wrong[128] = "";
-        const bool compiled = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
-        const uint32_t with = compiled ? wf_opt_count_atomic(obj, "locked_", true, wrong) : 0u;
-        const uint32_t without = compiled ? wf_opt_count_atomic(obj, "plain_", false, wrong) : 0u;
-        if (with != locked || without != plain)
+        char wrong[BUSTER_WF_OPT_ACCESSES][128] = { { 0 } };
+        uint32_t right[BUSTER_WF_OPT_ACCESSES] = { 0u };
+        const bool read = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_count_atomic(obj, right, wrong);
+        for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
         {
-            fprintf(stderr, "[self] FAIL: %s %s %s on values/atomic_paths.c: %u of %u locked_* functions have a lock or a fence, and %u of %u plain_* have none; the first other is %s\n",
-                    driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", with, locked, without, plain, wrong);
-            wf_print_file_tail(log, 2048u);
-            ok = false;
+            const WfOptAccess* const a = &wf_opt_accesses[k];
+            if (!read || right[k] != a->count)
+            {
+                fprintf(stderr, "[self] FAIL: %s %s %s on values/atomic_paths.c: %s in %u of %u functions; the first that is wrong is %s\n",
+                        driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", a->what, right[k], a->count, wrong[k]);
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
         }
     }
     if (ok)
     {
-        printf("  [self] _Atomic scalars (#6229): %u functions reach one by 11 kinds of expression and access it with a lock or a fence, and %u that load or initialize "
-               "one don't, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from buster-wf-cc PASS\n",
-               locked, plain);
+        printf("  [self] _Atomic scalars (#6229): reached by 11 kinds of expression, %u updates have a lock, %u stores an xchg or an mfence, and %u loads and "
+               "initializers neither, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from buster-wf-cc PASS\n",
+               wf_opt_accesses[0].count, wf_opt_accesses[1].count, wf_opt_accesses[2].count);
     }
     return ok;
 }
