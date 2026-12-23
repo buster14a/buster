@@ -2840,7 +2840,11 @@ struct WfB1InitLevel
     uint32_t stride;
     uint32_t sid;
     bool is_array;
-    bool again; // a designator went into an aggregate that may have been given a value before
+    // The bytes, from `off` on, that may have a value from before the last designator, and where the values since then
+    // start, as in WfInitFrame.
+    uint32_t seen_lo;
+    uint32_t seen_hi;
+    uint32_t run_lo;
 };
 
 static inline bool wf_sink_ty_is_aggregate(uint32_t wty)
@@ -2951,18 +2955,22 @@ static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
 }
 
 // Whether naming field FI of the struct that LV fills takes a union's value from another member, all of which has to go
-// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does. LV is where the values without a designator got to.
+// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does.
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, bool entered, uint32_t fi)
+static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, uint32_t fi)
 {
-    const WfInitFrame fr = { .ty = BUSTER_WF_TY_STRUCT | ((lv->sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT), .base_off = (int32_t)lv->off, .seen_hi = UINT32_MAX };
-    const uint32_t pos = wf_sink_init_pos(eng, lv);
+    const WfInitFrame fr = {
+        .ty = BUSTER_WF_TY_STRUCT | ((lv->sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT),
+        .base_off = (int32_t)lv->off,
+        .seen_lo = lv->seen_lo,
+        .seen_hi = lv->seen_hi,
+    };
     uint32_t off = 0u;
     uint32_t size = 0u;
     bool noted = false;
-    const bool change = wf_init_union_switch_cold(eng, &fr, fi, &off, &size, &noted);
+    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, &off, &size, &noted);
     wf_init_note(eng, (int32_t)lv->off, lv->sid, fi);
-    return change && (noted || lv->again || pos + (entered ? 1u : 0u) > off);
+    return change;
 }
 
 // The designators at *P_IO, into the levels from LV[0] on; returns the last one's level. *RANGE is how many elements the
@@ -2975,7 +2983,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
     uint32_t p = *p_io;
     uint32_t top = 0u;
     bool first = true;
-    bool passed = false; // the member that the last designator named lies before what its level had got to
+    bool stale = false; // the member that the last designator named may have a value
     const bool gnu = p + 1u < limit && kinds[p] == WF_TOK_IDENT; // GNU C's old `field: value`
     while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || (gnu && first)) && wf_b1_ok(fc))
     {
@@ -2991,10 +2999,15 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             }
             top += 1u;
             lv[top] = wf_sink_init_level(fc, wty, oty, off);
-            lv[top].again = passed;
+            lv[top].seen_hi = stale ? wf_type_byte_size(eng, wty) : 0u;
         }
         first = false;
         const uint32_t pos = wf_sink_init_pos(eng, &lv[top]) + (entered && top == 0u ? 1u : 0u);
+        if (pos > lv[top].run_lo)
+        {
+            lv[top].seen_lo = lv[top].seen_hi == 0u || lv[top].run_lo < lv[top].seen_lo ? lv[top].run_lo : lv[top].seen_lo;
+            lv[top].seen_hi = pos > lv[top].seen_hi ? pos : lv[top].seen_hi;
+        }
         if (kinds[p] == WF_TOK_DOT || gnu)
         {
             const uint32_t fid = p + 1u < limit ? datas[gnu ? p : p + 1u] : 0u;
@@ -3004,12 +3017,14 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
                 fi = eng->struct_fields[fi].next_field;
             }
             const bool overlap = fi != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u;
-            if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], entered && top == 0u, fi))
+            if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], fi))
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator that changes a union's member");
             }
             lv[top].next = fi;
-            passed = lv[top].again || pos > wf_sink_init_pos(eng, &lv[top]);
+            lv[top].run_lo = wf_sink_init_pos(eng, &lv[top]);
+            const uint32_t end = lv[top].run_lo + (fi != 0u ? wf_type_byte_size(eng, eng->struct_fields[fi].field_type) : 0u);
+            stale = lv[top].run_lo < lv[top].seen_hi && end > lv[top].seen_lo;
             p += 2u;
         }
         else
@@ -3028,7 +3043,8 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array designator outside its array");
             }
             lv[top].next = (uint32_t)lo;
-            passed = lv[top].again || pos > wf_sink_init_pos(eng, &lv[top]);
+            lv[top].run_lo = wf_sink_init_pos(eng, &lv[top]);
+            stale = lv[top].run_lo < lv[top].seen_hi && (uint32_t)(hi + 1) * lv[top].stride > lv[top].seen_lo;
             *range = (uint32_t)(hi - lo) + 1u;
             p = after;
         }
