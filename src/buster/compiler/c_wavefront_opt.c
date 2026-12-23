@@ -1026,6 +1026,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->tok_kind_used = 0u;
         s->tok_data_used = 0u;
         s->fn_count = 0u;
+        s->always_inline = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
         s->bind_log_count = 0u;
@@ -4390,6 +4391,8 @@ static bool wf_opt_capture_fn_cold(
             }
             const uint32_t aidx = wf_opt_record_attr(opt, &attr);
             wf_opt_bind_log_update_meta(eng, name_id, opt_fn_ty != 0u ? opt_fn_ty : opt_ret, attr.flags, aidx);
+            // By this declaration or one before.
+            s->always_inline = s->always_inline || (wf_decl_always_inline_bit(eng) | (eng->binds[name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) != 0u;
 
             // 2. Pack body tokens 64B-aligned with zero tail guard (#5304 layout).
             const uint32_t toff = (s->tok_kind_used + 63u) & ~63u;
@@ -4727,6 +4730,8 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
     const char* incompat_reason = NULL;
     const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
+    // Finishing the function binds its name without it. Later callers are still to take its body.
+    const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
     bool optimized = false;
 #if BUSTER_WF_OPT_CODEGEN
     const char* why = NULL;
@@ -4784,6 +4789,10 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
         wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count, tr0,
                                     eng->init_other.reloc_count);
+    }
+    if (always != 0u && !eng->failed)
+    {
+        wf_set_bind(eng, fn->name_id, eng->binds[fn->name_id] | always);
     }
 }
 

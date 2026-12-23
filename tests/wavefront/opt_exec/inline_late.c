@@ -83,11 +83,26 @@ static AI const int (*late_row(int n, const int a[n][n]))[3]
     return (const int(*)[3])a[n - 2];
 }
 
+// The optimizer gives `left` up at its end, for the assembly, and leaves its rows behind: `opposite`'s begin where they did, so
+// that what follows `opposite` is of `left`.
+int left(int n)
+{
+    while (n > 0)
+    {
+        n -= 3;
+        n -= n & 1;
+    }
+    __asm__("mfence");
+    return n;
+}
+static AI int opposite(int a) { return -a; }
+int behind(int a) { return opposite(a); }
+
 int main(void)
 {
     for (int x = -1; x < 14; x += 1)
     {
-        printf("%d %d %d %d\n", before(x), never(x), sums(x), pointer()(x));
+        printf("%d %d %d %d %d %d\n", before(x), never(x), sums(x), pointer()(x), left(x), behind(x));
     }
     printf("%d\n", seen);
     return 0;

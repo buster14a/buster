@@ -1126,6 +1126,7 @@ static uint32_t wf_b1d_func_name_mod_sym(WfB1FnCtx* fc)
                 {
                     fc->mc->mod->syms[result].flags |= BUSTER_WF_IR_SYM_STATIC;
                     fc->func_name_mod_sym = result;
+                    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
                 }
             }
         }
@@ -1339,6 +1340,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     const uint32_t al = req_align > own_align ? req_align : own_align;
     char sname[64];
     const int sn = snprintf(sname, sizeof(sname), "__wf_sloc_%u_%u", fc->fn_desc->fn_index, fc->mc->static_loc_seq++);
+    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
     const uint32_t slen = sn > 0 ? (uint32_t)sn : 10u;
     (void)name_id;
 

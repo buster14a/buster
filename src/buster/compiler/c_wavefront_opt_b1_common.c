@@ -79,6 +79,91 @@ struct WfB1DirectFn
 };
 _Static_assert(sizeof(WfB1DirectFn) == 64u, "WfB1DirectFn must fit in one 64-byte cache line");
 
+enum WfInlState
+{
+    WF_INL_NEW = 0,
+    WF_INL_OPEN = 1,   // it or its callees are being lowered: a call of it is recursion
+    WF_INL_CALLED = 2, // its calls stay calls
+    WF_INL_TAKEN = 3,  // its body goes into its callers
+};
+
+enum WfInlFlag
+{
+    WF_INL_ONE_BLOCK = 1u,
+    WF_INL_GOTO = 2u,      // its blocks may form a loop with two entries
+    WF_INL_OWN_DATA = 4u,  // it has a static object or its name
+    WF_INL_LAST_RET = 8u,  // it returns once, at its end
+    WF_INL_MAY = 16u,      // always_inline, and nothing in its declarations keeps its calls
+    WF_INL_NEEDED = 32u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
+    WF_INL_SEEN = 64u,     // its declarations have been looked at for the two above
+};
+
+// A function of the unit as a callee (c_wavefront_opt_inline.c), by its index in the capture store.
+typedef struct WfInlFn WfInlFn;
+struct WfInlFn
+{
+    uint32_t func;    // its finished rows in the module, or UINT32_MAX
+    uint32_t special; // the mask of its rows that need more than a copy, in WfInline.special
+    uint32_t lists;   // its vectors made of lanes, in WfInline.lists
+    uint32_t list_count;
+    uint8_t state;    // enum WfInlState
+    uint8_t flags;    // enum WfInlFlag
+};
+
+// A vector that B1 made of lanes, which are rows, by the rows [first, end).
+typedef struct WfInlList WfInlList;
+struct WfInlList
+{
+    uint32_t wty;
+    uint32_t lanes; // in WfInline.lanes, all that the type has
+    uint32_t first;
+    uint32_t end;
+    uint32_t ptr;    // the row with its object's address, or BUSTER_WF_IR_VAL_NONE for one in a register
+    uint32_t result; // the row that it is, if it is in a register
+};
+
+// The rows, blocks and variables that a function's calls may bring.
+typedef struct WfInlRoom WfInlRoom;
+struct WfInlRoom
+{
+    uint32_t insts;
+    uint32_t blocks;
+    uint32_t vars;
+};
+
+typedef struct WfInline WfInline;
+struct WfInline
+{
+    WfOptIrArena arena;
+    WfInlFn* fns;  // NULL where no function of the unit is always_inline
+    uint32_t last; // the function that was lowered last
+    uint32_t twice[8]; // the symbols, among the first twice_seen, of functions that can return twice
+    uint32_t twice_count;
+    uint32_t twice_seen;
+    WfInlRoom room; // for the one being lowered
+    uint64_t* special;
+    uint32_t special_used;
+    uint32_t special_cap;
+    WfInlList* lists;
+    uint32_t list_count;
+    uint32_t list_cap;
+    uint32_t* lanes;
+    uint32_t lane_count;
+    uint32_t lane_cap;
+    // For the body being taken: where each row of the callee is in the caller, then each home as the current block has it;
+    // the variables that the homes are, behind them the values of one block's writes; the homes that the current block has
+    // read; the blocks; the rows left to handle.
+    uint32_t* map;
+    uint32_t* homes;
+    uint32_t* reads;
+    uint32_t read_count;
+    uint32_t* blocks;
+    uint64_t* todo;
+    uint8_t fn_flags; // of the function being lowered
+};
+
+typedef void WfInlCheck(void* data, uint32_t fi);
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -139,6 +224,7 @@ struct WfB1ModuleCtx
     bool log_refusals;
     bool skip_finalize;
     WfB1Stats stats;
+    WfInline inl;
 };
 
 // ---------------------------------------------------------------------------
@@ -811,6 +897,7 @@ static void wf_b1_mod_ctx_destroy(WfB1ModuleCtx* mc)
         }
         wf_opt_ssa_bind_mod(mc->ssa, NULL);
     }
+    wf_opt_ir_arena_destroy(&mc->inl.arena);
     wf_opt_ir_arena_destroy(&mc->map_arena);
     memset(mc, 0, sizeof(*mc));
 }
@@ -2709,6 +2796,13 @@ static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty
     return cur;
 }
 
+// What a copy of an object of type WTY may assume of its address. A vector's object may have no more than 16 (wf_b1_vec_ident_align).
+static inline uint16_t wf_b1_copy_align(WfB1FnCtx* fc, uint32_t wty)
+{
+    const uint32_t align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+    return (uint16_t)(align < 16u ? align : 16u);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
 {
@@ -2784,7 +2878,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         {
             const uint32_t ptr = wf_b1_addr_of(fc, v);
             const uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+            const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -2813,7 +2907,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         if (ir_ty == WF_IR_TY_AGG)
         {
             const uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+            const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -3299,7 +3393,7 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
     (void)(wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rhs.wf_ty)); // two complex types convert, and the copy wouldn't
     const uint32_t dptr = wf_b1_addr_of(fc, lhs);
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
-    const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, lty));
+    const uint16_t al = wf_b1_copy_align(fc, lty);
     if (wf_b1_v_kind(rhs) == WF_B1_V_SSA && wf_opt_ssa_val_ty(fc->ssa, wf_b1_v_id(rhs)) == WF_IR_TY_AGG)
     {
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
@@ -4811,6 +4905,9 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     return described;
 }
 
+static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret);
+static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty);
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -4972,7 +5069,16 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                 }
             }
-            if (BUSTER_LIKELY(wf_b1_ok(fc)))
+            const uint32_t body = wf_b1_ok(fc) && is_direct && fc->mc->inl.fns != NULL
+                                      ? wf_inl_body(fc, wf_b1_v_fn_ident(callee), dst_args, passed, nargs, wf_b1_ir_ty_from_wfty(fc->eng, ret_wty))
+                                      : UINT32_MAX;
+            if (body != UINT32_MAX)
+            {
+                uint32_t mine[BUSTER_WF_MAX_PARAMS]; // the body's own calls go where the arguments are
+                memcpy(mine, dst_args, (size_t)nargs * sizeof(uint32_t));
+                res = wf_inl_take(fc, body, mine, nargs, ret_wty, ret_opt_ty);
+            }
+            else if (BUSTER_LIKELY(wf_b1_ok(fc)))
             {
                 ssa->call_arg_count = arg_off + nargs;
                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);

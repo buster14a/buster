@@ -1007,6 +1007,8 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
     return wf_b1_ok(fc) ? wf_b1_emit_call(fc, callee, args, n) : wf_b1_v_none();
 }
 
+static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id);
+
 BUSTER_WF_OPT_B1_WARM
 static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
 {
@@ -1062,8 +1064,9 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
+                // The calls that take their callee's body go the slow way (wf_b1_emit_call).
                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
-                                    !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                                    !(opt_sig != NULL && opt_sig->is_kr != 0u) && !wf_inl_may_take(mc, id);
                 if (ret_ok && sig_ok)
                 {
                     const uint32_t idx = mc->fn_cache_count;
@@ -4487,7 +4490,8 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u;
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
             const uint32_t own_align = wf_b1_pow2_align(wf_type_align(eng, v_wty));
-            const uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);
+            uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);
+            al = BUSTER_UNLIKELY(al > 16u) ? wf_b1_vec_ident_align(fc, v_id, v_wty, al) : al;
             const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, ir_ty, at, vol_at, sz == 0u ? 1u : sz, al);
             if (BUSTER_UNLIKELY(vid == UINT32_MAX))
             {
@@ -4905,6 +4909,10 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     *out_variadic = pr.is_variadic;
 }
 
+static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx);
+
+#include <buster/compiler/c_wavefront_opt_inline.c>
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_sink_record_refusal_cold(WfB1ModuleCtx* mc, const WfB1FnCtx* fc, const WfOptFnDesc* fn)
 {
@@ -4972,7 +4980,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     mc->last_refused = WF_B1_OK;
     WfB1FnCtx fc;
     const uint32_t room = mc->roomy ? 8u : 1u;
-    if (wf_b1_fn_ctx_begin(&fc, mc, fn, ps.est_blocks * room, ps.est_insts * room, (ps.est_vars + nparams) * room))
+    const WfInlRoom taken = mc->inl.room;
+    if (wf_b1_fn_ctx_begin(&fc, mc, fn, (ps.est_blocks + taken.blocks) * room, (ps.est_insts + taken.insts) * room, (ps.est_vars + nparams + taken.vars) * room))
     {
         WfOptSsaBuilder* const ssa = fc.ssa;
         ssa->has_expr_bb_switch = false;
@@ -5118,6 +5127,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     {
                         sz = wf_type_byte_size(eng, pwty);
                         al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, pwty));
+                        al = al > 16u ? wf_b1_vec_ident_align(&fc, pid, pwty, al) : al;
                         if (sz == 0u)
                         {
                             sz = 1u;
@@ -5263,10 +5273,18 @@ static bool wf_b1_sink_build_unit_ex(WfEngine* eng, WfOptModule* mod, WfOptSsaBu
                     wf_b1_enqueue_fn_desc(&mc, fi);
                 }
             }
+            const bool inlines = !skip_finalize && wf_inl_begin(&mc) && mc.inl.fns != NULL;
             while (mc.fn_work_head < mc.fn_work_tail)
             {
                 const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
-                (void)wf_b1_sink_lower_fn(&mc, fi);
+                if (inlines)
+                {
+                    wf_inl_prepare(&mc, fi, wf_inl_no_check, NULL);
+                }
+                else
+                {
+                    (void)wf_b1_sink_lower_fn(&mc, fi);
+                }
             }
             ok = true;
         }
