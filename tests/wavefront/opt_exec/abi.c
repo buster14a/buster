@@ -103,18 +103,26 @@ EACH_VECTOR(DECLARE_VECTOR_PICK)
 EACH_VECTOR(DEFINE_VECTOR_PICK)
 
 // A function that returns an object in memory gets the object's address before its own arguments, and returns it in rax (#6145).
-// Its callers here know the address, so only a call of a type that says so sees it. C doesn't define that call, but any compiler
-// makes it the same way, and the pointer is volatile so that none sees which function it is.
+// C can't see that, so abi_main.c's assembly stands in between: observeMemory24 and the others are called like the function in
+// abi_target, call it with the same arguments, and note the address that came and the one that goes back.
+extern void (*abi_target)(void);
+extern void* abi_given;
+extern void* abi_returned;
 #define EACH_IN_MEMORY(X) X(Memory24, 24) X(Memory72, 72) X(Memory32, 10)
+#define DECLARE_OBSERVE(T, bytes) struct T observe##T(int which, struct T v, double between, struct T w);
+EACH_IN_MEMORY(DECLARE_OBSERVE)
 #define DEFINE_ADDRESS(T, bytes)                                                                                             \
     static void address##T(void)                                                                                             \
     {                                                                                                                        \
-        typedef void* Raw(struct T*, int, struct T, double, struct T);                                                       \
-        Raw* volatile const raw = (Raw*)(void*)THEIRS(pick##T);                                                              \
         struct T v, w, got;                                                                                                  \
         memset(&v, 3, sizeof(v));                                                                                            \
         memset(&w, 5, sizeof(w));                                                                                            \
-        CHECK(raw(&got, 1, v, 2.0, w) == &got);                                                                              \
+        abi_given = 0;                                                                                                       \
+        abi_returned = 0;                                                                                                    \
+        abi_target = (void (*)(void))THEIRS(pick##T);                                                                        \
+        got = observe##T(1, v, 2.0, w);                                                                                      \
+        CHECK(abi_given != 0);                                                                                               \
+        CHECK(abi_returned == abi_given);                                                                                    \
         CHECK(memcmp(&got, &v, bytes) == 0);                                                                                 \
     }
 EACH_IN_MEMORY(DEFINE_ADDRESS)
