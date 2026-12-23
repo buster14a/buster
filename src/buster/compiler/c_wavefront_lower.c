@@ -19857,7 +19857,7 @@ static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi)
 // another one leaves the outer one's as they were.
 static void wf_init_note_rewind(WfEngine* eng, uint32_t count)
 {
-    while (eng->init_note_count > count)
+    while (eng->init_notes != NULL && eng->init_note_count > count)
     {
         eng->init_note_count -= 1u;
         const WfInitNote* const note = &eng->init_notes->at[eng->init_note_count];
@@ -19885,7 +19885,7 @@ static uint32_t wf_init_note_find(const WfEngine* eng, int32_t base, uint32_t si
 BUSTER_WF_COLD
 static void wf_init_note_forget_cold(WfEngine* eng, int32_t off, uint32_t size)
 {
-    for (uint32_t i = eng->init_note_from; i < eng->init_note_count; i += 1u)
+    for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < eng->init_note_count; i += 1u)
     {
         WfInitNote* const note = &eng->init_notes->at[i];
         note->fi = (uint32_t)(note->base - off) < size ? 0u : note->fi;
@@ -19898,7 +19898,7 @@ static void wf_init_note_rep_cold(WfEngine* eng, int32_t off, uint32_t size, con
 {
     const uint32_t end = eng->init_note_count;
     const uint32_t total = wf_init_rep_total(rep);
-    for (uint32_t i = eng->init_note_from; i < end && !eng->failed; i += 1u)
+    for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < end && !eng->failed; i += 1u)
     {
         const WfInitNote note = eng->init_notes->at[i];
         const bool own = note.fi != 0u && (uint32_t)(note.base - off) < size;
@@ -35255,7 +35255,7 @@ static void wf_stream_init_part_cold(WfEngine* eng)
         // The object's notes move with it, each to its new place's list.
         const uint32_t notes = eng->init_note_count;
         wf_init_note_rewind(eng, eng->init_note_from);
-        for (uint32_t i = eng->init_note_from; i < notes; i += 1u)
+        for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < notes; i += 1u)
         {
             const WfInitNote note = eng->init_notes->at[i];
             wf_init_note(eng, note.base + (int32_t)(apart - home), note.sid, note.fi);
