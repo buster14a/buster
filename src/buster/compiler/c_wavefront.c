@@ -5161,7 +5161,7 @@ static uint32_t wf_pre_scan_line_tail(const uint8_t* s, uint32_t t, uint32_t lim
             {
                 t += 1u;
             }
-            tail = t > 0u && s[t - 1u] != '\\';
+            tail = t > 0u && !(t < lim && wf_newline_escaped(s, 0u, t + 1u));
         }
         else if (s[t] == '/' && t + 1u < lim && s[t + 1u] == '*')
         {
@@ -5218,7 +5218,7 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
             {
                 eol += 1u;
             }
-            more = eol < lim && s[eol - 1u] != '\\';
+            more = eol < lim && !wf_newline_escaped(s, 0u, eol + 1u);
             pos = eol + 1u;
         }
         else if (c == '/' && pos + 1u < lim && s[pos + 1u] == '*')
