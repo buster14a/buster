@@ -34,7 +34,7 @@ static const double imag_from[COUNT] = { 0.0, -0.0, 0.0, 1.5, -2.0, 3.0 };
 static const int small_from[COUNT] = { 0, 1, 100, 77, 5, 0 };
 
 #define MAKE(T, I) \
-    _Generic((T){ 0 }, S: s_from[I], U: (U)(s_from[I] & ~((S)1 << 127)), CF: (float)real_from[I] + (float)imag_from[I] * 1.0fi, \
+    _Generic((T){ 0 }, S: s_from[I], U: (U)s_from[I] & ~((U)1 << 127), CF: (float)real_from[I] + (float)imag_from[I] * 1.0fi, \
              CD: real_from[I] + imag_from[I] * 1.0i, CL: (L)real_from[I] + (L)imag_from[I] * 1.0Li, L: (L)real_from[I], \
              Q: (Q)real_from[I], double: real_from[I], float: (float)real_from[I], default: small_from[I])
 

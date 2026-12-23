@@ -84,7 +84,12 @@ WAITING(q_long, Q, long)
 WAITING(u_ldouble, U, L)
 
 double wide_mix(int tag, L l, S s, double d);
-double arguments(S s, L l, Q q, double d) { return wide_mix(3, l ?: d, s ?: (S)5 << 66, (double)(q ?: l)) + wide_mix(4, s ?: l, l ?: 1, d ?: 2); }
+double arguments(S s, L l, Q q, double d)
+{
+    const double first = wide_mix(3, l ?: d, s ?: (S)5 << 66, (double)(q ?: l));
+    const double second = wide_mix(4, s ?: l, l ?: 1, d ?: 2);
+    return first + second;
+}
 
 // Constant conditions, and one in a loop, whose slot is written again each time.
 S constant(int x) { return ((S)0 ?: x) + ((S)5 << 70 ?: x) * 3 + (S)(0.0L ?: 7) + (S)(2.5L ?: x) + (x ?: (S)1 << 90); }
@@ -109,4 +114,10 @@ struct Pair
 L members(const struct Pair* p, struct Pair q) { return (L)(p->s ?: q.s) + __real__(p->c ?: q.c) * 2 + __imag__(q.c ?: p->l) + (p->l ?: q.l); }
 
 // a statement expression, a comma and an assignment as the first operand
-S assigned(S* p, S v, int x) { return ((*p = v) ?: x) + (((void)x, *p) ?: 9) + (({ S t = *p - v; t; }) ?: x); }
+S assigned(S* p, S v, int x)
+{
+    const S stored = (*p = v) ?: x;
+    const S comma = ((void)x, *p) ?: 9;
+    const S statement = ({ S t = *p - v; t; }) ?: x;
+    return stored + comma + statement;
+}
