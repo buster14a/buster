@@ -1256,6 +1256,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
     struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
     `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
+  - `static_int128.c` ([#6011](https://github.com/buster14a/buster/issues/6011)): a static initializer with an `__int128`
+    operand or object. Both evaluators of initializers, `wf_ac_*` for integers and addresses and `wf_float_val_*` for
+    expressions with a floating operand, hold a 128-bit integer and have the classes `WF_CONST_I128` and
+    `WF_CONST_U128` (`wf_const_binop_wide_cold`). A narrower class keeps its value in 64 bits, as
+    `wf_const_binop_typed_cold` does. Integer constant expressions elsewhere, such as an array bound, are still
+    folded in 64 bits ([#6218](https://github.com/buster14a/buster/issues/6218)).
   - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
     another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
     is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),

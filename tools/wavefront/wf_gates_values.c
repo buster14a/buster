@@ -321,6 +321,7 @@ struct WfVlUnit
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
+// static_int128.c has static initializers with a 128-bit operand or object (#6011).
 // ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
@@ -548,6 +549,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
+    { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },
     { "stmt_expr_goto", true },
