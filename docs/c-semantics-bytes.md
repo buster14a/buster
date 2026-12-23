@@ -20,7 +20,8 @@ Status, on December 21, 2026:
   against building it as separate passes, and the censuses that would decide.
 
 The target is C17 on x86-64 System V (LP64). Initializers with brace elision, variable-length arrays, `_Atomic` and
-GNU extensions are not covered.
+GNU extensions are not covered. [C types and constant expressions](c-types-and-constants.md) has the rules for those, and
+where the engine keeps a type.
 
 ## Summary
 

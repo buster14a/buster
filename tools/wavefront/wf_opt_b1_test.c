@@ -1454,6 +1454,219 @@ static bool b1_run_refusals(void)
     return ok;
 }
 
+// Suite 1f: every access to a qualified object has its width, volatile and memory order in the IR (#6089). The machine code
+// can't show that: `return *p;` is the same for int*, volatile int* and _Atomic int*. Each row is a function q_NAME and its
+// memory operations in order, which are clang's at -O0, except that clang reads a bit-field by the byte.
+typedef struct B1QualifierCase B1QualifierCase;
+struct B1QualifierCase
+{
+    const char* name;
+    const char* function; // @ is its name
+    const char* accesses;
+    const char* today; // what B1 makes instead, or NULL. The suite fails when that changes, so a fix deletes it
+};
+
+// Nothing before the functions needs the members of N, C and O, so they are still tokens when B1 starts.
+static const char b1_qualifier_objects[] =
+    "struct M { int m; short b : 5; int a[3]; volatile char v; _Atomic short t; };\n"
+    "struct N { int id; volatile char v; _Atomic short t; };\n"
+    "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
+    "struct O { struct M in; struct { _Atomic int n; }; };\n"
+    "struct P { int m; int a[3]; };\n"
+    "typedef volatile int VI;\n"
+    "typedef int AR[4];\n"
+    "extern volatile int vi;\n"
+    "extern int pi;\n"
+    "extern _Atomic int ai;\n"
+    "extern _Atomic short as;\n"
+    "extern volatile _Atomic int va;\n"
+    "extern volatile struct M vm;\n"
+    "extern volatile short vs[4];\n"
+    "extern volatile AR vr;\n"
+    "extern volatile double vd;\n"
+    "extern _Atomic long al;\n"
+    "extern volatile unsigned char vb;\n"
+    "extern _Atomic _Bool ab;\n"
+    "extern _Atomic int aa[4];\n";
+
+static const B1QualifierCase b1_qualifier_cases[] = {
+    { "load", "int @(void) { return vi; }", "load i32 volatile", NULL },
+    { "store", "void @(int v) { vi = v; }", "store i32 volatile", NULL },
+    { "compound", "void @(void) { vi += 2; }", "load i32 volatile, store i32 volatile", NULL },
+    { "post_increment", "int @(void) { return vi++; }", "load i32 volatile, store i32 volatile", NULL },
+    { "pre_decrement", "int @(void) { return --vi; }", "load i32 volatile, store i32 volatile", NULL },
+    { "narrow", "int @(void) { return vb; }", "load i8 volatile", NULL },
+    { "narrow_compound", "void @(void) { vb += 2; }", "load i8 volatile, store i8 volatile", NULL },
+    { "double_load", "double @(void) { return vd; }", "load f64 volatile", NULL },
+    { "double_compound", "void @(void) { vd *= 2; }", "load f64 volatile, store f64 volatile", NULL },
+    { "through_pointer", "int @(volatile int* p) { return *p; }", "load i32 volatile", NULL },
+    { "store_through_pointer", "void @(volatile int* p) { *p = 1; }", "store i32 volatile", NULL },
+    { "through_two", "int @(volatile int** p) { return **p; }", "load ptr, load i32 volatile", NULL },
+    { "volatile_pointer", "int @(int* volatile* p) { return **p; }", "load ptr volatile, load i32", NULL },
+    { "volatile_both", "int @(volatile int* volatile* p) { return **p; }", "load ptr volatile, load i32 volatile", NULL },
+    { "through_cast", "int @(int* p) { return *(volatile int*)p; }", "load i32 volatile", NULL },
+    { "cast_away", "int @(volatile int* p) { return *(int*)p; }", "load i32", NULL },
+    { "typedef_name", "int @(VI* p) { return *p; }", "load i32 volatile", NULL },
+    { "plain_beside", "int @(int* p) { return *p; }", "load i32", NULL },
+    { "member", "int @(struct M* p) { return p->v; }", "load i8 volatile", NULL },
+    { "plain_member", "int @(struct M* p) { return p->m; }", "load i32", NULL },
+    { "member_of_volatile", "int @(volatile struct M* p) { return p->m; }", "load i32 volatile", NULL },
+    { "store_member_of_volatile", "void @(volatile struct M* p) { p->m = 1; }", "store i32 volatile", NULL },
+    { "bit_field", "int @(volatile struct M* p) { return p->b; }", "load i16 volatile", NULL },
+    { "bit_field_store", "void @(volatile struct M* p) { p->b = 3; }", "load i16 volatile, store i16 volatile", NULL },
+    { "member_behind_member", "int @(struct C* p) { return p->p->m; }", "load ptr, load i32", NULL },
+    { "pointer_in_volatile", "int @(volatile struct C* p) { return p->p->m; }", "load ptr volatile, load i32", NULL },
+    { "object_member", "int @(void) { return vm.m; }", "load i32 volatile", NULL },
+    { "element", "int @(int i) { return vs[i]; }", "load i16 volatile", NULL },
+    { "element_store", "void @(int i) { vs[i] = 1; }", "store i16 volatile", NULL },
+    { "element_by_star", "int @(int i) { return *(vs + i); }", "load i16 volatile", NULL },
+    { "row", "int @(volatile int (*p)[3], int i) { return p[i][1]; }", "load i32 volatile", NULL },
+    { "stepped_pointer", "int @(volatile int* p) { return *p++; }", "load i32 volatile", NULL },
+    { "void_cast", "void @(void) { (void)vi; }", "load i32 volatile", NULL },
+    { "comma", "int @(void) { return (0, vi); }", "load i32 volatile", NULL },
+    { "arm_values", "int @(int c) { return c ? vi : pi; }", "load i32 volatile, load i32", NULL },
+    { "statement_expression", "int @(void) { return ({ vi; }); }", "load i32 volatile", NULL },
+    { "local", "int @(void) { volatile int l = 1; l++; return l; }", "store i32 volatile, load i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "parameter", "int @(volatile int l) { return l; }", "store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_to", "void @(volatile struct P* p, struct P* q) { *p = *q; }", "memcpy volatile", NULL },
+    { "struct_copy_plain", "void @(struct P* p, struct P* q) { *p = *q; }", "memcpy", NULL },
+    { "atomic_load", "int @(void) { return ai; }", "atomic.load i32 seq_cst", NULL },
+    { "atomic_store", "void @(int v) { ai = v; }", "atomic.store i32 seq_cst", NULL },
+    { "atomic_compound", "void @(void) { ai += 3; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_compound_value", "int @(void) { return ai += 3; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_or", "int @(void) { return ai |= 3; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_increment", "int @(_Atomic int* p) { return (*p)++; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_narrow", "int @(void) { return as; }", "atomic.load i16 seq_cst", NULL },
+    { "atomic_narrow_compound", "void @(void) { as -= 2; }", "atomic.rmw i16 seq_cst", NULL },
+    { "atomic_wide", "long @(void) { return al; }", "atomic.load i64 seq_cst", NULL },
+    { "atomic_member", "int @(struct M* p) { return p->t; }", "atomic.load i16 seq_cst", NULL },
+    { "atomic_member_store", "void @(struct M* p) { p->t = 4; }", "atomic.store i16 seq_cst", NULL },
+    { "atomic_nested_member", "void @(struct O* p) { p->in.t += 4; }", "atomic.rmw i16 seq_cst", NULL },
+    { "atomic_element", "void @(int i) { aa[i] += 1; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_pointer_to_pointer", "int @(int* _Atomic* p) { return **p; }", "atomic.load ptr seq_cst, load i32", NULL },
+    { "atomic_through_two", "int @(_Atomic int** p) { return **p; }", "load ptr, atomic.load i32 seq_cst", NULL },
+    { "volatile_atomic", "int @(void) { return va; }", "atomic.load i32 volatile seq_cst", NULL },
+    { "volatile_atomic_store", "void @(void) { va = 1; }", "atomic.store i32 volatile seq_cst", NULL },
+    { "volatile_atomic_compound", "void @(void) { va += 1; }", "atomic.rmw i32 volatile seq_cst", NULL },
+    { "atomic_bool", "int @(void) { return ab; }", "atomic.load i8 seq_cst", NULL },
+    { "builtin_acquire", "int @(int* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }", "atomic.load i32 acquire", NULL },
+    { "builtin_release", "void @(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 release", NULL },
+    { "builtin_relaxed", "int @(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 relaxed", NULL },
+    { "builtin_exchange", "int @(int* p) { return __atomic_exchange_n(p, 1, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 acq_rel", NULL },
+    // #6229: the qualifier is lost with the optimizer's own type of the expression.
+    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", "load i8" },
+    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", "load i32" },
+    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", "load i32" },
+    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", "load ptr, load i32" },
+    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", "load ptr, load i32" },
+    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", "load i32" },
+    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", "load i32" },
+    { "address_and_back", "int @(void) { return *&vi; }", "load i32 volatile", "load i32" },
+    { "address_of_member", "int @(volatile struct M* p) { return *&p->m; }", "load i32 volatile", "load i32" },
+    { "arm_volatile_first", "int @(int c) { return *(c ? &vi : &pi); }", "load i32 volatile", "load i32" },
+    { "arm_volatile_second", "int @(int c) { return *(c ? &pi : &vi); }", "load i32 volatile", "load i32" },
+    { "arm_parameters", "int @(int c, int* p, volatile int* q) { return *(c ? p : q); }", "load i32 volatile", "load i32" },
+    { "arm_null", "int @(int c, volatile int* q) { return *(c ? q : 0); }", "load i32 volatile", "load i32" },
+    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
+    { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", "load i32" },
+    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
+    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
+    { "atomic_member_of_unparsed", "void @(struct N* p) { p->t += 4; }", "atomic.rmw i16 seq_cst", "load i16, store i16" },
+    { "atomic_anonymous_member", "void @(struct O* p) { p->n += 4; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
+    { "atomic_member_of_local", "void @(void* p) { struct L { int id; _Atomic int n; }* l = p; l->n += 4; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
+    { "atomic_address_and_back", "void @(void) { *&ai += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
+    { "atomic_typeof", "void @(int* p) { *(__typeof__(ai)*)p += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
+    { "atomic_arm", "int @(int c, _Atomic int* p, _Atomic int* q) { return *(c ? p : q); }", "atomic.load i32 seq_cst", "load i32" },
+    { "atomic_arm_compound", "void @(int c, _Atomic int* p, _Atomic int* q) { *(c ? p : q) += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
+    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
+    // #6230: an object that is a whole statement isn't read.
+    { "statement", "void @(void) { vi; }", "load i32 volatile", "" },
+    { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", "" },
+};
+
+// The memory operations of FN: the operation, the type of what it moves, volatile and the memory order. A memset isn't among
+// them, since B1 only zeroes an object with it before the initializer.
+static void b1_accesses(const WfOptFunc* fn, char* text, size_t size)
+{
+    size_t n = 0u;
+    text[0] = '\0';
+    for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+    {
+        const WfOptBlock* const block = &fn->blocks[b];
+        for (uint32_t i = block->inst_off; i < block->inst_off + block->inst_count && n < size; i += 1u)
+        {
+            const WfOptInst* const ins = &fn->insts[i];
+            const uint8_t op = ins->op;
+            const bool stores = op == WF_IR_OP_STORE || op == WF_IR_OP_ATOMIC_STORE;
+            const bool copies = op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_AGG_STORE;
+            if (stores || copies || op == WF_IR_OP_LOAD || op == WF_IR_OP_ATOMIC_LOAD || op == WF_IR_OP_ATOMIC_RMW || op == WF_IR_OP_ATOMIC_CAS)
+            {
+                const uint8_t ty = stores ? (ins->op1 < fn->inst_count ? fn->insts[ins->op1].ty : WF_IR_TY_VOID) : ins->ty;
+                const uint8_t order = wf_ir_get_mo(ins->flags);
+                n += (size_t)snprintf(text + n, size - n, "%s%s%s%s%s%s%s", n != 0u ? ", " : "", wf_ir_op_names[op], copies ? "" : " ", copies ? "" : wf_ir_type_names[ty],
+                                      (ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u ? " volatile" : "", order != WF_IR_MO_NONE ? " " : "",
+                                      order != WF_IR_MO_NONE ? wf_ir_mo_names[order] : "");
+            }
+        }
+    }
+}
+
+static bool b1_run_qualifiers(void)
+{
+    static char src[1u << 16];
+    const uint32_t count = (uint32_t)(sizeof(b1_qualifier_cases) / sizeof(b1_qualifier_cases[0]));
+    size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
+    for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
+    {
+        const B1QualifierCase* const c = &b1_qualifier_cases[i];
+        const char* const at = strchr(c->function, '@');
+        n += (size_t)snprintf(src + n, sizeof(src) - n, "%.*sq_%s%s\n", (int)(at - c->function), c->function, c->name, at + 1);
+    }
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    uint32_t known = 0u;
+    bool ok = n < sizeof(src) && wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [qualifiers]: no room for the unit\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("qualifiers", src, &mod, &ssa, &st);
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            const B1QualifierCase* const c = &b1_qualifier_cases[i];
+            const char* const want = c->today != NULL ? c->today : c->accesses;
+            char name[64];
+            char accesses[512] = "";
+            uint32_t fi = 0u;
+            snprintf(name, sizeof(name), "q_%s", c->name);
+            const bool built = b1_find_func_by_name(&mod, name, &fi);
+            if (built)
+            {
+                b1_accesses(&mod.funcs[fi], accesses, sizeof(accesses));
+            }
+            known += c->today != NULL ? 1u : 0u;
+            if (!built || strcmp(accesses, want) != 0)
+            {
+                fprintf(stderr, "FAIL [qualifiers]: %s: `%s`, not `%s`%s\n    %s\n", c->name, built ? accesses : "refused", want,
+                        built && strcmp(accesses, c->accesses) == 0 ? ": that is right now, so delete what its row says of today" : "", c->function);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1e: every kind of object with thread storage duration has a symbol that says so (#5829), in the module and in one
 // read back from its binary form. That is all the IR says of it: K-Emit makes an operand that names one this thread's.
 static bool b1_run_tls_symbols(void)
@@ -2420,6 +2633,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_refusals())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_qualifiers())
         {
             all_ok = false;
         }
