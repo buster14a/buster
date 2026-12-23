@@ -277,6 +277,7 @@ struct WfVlUnit
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
 // offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -487,6 +488,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_str", true },
     { "pointee_addr", true },
     { "pp_tmpl", true },
+    { "pragma_in_body", true },
     { "pragma_op", true },
     { "pragma_pack_body", false },
     { "predefines", false },

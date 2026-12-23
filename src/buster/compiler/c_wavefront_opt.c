@@ -4056,6 +4056,38 @@ static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks)
     return ok;
 }
 
+// The COUNT tokens at KINDS and DATAS, a body that is captured, have a pragma (#6124). Each takes effect here, in its place in
+// the file: a pack, visibility or weak one for what follows, past the function's end too, and a floating-point one for this whole
+// function alone, where it can only take a permission away. The copy is lowered later, more than once, and out of order, so a
+// pragma's token there only says which packing holds from it on.
+BUSTER_WF_COLD
+static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uint32_t* datas, uint32_t count, uint8_t* fp_contract, uint8_t* fenv_access)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        if (kinds[i] == WF_TOK_PRAGMA_PACK)
+        {
+            const uint32_t code = datas[i];
+            const bool stdc = (code & (BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_WEAK_BIT)) == 0u && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
+            const uint32_t which = code & 3u;
+            const uint32_t val = (code >> 2) & 3u;
+            if (!stdc)
+            {
+                wf_apply_pragma_pack(eng, code);
+            }
+            else if (which == BUSTER_WF_OPT_STDC_FENV_ACCESS && val == BUSTER_WF_OPT_STDC_VAL_ON)
+            {
+                *fenv_access = 1u;
+            }
+            else if (which == BUSTER_WF_OPT_STDC_FP_CONTRACT && val == BUSTER_WF_OPT_STDC_VAL_OFF)
+            {
+                *fp_contract = WF_OPT_FP_CONTRACT_OFF;
+            }
+            datas[i] = eng->pragma_pack;
+        }
+    }
+}
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -4124,6 +4156,19 @@ static bool wf_opt_capture_fn_cold(
             memcpy(s->tok_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
             memset(s->tok_data + doff + tok_count, 0, 16u);
             s->tok_data_used = doff + tok_count + 4u;
+            const uint8_t body_pack = eng->pragma_pack;
+            uint8_t fp_contract = opt->cur_fp_contract;
+            uint8_t fenv_access = opt->cur_fenv_access;
+            const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+            __mmask64 pragmas = 0u; // or a stale byte past the body, in the store's padding
+            for (uint32_t i = 0u; i < tok_count; i += 64u)
+            {
+                pragmas |= _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s->tok_kind + toff + i)), v_pragma);
+            }
+            if (BUSTER_UNLIKELY(pragmas != 0u))
+            {
+                wf_opt_capture_pragmas_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count, &fp_contract, &fenv_access);
+            }
 
             // 3. Capture compact RLE source-line spans overlapping [body_start .. body_end].
             const uint32_t ls_off = s->line_span_used;
@@ -4229,9 +4274,9 @@ static bool wf_opt_capture_fn_cold(
                 .fallback_ref_off = 0u,
                 .fallback_ref_count = 0u,
                 .flags = flags,
-                .pragma_pack = eng->pragma_pack,
-                .fp_contract = opt->cur_fp_contract,
-                .fenv_access = opt->cur_fenv_access,
+                .pragma_pack = body_pack,
+                .fp_contract = fp_contract,
+                .fenv_access = fenv_access,
                 .pad0 = { 0u, 0u, 0u },
                 .kr_float_mask = kr_float_mask,
             };

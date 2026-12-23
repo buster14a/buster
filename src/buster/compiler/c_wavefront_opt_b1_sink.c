@@ -2745,7 +2745,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     {
         if (k == WF_TOK_PRAGMA_PACK)
         {
-            eng->pragma_pack = (uint8_t)(datas[p] & 0xffu);
+            eng->pragma_pack = (uint8_t)(datas[p] & 0xffu); // the capture left the packing itself (wf_opt_capture_pragmas_cold)
         }
         p += 1u;
     }
