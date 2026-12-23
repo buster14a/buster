@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// `->`, `[]`, `*` and `&` on constant pointers (#5590). One that fits a signed 32-bit immediate has no register, and
-// `->` and `[]` read rax in its place. cp_run accesses a page that const_ptr_main.c maps at each constant address: a
-// positive 32-bit one, one with bit 31 set and a 64-bit one. cp_addresses only computes addresses, from 0, negative and
-// unmapped constants, as a hand-written offsetof does. const_ptr_main.c prints each value.
+// `->`, `[]`, `*` and `&` on constant pointers to live objects (#5590). A constant that fits a signed 32-bit immediate
+// has no register, and `->` and `[]` read rax in its place. const_ptr_main.c maps a page at each constant address: a
+// positive 32-bit one, one with bit 31 set and a 64-bit one. Every access and every address here is in a mapped page
+// (the conversion of the constant is implementation-defined, C17 6.3.2.3p5), and offsets come from offsetof.
+// const_ptr_addr.c has the constants that point at no object. const_ptr_main.c prints each value.
+#include <stddef.h>
 
 void cp_report(const char* text, long value);
 
@@ -34,13 +36,12 @@ struct S
     VI v;
 };
 typedef struct { char b[24]; long v; } W;
-typedef struct { int k; int big[500000000]; int last; } Big;
 
 long cp_id(long x) { return x; }
 int cp_dbl(int x) { return 2 * x; }
 
-#define OFF(T, m) ((unsigned long)&((T*)0)->m)
-#define OF(p, T, m) ((T*)((char*)(p) - (unsigned long)&((T*)0)->m))
+#define OF(p, T, m) ((T*)((char*)(p) - offsetof(T, m)))
+#define AT(A, p, T, m) ((char*)(p) == (char*)(A) + offsetof(T, m))
 
 // Every access through the constant address A, which holds a zeroed page.
 #define ACCESS(NAME, A)                                                                                                \
@@ -60,7 +61,7 @@ int cp_dbl(int x) { return 2 * x; }
         (n - 2)[(int*)(A)] = 24; P(q->f); *(int*)(A) = 25; P(q->a); *((int*)(A) + 1) = 26; P(q->f);                    \
         ((S*)(A))->f += 4; P(q->f); ((S*)(A))->f -= v; P(q->f); ((S*)(A))->i[1] *= 3; P(q->i[1]);                      \
         ((S*)(A))->i[n] <<= n; P(q->i[3]); ((S*)(A))->f %= 7; P(q->f); ((S*)(A))->in.z /= 3; P(q->in.z);                \
-        ((S*)(A))->d += .5; P(q->d * 2); ((int*)(A))[1] ^= 0x55; P(q->f); ((int*)(A))[n] |= v; P(((int*)(A))[3]);       \
+        ((S*)(A))->d += .5; P(q->d * 2); ((int*)(A))[1] ^= 0x55; P(q->f); ((int*)(A))[n + 297] |= v; P(((int*)(A))[300]);       \
         *(int*)(A) += v; P(q->a); (n - 2)[(int*)(A)] += 2; P(q->f);                                                    \
         P(((S*)(A))->f++); P(++((S*)(A))->f); P(((S*)(A))->i[n]--); P(--((S*)(A))->i[n]); P(((int*)(A))[1]++);          \
         P(--((int*)(A))[n - 2]); P(q->f); P(q->i[3]);                                                                  \
@@ -80,49 +81,18 @@ int cp_dbl(int x) { return 2 * x; }
         P(((S*)(A))->i[((int*)(A))[1] - ((S*)(A))->f + 1]); P((n ? (S*)(A) : q)->f); P((v, (S*)(A))->f);                \
         P(((S*)(A))->f ? 1 : 2); P(((S*)(A))->f && ((int*)(A))[1]); if (((S*)(A))->t) P(3);                            \
         P(&((S*)(A))->f == &q->f); P(&((S*)(A))->i[n] == q->i + 3); P(((S*)(A))->i == q->i); P(*&((S*)(A))->f);         \
-        P(*((S*)(A))->i); P(*(((S*)(A))->i + n)); P(((S*)(A) + 1)->f); P(((S*)(A) + n - 3)->f); P(OF(&q->in, S, in)->f); \
+        P(*((S*)(A))->i); P(*(((S*)(A))->i + n)); P(((S*)(A) + 1)->f); P(((S*)(A) + n - 3)->f); P(OF(&((S*)(A))->in, S, in)->f); \
+        P(AT(A, &((S*)(A))->f, S, f)); P(AT(A, ((S*)(A))->i, S, i)); P(AT(A, &((S*)(A))->i[n], S, i[3]));               \
+        P(AT(A, &((S*)(A))->in.z, S, in.z)); P(AT(A, &((S*)(A))->ins[n - 1].y, S, ins[2].y)); P(AT(A, &(*(S*)(A)).d, S, d)); \
     }
 
 ACCESS(cp_low, 0x10000000)
 ACCESS(cp_high, 0x90000000)
 ACCESS(cp_wide, 0x123400000000)
 
-// Addresses alone, from the constant A.
-#define ADDRESS(A)                                                                                                     \
-    P(&((S*)(A))->a); P(&((S*)(A))->f); P(((S*)(A))->i); P(&((S*)(A))->i); P(&((S*)(A))->i[3]); P(&((S*)(A))->i[n]);     \
-    P(&((S*)(A))->in.z); P(&((S*)(A))->ins[2].z); P(&((S*)(A))->ins[n - 1].z); P(&((S*)(A))->m[1][2]);                  \
-    P(&((S*)(A))->m[n - 2]); P(&(*(S*)(A)).f); P(&*(S*)(A)); P(&((S*)(A))[2]); P(&((S*)(A))[n].f); P(&((S*)(A))[-1].f);   \
-    P(&((int*)(A))[3]); P(&((int*)(A))[n]); P(&((int*)(A))[-n]); P(&3[(int*)(A)]); P(&n[(int*)(A)]);                    \
-    P(&cp_id(3)[(int*)(A)]); P(&((W*)(A))[n].v); P(&((__int128*)(A))[n]); P(&((char**)(A))[n]); P(&((VI*)(A))[n]);    \
-    P(&((S*)(A) + 1)->f); P(&((S*)(A) + n)->f); P(&((int*)(A))[0x7fffffff]); P(&((char*)(A))[0x123456789a]);            \
-    P(&((Big*)(A))->last); P(&((Big*)(A))->big[n]); P(v + (long)&((S*)(A))->f * (v - (long)&((S*)(A))->i[n]));            \
-    P(cp_id((long)&((S*)(A))->in)); P((unsigned)(unsigned long)&((S*)(A))->d); P(&((S*)(A))->f + n);                    \
-    P(&((S*)(A))->i[3] - &((S*)(A))->i[1]); P((char*)&((S*)(A))->d - (char*)(S*)(A)); P(&((S*)(A))->f != 0)
-
-void cp_addresses(int n, long v)
-{
-    ADDRESS(0);
-    ADDRESS(16);
-    ADDRESS(0x10000000);
-    ADDRESS(0x7ffffff0);
-    ADDRESS(0x80000000);
-    ADDRESS(0xfffffff0u);
-    ADDRESS(-4096);
-    ADDRESS(-4096L);
-    ADDRESS(-0x7fffffffL - 1);
-    ADDRESS(0x123456789000);
-    ADDRESS(0xffff800000000000);
-    ADDRESS((void*)0);
-    ADDRESS((unsigned short)-16);
-    ADDRESS(sizeof(S));
-    P(OFF(S, f)); P(OFF(S, ins[1].y)); P(OFF(Big, last)); P(sizeof(((S*)0)->i)); P(sizeof ((S*)0)->ins[1]);
-    P(sizeof(((S*)0)[1])); P(_Generic(&((S*)0)->in, In*: 1, default: 2)); P(_Generic(((S*)16)->i[0], int: 1, default: 2));
-}
-
 void cp_run(int n, long v)
 {
     cp_low(n, v);
     cp_high(n, v);
     cp_wide(n, v);
-    cp_addresses(n, v);
 }
