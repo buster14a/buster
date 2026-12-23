@@ -476,10 +476,9 @@ static bool wf_oc_reconcile(char why[256])
     }
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
     {
-        // NAME_crlf is NAME with other line ends, which the values suite makes.
+        // NAME_crlf and NAME_blank are NAME with other line ends or splices, which the values suite makes.
         const char* const listed = wf_vl_units[i].name;
-        const size_t n = strlen(listed);
-        const size_t stem = n > 5u && strcmp(listed + n - 5u, "_crlf") == 0 ? n - 5u : n;
+        const size_t stem = wf_vl_stem(listed);
         char name[300];
         snprintf(name, sizeof(name), "%.*s.c", (int)stem, listed);
         const enum WfOcGroup group = strcmp(name, "asm_ident.c") == 0 ? WF_OC_STRICT : WF_OC_VALUES;
