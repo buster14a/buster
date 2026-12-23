@@ -4661,7 +4661,7 @@ static void wf_parse_struct_body_cold(
                             const uint32_t bo = (uint32_t)(cur_bit >> 3);
                             const uint32_t bp = (uint32_t)(cur_bit & 7u);
                             const uint32_t bw = wf_ty_bf_width(sf->field_type);
-                            const uint32_t bty = wf_ty_make_bitfield(sf->field_type, bp, bw);
+                            const uint32_t bty = wf_ty_make_packed_bitfield(sf->field_type, bp, bw);
                             sf->byte_off = bo;
                             sf->field_type = bty;
                             sf->bf_meta = (sf->bf_meta & ~0xffffu) | bp | (bw << 8);
@@ -5044,6 +5044,8 @@ static void wf_parse_struct_body_cold(
                     }
                     uint32_t foff = 0u;
                     uint32_t bpos = 0u;
+                    // Where packing may end the record before a field's unit ends, the field is placed at its first byte.
+                    bool at_byte = false;
                     if (fr->is_union)
                     {
                         if (ubits > fr->bit_off)
@@ -5055,6 +5057,7 @@ static void wf_parse_struct_body_cold(
                     {
                         foff = wf_checked_size(eng, fr->bit_off >> 3);
                         bpos = (uint32_t)(fr->bit_off & 7u);
+                        at_byte = true;
                         fr->bit_off += bw;
                     }
                     else
@@ -5063,14 +5066,16 @@ static void wf_parse_struct_body_cold(
                         {
                             fr->bit_off = ((fr->bit_off + ubits - 1u) / ubits) * ubits;
                         }
-                        const uint64_t foff64 = (fr->bit_off / ubits) * usz;
+                        at_byte = fr->pack != 0u && fr->pack < usz;
+                        const uint64_t foff64 = at_byte ? fr->bit_off >> 3 : (fr->bit_off / ubits) * usz;
                         foff = wf_checked_size(eng, foff64);
                         bpos = (uint32_t)(fr->bit_off - foff64 * 8u);
                         fr->bit_off += bw;
                     }
                     if (fid != 0u)
                     {
-                        wf_member_insert(eng, fr->sid, fid, foff, wf_ty_make_bitfield(dty, bpos, bw), field_ex);
+                        const uint32_t bty = at_byte ? wf_ty_make_packed_bitfield(dty, bpos, bw) : wf_ty_make_bitfield(dty, bpos, bw);
+                        wf_member_insert(eng, fr->sid, fid, foff, bty, field_ex);
                     }
                 }
             }
@@ -9520,7 +9525,8 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         if (kind == WF_TOK_ASSIGN)
         {
             if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
-                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= (8u << (raw_lty & 3u)))
+                wf_ty_bf_bytes(raw_lty) <= 4u && wf_ty_bf_bytes(raw_lty) != 3u &&
+                wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 8u * wf_ty_bf_bytes(raw_lty))
             {
                 result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
                 done = true;
