@@ -5,7 +5,7 @@
 //             + standalone op-family tests (atomics, jump tables, by-value aggregates, volatile, computed goto, string escapes).
 //   - Part 2: Corpus IR construction, verification & coverage census on sqlite3.c (>=90% + sqlite3VdbeExec + yy_reduce),
 //             Lua 5.4.8 (lua33 + luaV_execute), RAD Debugger (raddbg_main.c), and musl 1.2.5.
-//   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
+//   - Also dumps canonical textual IR (--dump-fn) and neutral dumps of the binary IR (--dump-bin) for B1 equivalence & B2.
 //   - Loop transform T1's report-only recognizer (#4967 T1.1, c_wavefront_opt_t1.c): --t1-self-test runs its shape
 //     fixtures; --t1-report (with --t1-list for one line a sum) counts strict floating sums in nests over --file/--batch.
 //   - --run-b2: --ctest's and --op-families' programs also run as B2's machine operations, which must do what the IR does
@@ -1355,6 +1355,8 @@ static bool b1_run_refusals(void)
         "typedef int V __attribute__((vector_size(16)));\n"
         "typedef int V32 __attribute__((vector_size(32)));\n"
         "typedef __float128 Q;\n"
+        "union U { int i; float f; };\n"
+        "struct P { struct K *k; };\n"
         "_Atomic int at;\n"
         "_Atomic double ad;\n"
         "void done(int *);\n"
@@ -1404,15 +1406,22 @@ static bool b1_run_refusals(void)
         "int r_vla_pointer(int n, void *p) { int (*q)[n] = p; return q[1][0]; }\n"
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
         "int r_proto(void) { double later(float); return later(2); }\n"
+        "int r_union_cast(int x) { return ((union U)x).i; }\n"
+        "int r_member_of_pointer(struct K *k) { return k.a; }\n"
+        "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
+        "void r_member_of_int(int x) { x.a = 1; }\n"
+        "int r_member_through_int_pointer(int *p) { return p->a; }\n"
+        "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
-                                           "r_vector_not", "r_vector_designated", "r_builtin" };
+                                           "r_vector_not", "r_vector_designated", "r_builtin",
+                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -1700,9 +1709,10 @@ static bool b1_run_tls_symbols(void)
     {
         WfB1Stats st;
         size_t len = 0u;
+        char why[160];
         memset(&st, 0, sizeof(st));
         ok = b1_compile_and_build_mem("tls_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
-             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read);
+             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read, why, sizeof(why));
         // The two locals have names of B1's own, in the order of their declarations.
         const WfOptModule* const mods[2] = { &mod, &read };
         for (uint32_t m = 0u; m < 2u && ok; m += 1u)
@@ -2346,19 +2356,76 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
     WfOptModule mod;
     WfOptSsaBuilder ssa;
     WfOptIrArena vscratch;
-    if (!wf_opt_mod_init_ex(&mod, UINT64_C(512) << 20, 131072u, 32768u, 524288u, 8u << 20, 32u << 20, 262144u) ||
-        !wf_opt_ssa_init(&ssa, UINT64_C(128) << 20) ||
-        !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&vscratch, 0, sizeof(vscratch));
+    if (b1_eng_inited)
     {
-        fprintf(stderr, "[%s] FAIL: large WfOptModule init failed\n", label);
+        wf_engine_destroy(&b1_eng);
+        memset(&b1_eng, 0, sizeof(b1_eng));
+        b1_eng_inited = false;
+    }
+    const WfOptCfg cfg = b1_default_opt_cfg();
+    WfCli cli;
+    memset(&cli, 0, sizeof(cli));
+    cli.tool = "wf_opt_b1_test";
+    char* argv_copy[128];
+    uint32_t ac = 0u;
+    argv_copy[ac++] = (char*)"wf_opt_b1_test";
+    for (uint32_t i = 0u; i < extra_argc && ac + 2u < 128u; i += 1u)
+    {
+        argv_copy[ac++] = extra_args[i];
+    }
+    argv_copy[ac++] = (char*)path;
+    argv_copy[ac] = NULL;
+    cli.in_files = argv_copy + 1;
+    for (int ai = 1; ai < (int)ac; ai += 1)
+    {
+        wf_cli_take(&cli, (int)ac, argv_copy, &ai);
+    }
+
+    if (cli.error_count != 0u ||
+        !wf_engine_init_ex(&b1_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) ||
+        !wf_opt_init_cold(&b1_eng, &b1_opt, &cfg))
+    {
+        fprintf(stderr, "[%s] FAIL: engine init failed\n", label);
     }
     else
     {
+        b1_eng_inited = true;
+        wf_cli_apply(&cli, &b1_eng);
+        b1_eng.lazy_static_fns = unity_lazy_static;
+        if (b1_close_hdr_fds)
+        {
+            b1_eng.hdr_fd_checked = true;
+            b1_eng.hdr_fd_keep = 0u;
+        }
+        const uint64_t t0 = b1_now_ns();
+        const bool fe_ok = wf_read_source_into_slab(&b1_eng, path) && wf_compile_memory(&b1_eng, false);
+        const uint64_t t1 = b1_now_ns();
         WfB1Stats st;
         memset(&st, 0, sizeof(st));
-        uint64_t fe_ns = 0u;
-        uint64_t b1_ns = 0u;
-        if (!b1_compile_and_build_file(path, extra_args, extra_argc, unity_lazy_static, &mod, &ssa, &st, &fe_ns, &b1_ns))
+        bool built_ok = fe_ok;
+        if (fe_ok && !b1_fe_only)
+        {
+            const uint32_t tok_tot = b1_eng.opt != NULL ? b1_eng.opt->store.tok_kind_used : 0u;
+            const size_t arena_sz = tok_tot > 800000u ? (UINT64_C(512) << 20) : (UINT64_C(128) << 20);
+            const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(64) << 20) : (UINT64_C(32) << 20);
+            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz) ||
+                !wf_opt_ssa_init_sub_top(&ssa, &mod, ssa_sz))
+            {
+                fprintf(stderr, "[%s] FAIL: WfOptModule single-slab init failed\n", label);
+                built_ok = false;
+            }
+            else
+            {
+                built_ok = b1_build_unit(&b1_eng, &mod, &ssa, &st);
+            }
+        }
+        const uint64_t t2 = b1_now_ns();
+        const uint64_t fe_ns = t1 - t0;
+        const uint64_t b1_ns = t2 - t1;
+        if (!built_ok)
         {
             fprintf(stderr, "[%s] FAIL: compile/build failed (%s)\n",
                     label, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -2372,7 +2439,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
             {
                 vr.ok = true;
             }
-            else
+            else if (wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
             {
                 vr = wf_opt_verify_module(&vscratch, &mod);
             }
@@ -2400,11 +2467,11 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
                 printf("\n");
             }
             ok = vr.ok && tok_cov >= min_tok_cov_pct;
-            if (vr.ok)
+            if (vr.ok && !b1_fe_only)
             {
                 b1_t3_unit(&mod, label);
             }
-            if (vr.ok && b1_t1_report)
+            if (vr.ok && !b1_fe_only && b1_t1_report)
             {
                 b1_t1_scan(label, &mod, true);
             }
@@ -2474,7 +2541,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
                     }
                     else
                     {
-                        printf("  dumped WFIRBIN1 -> %s (%zu B)\n", dump_bin_path, blen);
+                        printf("  dumped binary IR version %u -> %s (%zu B)\n", BUSTER_WF_IR_BIN_VERSION, dump_bin_path, blen);
                     }
                 }
                 free(bin);

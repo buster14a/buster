@@ -186,11 +186,11 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
 
 A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
-such as `cc accepts, opt crashes, #5564`. The suite fails when that changes, so a fix deletes it there.
+such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.
 
-`varies` is for four units that `buster-wf-opt` accepts in one run and crashes on in the next, by address randomisation. They
-aren't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver refuses one or
-runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
+`varies` is for a unit that a driver accepts in one run and crashes on in the next, by address randomisation. No unit has it now.
+Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
+refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
 **Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 90 accesses to `volatile` and `_Atomic` objects, by the width,
 `volatile` and memory order that B1 gives them. 27 rows say what it makes instead today (#6229, #6230).

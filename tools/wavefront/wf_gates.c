@@ -1599,6 +1599,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k] = NULL;
     }
     // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1) and its Release / ASan+UBSan unit test binaries.
+    // wf_bench_sweep.c's wfs_build times a driver with the object's flags: change them there too.
     k = 0u;
     av[6][k++] = (char*)cfg->clang_bin;
     av[6][k++] = "-O3";
@@ -2729,7 +2730,7 @@ static bool wf_gate_replay_mops(const WfGateCfg* cfg, const char* gate, const ch
     return ok;
 }
 
-// The encoder over the B2 stream of a WFIRBIN1 dump, against LLVM (#5829).
+// The encoder over the B2 stream of a dump of the binary IR, against LLVM (#5829).
 static bool wf_gate_encode(const WfGateCfg* cfg, const char* gate, const char* wfir)
 {
     char log[PATH_MAX];

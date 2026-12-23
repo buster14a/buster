@@ -18,6 +18,8 @@ struct WfIrOutBuf
     char* data;
     size_t used;
     size_t cap;
+    uint32_t fn_inst_count;
+    uint32_t fn_home_count;
     bool overflow;
 };
 
@@ -108,8 +110,16 @@ static __attribute__((noinline)) void wf_ir_out_hex_byte(WfIrOutBuf* ob, uint8_t
 
 static __attribute__((noinline)) void wf_ir_out_val(WfIrOutBuf* ob, uint32_t id)
 {
-    wf_ir_out_str(ob, "%", 1u);
-    wf_ir_out_u64(ob, (uint64_t)id);
+    if (ob->fn_home_count != 0u && id >= ob->fn_inst_count && id - ob->fn_inst_count < ob->fn_home_count)
+    {
+        wf_ir_out_str(ob, "%h", 2u);
+        wf_ir_out_u64(ob, (uint64_t)(id - ob->fn_inst_count));
+    }
+    else
+    {
+        wf_ir_out_str(ob, "%", 1u);
+        wf_ir_out_u64(ob, (uint64_t)id);
+    }
 }
 
 static __attribute__((noinline)) void wf_ir_out_bb_edge(WfIrOutBuf* ob, uint32_t bb, uint32_t ord)
@@ -707,6 +717,23 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
     wf_ir_out_u64(ob, (uint64_t)fn->loop_count);
     wf_ir_out_cstr(ob, "] {\n");
 
+    ob->fn_inst_count = fn->inst_count;
+    ob->fn_home_count = fn->home_count;
+    if (fn->home_count != 0u)
+    {
+        wf_ir_out_cstr(ob, "homes [");
+        for (uint32_t h = 0u; h < fn->home_count; h += 1u)
+        {
+            if (h != 0u)
+            {
+                wf_ir_out_cstr(ob, ", ");
+            }
+            const uint8_t ht = fn->home_tys[h];
+            wf_ir_out_cstr(ob, ht < WF_IR_TY_COUNT ? wf_ir_type_names[ht] : "badty");
+        }
+        wf_ir_out_cstr(ob, "]\n");
+    }
+
     for (uint32_t bb = 0u; bb < fn->block_count; bb += 1u)
     {
         const WfOptBlock* const blk = &fn->blocks[bb];
@@ -717,11 +744,27 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
             wf_ir_out_cstr(ob, " [addr_taken]");
         }
         wf_ir_out_cstr(ob, ":\n");
-        for (uint32_t k = 0u; k < blk->inst_count; k += 1u)
+        const uint32_t body_n = blk->inst_count > 0u ? blk->inst_count - 1u : 0u;
+        for (uint32_t k = 0u; k < body_n; k += 1u)
         {
             wf_ir_print_inst(ob, mod, fn, blk->inst_off + k);
         }
+        for (uint32_t w = 0u; w < blk->hw_count; w += 1u)
+        {
+            const WfOptHomeWrite hw = fn->home_writes[blk->hw_off + w];
+            wf_ir_out_cstr(ob, "  home_write %h");
+            wf_ir_out_u64(ob, (uint64_t)hw.home);
+            wf_ir_out_cstr(ob, " = ");
+            wf_ir_out_val(ob, hw.val);
+            wf_ir_out_str(ob, "\n", 1u);
+        }
+        if (blk->inst_count > 0u)
+        {
+            wf_ir_print_inst(ob, mod, fn, blk->inst_off + body_n);
+        }
     }
+    ob->fn_inst_count = 0u;
+    ob->fn_home_count = 0u;
     wf_ir_out_cstr(ob, "}\n");
 }
 
@@ -731,6 +774,8 @@ static bool wf_opt_print_func_ir(const WfOptModule* mod, uint32_t fi, char* out_
     ob.data = out_buf;
     ob.used = 0u;
     ob.cap = out_cap;
+    ob.fn_inst_count = 0u;
+    ob.fn_home_count = 0u;
     ob.overflow = (out_buf == NULL || out_cap == 0u || fi >= mod->func_count);
     if (!ob.overflow)
     {
@@ -750,6 +795,8 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
     ob.data = out_buf;
     ob.used = 0u;
     ob.cap = out_cap;
+    ob.fn_inst_count = 0u;
+    ob.fn_home_count = 0u;
     ob.overflow = (out_buf == NULL || out_cap == 0u);
     if (!ob.overflow)
     {
@@ -1088,13 +1135,27 @@ static uint8_t wf_ir_parse_type_word(const char* p, uint32_t len)
     return out;
 }
 
+#define BUSTER_WF_IR_TEXT_HOME_TAG UINT32_C(0x40000000)
+
 static uint32_t wf_ir_parse_val_id(WfIrLex* lx)
 {
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     uint64_t v = 0u;
-    if (wf_ir_consume_ch(lx, '%') && wf_ir_read_u64(lx, &v))
+    if (wf_ir_consume_ch(lx, '%'))
     {
-        id = (uint32_t)v;
+        const bool is_home = lx->pos < lx->len && lx->s[lx->pos] == 'h';
+        if (is_home)
+        {
+            lx->pos += 1u;
+        }
+        if (wf_ir_read_u64(lx, &v) && v < BUSTER_WF_IR_TEXT_HOME_TAG)
+        {
+            id = is_home ? (BUSTER_WF_IR_TEXT_HOME_TAG | (uint32_t)v) : (uint32_t)v;
+        }
+        else
+        {
+            wf_ir_lex_err(lx, "expected %value or %hN");
+        }
     }
     else
     {
@@ -1421,12 +1482,28 @@ static bool wf_ir_parse_call_arglist(WfIrLex* lx, WfOptFunc* fn, uint32_t* out_o
     return ok;
 }
 
-static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, uint32_t raw_id)
+// The number of the value that the text calls RAW_ID. A home that isn't there gets the first number past all values, and so does
+// a %N that no row has if it is a home's number in memory: the verifier refuses both.
+static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, uint32_t inst_count,
+                                       uint32_t home_count, uint32_t raw_id)
 {
+    const uint32_t values = inst_count + home_count;
     uint32_t out = raw_id;
-    if (raw_id != BUSTER_WF_IR_VAL_NONE && raw_id < map_cap && map[raw_id] != BUSTER_WF_IR_VAL_NONE)
+    if (raw_id != BUSTER_WF_IR_VAL_NONE)
     {
-        out = map[raw_id];
+        if ((raw_id & BUSTER_WF_IR_TEXT_HOME_TAG) != 0u)
+        {
+            const uint32_t h = raw_id & ~BUSTER_WF_IR_TEXT_HOME_TAG;
+            out = h < home_count ? (inst_count + h) : values;
+        }
+        else if (raw_id < map_cap && map[raw_id] != BUSTER_WF_IR_VAL_NONE)
+        {
+            out = map[raw_id];
+        }
+        else if (raw_id >= inst_count && raw_id < values)
+        {
+            out = values;
+        }
     }
     return out;
 }
@@ -1502,6 +1579,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
     tmp.switch_cases = (WfOptSwitchCase*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra * sizeof(WfOptSwitchCase), 64u);
     tmp.ind_targets = (WfOptIndTarget*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra * sizeof(WfOptIndTarget), 64u);
     tmp.const_pool = (WfOptConst128*)wf_opt_ir_arena_alloc(pscratch, (size_t)256u * sizeof(WfOptConst128), 64u);
+    tmp.home_tys = (uint8_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra, 64u);
+    tmp.home_writes = (WfOptHomeWrite*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra * sizeof(WfOptHomeWrite), 64u);
     uint32_t* const val_map = (uint32_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_inst * sizeof(uint32_t), 64u);
     tmp.block_cap = max_bb;
     tmp.inst_cap = max_inst;
@@ -1510,10 +1589,12 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
     tmp.switch_case_cap = max_extra;
     tmp.ind_target_cap = max_extra;
     tmp.const_pool_cap = 256u;
+    tmp.home_cap = max_extra;
+    tmp.home_write_cap = max_extra;
 
     if (tmp.blocks == NULL || tmp.insts == NULL || tmp.aux == NULL || tmp.phi_args == NULL ||
         tmp.call_args == NULL || tmp.switch_cases == NULL || tmp.ind_targets == NULL ||
-        tmp.const_pool == NULL || val_map == NULL)
+        tmp.const_pool == NULL || tmp.home_tys == NULL || tmp.home_writes == NULL || val_map == NULL)
     {
         wf_ir_lex_err(lx, "parser scratch arena exhausted");
     }
@@ -1526,6 +1607,44 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
         bool saw_explicit_ord = false;
         bool body_ok = true;
         uint32_t cur_bb = BUSTER_WF_IR_BB_NONE;
+
+        if (wf_ir_consume_kw(lx, "homes"))
+        {
+            if (!wf_ir_consume_ch(lx, '['))
+            {
+                wf_ir_lex_err(lx, "expected '[' after 'homes'");
+                body_ok = false;
+            }
+            else if (!wf_ir_consume_ch(lx, ']'))
+            {
+                bool more_h = true;
+                while (body_ok && more_h)
+                {
+                    const char* tw = NULL;
+                    uint32_t tlen = 0u;
+                    if (!wf_ir_read_word(lx, &tw, &tlen))
+                    {
+                        wf_ir_lex_err(lx, "expected home type");
+                        body_ok = false;
+                        break;
+                    }
+                    const uint8_t ht = wf_ir_parse_type_word(tw, tlen);
+                    if (ht >= WF_IR_TY_COUNT || tmp.home_count >= tmp.home_cap)
+                    {
+                        wf_ir_lex_err(lx, "invalid home type or home overflow");
+                        body_ok = false;
+                        break;
+                    }
+                    tmp.home_tys[tmp.home_count++] = ht;
+                    more_h = wf_ir_consume_ch(lx, ',');
+                }
+                if (body_ok && !wf_ir_consume_ch(lx, ']'))
+                {
+                    wf_ir_lex_err(lx, "expected ']' after homes list");
+                    body_ok = false;
+                }
+            }
+        }
 
         while (body_ok && !lx->failed)
         {
@@ -1589,6 +1708,39 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 break;
             }
 
+            if (wf_ir_consume_kw(lx, "home_write"))
+            {
+                const uint32_t hraw = wf_ir_parse_val_id(lx);
+                if (lx->failed || (hraw & BUSTER_WF_IR_TEXT_HOME_TAG) == 0u || !wf_ir_consume_ch(lx, '='))
+                {
+                    wf_ir_lex_err(lx, "expected 'home_write %hN = %val'");
+                    body_ok = false;
+                    break;
+                }
+                const uint32_t vraw = wf_ir_parse_val_id(lx);
+                const uint32_t hid = hraw & ~BUSTER_WF_IR_TEXT_HOME_TAG;
+                WfOptBlock* const blk = &tmp.blocks[cur_bb];
+                if (lx->failed || hid >= tmp.home_count || tmp.home_write_count >= tmp.home_write_cap)
+                {
+                    wf_ir_lex_err(lx, "home_write target out of range or overflow");
+                    body_ok = false;
+                    break;
+                }
+                if (blk->hw_count == 0u)
+                {
+                    blk->hw_off = tmp.home_write_count;
+                }
+                else if (blk->hw_off + blk->hw_count != tmp.home_write_count)
+                {
+                    wf_ir_lex_err(lx, "home_write entries in a block must be contiguous");
+                    body_ok = false;
+                    break;
+                }
+                tmp.home_writes[tmp.home_write_count++] = (WfOptHomeWrite){ hid, vraw };
+                blk->hw_count += 1u;
+                continue;
+            }
+
             const uint32_t iid = tmp.inst_count;
             WfOptInst* const inst = &tmp.insts[iid];
             WfOptInstAux* const aux = &tmp.aux[iid];
@@ -1602,8 +1754,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             if (lx->s[lx->pos] == '%')
             {
                 const uint32_t parsed_id = wf_ir_parse_val_id(lx);
-                if (lx->failed || parsed_id >= max_inst || val_map[parsed_id] != BUSTER_WF_IR_VAL_NONE ||
-                    !wf_ir_consume_ch(lx, ':'))
+                if (lx->failed || (parsed_id & BUSTER_WF_IR_TEXT_HOME_TAG) != 0u || parsed_id >= max_inst ||
+                    val_map[parsed_id] != BUSTER_WF_IR_VAL_NONE || !wf_ir_consume_ch(lx, ':'))
                 {
                     wf_ir_lex_err(lx, "duplicate/out-of-range %value ID or missing ':'");
                     body_ok = false;
@@ -2412,7 +2564,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
 
         if (body_ok && !lx->failed)
         {
-            // Remap all parsed %value operands from parsed_id -> actual inst_id.
+            // Remap all parsed %value and %hN operands from parsed_id -> actual value ID.
             for (uint32_t i = 0u; i < tmp.inst_count; i += 1u)
             {
                 WfOptInst* const inst = &tmp.insts[i];
@@ -2420,30 +2572,37 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 if (op == WF_IR_OP_PHI2)
                 {
                     // PHI2's two inline incoming values are outside its fixed operand count.
-                    inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
-                    inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op1);
+                    inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, inst->op0);
+                    inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, inst->op1);
                 }
                 else if (op < WF_IR_OP_COUNT)
                 {
                     const uint8_t rm = wf_ir_op_remap_tbl[op];
                     if ((rm & 0x01u) != 0u)
                     {
-                        inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
+                        inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, inst->op0);
                     }
                     if ((rm & 0x02u) != 0u)
                     {
-                        inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op1);
-                        inst->op2 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op2);
+                        inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, inst->op1);
+                        inst->op2 = wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, inst->op2);
                     }
                 }
             }
             for (uint32_t i = 0u; i < tmp.phi_arg_count; i += 1u)
             {
-                tmp.phi_args[i] = wf_ir_remap_parsed_val(val_map, max_inst, tmp.phi_args[i]);
+                tmp.phi_args[i] =
+                    wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, tmp.phi_args[i]);
             }
             for (uint32_t i = 0u; i < tmp.call_arg_count; i += 1u)
             {
-                tmp.call_args[i] = wf_ir_remap_parsed_val(val_map, max_inst, tmp.call_args[i]);
+                tmp.call_args[i] =
+                    wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, tmp.call_args[i]);
+            }
+            for (uint32_t i = 0u; i < tmp.home_write_count; i += 1u)
+            {
+                tmp.home_writes[i].val =
+                    wf_ir_remap_parsed_val(val_map, max_inst, tmp.inst_count, tmp.home_count, tmp.home_writes[i].val);
             }
 
             // Shrink-to-fit copy into mod->arena!
@@ -2461,6 +2620,10 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             fn->ind_target_cap = tmp.ind_target_count == 0u ? 1u : tmp.ind_target_count;
             fn->const_pool_count = tmp.const_pool_count;
             fn->const_pool_cap = tmp.const_pool_count == 0u ? 1u : tmp.const_pool_count;
+            fn->home_count = tmp.home_count;
+            fn->home_cap = tmp.home_count == 0u ? 1u : tmp.home_count;
+            fn->home_write_count = tmp.home_write_count;
+            fn->home_write_cap = tmp.home_write_count == 0u ? 1u : tmp.home_write_count;
 
             fn->blocks = (WfOptBlock*)wf_opt_ir_arena_alloc(&mod->arena, (size_t)fn->block_cap * sizeof(WfOptBlock), 64u);
             fn->insts = (WfOptInst*)wf_opt_ir_arena_alloc(&mod->arena, (size_t)fn->inst_cap * sizeof(WfOptInst), 64u);
@@ -2473,9 +2636,13 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 &mod->arena, (size_t)fn->ind_target_cap * sizeof(WfOptIndTarget), 64u);
             fn->const_pool = (WfOptConst128*)wf_opt_ir_arena_alloc(
                 &mod->arena, (size_t)fn->const_pool_cap * sizeof(WfOptConst128), 64u);
+            fn->home_tys = (uint8_t*)wf_opt_ir_arena_alloc(&mod->arena, (size_t)fn->home_cap, 16u);
+            fn->home_writes = (WfOptHomeWrite*)wf_opt_ir_arena_alloc(
+                &mod->arena, (size_t)fn->home_write_cap * sizeof(WfOptHomeWrite), 16u);
 
             if (fn->blocks != NULL && fn->insts != NULL && fn->aux != NULL && fn->phi_args != NULL &&
-                fn->call_args != NULL && fn->switch_cases != NULL && fn->ind_targets != NULL && fn->const_pool != NULL)
+                fn->call_args != NULL && fn->switch_cases != NULL && fn->ind_targets != NULL && fn->const_pool != NULL &&
+                fn->home_tys != NULL && fn->home_writes != NULL)
             {
                 if (tmp.block_count != 0u)
                 {
@@ -2505,6 +2672,14 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 if (tmp.const_pool_count != 0u)
                 {
                     memcpy(fn->const_pool, tmp.const_pool, (size_t)tmp.const_pool_count * sizeof(WfOptConst128));
+                }
+                if (tmp.home_count != 0u)
+                {
+                    memcpy(fn->home_tys, tmp.home_tys, (size_t)tmp.home_count);
+                }
+                if (tmp.home_write_count != 0u)
+                {
+                    memcpy(fn->home_writes, tmp.home_writes, (size_t)tmp.home_write_count * sizeof(WfOptHomeWrite));
                 }
 
                 if (!saw_explicit_ord)
