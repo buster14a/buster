@@ -288,6 +288,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
+    { "pragma_in_body", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
@@ -678,6 +679,24 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
     if (ok)
     {
         printf("  [self] functions refused in the last step leave the object as if they had never been optimized (#5829) PASS\n");
+    }
+    return ok;
+}
+
+// The pragma fixtures (#5303, #6124) with the optimizing driver: the symbols of weak.c, visibility_negative.c and body.c.
+static bool wf_opt_pragmas(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_pragma.log", cfg->tmp_dir);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "pragma", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
+    if (ok)
+    {
+        printf("  [self] pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture pragma with buster-wf-opt -O2:\n");
+        wf_print_file_tail(log, 4096u);
     }
     return ok;
 }
@@ -1183,8 +1202,9 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
+    const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

@@ -1150,6 +1150,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
     `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
     `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
+  - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
+    functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [below](#pragmas-in-a-captured-body).
   - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
     value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
     for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
@@ -2935,6 +2937,14 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
   `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
+- <a id="pragmas-in-a-captured-body"></a>**In a body that the optimizer captures (#6124),** each pragma takes effect at the
+  capture, where it stands in the file (`wf_opt_capture_pragmas_cold`). A `pack`, `visibility` or `weak` holds for the
+  code after the function too, as in clang. `STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`, as directives or by
+  `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
+  a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
+  B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
+  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
+  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
   unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with

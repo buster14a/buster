@@ -1319,6 +1319,73 @@ static bool test_opt1_pragma_and_batch_reset(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 10: pragmas inside a body (#6124). The floating-point ones hold for the whole function and no other, and may only take a
+// permission away. A pack, or a visibility push whose pop is outside, holds for what follows the function: the unit's own
+// _Static_assert's check that, since -O0's lowering, which the values suite's pragma_in_body.c runs too, gives it another layout.
+// ---------------------------------------------------------------------------
+static bool test_opt1_body_pragmas(void)
+{
+    typedef struct WfPragmaRow WfPragmaRow;
+    struct WfPragmaRow
+    {
+        const char* fn;
+        uint8_t contract;
+        uint8_t fenv;
+        uint8_t pack;
+    };
+    static const WfPragmaRow rows[] = {
+        { "none", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
+        { "body_fenv", WF_OPT_FP_CONTRACT_ON, 1u, 0u },
+        { "body_off", WF_OPT_FP_CONTRACT_OFF, 0u, 0u },
+        { "body_both", WF_OPT_FP_CONTRACT_OFF, 1u, 0u },
+        { "after", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
+        { "stricter", WF_OPT_FP_CONTRACT_OFF, 1u, 0u },
+        { "opens", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
+        { "closes", WF_OPT_FP_CONTRACT_ON, 0u, 1u },
+        { "sets", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
+        { "under", WF_OPT_FP_CONTRACT_ON, 0u, 2u },
+        { "hides", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
+    };
+    // A long body, whose pragma is past its first 64 tokens.
+    const char* const unit =
+        "double none(double a, double b) { return a * b + a; }\n"
+        "double body_fenv(double a, double b) { double r = a / b; {\n#pragma STDC FENV_ACCESS ON\n r += b; } return r; }\n"
+        "double body_off(double a, double b) {\n#pragma STDC FP_CONTRACT OFF\n return a * b + a; }\n"
+        "double body_both(double a, double b) { a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b; a += b;\n"
+        " a += b; a += b; a += b; a += b; a += b; { _Pragma(\"STDC FP_CONTRACT OFF\") a = a * b + a; } {\n#pragma STDC FENV_ACCESS ON\n a /= b; } return a; }\n"
+        "double after(double a, double b) { return a * b + a; }\n"
+        "#pragma STDC FENV_ACCESS ON\n#pragma STDC FP_CONTRACT OFF\n"
+        "double stricter(double a, double b) {\n#pragma STDC FENV_ACCESS OFF\n#pragma STDC FP_CONTRACT ON\n return a * b + a; }\n"
+        "#pragma STDC FENV_ACCESS OFF\n#pragma STDC FP_CONTRACT DEFAULT\n"
+        "int opens(void) {\n#pragma pack(push, 1)\n struct S { char c; double d; }; return sizeof(struct S); }\n"
+        "struct Between { char c; double d; };\n_Static_assert(sizeof(struct Between) == 9, \"a push in a body\");\n"
+        "int closes(void) {\n#pragma pack(pop)\n struct S { char c; double d; }; return sizeof(struct S); }\n"
+        "struct Closed { char c; double d; };\n_Static_assert(sizeof(struct Closed) == 16, \"a pop in a body\");\n"
+        "int sets(void) {\n#pragma pack(2)\n return 1; }\n"
+        "struct Set { char c; double d; };\n_Static_assert(sizeof(struct Set) == 10, \"a pack in a body\");\n"
+        "int under(void) { struct S { char c; double d; }; return sizeof(struct S); }\n#pragma pack()\n"
+        "int hides(void) {\n#pragma GCC visibility push(hidden)\n return 1; }\nint hidden(void) { return 2; }\n#pragma GCC visibility pop\n";
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    bool ok = wf_opt_test_compile_mem(unit, &cfg, 0u);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL [body_pragmas]: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+    }
+    for (uint32_t i = 0u; i < sizeof(rows) / sizeof(rows[0]) && ok; i += 1u)
+    {
+        const WfOptFnDesc* const f = wf_opt_test_find_fn(&t_eng, rows[i].fn);
+        if (f == NULL || f->fp_contract != rows[i].contract || f->fenv_access != rows[i].fenv || f->pragma_pack != rows[i].pack)
+        {
+            fprintf(stderr, "FAIL [body_pragmas]: %s has contraction %u, FENV_ACCESS %u and packing %u\n", rows[i].fn, f != NULL ? f->fp_contract : 255u,
+                    f != NULL ? f->fenv_access : 255u, f != NULL ? f->pragma_pack : 255u);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1332,10 +1399,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_addr_taken_5278() && ok;
     ok = test_opt1_cli_predefs_and_fallback() && ok;
     ok = test_opt1_pragma_and_batch_reset() && ok;
+    ok = test_opt1_body_pragmas() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 9 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 10 TEST GROUPS PASS ===\n");
     }
     else
     {
