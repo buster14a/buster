@@ -34033,7 +34033,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             {
                 if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
                                            (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
-                                           NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
+                                           NULL, NULL, 0u, false, false, c99_only ? 4u : 5u, eng->decl_keep_fn, body_start, body_end,
                                            true, false, 0u, 0u, c99_only, false, 0u))
                 {
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
@@ -34069,7 +34069,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
                     if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
-                                               NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
+                                               NULL, NULL, 0u, false, false, c99_only ? 4u : 5u, eng->decl_keep_fn, body_start, body_end,
                                                true, true, off, plen, c99_only, false, 0u))
                     {
                         if (!already_final)

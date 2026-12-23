@@ -387,6 +387,9 @@ struct WfVlUnit
 // the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 // batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 // definition fails like clang.
+// always_linkage_a/b.c and always_linkage.h are the same with always_inline (#6080): every direct call has the body of its
+// own unit, an address is the external definition's, a declaration behind the calls makes one, and a function that nobody
+// defines needs none. Objects of clang, buster-wf-cc and buster-wf-opt -O2 are linked in every pairing.
 // attr_cleanup.c (#5572) runs cleanup(fn) on every way out of a scope (closing brace, return of each value class,
 // break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
 // section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
@@ -2781,6 +2784,45 @@ static void wf_vl_inline_linkage(WfFx* fx)
     }
 }
 
+// The same with always_inline, where a direct call never needs an external definition (#6080).
+static void wf_vl_always_linkage(WfFx* fx)
+{
+    static const char* const units[2] = { "always_linkage_a", "always_linkage_b" };
+    static const char* const kinds[3] = { "clang", "cold", "opt" };
+    static const char* const options[3] = { "-std=gnu17", "-std=gnu17", "--wf-opt -O2 -std=gnu17" };
+    static const char* const symbols[2] = {
+        "al_calls_a:T al_pointer_a:T al_before:T al_after:T al_later:T al_address:U al_only:- al_declared:- al_unused:-",
+        "al_calls_b:T al_pointer_b:T al_address:T al_later:U al_only:- al_declared:- al_unused:-",
+    };
+    char where[BUSTER_WF_FX_PATH];
+    snprintf(where, sizeof(where), "%s", BUSTER_WF_VL_SOURCE(fx, "."));
+    bool ok = wf_dr_need(fx, "always_linkage_main.c", fx->clang, "", "-w -c '%s/always_linkage_main.c' -o main.o", where);
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const uint32_t k = i / 2u;
+        const char* const unit = units[i % 2u];
+        wf_dr_mkdir(fx, kinds[k]);
+        ok = wf_dr_need(fx, unit, k == 0u ? fx->clang : fx->cc, "", "%s -w -c '%s/%s.c' -o %s/%s.o", options[k], where, unit, kinds[k], unit) && ok;
+        wf_vl_need_symbols(fx, unit, wf_dr_at(fx, "%s/%s.o", kinds[k], unit), symbols[i % 2u]);
+    }
+    for (uint32_t pairing = 0u; pairing < 9u && ok; pairing += 1u)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "always_linkage_%s_%s", kinds[pairing / 3u], kinds[pairing % 3u]);
+        if (wf_dr_need(fx, name, fx->clang, "", "main.o %s/always_linkage_a.o %s/always_linkage_b.o -o %s", kinds[pairing / 3u], kinds[pairing % 3u], name) && pairing > 0u)
+        {
+            wf_vl_same_programs(fx, name, wf_dr_at(fx, "always_linkage_clang_clang"), wf_dr_at(fx, "%s", name), NULL, NULL);
+        }
+    }
+    for (uint32_t t = 0u; t < BUSTER_WF_VL_TILES && ok; t += 1u)
+    {
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_tile(fx, units[i], BUSTER_WF_VL_SOURCE(fx, "%s.c", units[i]), "-std=gnu17", BUSTER_WF_VL_FIRST_TILE + t, wf_dr_at(fx, "cold/%s.o", units[i]));
+        }
+    }
+}
+
 // Long double literals in a shared header survive header recording/replay in one batch and match cold compiles (#5559).
 static void wf_vl_long_double_header(WfFx* fx)
 {
@@ -3328,6 +3370,7 @@ typedef void WfVlCheck(WfFx* fx);
 // The longest first, so that no process ends with one of them.
 static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_inline_linkage,
+    wf_vl_always_linkage,
     wf_vl_old_declarators,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,

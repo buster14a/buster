@@ -524,6 +524,7 @@ struct WfOptCtx
     bool unit_finished;
     bool emitting_fallback;
     bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
+    uint32_t needs_expansion; // a function that the one being checked calls and nothing defines but inline (#6080), or 0
     char fallback_diag[160];
     // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
     void (*fell_back)(const char* name, uint32_t length, const char* why);
