@@ -160,6 +160,18 @@ the alignment.
 - **The conversions are explicit.** The reader has promoted and converted the operands of a binary operator before the
   emitter sees them. Where C does an operation in one type and stores it in another, as in `b -= w`
   ([#6060](https://github.com/buster14a/buster/issues/6060)), the operation names both kinds.
+- **An operation states its own rules, and the emitter assumes none.** A kind says how a value is held, not what happens
+  at its limits. That is where languages differ:
+
+  | | C's reader says | Another reader can say |
+  | --- | --- | --- |
+  | integer overflow | undefined if signed, wraps if unsigned or with `-fwrapv` | wraps, or is checked |
+  | a shift count, a division or a conversion from floating that is out of range | undefined | checked, or saturates |
+  | floating operations | may be contracted, by `FP_CONTRACT`; whether the environment is read, by `FENV_ACCESS` | neither |
+  | an access | the alias class of its type | a class of its own, or none |
+
+  The IR has flags for C's rules already (`BUSTER_WF_IR_F_NSW`, `_WRAP`, `_FP_CONTRACT_ON`, `_FP_FENV`). A checked
+  operation gives its value and a flag, and the reader makes the branch. Control flow is never hidden in an operation.
 - **A struct crosses as size, alignment and ABI class,** a pointer step as bytes.
 - **A call descriptor** has the class of the result and of each argument, whether the function takes variable arguments,
   and whether it never returns or can return twice ([#6149](https://github.com/buster14a/buster/issues/6149)). The
@@ -279,6 +291,13 @@ a function that has an error inside:
 | the initializer of a `static` local or of an object at file scope | a held-back function that nothing refers to |
 | the size of a variable length array, also inside `sizeof` | |
 
+**Being referred to and being checked are two questions.** The table is what is checked today, and no slice may lose any
+of it. It isn't the goal: a violation in an inline function that nothing uses needs a message too (C17 5.1.1.3), and
+clang gives one. So the reader keeps two facts for each held-back function, whether its code is needed and whether it
+has been checked, and the second doesn't follow from the first. #5564 tracks checking every definition. That would read
+as much of `sqlite3.c` as today, 3% more of Lua, and 4.6 times as many tokens of musl, whose headers have many inline
+functions (measured). So it needs a decision of its own.
+
 - **Registering a symbol isn't a reference.** `wf_b1_import_unit_globals` does that for every captured function.
 - **Initializers of `static` locals don't go through the expression walk,** neither in B1
   (`wf_b1d_add_static_local_global`) nor in `-O0` (`wf_init_global_mem_cold`), so both record too.
@@ -313,8 +332,15 @@ meantime. They call `-O0`'s check functions where they can, and O1 and O2 delete
 
 | Use | Afterwards |
 | --- | --- |
-| [#6166](https://github.com/buster14a/buster/pull/6166) finds calls that must be expanded, and #6090 the order of its callees | a scan of the function's tokens, as #6090 plans |
+| a call that needs an inline-only body ([#6166](https://github.com/buster14a/buster/pull/6166)): `wf_ai_note_needed`, from `-O0`'s call step | the same step in the shared text, in both copies |
+| the order of [#6090](https://github.com/buster14a/buster/issues/6090)'s callees | a scan of the function's tokens, as #6090 plans. It only proposes an order |
 | [SPMD](spmd.md) wants it to learn the words' syntax and types | the shared text learns them. The slice that removes the first lowering corrects the sentence there |
+
+**The call step decides, never a scan.** Only there is it known what the name means: a function, or a local or a pointer
+that hides one. And since bodies are read at the end of the file, the function's linkage is final, also when its
+definition or an `extern` declaration comes after the caller. Until #6090's inliner is there, B1's copy refuses such a
+call, and `-O0`'s copy makes the function's code. A name that the scan proposes wrongly costs only its place in the
+order.
 
 ## What it costs
 
@@ -408,6 +434,9 @@ the 1% gate of [#4961](https://github.com/buster14a/buster/issues/4961).
 6. **Valid code** is never refused, in the gates or in SQLite, Lua, musl and the RAD Debugger. The objects equal the
    parent's, except for faults fixed by name. `sqlite3VdbeExec`, `yy_reduce` and `luaV_execute` are optimized as before.
 7. **Hot code** stays within its 24 KiB.
+8. **Inline-only bodies:** #6166's fixtures pass with the decision in the call step. `always_linkage*.c` has two units
+   whose bodies differ, `inline_late.c` has definitions behind their callers. New ones have a local variable and a
+   function pointer that hide such a function.
 
 ## Tests
 
