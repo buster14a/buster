@@ -296,6 +296,9 @@ struct WfVlUnit
 // alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
 // edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
 // optimizer borrows on the back edge (#6100).
+// declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
+// homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
+// copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
 // pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
@@ -467,6 +470,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "def_burst", true },
     { "def_burst_crlf", true },
     { "declarator_types", true },
+    { "declared_scope", false },
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
@@ -492,6 +496,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
     { "holes", false },

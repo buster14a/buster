@@ -4,7 +4,7 @@
 //   - PROVISIONAL in-memory 16 B + 16 B AoS row layout (until #5523 B2 settles AoS vs SoA).
 //   - Positional / inline 2-predecessor phis (PHI2) and compact CFG edge ordinals (#4409).
 //   - Persistent generation-stamped mmap arena workspace (O(1) reset, no per-fn memset/THP churn).
-//   - Neutral canonical binary dump/load (WFIRBIN1 + hardware CRC32C) and lossless canonical textual IR.
+//   - Neutral canonical binary dump/load (with a version and a hardware CRC32C) and lossless canonical textual IR.
 //   - Sound 2-tier SSA builder (#4337 dominance-frontier fix across arbitrary/irreducible CFGs).
 //   - Sound iterative Tarjan SCC acyclic detector + independent leaf detector (zero recursion).
 //   - Standalone: zero dependency on -O0 engine structs (+0 B impact in buster-wf-cc).
@@ -21,7 +21,9 @@
 
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
-#define BUSTER_WF_IR_BIN_VERSION 1u
+// Version 2 has homes (#5601). A dump holds structures as they are in memory, whose sizes c_wavefront_opt_ir.c ties to this
+// number, and wf_opt_load_bin reads no other version.
+#define BUSTER_WF_IR_BIN_VERSION 2u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -247,7 +249,7 @@ enum WfOptIrOp
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
                    WF_IR_OP_COUNT == 87,
-               "WFIRBIN1 opcode numbering is append-only; keep the 87 row values (#5679)");
+               "the binary IR's opcode numbering is append-only; keep the 87 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -702,6 +704,15 @@ struct WfOptBlock
     uint32_t dom_parent;
     uint32_t loop_depth;
     uint32_t flags;
+    uint32_t hw_off;
+    uint32_t hw_count;
+};
+
+typedef struct WfOptHomeWrite WfOptHomeWrite;
+struct WfOptHomeWrite
+{
+    uint32_t home;
+    uint32_t val;
 };
 
 typedef struct WfOptSwitchCase WfOptSwitchCase;
@@ -829,6 +840,14 @@ struct WfOptFunc
     WfOptConst128* const_pool;
     uint32_t const_pool_count;
     uint32_t const_pool_cap;
+
+    uint8_t* home_tys;
+    uint32_t home_count;
+    uint32_t home_cap;
+
+    WfOptHomeWrite* home_writes;
+    uint32_t home_write_count;
+    uint32_t home_write_cap;
 };
 
 // How many aggregates a call returns and passes.
@@ -851,8 +870,11 @@ static inline uint32_t wf_ir_call_agg_count(const WfOptFunc* fn, const WfOptInst
 typedef struct WfOptIrArena WfOptIrArena;
 struct WfOptIrArena
 {
+    uint8_t* raw_base;
+    size_t raw_cap;
     uint8_t* base;
     size_t used;
+    size_t high_water;
     size_t cap;
     uint32_t generation;
     bool owned;
@@ -862,6 +884,12 @@ typedef struct WfOptModule WfOptModule;
 struct WfOptModule
 {
     WfOptIrArena arena;
+    size_t arena_orig_cap;
+
+    WfOptInst* insts_buf;
+    WfOptInstAux* aux_buf;
+    uint32_t insts_used;
+    uint32_t insts_cap;
 
     WfOptSymbol* syms;
     uint32_t sym_count;
@@ -890,29 +918,41 @@ struct WfOptModule
 };
 
 // ---------------------------------------------------------------------------
-// 5. Sound 2-Tier Iterative SSA Builder (#4337 dominance-frontier fix)
+// 5. Sound 2-Tier Iterative Homes / SSA Builder (#5601)
 // ---------------------------------------------------------------------------
+
+// The variable's own declaration defined it before anything read it, and no label stands in its scope behind that. So the
+// definition dominates every read, and if it is the only one, the variable is that value in every block.
+#define BUSTER_WF_SSA_VAR_DECLARED 4u
 
 typedef struct WfOptSsaVar WfOptSsaVar;
 struct WfOptSsaVar
 {
     uint8_t ir_ty;
     uint8_t is_stack_homed;
-    uint8_t has_cross_bb_read;
-    uint8_t read_before_def_bb0;
-    uint16_t align;
-    uint16_t pad_v2;
-    uint32_t size_bytes;
-    uint32_t alloca_inst;
-    uint32_t max_read_bb;
-    uint32_t def_count;
-    uint32_t last_def_bb;
-    uint32_t last_def_val;
+    uint8_t read_flags; // bit 0 = has_cross_bb_read, bit 1 = read_before_def_bb0, bit 2 = BUSTER_WF_SSA_VAR_DECLARED
+    uint8_t def_count;  // saturated at 2 (0 = undef, 1 = single-def, 2 = multi-def)
+    union
+    {
+        uint32_t alloca_inst; // is_stack_homed != 0
+        uint32_t last_def_bb; // is_stack_homed == 0
+    };
+    union
+    {
+        uint32_t alloca_off;  // is_stack_homed != 0
+        uint32_t shared_ridx; // is_stack_homed == 0
+    };
+    union
+    {
+        uint32_t align;        // is_stack_homed != 0
+        uint32_t last_def_val; // is_stack_homed == 0
+    };
     uint32_t cur_bb_gen;
     uint32_t cur_bb_val;
     uint32_t last_write_epoch;
     uint32_t last_write_ev;
 };
+_Static_assert(sizeof(WfOptSsaVar) == 32u, "WfOptSsaVar must be 32 bytes");
 
 typedef struct WfOptSsaWriteRec WfOptSsaWriteRec;
 struct WfOptSsaWriteRec
@@ -927,11 +967,16 @@ typedef struct WfOptSsaBuilder WfOptSsaBuilder;
 struct WfOptSsaBuilder
 {
     WfOptIrArena scratch;
+    WfOptIrArena fallback_scratch;
+    WfOptModule* direct_mod;
+    WfOptInst* slab_draft_inst;
+    WfOptInstAux* slab_draft_aux;
+
     WfOptSsaVar* vars;
     uint32_t var_count;
     uint32_t var_cap;
 
-    // SoA draft instructions (100% real instructions: zero NOP write anchors, zero SSA_READ nodes!).
+    // SoA draft instructions (direct-emitted into mod->insts_buf/aux_buf when bound!).
     WfOptInst* draft_inst;
     WfOptInstAux* draft_aux;
     uint32_t* draft_next;
@@ -944,16 +989,19 @@ struct WfOptSsaBuilder
     uint32_t* bb_flags;
     uint8_t* bb_contig;
     uint8_t* bb_direct_phi_cnt;
-    uint32_t* bb_read_head;
     uint32_t* bb_write_head;
+    uint32_t* emit_order;
+    uint32_t emit_order_cnt;
     uint32_t block_count;
     uint32_t block_cap;
 
     uint8_t* ssa_read_ty;
+    uint8_t* ssa_read_escaped;
     uint32_t* ssa_read_var;
-    uint32_t* ssa_read_next;
+    uint32_t* ssa_read_bb;
     uint32_t ssa_read_count;
     uint32_t ssa_read_cap;
+    uint32_t first_ssa_read_inst;
 
     WfOptSsaWriteRec* writes;
     uint32_t write_count;
@@ -976,19 +1024,29 @@ struct WfOptSsaBuilder
     uint32_t const_pool_cap;
 
     uint32_t cur_bb;
+    uint32_t cur_bb_head;
     uint32_t cur_bb_epoch;
     uint32_t last_emit_bb;
     uint32_t bb0_param_count;
     uint32_t call_site_count;
+    uint32_t total_direct_phis;
+    uint32_t direct_phi_bb_cnt;
+    uint32_t direct_phi_bbs[64];
+    uint32_t late_alloca_id;
+    uint32_t late_frame_size;
+    uint16_t late_frame_align;
+    bool direct_active;
+    bool all_bb_contig;
     bool all_contig_in_order;
     bool cur_bb_contig;
+    bool writes_monotonic;
     bool has_ind_br;
     bool has_addr_bb;
-
-    // Persistent OS-zeroed generation tables across functions (zero per-fn memset/zalloc for DF/IDF!).
-    uint32_t* pers_gen_buf;
-    uint32_t pers_bb_cap;
-    uint32_t pers_gen;
+    bool has_goto;
+    bool has_expr_bb_switch;
+    bool any_ssa_read_escaped;
+    bool dedup_reads;
+    bool dedup_default;
 
     // Reusable L1/L2-hot draft slab inside scratch (avoids 20 arena allocs + cold pages per function!).
     size_t slab_end_used;

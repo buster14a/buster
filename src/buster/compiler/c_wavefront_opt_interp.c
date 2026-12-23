@@ -2103,12 +2103,40 @@ static bool wf_interp_edge_transfer(WfInterpState* st, WfInterpFrame* fr, const 
     bool ok = false;
     if (next_bb < fn->block_count)
     {
+        const WfOptBlock* const cur = &fn->blocks[fr->cur_bb];
         const WfOptBlock* const nb = &fn->blocks[next_bb];
-        if (nb->phi_count <= st->phi_tmp_cap)
+        const uint32_t nval = fn->inst_count + fn->home_count;
+        const uint32_t need_tmp = nb->phi_count > cur->hw_count ? nb->phi_count : cur->hw_count;
+        if (need_tmp <= st->phi_tmp_cap)
         {
             WfInterpVal* const vals = st->val_stack + fr->val_base;
             ok = true;
-            for (uint32_t k = 0u; k < nb->phi_count; k += 1u)
+            if (cur->hw_count != 0u)
+            {
+                for (uint32_t k = 0u; k < cur->hw_count; k += 1u)
+                {
+                    const WfOptHomeWrite hw = fn->home_writes[cur->hw_off + k];
+                    if (hw.home < fn->home_count && hw.val < nval)
+                    {
+                        st->phi_tmp[k] = vals[hw.val];
+                    }
+                    else
+                    {
+                        wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "home write invalid home or value");
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    for (uint32_t k = 0u; k < cur->hw_count; k += 1u)
+                    {
+                        const WfOptHomeWrite hw = fn->home_writes[cur->hw_off + k];
+                        vals[fn->inst_count + hw.home] = st->phi_tmp[k];
+                    }
+                }
+            }
+            for (uint32_t k = 0u; k < nb->phi_count && ok; k += 1u)
             {
                 const uint32_t pid = nb->inst_off + k;
                 const WfOptInst* const pi = &fn->insts[pid];
@@ -2126,7 +2154,7 @@ static bool wf_interp_edge_transfer(WfInterpState* st, WfInterpFrame* fr, const 
                         src_val = fn->phi_args[off + edge_ord];
                     }
                 }
-                if (src_val < fn->inst_count)
+                if (src_val < nval)
                 {
                     st->phi_tmp[k] = vals[src_val];
                 }
@@ -2248,8 +2276,22 @@ static bool wf_interp_push_frame_ex(WfInterpState* st, uint32_t fn_idx, const Wf
 static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args,
                                  uint32_t argc, uint32_t ret_dest_inst)
 {
-    const uint32_t values = fn_idx < st->mod->func_count ? st->mod->funcs[fn_idx].inst_count : 0u;
-    return wf_interp_push_frame_ex(st, fn_idx, args, argc, ret_dest_inst, values);
+    const uint32_t values = fn_idx < st->mod->func_count
+                                ? (st->mod->funcs[fn_idx].inst_count + st->mod->funcs[fn_idx].home_count)
+                                : 0u;
+    const bool ok = wf_interp_push_frame_ex(st, fn_idx, args, argc, ret_dest_inst, values);
+    if (ok)
+    {
+        const WfOptFunc* const fn = &st->mod->funcs[fn_idx];
+        const uint32_t ni = fn->inst_count;
+        WfInterpVal* const vals = st->val_stack + st->frames[st->depth - 1u].val_base;
+        for (uint32_t h = 0u; h < fn->home_count; h += 1u)
+        {
+            vals[ni + h].ty = fn->home_tys[h];
+            wf_interp_set_sh_all(st, &vals[ni + h]);
+        }
+    }
+    return ok;
 }
 
 // Leaves the top frame: its allocas are freed, so dangling stack pointers trap immediately.
@@ -3889,12 +3931,19 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 break;
             case WF_IR_OP_BITCAST:
             {
-                uint8_t raw[64];
-                uint8_t rsh[64];
-                uint32_t n = 0u;
-                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, rsh, &n))
+                if (vals[inst->op0].ty == ty)
                 {
-                    (void)wf_interp_bytes_to_val(&st, ty, raw, rsh, n, dst);
+                    *dst = vals[inst->op0];
+                }
+                else
+                {
+                    uint8_t raw[64];
+                    uint8_t rsh[64];
+                    uint32_t n = 0u;
+                    if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, rsh, &n))
+                    {
+                        (void)wf_interp_bytes_to_val(&st, ty, raw, rsh, n, dst);
+                    }
                 }
                 break;
             }

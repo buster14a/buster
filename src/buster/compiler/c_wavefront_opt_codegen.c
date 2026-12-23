@@ -74,8 +74,8 @@ enum WfOptReferred
 static void wf_opt_codegen_end(WfOptCodegen* cg)
 {
     wf_b1_mod_ctx_destroy(&cg->mc);
-    wf_opt_mod_destroy(&cg->mod);
     wf_opt_ssa_destroy(&cg->ssa);
+    wf_opt_mod_destroy(&cg->mod);
     wf_b2_work_destroy(&cg->b2);
     wf_opt_ir_arena_destroy(&cg->arena);
     wf_opt_ir_arena_destroy(&cg->verify);
@@ -85,11 +85,13 @@ static void wf_opt_codegen_end(WfOptCodegen* cg)
 static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
 {
     const uint64_t isa = eng->opt->cfg.isa_mask;
-    const uint32_t sym_cap = 65536u;
+    const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
+    const size_t mod_arena_sz = tok_tot > 800000u ? (UINT64_C(1) << 31) : (UINT64_C(256) << 20);
+    const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
     memset(cg, 0, sizeof(*cg));
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
-    bool ok = wf_opt_mod_init_ex(&cg->mod, (size_t)1u << 31, sym_cap, 32768u, 262144u, 4u << 20, 64u << 20, 262144u) &&
-              wf_opt_ssa_init(&cg->ssa, (size_t)1u << 30) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
+    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz) &&
+              wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
               wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
               wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
               wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) &&
@@ -110,10 +112,10 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         const uint32_t count = eng->sym_count < cg->mc.objsym_cap ? eng->sym_count : cg->mc.objsym_cap;
         for (uint32_t si = 1u; si < count; si += 1u)
         {
-            const uint32_t ir = cg->mc.objsym_to_sym[si];
-            if (ir < cg->home_cap)
+            const uint32_t ir_raw = cg->mc.objsym_to_sym[si];
+            if (ir_raw != 0u && ir_raw - 1u < cg->home_cap)
             {
-                cg->homes[ir] = (WfOptHome){ .sym = si };
+                cg->homes[ir_raw - 1u] = (WfOptHome){ .sym = si };
             }
         }
         const uint32_t whole[3][2] = {

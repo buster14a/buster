@@ -447,8 +447,13 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
         }
     }
 
-    // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed!
+    // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed! One that goes to a slot needs a
+    // register, and that must be none that this batch fills. The mask lacks those of homes that begin here.
     uint64_t rlive = succ_live_reg_mask;
+    for (uint32_t i = 0u; i < nc; i += 1u)
+    {
+        rlive |= copies[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << copies[i].dst_loc : 0u;
+    }
     for (uint32_t i = 0u; i < nr && !buf->oom; i += 1u)
     {
         if (remats[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT)

@@ -2730,7 +2730,7 @@ static bool wf_gate_replay_mops(const WfGateCfg* cfg, const char* gate, const ch
     return ok;
 }
 
-// The encoder over the B2 stream of a WFIRBIN1 dump, against LLVM (#5829).
+// The encoder over the B2 stream of a dump of the binary IR, against LLVM (#5829).
 static bool wf_gate_encode(const WfGateCfg* cfg, const char* gate, const char* wfir)
 {
     char log[PATH_MAX];
