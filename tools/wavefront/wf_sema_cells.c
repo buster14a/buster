@@ -709,6 +709,42 @@ static const SemaPlace sema_visible_places[] = {
     { "block-then-the-next-function", "void g(void)\n{\n    %1\n}\n" BUSTER_SEMA_IN_FUNCTION("%R{}", "sizeof(x)") },
 };
 
+// when: what a function sees of a declaration that changes something: one that comes before it, one that comes after it, after a
+// function that is held back until its first use, and after a constant that is read again. The rows' `more` is the first
+// declaration, `spec` the second. Each unit has one object that can be written, `s`.
+static const SemaRow sema_when_rows[] = {
+    { "sizeof(*p)", "struct S; extern struct S *p;", "struct S { int a, b; };", "sizeof(*p), struct S completed" },
+    { "sizeof(p->b)", "struct S; extern struct S *p;", "struct S { int a, b; };", "p->b, struct S completed" },
+    { "__builtin_offsetof(struct S, b)", "struct S; extern struct S *p;", "struct S { int a, b; };", "offsetof, struct S completed" },
+    { "_Alignof(struct S)", "struct S; extern struct S *p;", "struct S { int a, b; };", "_Alignof, struct S completed" },
+    { "_Generic(p, struct S *: 7, default: 8)", "struct S; extern struct S *p;", "struct S { int a, b; };", "struct S * is itself, struct S completed" },
+    { "_Generic(e, unsigned *: 7, default: 8)", "enum E; extern enum E *e;", "enum E { A };", "enum E * and unsigned *, enum E completed" },
+    { "sizeof(*e)", "enum E; extern enum E *e;", "enum E { A };", "sizeof(*e), enum E completed" },
+    { "sizeof(struct S)", "enum E; struct S { char c[_Generic((enum E *)0, unsigned *: 1, default: 2)]; };", "enum E { A };", "a struct's body, enum E completed" },
+    { "_Generic(&h, int (*)(int (*)[2]): 7, default: 8)", "enum E; int h(int (*)[_Generic((enum E *)0, unsigned *: 1, default: 2)]);", "enum E { A };", "a prototype, enum E completed" },
+    { "sizeof(a)", "extern int a[];", "extern int a[3];", "int a[], then a[3]" },
+    { "sizeof(*r)", "extern int (*r)[];", "extern int (*r)[3];", "int (*r)[], then (*r)[3]" },
+    { "sizeof(h(1, 2))", "int h();", "int h(int);", "int h(), then h(int)" },
+    { "_Generic(q, int (*)(int): 7, int (*)(void): 8, default: 9)", "extern int (*q)();", "extern int (*q)(int);", "int (*q)(), then (*q)(int)" },
+    { "k", "extern const int k;", "const int k = 3;", "const int k, then its value" },
+    { "k", "const int k = 3;", "extern const int k __attribute__((weak));", "const int k = 3, then weak" },
+    { "&w != 0", "extern int w;", "extern int w __attribute__((weak));", "&w != 0, then weak" },
+    { "__alignof__(x)", "extern int x;", "extern int x __attribute__((aligned(64)));", "int x, then aligned" },
+    { "_Alignof(T)", "typedef int T;", "typedef int T __attribute__((aligned(64)));", "typedef int T, then aligned" },
+    { "C", "", "enum { C = 3 };", "a new enumerator" },
+    { "sizeof(N)", "", "typedef int N;", "a new typedef" },
+    { "sizeof(struct N)", "", "struct N { int a; };", "a new struct" },
+};
+
+#define BUSTER_SEMA_WHEN(head, value) head "\n{\n    " value "\n    return &s;\n}\n"
+
+static const SemaPlace sema_when_places[] = {
+    { "before", "%1\n%2\n" BUSTER_SEMA_WHEN("int *user(void)", "static int s = %R{};") },
+    { "after", "%1\n" BUSTER_SEMA_WHEN("int *user(void)", "static int s = %R{};") "%2\n" },
+    { "after-a-held-back-one", "%1\n" BUSTER_SEMA_WHEN("static inline int *held(void)", "static int s = %R{};") "%2\nint *user(void)\n{\n    return held();\n}\n" },
+    { "read-again", "%1\n" BUSTER_SEMA_WHEN("int *user(void)", "const int again = %R{};\n    static int s = again;") "%2\n" },
+};
+
 // ---------------------------------------------------------------------------------------------------------------
 // const: integer constants, and what looks like one, in every place that asks for one.
 
@@ -819,6 +855,55 @@ static const SemaRow sema_const_rows[] = {
     BUSTER_SEMA_FORM("sizeof(int[x])"),
     BUSTER_SEMA_FORM("sizeof(int (*)[x])"),
     BUSTER_SEMA_FORM("sizeof(x++)"),
+    // A cast takes a floating constant only as it is written, and only one that fits.
+    BUSTER_SEMA_FORM("(int)(2.9)"),
+    BUSTER_SEMA_FORM("(int)-2.9"),
+    BUSTER_SEMA_FORM("(int)(double)2.9"),
+    BUSTER_SEMA_FORM("(int)(1 ? 2.9 : 1.5)"),
+    BUSTER_SEMA_FORM("(int)__extension__ 2.9"),
+    BUSTER_SEMA_FORM("(int)_Generic(0, int: 2.9)"),
+    BUSTER_SEMA_FORM("(int)__builtin_choose_expr(1, 2.9, 0)"),
+    BUSTER_SEMA_FORM("(int)2.9i"),
+    BUSTER_SEMA_FORM("(_Bool)2.5"),
+    BUSTER_SEMA_FORM("(_Bool)1e400"),
+    BUSTER_SEMA_FORM("1 ? 3 : (int)1e30"),
+    BUSTER_SEMA_FORM("1 ? 3 : (int)(0.5 + 0.6)"),
+    BUSTER_SEMA_FORM("1 ? 3 : (0.5 < 1)"),
+    // Overflow, and what has no value where it is evaluated.
+    BUSTER_SEMA_FORM("1 << 31 < 0"),
+    BUSTER_SEMA_FORM("1 ? 3 : (__INT_MAX__ + 1)"),
+    BUSTER_SEMA_FORM("1 ? 3 : (1 % 0)"),
+    BUSTER_SEMA_FORM("(-__INT_MAX__ - 1) / -1 < 0"),
+    BUSTER_SEMA_FORM("1 ? 3 : ((-__INT_MAX__ - 1) % -1)"),
+    BUSTER_SEMA_FORM("1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)"),
+    BUSTER_SEMA_FORM("1 ? 3 : (int)(((__int128)1 << 127) / -1)"),
+    BUSTER_SEMA_FORM("1 ? 3 : (x, 0)"),
+    BUSTER_SEMA_FORM("0 && (1, 2)"),
+    BUSTER_SEMA_FORM("1 ? 3 : ((1, 0) && (1 / 0))"),
+    // What is inside doesn't matter, unless the size varies or a subscript has no value.
+    BUSTER_SEMA_FORM("sizeof(0.5 + 0.6)"),
+    BUSTER_SEMA_FORM("sizeof(1 / 0)"),
+    BUSTER_SEMA_FORM("sizeof(char[(int)2.9])"),
+    BUSTER_SEMA_FORM("sizeof(char[(int)(0.5 + 0.6)])"),
+    BUSTER_SEMA_FORM("1 ? 3 : sizeof(char[x])"),
+    BUSTER_SEMA_FORM("sizeof(sizeof(char[x]))"),
+    BUSTER_SEMA_FORM("_Alignof(int[x])"),
+    BUSTER_SEMA_FORM("_Alignof(x)"),
+    BUSTER_SEMA_FORM("__builtin_offsetof(struct S, a[x])"),
+    BUSTER_SEMA_FORM("__builtin_offsetof(struct S, a[z])"),
+    BUSTER_SEMA_FORM("__builtin_offsetof(struct S, a[(0, 1)])"),
+    BUSTER_SEMA_FORM("__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])"),
+    BUSTER_SEMA_FORM("1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])"),
+    // GNU C's builtins, and the one condition that makes only the arm taken count.
+    BUSTER_SEMA_FORM("__builtin_abs(-3)"),
+    BUSTER_SEMA_FORM("__builtin_popcount(k4)"),
+    BUSTER_SEMA_FORM("__builtin_constant_p(3) ? 4 : x"),
+    BUSTER_SEMA_FORM("__builtin_constant_p(3) ?: x"),
+    BUSTER_SEMA_FORM("(int)__builtin_constant_p(x) ? x : 5"),
+    BUSTER_SEMA_FORM("!__builtin_constant_p(x) ? 5 : x"),
+    BUSTER_SEMA_FORM("__builtin_constant_p(x) ? x : k4"),
+    BUSTER_SEMA_FORM("__builtin_constant_p(x) ? x : (1 / 0)"),
+    BUSTER_SEMA_FORM("_Generic(0, int: (int)(0.5 + 0.6))"),
     BUSTER_SEMA_FORM("nope"),
     BUSTER_SEMA_FORM("0 && nope"),
 };
@@ -868,6 +953,7 @@ static const SemaRow sema_automatic_rows[] = {
     BUSTER_SEMA_DECLARATOR("const int n = n;", "", "n"),
     BUSTER_SEMA_DECLARATOR("const int n = x;", "", "n"),
     BUSTER_SEMA_DECLARATOR("const int n = fv();", "", "n"),
+    BUSTER_SEMA_DECLARATOR("const int n = __builtin_constant_p(x) + 7;", "", "n"),
     BUSTER_SEMA_DECLARATOR("const int a = x; const int n = 1 ? 3 : a;", "", "n"),
     BUSTER_SEMA_DECLARATOR("const int a = x; const int n = 3;", "", "1 ? n : a"),
     BUSTER_SEMA_DECLARATOR("const volatile int n = 3;", "", "n"),
@@ -884,6 +970,7 @@ static const SemaRow sema_automatic_rows[] = {
     BUSTER_SEMA_DECLARATOR("const int a = 5;", "", "&a == &a"),
     BUSTER_SEMA_DECLARATOR("const int n = ({ enum { M = 4 }; M; });", "enum { M = 5 };", "n"),
     BUSTER_SEMA_DECLARATOR("struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default: 2); struct Q { int a; };", "", "n"),
+    BUSTER_SEMA_DECLARATOR("enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };", "", "n"),
     // A body that is read a second time defines nothing new, but what is declared inside it is used behind it.
     BUSTER_SEMA_DECLARATOR("struct W; const int n = sizeof(struct W { int a; });", "", "n"),
     BUSTER_SEMA_DECLARATOR("struct W; const int n = (int)sizeof(struct W { enum { K = 5 } a; }) + K;", "enum { K = 9 };", "n"),
@@ -1188,6 +1275,106 @@ static const SemaPlace sema_step_places[] = {
     { "element", "SHOW((%R{})[1][2])\n" },
 };
 
+// evaluates: how often a size that isn't constant is computed: the calls of f and g after one round and after two, and v. A row's
+// `more` is a function that it calls, and then its name.
+#define BUSTER_SEMA_EVALUATES_HEAD                                                                                                                             \
+    "int printf(const char *, ...);\nint calls, one = 1, zero, n = 5, grid[4][5];\nlong v;\nint f(void) { ++calls; return 3; }\nint g(void) { ++calls; return 1; }\n"
+#define BUSTER_SEMA_CALLED(text, function) { text, function, NULL, function }
+
+static const SemaRow sema_evaluates_rows[] = {
+    BUSTER_SEMA_FORM("v = sizeof(int[f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int (*)[f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int[2][f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int[f()][2]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int[f()][f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int (*[f()])[f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int (*[2])[f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(a[g()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(grid[g()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(p[g()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(&a[g()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(*p + g());"),
+    BUSTER_SEMA_FORM("v = sizeof(*(p + g()));"),
+    BUSTER_SEMA_FORM("v = sizeof(*(g(), p));"),
+    BUSTER_SEMA_FORM("v = sizeof(*(one ? (g(), p) : (g(), g(), p)));"),
+    BUSTER_SEMA_FORM("v = sizeof((*p)[g()]);"),
+    BUSTER_SEMA_FORM("v = sizeof((int (*)[f()])p);"),
+    BUSTER_SEMA_FORM("v = sizeof(*(int (*)[f()])p);"),
+    BUSTER_SEMA_FORM("v = sizeof(*(int (*)[f()])(p + g()));"),
+    BUSTER_SEMA_FORM("v = sizeof(int[sizeof(int[f()])]);"),
+    BUSTER_SEMA_FORM("v = sizeof(sizeof(int[f()]));"),
+    BUSTER_SEMA_FORM("(void)sizeof(int[f()]);"),
+    BUSTER_SEMA_FORM("v = zero && sizeof(int[f()]);"),
+    BUSTER_SEMA_FORM("v = zero ? 1 : sizeof(int[f()]);"),
+    BUSTER_SEMA_FORM("__typeof__(int[f()]) b; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("__typeof__(int (*)[f()]) q = (void *)p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("__typeof__(a[g()]) b; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("__typeof__(grid[g()]) b; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("__typeof__(p + g()) q = p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("__typeof__(a[g()]) *q = p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("v = sizeof(__typeof__(int[f()]));"),
+    BUSTER_SEMA_FORM("v = sizeof(__typeof__(int (*)[f()]));"),
+    BUSTER_SEMA_FORM("v = sizeof(__typeof__(a[g()]));"),
+    BUSTER_SEMA_FORM("v = sizeof(__typeof__(a[g()]) *);"),
+    BUSTER_SEMA_FORM("__typeof__(__typeof__(int (*)[f()])) q = (void *)p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("__typeof__(sizeof(int[f()])) q = 1; v = q;"),
+    BUSTER_SEMA_FORM("__auto_type q = (int (*)[f()])p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("v = (char *)((int (*)[f()])p + 1) - (char *)p;"),
+    BUSTER_SEMA_FORM("void *q = (int (*)[f()]){ (void *)p }; v = q == p;"),
+    BUSTER_SEMA_FORM("int b[f()]; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("int b[f()][f()]; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("int (*q)[f()] = (void *)p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("int (*b[f()])[f()]; v = sizeof(b);"),
+    BUSTER_SEMA_FORM("static int (*q)[f()]; v = sizeof(q);"),
+    BUSTER_SEMA_FORM("int (*q)[f()] = (void *)p, (*r)[g()] = (void *)p; v = sizeof(*q) + sizeof(*r);"),
+    BUSTER_SEMA_FORM("for (int i = 0; i < 2; i++) { int b[f()]; v += sizeof(b); }"),
+    BUSTER_SEMA_FORM("typedef int T[f()];"),
+    BUSTER_SEMA_FORM("typedef int T[f()]; v = sizeof(T) + sizeof(T);"),
+    BUSTER_SEMA_FORM("typedef int T[f()]; T b, c; v = sizeof(b) + sizeof(c);"),
+    BUSTER_SEMA_FORM("typedef int T[f()]; v = sizeof(T[g()]);"),
+    BUSTER_SEMA_FORM("typedef int (*T)[f()]; T q = (void *)p; v = sizeof(*q);"),
+    BUSTER_SEMA_FORM("void h(int b[f()]); v = sizeof(&h);"),
+    BUSTER_SEMA_FORM("void (*h)(int b[f()]) = 0; v = sizeof(h);"),
+    BUSTER_SEMA_FORM("typedef void F(int b[f()]); v = sizeof(F *);"),
+    BUSTER_SEMA_FORM("v = (void (*)(int b[f()]))0 == 0;"),
+    BUSTER_SEMA_FORM("int (*(*h)(void))[f()] = 0; v = sizeof(h);"),
+    BUSTER_SEMA_FORM("typedef int (*F(void))[f()]; v = sizeof(F *);"),
+    BUSTER_SEMA_FORM("v = (int (*(*)(void))[f()])0 == 0;"),
+    // A definition's own parameters are computed on entry, those of another function in its list aren't.
+    BUSTER_SEMA_CALLED("h(0);", "void h(int b[f()]) { }"),
+    BUSTER_SEMA_CALLED("h(0);", "void h(int b[f()][f()]) { }"),
+    BUSTER_SEMA_CALLED("int b[3] = { 0 }; h(b);", "void h(int b[static f()]) { }"),
+    BUSTER_SEMA_CALLED("int b[3] = { 0 }; h(&b);", "void h(int (*b)[f()]) { v = sizeof(*b); }"),
+    BUSTER_SEMA_CALLED("int b[5] = { 0 }; h(2, &b);", "void h(int k, int (*b)[k + f()]) { v = sizeof(*b); }"),
+    BUSTER_SEMA_CALLED("h(0);", "void h(int (*b)(int c[f()])) { }"),
+    BUSTER_SEMA_CALLED("h(0);", "void h(int (*(*b)(void))[f()]) { }"),
+    BUSTER_SEMA_CALLED("h(0);", "void h(b) int b[f()]; { }"),
+    BUSTER_SEMA_CALLED("int b[3] = { 0 }; h(1, &b);", "void h(int k, ...) { __builtin_va_list ap; __builtin_va_start(ap, k); v = sizeof(*__builtin_va_arg(ap, int (*)[f()])); __builtin_va_end(ap); }"),
+    // Never evaluated.
+    BUSTER_SEMA_FORM("v = _Alignof(int[f()]);"),
+    BUSTER_SEMA_FORM("v = _Alignof(__typeof__(int[f()]));"),
+    BUSTER_SEMA_FORM("v = __alignof__(a[g()]);"),
+    BUSTER_SEMA_FORM("v = _Generic((int (*)[f()])p, default: 1);"),
+    BUSTER_SEMA_FORM("v = _Generic(sizeof(int[f()]), default: 1);"),
+    BUSTER_SEMA_FORM("v = __builtin_types_compatible_p(int[f()], int[3]);"),
+    BUSTER_SEMA_FORM("(void)__builtin_constant_p(sizeof(int[f()]));"),
+    BUSTER_SEMA_FORM("(void)__builtin_constant_p((__typeof__(int (*)[f()]))0);"),
+    BUSTER_SEMA_FORM("v = __builtin_choose_expr(1, 2, sizeof(int[f()]));"),
+    // What an operand defines is defined once, however often the operand is read.
+    BUSTER_SEMA_FORM("v = sizeof(struct T { int x; } [f()]); v += sizeof(struct T);"),
+    BUSTER_SEMA_FORM("v = sizeof(struct { int x; } [f()]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int[sizeof(enum { K = 2 }) + f()]) + K;"),
+    BUSTER_SEMA_FORM("(void)(int (*)[sizeof(struct T { int x; }) + f()])p; v = sizeof(struct T);"),
+    BUSTER_SEMA_FORM("__typeof__(*(int (*)[f() + sizeof(enum { K = 2 })])p) b; v = sizeof(b) + K;"),
+    BUSTER_SEMA_FORM("v = sizeof(int[({ struct T { int x; } t = { f() }; t.x; })]);"),
+    BUSTER_SEMA_FORM("v = sizeof(int[({ static int k = 1; f() + k; })]);"),
+};
+
+static const SemaPlace sema_evaluates_places[] = {
+    { "calls",
+      "%1\nvoid run(void)\n{\n    int a[n][n], (*p)[n] = a;\n    a[0][0] = 0;\n    v = p == 0;\n    %R{}\n}\nint main(void)\n{\n    run();\n    int first = calls;\n    run();\n    printf(\"%%d %%d %%ld\\n\", first, calls, v);\n    return 0;\n}\n" },
+};
+
 // ---------------------------------------------------------------------------------------------------------------
 
 #define BUSTER_SEMA_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
@@ -1205,10 +1392,12 @@ static const SemaMatrix sema_matrices[] = {
     BUSTER_SEMA_MATRIX("redecl", "", sema_redecl_rows, sema_redecl_places, true, false),
     BUSTER_SEMA_MATRIX("names", "", sema_name_rows, sema_name_places, false, false),
     BUSTER_SEMA_MATRIX("visible", "", sema_visible_rows, sema_visible_places, false, false),
+    BUSTER_SEMA_MATRIX("when", "", sema_when_rows, sema_when_places, false, false),
     BUSTER_SEMA_MATRIX("const", BUSTER_SEMA_CONST_HEAD, sema_const_rows, sema_const_places, false, false),
     BUSTER_SEMA_MATRIX("automatic", BUSTER_SEMA_AUTOMATIC_HEAD, sema_automatic_rows, sema_automatic_places, false, false),
     BUSTER_SEMA_MATRIX("init", BUSTER_SEMA_INIT_HEAD, sema_init_rows, sema_init_places, false, false),
     BUSTER_SEMA_MATRIX("local", BUSTER_SEMA_LOCAL_HEAD, sema_local_rows, sema_local_places, false, true),
     BUSTER_SEMA_MATRIX("run", BUSTER_SEMA_RUN_HEAD, sema_run_rows, sema_run_places, false, true),
     BUSTER_SEMA_MATRIX("steps", BUSTER_SEMA_STEP_HEAD, sema_step_rows, sema_step_places, false, true),
+    BUSTER_SEMA_MATRIX("evaluates", BUSTER_SEMA_EVALUATES_HEAD, sema_evaluates_rows, sema_evaluates_places, false, true),
 };

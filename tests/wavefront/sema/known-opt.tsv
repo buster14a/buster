@@ -4,11 +4,12 @@
 #6156	T2	decl	int (*@)[]	right	block	block-static	block-extern	block-list	for
 #6172	-	names	int f(); int g(void) { return 0 ? f(1, 2) : 7; } int f(int a) { return a; }	refused	file
 #6154	T4	visible	x[3] then x[]	right	at-file-block-first
+#6172	-	when	typedef int T, then aligned	64	after
 #6196	O2	const	1 ? 3 : x	8	static-extent	extern-extent
 #6196	O2	const	0 && x	8	static-extent	extern-extent
 #6196	O2	const	1 || x	8	static-extent	extern-extent
 #6168	O2	init	struct S @ = (struct S){ { 4, 5 }, 6 }	{ 0400000000000000 00000000 }	block
-#6168	O2	init	int @[2] = (int[]){ 7, 8 }	7	block
+#6168	O2	init	int @[2] = (int[]){ 7, 8 }	7 (8 bytes)	block
 #6114	C5	local	struct S @ = { { 1, 2 }, 3, .a = { 9 } }	right	bytes
 #6114	C5	local	struct S @[2] = { { { 1, 2 }, 3 }, [0] = { { 9 } } }	right	bytes
 #6113	C5	local	struct S @[2] = { [0 ... 1] = { { 1, 2 }, 3 } }	right	bytes

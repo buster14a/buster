@@ -12,7 +12,8 @@
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
 // address as a name and an offset), what the program printed in a matrix that runs, or `broken: ...`. CLANG links those.
-// A program can also have crashed (`ends: ...`), or not have answered the same twice (`unsteady`).
+// `5` is a number of four bytes, `5 (8 bytes)` one of eight. Every program runs twice: it can have crashed (`ends: ...`), or
+// not have answered the same (`unsteady`).
 // Where the right answer is a refusal, a driver that accepts the unit answers `accepted`: its value would mean nothing.
 //
 // EXPECTED holds both compilers' answers for every cell, `CLANG || GCC` where they differ. PICKS, kept by hand, says for
@@ -477,7 +478,8 @@ static Elf64_Sym sema_find_s(const SemaObject* o)
     return s;
 }
 
-// The value of the object's `s`: a number of 1, 2, 4 or 8 bytes, or its bytes, with an address where one is relocated.
+// The value of the object's `s`: a number of 1, 2, 4 or 8 bytes, or its bytes, with an address where one is relocated. A
+// number says its size unless it has an int's, so that equal values in objects of other sizes are other answers.
 static void sema_answer(const uint8_t* bytes, size_t size, SemaText* text)
 {
     const SemaObject o = sema_object(bytes, size);
@@ -500,7 +502,7 @@ static void sema_answer(const uint8_t* bytes, size_t size, SemaText* text)
         }
         Elf64_Rela rela;
         bool relocated = false;
-        for (uint64_t at = 0u; at < s.st_size && !relocated; at += 4u)
+        for (uint64_t at = 0u; at < s.st_size && !relocated; at += 1u)
         {
             relocated = sema_relocation(&o, s.st_shndx, s.st_value + at, &rela);
         }
@@ -514,26 +516,39 @@ static void sema_answer(const uint8_t* bytes, size_t size, SemaText* text)
             int64_t wide = 0;
             memcpy(&wide, value, (size_t)s.st_size);
             const uint32_t shift = 64u - 8u * (uint32_t)s.st_size;
-            snprintf(text->bytes, sizeof(text->bytes), "%lld", (long long)((int64_t)((uint64_t)wide << shift) >> shift));
+            char number_text[48];
+            snprintf(number_text, sizeof(number_text), "%lld", (long long)((int64_t)((uint64_t)wide << shift) >> shift));
+            sema_put(&out, number_text, strlen(number_text));
+            if (s.st_size != 4u)
+            {
+                snprintf(number_text, sizeof(number_text), " (%u byte%s)", (unsigned)s.st_size, s.st_size == 1u ? "" : "s");
+                sema_put(&out, number_text, strlen(number_text));
+            }
         }
         else
         {
             text->bytes[0] = '\0';
             sema_put(&out, "{", 1u);
             uint64_t at = 0u;
+            bool behind_address = false;
             while (at < s.st_size)
             {
-                if ((at & 3u) == 0u && sema_relocation(&o, s.st_shndx, s.st_value + at, &rela))
+                if (sema_relocation(&o, s.st_shndx, s.st_value + at, &rela))
                 {
+                    // An address fills eight bytes, and the object can be too short for it.
+                    const bool fits = s.st_size - at >= 8u;
                     sema_put(&out, " ", 1u);
                     sema_put_address(&o, &rela, &out);
+                    sema_put(&out, " past the end", fits ? 0u : 13u);
+                    behind_address = true;
                     at += 8u;
                 }
                 else
                 {
                     char hex[4];
-                    snprintf(hex, sizeof(hex), "%s%02x", (at & 7u) == 0u ? " " : "", value[at]);
+                    snprintf(hex, sizeof(hex), "%s%02x", (at & 7u) == 0u || behind_address ? " " : "", value[at]);
                     sema_put(&out, hex, strlen(hex));
+                    behind_address = false;
                     at += 1u;
                 }
             }
@@ -604,9 +619,10 @@ static void sema_run_once(const char* const* run, const char* log, SemaText* out
     free(text);
 }
 
-// Links the object and runs it. A program that isn't right runs again, with a larger environment and so with its stack in
-// another place: if it doesn't answer the same, it prints an address or what was left in memory, and the answer is `unsteady`.
-static void sema_run_program(const SemaDriver* driver, const char* object, const char* program, const char* log, const char* right, SemaText* out)
+// Links the object and runs it twice, the second time with a larger environment and so with its stack in another place. A
+// program that doesn't answer the same prints an address or what was left in memory, and is right by luck at best: the
+// answer is `unsteady`. That holds for a driver's programs and for the reference compilers'.
+static void sema_run_program(const SemaDriver* driver, const char* object, const char* program, const char* log, SemaText* out)
 {
     const char* const link[] = {
         driver->linker,
@@ -619,6 +635,9 @@ static void sema_run_program(const SemaDriver* driver, const char* object, const
         NULL,
     };
     const char* const run[] = {
+        "env",
+        "-u",
+        "WF_SEMA",
         program,
         NULL,
     };
@@ -635,15 +654,12 @@ static void sema_run_program(const SemaDriver* driver, const char* object, const
     }
     else
     {
+        SemaText second = { { 0 } };
         sema_run_once(run, log, out);
-        if (right != NULL && strcmp(out->bytes, right) != 0)
+        sema_run_once(again, log, &second);
+        if (strcmp(second.bytes, out->bytes) != 0)
         {
-            SemaText second = { { 0 } };
-            sema_run_once(again, log, &second);
-            if (strcmp(second.bytes, out->bytes) != 0)
-            {
-                snprintf(out->bytes, sizeof(out->bytes), "unsteady");
-            }
+            snprintf(out->bytes, sizeof(out->bytes), "unsteady");
         }
     }
 }
@@ -688,7 +704,7 @@ static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job
     }
     else if (status == 0 && bytes != NULL && runs)
     {
-        sema_run_program(driver, object, program, log, right, out);
+        sema_run_program(driver, object, program, log, out);
     }
     else if (status == 0 && bytes != NULL)
     {
@@ -1547,6 +1563,12 @@ static SemaText* sema_reference(const char* path, const char* clang, uint32_t jo
     return result;
 }
 
+// Whether a reference compiler's answer can be frozen: there is one, and its program ended well and answered the same twice.
+static bool sema_usable(const char* answer)
+{
+    return answer[0] != '\0' && !sema_starts_with(answer, "ends: ") && !sema_starts_with(answer, "broken") && strcmp(answer, "unsteady") != 0;
+}
+
 static int sema_refresh(const char* clang, const char* gcc, const char* path, const char* picks_path, uint32_t jobs)
 {
     const uint32_t total = sema_matrix_base(BUSTER_SEMA_MATRICES);
@@ -1560,8 +1582,8 @@ static int sema_refresh(const char* clang, const char* gcc, const char* path, co
     for (uint32_t i = 0u; b != NULL && keep != NULL && picked != NULL && i < total; i += 1u)
     {
         keep[i] = true;
-        const bool ends = sema_starts_with(a[i].bytes, "ends: ") || sema_starts_with(b[i].bytes, "ends: ");
-        const bool bad = ends || sema_starts_with(a[i].bytes, "broken") || sema_starts_with(b[i].bytes, "broken") || strlen(a[i].bytes) + strlen(b[i].bytes) + sizeof(BUSTER_SEMA_OR) > sizeof(a[i].bytes);
+        const bool fits = strlen(a[i].bytes) + strlen(b[i].bytes) + sizeof(BUSTER_SEMA_OR) <= sizeof(a[i].bytes);
+        const bool bad = !sema_usable(a[i].bytes) || !sema_usable(b[i].bytes) || !fits;
         if (bad)
         {
             broken += 1u;
@@ -1663,6 +1685,8 @@ static bool sema_test_judge(void)
     ok = sema_expect(sema_verdict(BUSTER_SEMA_WRONG_VALUE, "3", "2") == BUSTER_SEMA_CHANGED, "a listed one that is wrong in another way must fail") && ok;
     ok = sema_expect(sema_verdict(BUSTER_SEMA_ACCEPTED_RIGHT, "1", "2") == BUSTER_SEMA_FIXED, "a listed one that is right must fail") && ok;
     ok = sema_expect(sema_verdict(BUSTER_SEMA_BROKEN, "broken: x", "broken: x") == BUSTER_SEMA_NEW, "a broken cell must fail even when it is listed") && ok;
+    ok = sema_expect(sema_usable("7") && sema_usable("refused"), "a value and a refusal must be frozen") && ok;
+    ok = sema_expect(!sema_usable("ends: exit 3") && !sema_usable("broken: x") && !sema_usable("unsteady") && !sema_usable(""), "a crash, an unsteady answer and no answer must not be frozen") && ok;
     return ok;
 }
 
@@ -1754,12 +1778,27 @@ static int sema_self_test(const char* clang)
     ok = sema_answers(clang, clang, dir, "const char *s = \"abc\" + 1;\n", false, NULL, "{ &\"bc\" }") && ok;
     ok = sema_answers(clang, clang, dir, "int *s = (int[]){ 5, 6 };\n", false, NULL, "{ &<05000000> }") && ok;
     ok = sema_answers(clang, clang, dir, "struct { long c; int *p; } s = { 1, 0 };\n", false, NULL, "{ 0100000000000000 0000000000000000 }") && ok;
+    // Equal values in objects of other sizes are other answers, also for a static without a symbol of its name.
+    ok = sema_answers(clang, clang, dir, "int s = 5;\n", false, NULL, "5") && ok;
+    ok = sema_answers(clang, clang, dir, "signed char s = 5;\n", false, NULL, "5 (1 byte)") && ok;
+    ok = sema_answers(clang, clang, dir, "short s = 5;\n", false, NULL, "5 (2 bytes)") && ok;
+    ok = sema_answers(clang, clang, dir, "long s = 5;\n", false, NULL, "5 (8 bytes)") && ok;
+    ok = sema_answers(clang, clang, dir, "void *f(void) { static short t = 5; return &t; }\n", false, NULL, "5 (2 bytes)") && ok;
+    ok = sema_answers(clang, clang, dir, "void *f(void) { static long t; return &t; }\n", false, NULL, "0 (8 bytes)") && ok;
+    ok = sema_answers(clang, clang, dir, "void *f(void) { static char t; return &t; }\n", false, NULL, "0 (1 byte)") && ok;
+    // An address needs eight bytes, wherever it starts.
+    ok = sema_answers(clang, clang, dir, "int x; struct __attribute__((packed)) { char c; int *p; char d; } s = { 1, &x, 2 };\n", false, NULL, "{ 01 &x 02 }") && ok;
+    ok = sema_answers(clang, clang, dir, "int x; __asm__(\".data\\n.globl s\\n.type s, @object\\n.size s, 4\\ns: .quad x\\n\");\n", false, NULL, "{ &x past the end }") && ok;
     ok = sema_answers(clang, clang, dir, "int printf(const char *, ...);\nint main(void) { printf(\"7\\n\"); return 0; }\n", true, NULL, "7") && ok;
     ok = sema_answers(clang, clang, dir, "int printf(const char *, ...);\nint main(void) { printf(\"7\\n\"); return 3; }\n", true, NULL, "ends: exit 3") && ok;
     ok = sema_answers(clang, clang, dir, "int printf(const char *, ...);\nint main(void) { printf(\"7\"); return 0; }\n", true, NULL, "ends: incomplete output") && ok;
     ok = sema_answers(clang, clang, dir, "int main(void) { __builtin_trap(); }\n", true, NULL, "ends: signal 4") && ok;
     ok = sema_answers(clang, clang, dir, "int main(void) { __builtin_trap(); }\n", true, "7", "ends: signal 4") && ok;
     ok = sema_answers(clang, clang, dir, "int printf(const char *, ...);\nint main(void) { int a; printf(\"%p\\n\", (void *)&a); return 0; }\n", true, "7", "unsteady") && ok;
+    // Right the first time and wrong the second: judged against the right answer, and as a reference that has none yet.
+    const char* const changes = "int printf(const char *, ...);\nchar *getenv(const char *);\nint main(void) { printf(\"%d\\n\", getenv(\"WF_SEMA\") == 0 ? 7 : 8); return 0; }\n";
+    ok = sema_answers(clang, clang, dir, changes, true, "7", "unsteady") && ok;
+    ok = sema_answers(clang, clang, dir, changes, true, NULL, "unsteady") && ok;
     ok = sema_answers(clang, clang, dir, "int nowhere(void);\nint main(void) { return nowhere(); }\n", true, NULL, "broken: does not link") && ok;
     sema_remove_files(dir, 0u);
     (void)rmdir(dir);

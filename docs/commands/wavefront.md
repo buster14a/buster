@@ -3536,11 +3536,12 @@ tested whole. Each cell is a unit of its own, and its answer is the refusal or t
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 21,248 cells in 17 matrices, and judges each cell for itself. A cell is a
-unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints.
+`wf_sema` therefore crosses forms with places, 22,548 cells in 19 matrices, and judges each cell for itself. A cell is a
+unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
+unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both. They take 9 and 15 seconds on four CPUs. clang only links the 311 programs.
+  both. They take 13 and 24 seconds on four CPUs. clang only links the 394 programs.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |
@@ -3558,11 +3559,12 @@ unit of its own, and its answer is the refusal, the value of its `s`, or what th
 - **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
 - **`wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]`** prints a cell's unit, with the names that a report gives.
 - **To add a form or a place,** edit the tables in `wf_sema_cells.c` and run
-  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about two minutes. It
+  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four minutes. It
   fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
   at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
-- **A program that is wrong runs twice,** with its stack in another place the second time. If the answers differ, as an address
-  does, the answer is `unsteady`.
+- **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does or
+  what was left in memory, the answer is `unsteady`, also where the first one was right. `--refresh` runs the compilers'
+  programs twice too, and freezes no such answer.
 
 ## C17 diagnostic pairs (#5636)
 

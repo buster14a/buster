@@ -69,6 +69,8 @@ gcc	names	int *restrict f(void); int *f(void);	file	-	C17 6.7.6.3p5 (DR 423): a 
 clang	names	int g(void) { return f(); } int f(void);	file	-	C17 6.5.1p2: a name needs a declaration before its use
 //
 // Integer constants.
+gcc	const	(_Bool)2.5	*	-	C17 6.6p6: a cast may convert a floating constant, and `_Bool` takes any value
+gcc	const	1 ? 3 : (int)1e30	*	-	C17 6.6p6: a cast may convert a floating constant; it isn't evaluated, so the value needn't fit
 clang	const	*	aligned	-	an attribute's argument needs an accepted constant, as `_Alignas` does; gcc folds
 clang	const	*	vector-size	-	an attribute's argument needs an accepted constant, as `_Alignas` does; gcc folds
 clang	const	*	assert	-	`e || 1` needs e's value first; gcc drops e
@@ -77,6 +79,16 @@ clang	const	*	extern-extent	-	C17 allows no variable length here, so a known val
 clang	const	*	member-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
 clang	const	*	initialized-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
 clang	const	*	literal-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	(_Bool)1e400	*	-	C17 6.4.4p2: a constant has to be in its type's range
+clang	const	(int)2.9i	*	-	C17 has no imaginary constant, so the cast isn't of a floating constant
+clang	const	1 << 31 < 0	*	-	a shift out of range is accepted, marked as an extension
+clang	const	__builtin_offsetof(struct S, a[z])	*	-	a subscript in `offsetof` only needs a value
+clang	const	__builtin_offsetof(struct S, a[(0, 1)])	*	-	a subscript in `offsetof` only needs a value
+clang	const	__builtin_popcount(k4)	*	-	a builtin's operand only needs a value
+clang	const	__builtin_constant_p(3) ?: x	*	-	only `c ? a : b` lets a `__builtin_constant_p` choose the operand that counts
+clang	const	(int)__builtin_constant_p(x) ? x : 5	*	-	a cast of `__builtin_constant_p` still chooses the operand that counts
+clang	const	__builtin_constant_p(x) ? x : k4	*	-	the operand that `__builtin_constant_p` chooses only needs a value
+clang	const	!__builtin_constant_p(x) ? 5 : x	extent	-	a size that isn't accepted takes no 0 from `__builtin_constant_p` of something that isn't constant
 clang	const	(1, 2)	*	-	a comma folds, marked as an extension
 clang	const	x * 0	*	-	a variable has no value, whatever it is multiplied by
 clang	const	0 * (1 << 99)	*	-	an operand out of range is accepted, marked as an extension
@@ -121,3 +133,9 @@ clang	init	int @ = ((struct S){ { 4, 5 }, 6 }).b	*	-	a compound literal can be r
 clang	init	int @ = (1, 2)	*	-	a comma folds
 clang	local	int @[2] = (int[]){ 7, 8 }	bytes	-	an array takes a compound literal of its type; C17 6.7.9p16 has no such initializer
 gcc	local	int @[3] = { [0 ... 2] = fn() }	bytes	-	GNU C evaluates a range's value once; clang can't compile one with a side effect
+//
+// Declarations that come later, and sizes that are computed.
+clang	when	const int k = 3, then weak	read-again	-	a `const` object's value is settled where it is defined, and `weak` comes later
+gcc	when	&w != 0, then weak	*	-	the object file binds w weak wherever the attribute stands, so its address can be null
+clang	evaluates	void h(b) int b[f()]; { }	calls	-	C17 6.9.1p10: a definition computes its parameters' sizes on entry
+gcc	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	calls	-	GNU C doesn't evaluate the operand

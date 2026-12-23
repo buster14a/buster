@@ -3,7 +3,7 @@
 // gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
 // MATRIX ROW ANSWER PLACE..., or MATRIX ROW PLACE ANSWER OTHER_ROW... where rows are crossed, `*` for the other rows not
 // named. `CLANG || GCC`: they differ, and picks.tsv says which is right.
-// tables 5d1a59728445fe7d
+// tables 6ae0f2ee6b4e35c8
 decl	int @	1004	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	typeof	compound-literal
 decl	int @	1	prototype	abstract-prototype	returned	cast	association	va-arg
 decl	int @	4	sizeof	alignof
@@ -2676,282 +2676,391 @@ visible	x[] then x[3]	12	both-at-file	in-the-block
 visible	x[] then x[3]	refused	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
 visible	x[3] then x[]	12	both-at-file	in-the-block	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
 visible	x[] then x[]	refused	both-at-file	in-the-block	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
-const	0	0	enum	int	long	double	bool	block-static
+when	sizeof(*p), struct S completed	8	before
+when	sizeof(*p), struct S completed	refused	after	after-a-held-back-one	read-again
+when	p->b, struct S completed	4	before
+when	p->b, struct S completed	refused	after	after-a-held-back-one	read-again
+when	offsetof, struct S completed	4	before
+when	offsetof, struct S completed	refused	after	after-a-held-back-one	read-again
+when	_Alignof, struct S completed	4	before
+when	_Alignof, struct S completed	refused	after	after-a-held-back-one	read-again
+when	struct S * is itself, struct S completed	7	before	after	after-a-held-back-one	read-again
+when	enum E * and unsigned *, enum E completed	7	before
+when	enum E * and unsigned *, enum E completed	8	after	after-a-held-back-one	read-again
+when	sizeof(*e), enum E completed	4	before
+when	sizeof(*e), enum E completed	refused	after	after-a-held-back-one	read-again
+when	a struct's body, enum E completed	2	before	after	after-a-held-back-one	read-again
+when	a prototype, enum E completed	7	before	after	after-a-held-back-one	read-again
+when	int a[], then a[3]	12	before
+when	int a[], then a[3]	refused	after	after-a-held-back-one	read-again
+when	int (*r)[], then (*r)[3]	12	before
+when	int (*r)[], then (*r)[3]	refused	after	after-a-held-back-one	read-again
+when	int h(), then h(int)	refused	before
+when	int h(), then h(int)	4	after	after-a-held-back-one	read-again
+when	int (*q)(), then (*q)(int)	7	before
+when	int (*q)(), then (*q)(int)	refused	after	after-a-held-back-one	read-again
+when	const int k, then its value	3	before
+when	const int k, then its value	refused	after	after-a-held-back-one	read-again
+when	const int k = 3, then weak	3	before	after	after-a-held-back-one
+when	const int k = 3, then weak	3 || refused	read-again
+when	&w != 0, then weak	refused	before	after-a-held-back-one
+when	&w != 0, then weak	1 || refused	after	read-again
+when	int x, then aligned	64	before
+when	int x, then aligned	4	after	after-a-held-back-one	read-again
+when	typedef int T, then aligned	64	before
+when	typedef int T, then aligned	4	after	after-a-held-back-one	read-again
+when	a new enumerator	3	before
+when	a new enumerator	refused	after	after-a-held-back-one	read-again
+when	a new typedef	4	before
+when	a new typedef	refused	after	after-a-held-back-one	read-again
+when	a new struct	4	before
+when	a new struct	refused	after	after-a-held-back-one	read-again
+const	0	0	enum	int	block-static
 const	0	1	case	assert	null	constant-p
 const	0	refused	width
 const	0	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	0	256	designator
+const	0	256 (2 bytes)	designator
 const	0	2	chosen
 const	0	8	alignas	aligned	vector-size
-const	5	5	enum	int	long	block-static
-const	5	1	case	assert	chosen	bool	constant-p
-const	5	31	width
+const	0	0 (8 bytes)	long	double
+const	0	0 (1 byte)	bool
+const	5	5	enum	int	block-static
+const	5	1	case	assert	chosen	constant-p
+const	5	31 (8 bytes)	width
 const	5	105	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	5	{ 00000000000001 }	designator
 const	5	2	null
 const	5	8	alignas	aligned	vector-size
-const	5	4617315517961601024	double
-const	-1	-1	enum	int	long	block-static
-const	-1	1	case	assert	chosen	bool	constant-p
+const	5	5 (8 bytes)	long
+const	5	4617315517961601024 (8 bytes)	double
+const	5	1 (1 byte)	bool
+const	-1	-1	enum	int	block-static
+const	-1	1	case	assert	chosen	constant-p
 const	-1	refused	width
 const	-1	99	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	-1	{ 0000000000000000 01 }	designator
 const	-1	2	null
 const	-1	16	alignas	aligned	vector-size
-const	-1	-4616189618054758400	double
-const	2 - 2	0	enum	int	long	double	bool	block-static
+const	-1	-1 (8 bytes)	long
+const	-1	-4616189618054758400 (8 bytes)	double
+const	-1	1 (1 byte)	bool
+const	2 - 2	0	enum	int	block-static
 const	2 - 2	1	case	assert	null	constant-p
 const	2 - 2	refused	width
 const	2 - 2	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	2 - 2	256	designator
+const	2 - 2	256 (2 bytes)	designator
 const	2 - 2	2	chosen
 const	2 - 2	8	alignas	aligned	vector-size
-const	2 - 1	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	2 - 2	0 (8 bytes)	long	double
+const	2 - 2	0 (1 byte)	bool
+const	2 - 1	1	enum	case	assert	chosen	int	block-static	constant-p
+const	2 - 1	1 (8 bytes)	width	long
 const	2 - 1	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	2 - 1	{ 000001 }	designator
 const	2 - 1	2	null
 const	2 - 1	8	alignas	aligned	vector-size
-const	2 - 1	4607182418800017408	double
-const	1 + 2 * 3	7	enum	int	long	block-static
-const	1 + 2 * 3	1	case	assert	chosen	bool	constant-p
-const	1 + 2 * 3	127	width
+const	2 - 1	4607182418800017408 (8 bytes)	double
+const	2 - 1	1 (1 byte)	bool
+const	1 + 2 * 3	7	enum	int	block-static
+const	1 + 2 * 3	1	case	assert	chosen	constant-p
+const	1 + 2 * 3	127 (8 bytes)	width
 const	1 + 2 * 3	107	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	1 + 2 * 3	{ 0000000000000000 01 }	designator
 const	1 + 2 * 3	2	null
 const	1 + 2 * 3	8	alignas	aligned	vector-size
-const	1 + 2 * 3	4619567317775286272	double
-const	-7 / 2	-3	enum	int	long	block-static
-const	-7 / 2	1	case	assert	chosen	bool	constant-p
+const	1 + 2 * 3	7 (8 bytes)	long
+const	1 + 2 * 3	4619567317775286272 (8 bytes)	double
+const	1 + 2 * 3	1 (1 byte)	bool
+const	-7 / 2	-3	enum	int	block-static
+const	-7 / 2	1	case	assert	chosen	constant-p
 const	-7 / 2	refused	width
 const	-7 / 2	97	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	-7 / 2	{ 00000000000001 }	designator
 const	-7 / 2	2	null
 const	-7 / 2	16	alignas	aligned	vector-size
-const	-7 / 2	-4609434218613702656	double
-const	-7 % 3	-1	enum	int	long	block-static
-const	-7 % 3	1	case	assert	chosen	bool	constant-p
+const	-7 / 2	-3 (8 bytes)	long
+const	-7 / 2	-4609434218613702656 (8 bytes)	double
+const	-7 / 2	1 (1 byte)	bool
+const	-7 % 3	-1	enum	int	block-static
+const	-7 % 3	1	case	assert	chosen	constant-p
 const	-7 % 3	refused	width
 const	-7 % 3	99	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	-7 % 3	{ 0000000000000000 01 }	designator
 const	-7 % 3	2	null
 const	-7 % 3	16	alignas	aligned	vector-size
-const	-7 % 3	-4616189618054758400	double
-const	1 << 3	8	enum	int	long	block-static
-const	1 << 3	1	case	assert	chosen	bool	constant-p
-const	1 << 3	255	width
+const	-7 % 3	-1 (8 bytes)	long
+const	-7 % 3	-4616189618054758400 (8 bytes)	double
+const	-7 % 3	1 (1 byte)	bool
+const	1 << 3	8	enum	int	block-static
+const	1 << 3	1	case	assert	chosen	constant-p
+const	1 << 3	255 (8 bytes)	width
 const	1 << 3	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	1 << 3	256	designator
+const	1 << 3	256 (2 bytes)	designator
 const	1 << 3	2	null
 const	1 << 3	16	alignas	aligned	vector-size
-const	1 << 3	4620693217682128896	double
-const	~0 & 7	7	enum	int	long	block-static
-const	~0 & 7	1	case	assert	chosen	bool	constant-p
-const	~0 & 7	127	width
+const	1 << 3	8 (8 bytes)	long
+const	1 << 3	4620693217682128896 (8 bytes)	double
+const	1 << 3	1 (1 byte)	bool
+const	~0 & 7	7	enum	int	block-static
+const	~0 & 7	1	case	assert	chosen	constant-p
+const	~0 & 7	127 (8 bytes)	width
 const	~0 & 7	107	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	~0 & 7	{ 0000000000000000 01 }	designator
 const	~0 & 7	2	null
 const	~0 & 7	8	alignas	aligned	vector-size
-const	~0 & 7	4619567317775286272	double
-const	5 > 3	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	~0 & 7	7 (8 bytes)	long
+const	~0 & 7	4619567317775286272 (8 bytes)	double
+const	~0 & 7	1 (1 byte)	bool
+const	5 > 3	1	enum	case	assert	chosen	int	block-static	constant-p
+const	5 > 3	1 (8 bytes)	width	long
 const	5 > 3	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	5 > 3	{ 000001 }	designator
 const	5 > 3	2	null
 const	5 > 3	8	alignas	aligned	vector-size
-const	5 > 3	4607182418800017408	double
-const	!0	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	5 > 3	4607182418800017408 (8 bytes)	double
+const	5 > 3	1 (1 byte)	bool
+const	!0	1	enum	case	assert	chosen	int	block-static	constant-p
+const	!0	1 (8 bytes)	width	long
 const	!0	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	!0	{ 000001 }	designator
 const	!0	2	null
 const	!0	8	alignas	aligned	vector-size
-const	!0	4607182418800017408	double
-const	1 ? 2 : 3	2	enum	null	int	long	block-static
-const	1 ? 2 : 3	1	case	assert	chosen	bool	constant-p
-const	1 ? 2 : 3	3	width
+const	!0	4607182418800017408 (8 bytes)	double
+const	!0	1 (1 byte)	bool
+const	1 ? 2 : 3	2	enum	null	int	block-static
+const	1 ? 2 : 3	1	case	assert	chosen	constant-p
+const	1 ? 2 : 3	3 (8 bytes)	width
 const	1 ? 2 : 3	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	1 ? 2 : 3	16777216	designator
 const	1 ? 2 : 3	8	alignas	aligned	vector-size
-const	1 ? 2 : 3	4611686018427387904	double
-const	0 ?: 3	3	enum	int	long	block-static
-const	0 ?: 3	1	case	assert	chosen	bool	constant-p
-const	0 ?: 3	7	width
+const	1 ? 2 : 3	2 (8 bytes)	long
+const	1 ? 2 : 3	4611686018427387904 (8 bytes)	double
+const	1 ? 2 : 3	1 (1 byte)	bool
+const	0 ?: 3	3	enum	int	block-static
+const	0 ?: 3	1	case	assert	chosen	constant-p
+const	0 ?: 3	7 (8 bytes)	width
 const	0 ?: 3	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	0 ?: 3	{ 0000000001 }	designator
 const	0 ?: 3	2	null
 const	0 ?: 3	8	alignas	aligned	vector-size
-const	0 ?: 3	4613937818241073152	double
-const	'a' - 'a'	0	enum	int	long	double	bool	block-static
+const	0 ?: 3	3 (8 bytes)	long
+const	0 ?: 3	4613937818241073152 (8 bytes)	double
+const	0 ?: 3	1 (1 byte)	bool
+const	'a' - 'a'	0	enum	int	block-static
 const	'a' - 'a'	1	case	assert	null	constant-p
 const	'a' - 'a'	refused	width
 const	'a' - 'a'	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	'a' - 'a'	256	designator
+const	'a' - 'a'	256 (2 bytes)	designator
 const	'a' - 'a'	2	chosen
 const	'a' - 'a'	8	alignas	aligned	vector-size
-const	E3	3	enum	int	long	block-static
-const	E3	1	case	assert	chosen	bool	constant-p
-const	E3	7	width
+const	'a' - 'a'	0 (8 bytes)	long	double
+const	'a' - 'a'	0 (1 byte)	bool
+const	E3	3	enum	int	block-static
+const	E3	1	case	assert	chosen	constant-p
+const	E3	7 (8 bytes)	width
 const	E3	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	E3	{ 0000000001 }	designator
 const	E3	2	null
 const	E3	8	alignas	aligned	vector-size
-const	E3	4613937818241073152	double
-const	sizeof(int)	4	enum	int	long	block-static
-const	sizeof(int)	1	case	assert	chosen	bool	constant-p
-const	sizeof(int)	15	width
+const	E3	3 (8 bytes)	long
+const	E3	4613937818241073152 (8 bytes)	double
+const	E3	1 (1 byte)	bool
+const	sizeof(int)	4	enum	int	block-static
+const	sizeof(int)	1	case	assert	chosen	constant-p
+const	sizeof(int)	15 (8 bytes)	width
 const	sizeof(int)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	sizeof(int)	{ 000000000001 }	designator
 const	sizeof(int)	2	null
 const	sizeof(int)	8	alignas	aligned	vector-size
-const	sizeof(int)	4616189618054758400	double
-const	sizeof(struct S) - 8	4	enum	int	long	block-static
-const	sizeof(struct S) - 8	1	case	assert	chosen	bool	constant-p
-const	sizeof(struct S) - 8	15	width
+const	sizeof(int)	4 (8 bytes)	long
+const	sizeof(int)	4616189618054758400 (8 bytes)	double
+const	sizeof(int)	1 (1 byte)	bool
+const	sizeof(struct S) - 8	4	enum	int	block-static
+const	sizeof(struct S) - 8	1	case	assert	chosen	constant-p
+const	sizeof(struct S) - 8	15 (8 bytes)	width
 const	sizeof(struct S) - 8	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	sizeof(struct S) - 8	{ 000000000001 }	designator
 const	sizeof(struct S) - 8	2	null
 const	sizeof(struct S) - 8	8	alignas	aligned	vector-size
-const	sizeof(struct S) - 8	4616189618054758400	double
-const	_Alignof(double)	8	enum	int	long	block-static
-const	_Alignof(double)	1	case	assert	chosen	bool	constant-p
-const	_Alignof(double)	255	width
+const	sizeof(struct S) - 8	4 (8 bytes)	long
+const	sizeof(struct S) - 8	4616189618054758400 (8 bytes)	double
+const	sizeof(struct S) - 8	1 (1 byte)	bool
+const	_Alignof(double)	8	enum	int	block-static
+const	_Alignof(double)	1	case	assert	chosen	constant-p
+const	_Alignof(double)	255 (8 bytes)	width
 const	_Alignof(double)	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	_Alignof(double)	256	designator
+const	_Alignof(double)	256 (2 bytes)	designator
 const	_Alignof(double)	2	null
 const	_Alignof(double)	16	alignas	aligned	vector-size
-const	_Alignof(double)	4620693217682128896	double
-const	(char)260	4	enum	int	long	block-static
-const	(char)260	1	case	assert	chosen	bool	constant-p
-const	(char)260	15	width
+const	_Alignof(double)	8 (8 bytes)	long
+const	_Alignof(double)	4620693217682128896 (8 bytes)	double
+const	_Alignof(double)	1 (1 byte)	bool
+const	(char)260	4	enum	int	block-static
+const	(char)260	1	case	assert	chosen	constant-p
+const	(char)260	15 (8 bytes)	width
 const	(char)260	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	(char)260	{ 000000000001 }	designator
 const	(char)260	2	null
 const	(char)260	8	alignas	aligned	vector-size
-const	(char)260	4616189618054758400	double
-const	(_Bool)5	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	(char)260	4 (8 bytes)	long
+const	(char)260	4616189618054758400 (8 bytes)	double
+const	(char)260	1 (1 byte)	bool
+const	(_Bool)5	1	enum	case	assert	chosen	int	block-static	constant-p
+const	(_Bool)5	1 (8 bytes)	width	long
 const	(_Bool)5	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	(_Bool)5	{ 000001 }	designator
 const	(_Bool)5	2	null
 const	(_Bool)5	8	alignas	aligned	vector-size
-const	(_Bool)5	4607182418800017408	double
-const	(int)2.9	2	enum	null	int	long	block-static
-const	(int)2.9	1	case	assert	chosen	bool	constant-p
-const	(int)2.9	3	width
+const	(_Bool)5	4607182418800017408 (8 bytes)	double
+const	(_Bool)5	1 (1 byte)	bool
+const	(int)2.9	2	enum	null	int	block-static
+const	(int)2.9	1	case	assert	chosen	constant-p
+const	(int)2.9	3 (8 bytes)	width
 const	(int)2.9	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	(int)2.9	16777216	designator
 const	(int)2.9	8	alignas	aligned	vector-size
-const	(int)2.9	4611686018427387904	double
-const	(int)(0.5 + 0.6)	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	(int)2.9	2 (8 bytes)	long
+const	(int)2.9	4611686018427387904 (8 bytes)	double
+const	(int)2.9	1 (1 byte)	bool
+const	(int)(0.5 + 0.6)	1	enum	case	assert	int	block-static	constant-p
+const	(int)(0.5 + 0.6)	1 (8 bytes)	width	long
 const	(int)(0.5 + 0.6)	101	extent
 const	(int)(0.5 + 0.6)	{ 000001 }	designator
 const	(int)(0.5 + 0.6)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	(int)(0.5 + 0.6)	2	null
 const	(int)(0.5 + 0.6)	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	(int)(0.5 + 0.6)	refused || 8	aligned	vector-size
-const	(int)(0.5 + 0.6)	4607182418800017408	double
-const	0.5 < 1	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	(int)(0.5 + 0.6)	4607182418800017408 (8 bytes)	double
+const	(int)(0.5 + 0.6)	1 (1 byte)	bool
+const	0.5 < 1	1	enum	case	assert	int	block-static	constant-p
+const	0.5 < 1	1 (8 bytes)	width	long
 const	0.5 < 1	101	extent
 const	0.5 < 1	{ 000001 }	designator
 const	0.5 < 1	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	0.5 < 1	2	null
 const	0.5 < 1	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	0.5 < 1	refused || 8	aligned	vector-size
-const	0.5 < 1	4607182418800017408	double
-const	(1, 2)	2 || refused	enum	int	long	block-static
-const	(1, 2)	1 || refused	case	assert	bool
-const	(1, 2)	3 || refused	width
+const	0.5 < 1	4607182418800017408 (8 bytes)	double
+const	0.5 < 1	1 (1 byte)	bool
+const	(1, 2)	2 || refused	enum	int	block-static
+const	(1, 2)	1 || refused	case	assert
+const	(1, 2)	3 (8 bytes) || refused	width
 const	(1, 2)	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	(1, 2)	16777216 || refused	designator
 const	(1, 2)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	(1, 2)	2	null
-const	(1, 2)	4611686018427387904 || refused	double
+const	(1, 2)	2 (8 bytes) || refused	long
+const	(1, 2)	4611686018427387904 (8 bytes) || refused	double
+const	(1, 2)	1 (1 byte) || refused	bool
 const	(1, 2)	1 || 0	constant-p
-const	1 ? 3 : (1 / 0)	3	enum	int	long	block-static
-const	1 ? 3 : (1 / 0)	1	case	assert	chosen	bool	constant-p
-const	1 ? 3 : (1 / 0)	7	width
+const	1 ? 3 : (1 / 0)	3	enum	int	block-static
+const	1 ? 3 : (1 / 0)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (1 / 0)	7 (8 bytes)	width
 const	1 ? 3 : (1 / 0)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	1 ? 3 : (1 / 0)	{ 0000000001 }	designator
 const	1 ? 3 : (1 / 0)	2	null
 const	1 ? 3 : (1 / 0)	8	alignas	aligned	vector-size
-const	1 ? 3 : (1 / 0)	4613937818241073152	double
-const	1 ? 3 : (0, 0)	3	enum	int	long	block-static
-const	1 ? 3 : (0, 0)	1	case	assert	chosen	bool	constant-p
-const	1 ? 3 : (0, 0)	7	width
+const	1 ? 3 : (1 / 0)	3 (8 bytes)	long
+const	1 ? 3 : (1 / 0)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (1 / 0)	1 (1 byte)	bool
+const	1 ? 3 : (0, 0)	3	enum	int	block-static
+const	1 ? 3 : (0, 0)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (0, 0)	7 (8 bytes)	width
 const	1 ? 3 : (0, 0)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	1 ? 3 : (0, 0)	{ 0000000001 }	designator
 const	1 ? 3 : (0, 0)	2	null
 const	1 ? 3 : (0, 0)	8	alignas	aligned	vector-size
-const	1 ? 3 : (0, 0)	4613937818241073152	double
-const	1 ? 3 : x	3	enum	int	long	block-static
-const	1 ? 3 : x	1	case	assert	bool	constant-p
-const	1 ? 3 : x	7	width
+const	1 ? 3 : (0, 0)	3 (8 bytes)	long
+const	1 ? 3 : (0, 0)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (0, 0)	1 (1 byte)	bool
+const	1 ? 3 : x	3	enum	int	block-static
+const	1 ? 3 : x	1	case	assert	constant-p
+const	1 ? 3 : x	7 (8 bytes)	width
 const	1 ? 3 : x	103	extent
 const	1 ? 3 : x	{ 0000000001 }	designator
 const	1 ? 3 : x	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	1 ? 3 : x	2	null
 const	1 ? 3 : x	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	1 ? 3 : x	refused || 8	aligned	vector-size
-const	1 ? 3 : x	4613937818241073152	double
-const	1 ? 3 : fv()	3	enum	int	long	block-static
-const	1 ? 3 : fv()	1	case	assert	bool	constant-p
-const	1 ? 3 : fv()	7	width
+const	1 ? 3 : x	3 (8 bytes)	long
+const	1 ? 3 : x	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : x	1 (1 byte)	bool
+const	1 ? 3 : fv()	3	enum	int	block-static
+const	1 ? 3 : fv()	1	case	assert	constant-p
+const	1 ? 3 : fv()	7 (8 bytes)	width
 const	1 ? 3 : fv()	103	extent
 const	1 ? 3 : fv()	{ 0000000001 }	designator
 const	1 ? 3 : fv()	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	1 ? 3 : fv()	2	null
 const	1 ? 3 : fv()	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	1 ? 3 : fv()	refused || 8	aligned	vector-size
-const	1 ? 3 : fv()	4613937818241073152	double
-const	1 ? 3 : (x = 1)	3	enum	int	long	block-static
-const	1 ? 3 : (x = 1)	1	case	assert	bool	constant-p
-const	1 ? 3 : (x = 1)	7	width
+const	1 ? 3 : fv()	3 (8 bytes)	long
+const	1 ? 3 : fv()	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : fv()	1 (1 byte)	bool
+const	1 ? 3 : (x = 1)	3	enum	int	block-static
+const	1 ? 3 : (x = 1)	1	case	assert	constant-p
+const	1 ? 3 : (x = 1)	7 (8 bytes)	width
 const	1 ? 3 : (x = 1)	103	extent
 const	1 ? 3 : (x = 1)	{ 0000000001 }	designator
 const	1 ? 3 : (x = 1)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	1 ? 3 : (x = 1)	2	null
 const	1 ? 3 : (x = 1)	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	1 ? 3 : (x = 1)	refused || 8	aligned	vector-size
-const	1 ? 3 : (x = 1)	4613937818241073152	double
-const	0 && x	0	enum	int	long	double	bool	block-static
+const	1 ? 3 : (x = 1)	3 (8 bytes)	long
+const	1 ? 3 : (x = 1)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (x = 1)	1 (1 byte)	bool
+const	0 && x	0	enum	int	block-static
 const	0 && x	1	case	assert	constant-p
 const	0 && x	refused	width	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	0 && x	100	extent
-const	0 && x	256	designator
+const	0 && x	256 (2 bytes)	designator
 const	0 && x	2	null
 const	0 && x	100 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	0 && x	refused || 8	aligned	vector-size
-const	0 && fv()	0	enum	int	long	double	bool	block-static
+const	0 && x	0 (8 bytes)	long	double
+const	0 && x	0 (1 byte)	bool
+const	0 && fv()	0	enum	int	block-static
 const	0 && fv()	1	case	assert	constant-p
 const	0 && fv()	refused	width	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	0 && fv()	100	extent
-const	0 && fv()	256	designator
+const	0 && fv()	256 (2 bytes)	designator
 const	0 && fv()	2	null
 const	0 && fv()	100 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	0 && fv()	refused || 8	aligned	vector-size
-const	0 && (1 / 0)	0	enum	int	long	double	bool	block-static
+const	0 && fv()	0 (8 bytes)	long	double
+const	0 && fv()	0 (1 byte)	bool
+const	0 && (1 / 0)	0	enum	int	block-static
 const	0 && (1 / 0)	1	case	assert	null	constant-p
 const	0 && (1 / 0)	refused	width
 const	0 && (1 / 0)	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	0 && (1 / 0)	256	designator
+const	0 && (1 / 0)	256 (2 bytes)	designator
 const	0 && (1 / 0)	2	chosen
 const	0 && (1 / 0)	8	alignas	aligned	vector-size
-const	1 || x	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	0 && (1 / 0)	0 (8 bytes)	long	double
+const	0 && (1 / 0)	0 (1 byte)	bool
+const	1 || x	1	enum	case	assert	int	block-static	constant-p
+const	1 || x	1 (8 bytes)	width	long
 const	1 || x	101	extent
 const	1 || x	{ 000001 }	designator
 const	1 || x	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	1 || x	2	null
 const	1 || x	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	1 || x	refused || 8	aligned	vector-size
-const	1 || x	4607182418800017408	double
+const	1 || x	4607182418800017408 (8 bytes)	double
+const	1 || x	1 (1 byte)	bool
 const	x	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	x	refused || 1	assert
 const	x	2	null
 const	x	0	constant-p
-const	x * 0	refused || 0	enum	int	long	double	bool	block-static
+const	x * 0	refused || 0	enum	int	block-static
 const	x * 0	refused || 1	case	assert
 const	x * 0	refused	width	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas
 const	x * 0	refused || 100	extent
-const	x * 0	refused || 256	designator
+const	x * 0	refused || 256 (2 bytes)	designator
 const	x * 0	2	null
 const	x * 0	refused || 8	aligned	vector-size
+const	x * 0	refused || 0 (8 bytes)	long	double
+const	x * 0	refused || 0 (1 byte)	bool
 const	x * 0	0 || 1	constant-p
 const	fv()	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	fv()	2	null
@@ -2959,100 +3068,123 @@ const	fv()	0	constant-p
 const	1 / 0	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	1 / 0	2	null
 const	1 / 0	0	constant-p
-const	0 * (1 << 99)	0	enum	int	long	double	bool	block-static
+const	0 * (1 << 99)	0	enum	int	block-static
 const	0 * (1 << 99)	1	case	assert	constant-p
 const	0 * (1 << 99)	refused	width
 const	0 * (1 << 99)	100 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	0 * (1 << 99)	256	designator
+const	0 * (1 << 99)	256 (2 bytes)	designator
 const	0 * (1 << 99)	2 || refused	chosen
 const	0 * (1 << 99)	1 || 2	null
 const	0 * (1 << 99)	8 || refused	alignas
 const	0 * (1 << 99)	8	aligned	vector-size
-const	__INT_MAX__ + 1 < 0	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	0 * (1 << 99)	0 (8 bytes)	long	double
+const	0 * (1 << 99)	0 (1 byte)	bool
+const	__INT_MAX__ + 1 < 0	1	enum	case	assert	int	block-static	constant-p
+const	__INT_MAX__ + 1 < 0	1 (8 bytes)	width	long
 const	__INT_MAX__ + 1 < 0	101 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__INT_MAX__ + 1 < 0	{ 000001 }	designator
 const	__INT_MAX__ + 1 < 0	1 || refused	chosen
 const	__INT_MAX__ + 1 < 0	2	null
 const	__INT_MAX__ + 1 < 0	8 || refused	alignas
 const	__INT_MAX__ + 1 < 0	8	aligned	vector-size
-const	__INT_MAX__ + 1 < 0	4607182418800017408	double
-const	(1l << 40) >> 38	4	enum	int	long	block-static
-const	(1l << 40) >> 38	1	case	assert	chosen	bool	constant-p
-const	(1l << 40) >> 38	15	width
+const	__INT_MAX__ + 1 < 0	4607182418800017408 (8 bytes)	double
+const	__INT_MAX__ + 1 < 0	1 (1 byte)	bool
+const	(1l << 40) >> 38	4	enum	int	block-static
+const	(1l << 40) >> 38	1	case	assert	chosen	constant-p
+const	(1l << 40) >> 38	15 (8 bytes)	width
 const	(1l << 40) >> 38	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	(1l << 40) >> 38	{ 000000000001 }	designator
 const	(1l << 40) >> 38	2	null
 const	(1l << 40) >> 38	8	alignas	aligned	vector-size
-const	(1l << 40) >> 38	4616189618054758400	double
-const	(int)(((__int128)1 << 70) >> 68)	4	enum	int	long	block-static
-const	(int)(((__int128)1 << 70) >> 68)	1	case	assert	chosen	bool	constant-p
-const	(int)(((__int128)1 << 70) >> 68)	15	width
+const	(1l << 40) >> 38	4 (8 bytes)	long
+const	(1l << 40) >> 38	4616189618054758400 (8 bytes)	double
+const	(1l << 40) >> 38	1 (1 byte)	bool
+const	(int)(((__int128)1 << 70) >> 68)	4	enum	int	block-static
+const	(int)(((__int128)1 << 70) >> 68)	1	case	assert	chosen	constant-p
+const	(int)(((__int128)1 << 70) >> 68)	15 (8 bytes)	width
 const	(int)(((__int128)1 << 70) >> 68)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	(int)(((__int128)1 << 70) >> 68)	{ 000000000001 }	designator
 const	(int)(((__int128)1 << 70) >> 68)	2	null
 const	(int)(((__int128)1 << 70) >> 68)	8	alignas	aligned	vector-size
-const	(int)(((__int128)1 << 70) >> 68)	4616189618054758400	double
-const	4294967296 >> 30	4	enum	int	long	block-static
-const	4294967296 >> 30	1	case	assert	chosen	bool	constant-p
-const	4294967296 >> 30	15	width
+const	(int)(((__int128)1 << 70) >> 68)	4 (8 bytes)	long
+const	(int)(((__int128)1 << 70) >> 68)	4616189618054758400 (8 bytes)	double
+const	(int)(((__int128)1 << 70) >> 68)	1 (1 byte)	bool
+const	4294967296 >> 30	4	enum	int	block-static
+const	4294967296 >> 30	1	case	assert	chosen	constant-p
+const	4294967296 >> 30	15 (8 bytes)	width
 const	4294967296 >> 30	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	4294967296 >> 30	{ 000000000001 }	designator
 const	4294967296 >> 30	2	null
 const	4294967296 >> 30	8	alignas	aligned	vector-size
-const	4294967296 >> 30	4616189618054758400	double
+const	4294967296 >> 30	4 (8 bytes)	long
+const	4294967296 >> 30	4616189618054758400 (8 bytes)	double
+const	4294967296 >> 30	1 (1 byte)	bool
 const	2.0	refused	enum	case	width	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	2.0	1	assert	bool	constant-p
-const	2.0	2	int	long	block-static
-const	2.0	4611686018427387904	double
+const	2.0	1	assert	constant-p
+const	2.0	2	int	block-static
+const	2.0	2 (8 bytes)	long
+const	2.0	4611686018427387904 (8 bytes)	double
+const	2.0	1 (1 byte)	bool
 const	"a"	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	double	block-static
 const	"a"	1	assert	constant-p
 const	"a"	2	null
 const	"a"	refused || { &"a" }	long
-const	"a"	1 || refused	bool
-const	"abc"[1] - 'a'	1 || refused	enum	case	width
-const	"abc"[1] - 'a'	1	assert	int	long	bool	block-static
+const	"a"	1 (1 byte) || refused	bool
+const	"abc"[1] - 'a'	1 || refused	enum	case
+const	"abc"[1] - 'a'	1 (8 bytes) || refused	width
+const	"abc"[1] - 'a'	1	assert	int	block-static
 const	"abc"[1] - 'a'	101 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	"abc"[1] - 'a'	{ 000001 } || refused	designator
 const	"abc"[1] - 'a'	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	"abc"[1] - 'a'	2	null
-const	"abc"[1] - 'a'	4607182418800017408	double
+const	"abc"[1] - 'a'	1 (8 bytes)	long
+const	"abc"[1] - 'a'	4607182418800017408 (8 bytes)	double
+const	"abc"[1] - 'a'	1 (1 byte)	bool
 const	"abc"[1] - 'a'	1 || 0	constant-p
-const	(int){ 3 }	3 || refused	enum	long
-const	(int){ 3 }	1 || refused	case	assert	bool
-const	(int){ 3 }	7 || refused	width
+const	(int){ 3 }	3 || refused	enum
+const	(int){ 3 }	1 || refused	case	assert
+const	(int){ 3 }	7 (8 bytes) || refused	width
 const	(int){ 3 }	103 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	(int){ 3 }	{ 0000000001 } || refused	designator
 const	(int){ 3 }	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	(int){ 3 }	2	null
 const	(int){ 3 }	3	int	block-static
-const	(int){ 3 }	4613937818241073152 || refused	double
+const	(int){ 3 }	3 (8 bytes) || refused	long
+const	(int){ 3 }	4613937818241073152 (8 bytes) || refused	double
+const	(int){ 3 }	1 (1 byte) || refused	bool
 const	(int){ 3 }	1 || 0	constant-p
-const	((struct S){ { 1, 2 }, 5 }).b	5 || refused	enum	int	long	block-static
-const	((struct S){ { 1, 2 }, 5 }).b	1 || refused	case	assert	bool
-const	((struct S){ { 1, 2 }, 5 }).b	31 || refused	width
+const	((struct S){ { 1, 2 }, 5 }).b	5 || refused	enum	int	block-static
+const	((struct S){ { 1, 2 }, 5 }).b	1 || refused	case	assert
+const	((struct S){ { 1, 2 }, 5 }).b	31 (8 bytes) || refused	width
 const	((struct S){ { 1, 2 }, 5 }).b	105 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	((struct S){ { 1, 2 }, 5 }).b	{ 00000000000001 } || refused	designator
 const	((struct S){ { 1, 2 }, 5 }).b	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	((struct S){ { 1, 2 }, 5 }).b	2	null
-const	((struct S){ { 1, 2 }, 5 }).b	4617315517961601024 || refused	double
+const	((struct S){ { 1, 2 }, 5 }).b	5 (8 bytes) || refused	long
+const	((struct S){ { 1, 2 }, 5 }).b	4617315517961601024 (8 bytes) || refused	double
+const	((struct S){ { 1, 2 }, 5 }).b	1 (1 byte) || refused	bool
 const	((struct S){ { 1, 2 }, 5 }).b	1 || 0	constant-p
-const	((struct S){ { 1, 2 }, 5 }).a[1]	2 || refused	enum	int	long	block-static
-const	((struct S){ { 1, 2 }, 5 }).a[1]	1 || refused	case	assert	bool
-const	((struct S){ { 1, 2 }, 5 }).a[1]	3 || refused	width
+const	((struct S){ { 1, 2 }, 5 }).a[1]	2 || refused	enum	int	block-static
+const	((struct S){ { 1, 2 }, 5 }).a[1]	1 || refused	case	assert
+const	((struct S){ { 1, 2 }, 5 }).a[1]	3 (8 bytes) || refused	width
 const	((struct S){ { 1, 2 }, 5 }).a[1]	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	((struct S){ { 1, 2 }, 5 }).a[1]	16777216 || refused	designator
 const	((struct S){ { 1, 2 }, 5 }).a[1]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	((struct S){ { 1, 2 }, 5 }).a[1]	2	null
-const	((struct S){ { 1, 2 }, 5 }).a[1]	4611686018427387904 || refused	double
+const	((struct S){ { 1, 2 }, 5 }).a[1]	2 (8 bytes) || refused	long
+const	((struct S){ { 1, 2 }, 5 }).a[1]	4611686018427387904 (8 bytes) || refused	double
+const	((struct S){ { 1, 2 }, 5 }).a[1]	1 (1 byte) || refused	bool
 const	((struct S){ { 1, 2 }, 5 }).a[1]	1 || 0	constant-p
-const	((const int[]){ 1, 2 })[1]	2 || refused	enum	int	long	block-static
-const	((const int[]){ 1, 2 })[1]	1 || refused	case	assert	bool
-const	((const int[]){ 1, 2 })[1]	3 || refused	width
+const	((const int[]){ 1, 2 })[1]	2 || refused	enum	int	block-static
+const	((const int[]){ 1, 2 })[1]	1 || refused	case	assert
+const	((const int[]){ 1, 2 })[1]	3 (8 bytes) || refused	width
 const	((const int[]){ 1, 2 })[1]	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	((const int[]){ 1, 2 })[1]	16777216 || refused	designator
 const	((const int[]){ 1, 2 })[1]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	((const int[]){ 1, 2 })[1]	2	null
-const	((const int[]){ 1, 2 })[1]	4611686018427387904 || refused	double
+const	((const int[]){ 1, 2 })[1]	2 (8 bytes) || refused	long
+const	((const int[]){ 1, 2 })[1]	4611686018427387904 (8 bytes) || refused	double
+const	((const int[]){ 1, 2 })[1]	1 (1 byte) || refused	bool
 const	((const int[]){ 1, 2 })[1]	1 || 0	constant-p
 const	((int[]){ 1, 2 })[1]	refused	enum	width	assert	extent	designator	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool
 const	((int[]){ 1, 2 })[1]	1 || refused	case
@@ -3065,40 +3197,48 @@ const	z	1 || refused	case
 const	z	refused	width	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	z	1	assert
 const	z	100 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	z	256 || refused	designator
+const	z	256 (2 bytes) || refused	designator
 const	z	2	null
-const	z	0	int	long	double	bool	block-static
+const	z	0	int	block-static
+const	z	0 (8 bytes)	long	double
+const	z	0 (1 byte)	bool
 const	z	1 || 0	constant-p
 const	k4	4 || refused	enum
 const	k4	1 || refused	case
-const	k4	15 || refused	width
-const	k4	1	assert	bool
+const	k4	15 (8 bytes) || refused	width
+const	k4	1	assert
 const	k4	104 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	k4	{ 000000000001 } || refused	designator
 const	k4	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	k4	2	null
-const	k4	4	int	long	block-static
-const	k4	4616189618054758400	double
+const	k4	4	int	block-static
+const	k4	4 (8 bytes)	long
+const	k4	4616189618054758400 (8 bytes)	double
+const	k4	1 (1 byte)	bool
 const	k4	1 || 0	constant-p
 const	sk	3 || refused	enum
 const	sk	1 || refused	case
-const	sk	7 || refused	width
-const	sk	1	assert	bool
+const	sk	7 (8 bytes) || refused	width
+const	sk	1	assert
 const	sk	103 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	sk	{ 0000000001 } || refused	designator
 const	sk	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	sk	2	null
-const	sk	3	int	long	block-static
-const	sk	4613937818241073152	double
+const	sk	3	int	block-static
+const	sk	3 (8 bytes)	long
+const	sk	4613937818241073152 (8 bytes)	double
+const	sk	1 (1 byte)	bool
 const	sk	1 || 0	constant-p
 const	vk	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	vk	2	null
 const	vk	0	constant-p
 const	wk	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	wk	refused || 1	assert	bool
+const	wk	refused || 1	assert
 const	wk	2	null
-const	wk	refused || 3	int	long	block-static
-const	wk	refused || 4613937818241073152	double
+const	wk	refused || 3	int	block-static
+const	wk	refused || 3 (8 bytes)	long
+const	wk	refused || 4613937818241073152 (8 bytes)	double
+const	wk	refused || 1 (1 byte)	bool
 const	wk	0	constant-p
 const	later	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	later	refused || 1	assert
@@ -3110,24 +3250,28 @@ const	tent	2	null
 const	tent	0	constant-p
 const	cs.b	6 || refused	enum
 const	cs.b	1 || refused	case
-const	cs.b	63 || refused	width
-const	cs.b	1	assert	bool
+const	cs.b	63 (8 bytes) || refused	width
+const	cs.b	1	assert
 const	cs.b	106 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	cs.b	72057594037927936 || refused	designator
+const	cs.b	72057594037927936 (8 bytes) || refused	designator
 const	cs.b	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	cs.b	2	null
-const	cs.b	6	int	long	block-static
-const	cs.b	4618441417868443648	double
+const	cs.b	6	int	block-static
+const	cs.b	6 (8 bytes)	long
+const	cs.b	4618441417868443648 (8 bytes)	double
+const	cs.b	1 (1 byte)	bool
 const	cs.b	1 || 0	constant-p
 const	cs.a[1]	2 || refused	enum
 const	cs.a[1]	1 || refused	case
-const	cs.a[1]	3 || refused	width
-const	cs.a[1]	1	assert	bool
+const	cs.a[1]	3 (8 bytes) || refused	width
+const	cs.a[1]	1	assert
 const	cs.a[1]	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	cs.a[1]	16777216 || refused	designator
 const	cs.a[1]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	cs.a[1]	2	null	int	long	block-static
-const	cs.a[1]	4611686018427387904	double
+const	cs.a[1]	2	null	int	block-static
+const	cs.a[1]	2 (8 bytes)	long
+const	cs.a[1]	4611686018427387904 (8 bytes)	double
+const	cs.a[1]	1 (1 byte)	bool
 const	cs.a[1]	1 || 0	constant-p
 const	cs.a[2]	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	cs.a[2]	refused || 1	assert
@@ -3135,39 +3279,45 @@ const	cs.a[2]	2	null
 const	cs.a[2]	0	constant-p
 const	*(&cs.b)	6 || refused	enum
 const	*(&cs.b)	1 || refused	case
-const	*(&cs.b)	63 || refused	width
-const	*(&cs.b)	1	assert	bool
+const	*(&cs.b)	63 (8 bytes) || refused	width
+const	*(&cs.b)	1	assert
 const	*(&cs.b)	106 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	*(&cs.b)	72057594037927936 || refused	designator
+const	*(&cs.b)	72057594037927936 (8 bytes) || refused	designator
 const	*(&cs.b)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	*(&cs.b)	2	null
-const	*(&cs.b)	6	int	long	block-static
-const	*(&cs.b)	4618441417868443648	double
+const	*(&cs.b)	6	int	block-static
+const	*(&cs.b)	6 (8 bytes)	long
+const	*(&cs.b)	4618441417868443648 (8 bytes)	double
+const	*(&cs.b)	1 (1 byte)	bool
 const	*(&cs.b)	1 || 0	constant-p
 const	*(cs.a + 2)	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	*(cs.a + 2)	refused || 1	assert
 const	*(cs.a + 2)	2	null
 const	*(cs.a + 2)	0	constant-p
-const	*(&cs.a[2] - 1)	2 || refused	enum	int	long	block-static
-const	*(&cs.a[2] - 1)	1 || refused	case	bool
-const	*(&cs.a[2] - 1)	3 || refused	width
+const	*(&cs.a[2] - 1)	2 || refused	enum	int	block-static
+const	*(&cs.a[2] - 1)	1 || refused	case
+const	*(&cs.a[2] - 1)	3 (8 bytes) || refused	width
 const	*(&cs.a[2] - 1)	1	assert
 const	*(&cs.a[2] - 1)	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	*(&cs.a[2] - 1)	16777216 || refused	designator
 const	*(&cs.a[2] - 1)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	*(&cs.a[2] - 1)	2	null
-const	*(&cs.a[2] - 1)	4611686018427387904 || refused	double
+const	*(&cs.a[2] - 1)	2 (8 bytes) || refused	long
+const	*(&cs.a[2] - 1)	4611686018427387904 (8 bytes) || refused	double
+const	*(&cs.a[2] - 1)	1 (1 byte) || refused	bool
 const	*(&cs.a[2] - 1)	1 || 0	constant-p
 const	(&cs)->b	6 || refused	enum
 const	(&cs)->b	1 || refused	case
-const	(&cs)->b	63 || refused	width
-const	(&cs)->b	1	assert	bool
+const	(&cs)->b	63 (8 bytes) || refused	width
+const	(&cs)->b	1	assert
 const	(&cs)->b	106 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	(&cs)->b	72057594037927936 || refused	designator
+const	(&cs)->b	72057594037927936 (8 bytes) || refused	designator
 const	(&cs)->b	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	(&cs)->b	2	null
-const	(&cs)->b	6	int	long	block-static
-const	(&cs)->b	4618441417868443648	double
+const	(&cs)->b	6	int	block-static
+const	(&cs)->b	6 (8 bytes)	long
+const	(&cs)->b	4618441417868443648 (8 bytes)	double
+const	(&cs)->b	1 (1 byte)	bool
 const	(&cs)->b	1 || 0	constant-p
 const	ms.b	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	ms.b	refused || 1	assert
@@ -3175,13 +3325,15 @@ const	ms.b	2	null
 const	ms.b	0	constant-p
 const	ca[1]	2 || refused	enum
 const	ca[1]	1 || refused	case
-const	ca[1]	3 || refused	width
-const	ca[1]	1	assert	bool
+const	ca[1]	3 (8 bytes) || refused	width
+const	ca[1]	1	assert
 const	ca[1]	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	ca[1]	16777216 || refused	designator
 const	ca[1]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	ca[1]	2	null	int	long	block-static
-const	ca[1]	4611686018427387904	double
+const	ca[1]	2	null	int	block-static
+const	ca[1]	2 (8 bytes)	long
+const	ca[1]	4611686018427387904 (8 bytes)	double
+const	ca[1]	1 (1 byte)	bool
 const	ca[1]	1 || 0	constant-p
 const	ca[3]	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	ca[3]	refused || 1	assert
@@ -3189,60 +3341,71 @@ const	ca[3]	2	null
 const	ca[3]	0	constant-p
 const	cu.i	5 || refused	enum
 const	cu.i	1 || refused	case
-const	cu.i	31 || refused	width
-const	cu.i	1	assert	bool
+const	cu.i	31 (8 bytes) || refused	width
+const	cu.i	1	assert
 const	cu.i	105 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	cu.i	{ 00000000000001 } || refused	designator
 const	cu.i	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	cu.i	2	null
-const	cu.i	5	int	long	block-static
-const	cu.i	4617315517961601024	double
+const	cu.i	5	int	block-static
+const	cu.i	5 (8 bytes)	long
+const	cu.i	4617315517961601024 (8 bytes)	double
+const	cu.i	1 (1 byte)	bool
 const	cu.i	1 || 0	constant-p
 const	(int)cu.f	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	(int)cu.f	refused || 1	assert
 const	(int)cu.f	2	null
 const	(int)cu.f	0	constant-p
-const	ct[1] - 'a'	1 || refused	enum	case	width
-const	ct[1] - 'a'	1	assert	int	long	bool	block-static
+const	ct[1] - 'a'	1 || refused	enum	case
+const	ct[1] - 'a'	1 (8 bytes) || refused	width
+const	ct[1] - 'a'	1	assert	int	block-static
 const	ct[1] - 'a'	101 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	ct[1] - 'a'	{ 000001 } || refused	designator
 const	ct[1] - 'a'	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	ct[1] - 'a'	2	null
-const	ct[1] - 'a'	4607182418800017408	double
+const	ct[1] - 'a'	1 (8 bytes)	long
+const	ct[1] - 'a'	4607182418800017408 (8 bytes)	double
+const	ct[1] - 'a'	1 (1 byte)	bool
 const	ct[1] - 'a'	1 || 0	constant-p
 const	(int)cd	2 || refused	enum
 const	(int)cd	1 || refused	case
-const	(int)cd	3 || refused	width
-const	(int)cd	1	assert	bool
+const	(int)cd	3 (8 bytes) || refused	width
+const	(int)cd	1	assert
 const	(int)cd	102 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	(int)cd	16777216 || refused	designator
 const	(int)cd	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	(int)cd	2	null	int	long	block-static
-const	(int)cd	4611686018427387904	double
+const	(int)cd	2	null	int	block-static
+const	(int)cd	2 (8 bytes)	long
+const	(int)cd	4611686018427387904 (8 bytes)	double
+const	(int)cd	1 (1 byte)	bool
 const	(int)cd	1 || 0	constant-p
-const	*pk	6 || refused	enum	int	long	block-static
-const	*pk	1 || refused	case	bool
-const	*pk	63 || refused	width
+const	*pk	6 || refused	enum	int	block-static
+const	*pk	1 || refused	case
+const	*pk	63 (8 bytes) || refused	width
 const	*pk	1	assert
 const	*pk	106 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	*pk	72057594037927936 || refused	designator
+const	*pk	72057594037927936 (8 bytes) || refused	designator
 const	*pk	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	*pk	2	null
-const	*pk	4618441417868443648 || refused	double
+const	*pk	6 (8 bytes) || refused	long
+const	*pk	4618441417868443648 (8 bytes) || refused	double
+const	*pk	1 (1 byte) || refused	bool
 const	*pk	1 || 0	constant-p
 const	*pe	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	*pe	refused || 1	assert
 const	*pe	2	null
 const	*pe	0	constant-p
-const	*(int *)&k4	4 || refused	enum	int	long	block-static
-const	*(int *)&k4	1 || refused	case	bool
-const	*(int *)&k4	15 || refused	width
+const	*(int *)&k4	4 || refused	enum	int	block-static
+const	*(int *)&k4	1 || refused	case
+const	*(int *)&k4	15 (8 bytes) || refused	width
 const	*(int *)&k4	1	assert
 const	*(int *)&k4	104 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	*(int *)&k4	{ 000000000001 } || refused	designator
 const	*(int *)&k4	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 const	*(int *)&k4	2	null
-const	*(int *)&k4	4616189618054758400 || refused	double
+const	*(int *)&k4	4 (8 bytes) || refused	long
+const	*(int *)&k4	4616189618054758400 (8 bytes) || refused	double
+const	*(int *)&k4	1 (1 byte) || refused	bool
 const	*(int *)&k4	1 || 0	constant-p
 const	*(const unsigned *)&k4	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	*(const unsigned *)&k4	refused || 1	assert
@@ -3253,151 +3416,187 @@ const	*(const int *)&cs	refused || 1	assert
 const	*(const int *)&cs	2	null
 const	*(const int *)&cs	0	constant-p
 const	*(const int *)(const void *)&k4	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-const	*(const int *)(const void *)&k4	refused || 1	assert	bool
+const	*(const int *)(const void *)&k4	refused || 1	assert
 const	*(const int *)(const void *)&k4	2	null
-const	*(const int *)(const void *)&k4	refused || 4	int	long	block-static
-const	*(const int *)(const void *)&k4	refused || 4616189618054758400	double
+const	*(const int *)(const void *)&k4	refused || 4	int	block-static
+const	*(const int *)(const void *)&k4	refused || 4 (8 bytes)	long
+const	*(const int *)(const void *)&k4	refused || 4616189618054758400 (8 bytes)	double
+const	*(const int *)(const void *)&k4	refused || 1 (1 byte)	bool
 const	*(const int *)(const void *)&k4	0	constant-p
-const	_Generic(x, int: 4, default: fv())	4	enum	int	long	block-static
-const	_Generic(x, int: 4, default: fv())	1	case	assert	chosen	bool	constant-p
-const	_Generic(x, int: 4, default: fv())	15	width
+const	_Generic(x, int: 4, default: fv())	4	enum	int	block-static
+const	_Generic(x, int: 4, default: fv())	1	case	assert	chosen	constant-p
+const	_Generic(x, int: 4, default: fv())	15 (8 bytes)	width
 const	_Generic(x, int: 4, default: fv())	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	_Generic(x, int: 4, default: fv())	{ 000000000001 }	designator
 const	_Generic(x, int: 4, default: fv())	2	null
 const	_Generic(x, int: 4, default: fv())	8	alignas	aligned	vector-size
-const	_Generic(x, int: 4, default: fv())	4616189618054758400	double
-const	_Generic(0, long: 4, default: 5)	5	enum	int	long	block-static
-const	_Generic(0, long: 4, default: 5)	1	case	assert	chosen	bool	constant-p
-const	_Generic(0, long: 4, default: 5)	31	width
+const	_Generic(x, int: 4, default: fv())	4 (8 bytes)	long
+const	_Generic(x, int: 4, default: fv())	4616189618054758400 (8 bytes)	double
+const	_Generic(x, int: 4, default: fv())	1 (1 byte)	bool
+const	_Generic(0, long: 4, default: 5)	5	enum	int	block-static
+const	_Generic(0, long: 4, default: 5)	1	case	assert	chosen	constant-p
+const	_Generic(0, long: 4, default: 5)	31 (8 bytes)	width
 const	_Generic(0, long: 4, default: 5)	105	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	_Generic(0, long: 4, default: 5)	{ 00000000000001 }	designator
 const	_Generic(0, long: 4, default: 5)	2	null
 const	_Generic(0, long: 4, default: 5)	8	alignas	aligned	vector-size
-const	_Generic(0, long: 4, default: 5)	4617315517961601024	double
-const	__builtin_choose_expr(1, 4, fv())	4	enum	int	long	block-static
-const	__builtin_choose_expr(1, 4, fv())	1	case	assert	chosen	bool	constant-p
-const	__builtin_choose_expr(1, 4, fv())	15	width
+const	_Generic(0, long: 4, default: 5)	5 (8 bytes)	long
+const	_Generic(0, long: 4, default: 5)	4617315517961601024 (8 bytes)	double
+const	_Generic(0, long: 4, default: 5)	1 (1 byte)	bool
+const	__builtin_choose_expr(1, 4, fv())	4	enum	int	block-static
+const	__builtin_choose_expr(1, 4, fv())	1	case	assert	chosen	constant-p
+const	__builtin_choose_expr(1, 4, fv())	15 (8 bytes)	width
 const	__builtin_choose_expr(1, 4, fv())	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_choose_expr(1, 4, fv())	{ 000000000001 }	designator
 const	__builtin_choose_expr(1, 4, fv())	2	null
 const	__builtin_choose_expr(1, 4, fv())	8	alignas	aligned	vector-size
-const	__builtin_choose_expr(1, 4, fv())	4616189618054758400	double
-const	__builtin_constant_p(3)	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	__builtin_choose_expr(1, 4, fv())	4 (8 bytes)	long
+const	__builtin_choose_expr(1, 4, fv())	4616189618054758400 (8 bytes)	double
+const	__builtin_choose_expr(1, 4, fv())	1 (1 byte)	bool
+const	__builtin_constant_p(3)	1	enum	case	assert	chosen	int	block-static	constant-p
+const	__builtin_constant_p(3)	1 (8 bytes)	width	long
 const	__builtin_constant_p(3)	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_constant_p(3)	{ 000001 }	designator
 const	__builtin_constant_p(3)	2	null
 const	__builtin_constant_p(3)	8	alignas	aligned	vector-size
-const	__builtin_constant_p(3)	4607182418800017408	double
-const	__builtin_constant_p(x)	0	enum	int	long	double	bool	block-static
+const	__builtin_constant_p(3)	4607182418800017408 (8 bytes)	double
+const	__builtin_constant_p(3)	1 (1 byte)	bool
+const	__builtin_constant_p(x)	0	enum	int	block-static
 const	__builtin_constant_p(x)	1	case	assert	null	constant-p
 const	__builtin_constant_p(x)	refused	width
 const	__builtin_constant_p(x)	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	__builtin_constant_p(x)	256	designator
+const	__builtin_constant_p(x)	256 (2 bytes)	designator
 const	__builtin_constant_p(x)	2	chosen
 const	__builtin_constant_p(x)	8	alignas	aligned	vector-size
-const	__builtin_constant_p(x) ? x : 5	5	enum	int	long	block-static
-const	__builtin_constant_p(x) ? x : 5	1	case	assert	chosen	bool	constant-p
-const	__builtin_constant_p(x) ? x : 5	31	width
+const	__builtin_constant_p(x)	0 (8 bytes)	long	double
+const	__builtin_constant_p(x)	0 (1 byte)	bool
+const	__builtin_constant_p(x) ? x : 5	5	enum	int	block-static
+const	__builtin_constant_p(x) ? x : 5	1	case	assert	chosen	constant-p
+const	__builtin_constant_p(x) ? x : 5	31 (8 bytes)	width
 const	__builtin_constant_p(x) ? x : 5	105	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_constant_p(x) ? x : 5	{ 00000000000001 }	designator
 const	__builtin_constant_p(x) ? x : 5	2	null
 const	__builtin_constant_p(x) ? x : 5	8	alignas	aligned	vector-size
-const	__builtin_constant_p(x) ? x : 5	4617315517961601024	double
-const	__builtin_offsetof(struct S, b)	8	enum	int	long	block-static
-const	__builtin_offsetof(struct S, b)	1	case	assert	chosen	bool	constant-p
-const	__builtin_offsetof(struct S, b)	255	width
+const	__builtin_constant_p(x) ? x : 5	5 (8 bytes)	long
+const	__builtin_constant_p(x) ? x : 5	4617315517961601024 (8 bytes)	double
+const	__builtin_constant_p(x) ? x : 5	1 (1 byte)	bool
+const	__builtin_offsetof(struct S, b)	8	enum	int	block-static
+const	__builtin_offsetof(struct S, b)	1	case	assert	chosen	constant-p
+const	__builtin_offsetof(struct S, b)	255 (8 bytes)	width
 const	__builtin_offsetof(struct S, b)	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	__builtin_offsetof(struct S, b)	256	designator
+const	__builtin_offsetof(struct S, b)	256 (2 bytes)	designator
 const	__builtin_offsetof(struct S, b)	2	null
 const	__builtin_offsetof(struct S, b)	16	alignas	aligned	vector-size
-const	__builtin_offsetof(struct S, b)	4620693217682128896	double
-const	__builtin_offsetof(struct S, a[1])	4	enum	int	long	block-static
-const	__builtin_offsetof(struct S, a[1])	1	case	assert	chosen	bool	constant-p
-const	__builtin_offsetof(struct S, a[1])	15	width
+const	__builtin_offsetof(struct S, b)	8 (8 bytes)	long
+const	__builtin_offsetof(struct S, b)	4620693217682128896 (8 bytes)	double
+const	__builtin_offsetof(struct S, b)	1 (1 byte)	bool
+const	__builtin_offsetof(struct S, a[1])	4	enum	int	block-static
+const	__builtin_offsetof(struct S, a[1])	1	case	assert	chosen	constant-p
+const	__builtin_offsetof(struct S, a[1])	15 (8 bytes)	width
 const	__builtin_offsetof(struct S, a[1])	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_offsetof(struct S, a[1])	{ 000000000001 }	designator
 const	__builtin_offsetof(struct S, a[1])	2	null
 const	__builtin_offsetof(struct S, a[1])	8	alignas	aligned	vector-size
-const	__builtin_offsetof(struct S, a[1])	4616189618054758400	double
-const	(long)&((struct S *)0)->b	8	enum	int	long	block-static
-const	(long)&((struct S *)0)->b	1	case	assert	bool	constant-p
-const	(long)&((struct S *)0)->b	255	width
+const	__builtin_offsetof(struct S, a[1])	4 (8 bytes)	long
+const	__builtin_offsetof(struct S, a[1])	4616189618054758400 (8 bytes)	double
+const	__builtin_offsetof(struct S, a[1])	1 (1 byte)	bool
+const	(long)&((struct S *)0)->b	8	enum	int	block-static
+const	(long)&((struct S *)0)->b	1	case	assert	constant-p
+const	(long)&((struct S *)0)->b	255 (8 bytes)	width
 const	(long)&((struct S *)0)->b	108	extent
-const	(long)&((struct S *)0)->b	256	designator
+const	(long)&((struct S *)0)->b	256 (2 bytes)	designator
 const	(long)&((struct S *)0)->b	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	(long)&((struct S *)0)->b	2	null
 const	(long)&((struct S *)0)->b	108 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	(long)&((struct S *)0)->b	refused || 16	aligned	vector-size
-const	(long)&((struct S *)0)->b	4620693217682128896	double
+const	(long)&((struct S *)0)->b	8 (8 bytes)	long
+const	(long)&((struct S *)0)->b	4620693217682128896 (8 bytes)	double
+const	(long)&((struct S *)0)->b	1 (1 byte)	bool
 const	&x == 0	0 || refused	enum
 const	&x == 0	1 || refused	case
 const	&x == 0	refused	width	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	&x == 0	1	assert
 const	&x == 0	100 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-const	&x == 0	256 || refused	designator
+const	&x == 0	256 (2 bytes) || refused	designator
 const	&x == 0	2	null
 const	&x == 0	refused || 8	aligned	vector-size
-const	&x == 0	0	int	long	double	bool	block-static
+const	&x == 0	0	int	block-static
+const	&x == 0	0 (8 bytes)	long	double
+const	&x == 0	0 (1 byte)	bool
 const	&x == 0	1 || 0	constant-p
 const	&w == 0	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	int	long	double	bool	block-static
 const	&w == 0	refused || 1	assert
 const	&w == 0	2	null
 const	&w == 0	refused || 8	aligned	vector-size
 const	&w == 0	0	constant-p
-const	&cs.a[1] - &cs.a[0]	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	&cs.a[1] - &cs.a[0]	1	enum	case	assert	int	block-static	constant-p
+const	&cs.a[1] - &cs.a[0]	1 (8 bytes)	width	long
 const	&cs.a[1] - &cs.a[0]	101	extent
 const	&cs.a[1] - &cs.a[0]	{ 000001 }	designator
 const	&cs.a[1] - &cs.a[0]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	&cs.a[1] - &cs.a[0]	2	null
 const	&cs.a[1] - &cs.a[0]	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	&cs.a[1] - &cs.a[0]	refused || 8	aligned	vector-size
-const	&cs.a[1] - &cs.a[0]	4607182418800017408	double
-const	&cs.a[1] > &cs.a[0]	1	enum	case	width	assert	int	long	bool	block-static	constant-p
+const	&cs.a[1] - &cs.a[0]	4607182418800017408 (8 bytes)	double
+const	&cs.a[1] - &cs.a[0]	1 (1 byte)	bool
+const	&cs.a[1] > &cs.a[0]	1	enum	case	assert	int	block-static	constant-p
+const	&cs.a[1] > &cs.a[0]	1 (8 bytes)	width	long
 const	&cs.a[1] > &cs.a[0]	101	extent
 const	&cs.a[1] > &cs.a[0]	{ 000001 }	designator
 const	&cs.a[1] > &cs.a[0]	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
 const	&cs.a[1] > &cs.a[0]	2	null
 const	&cs.a[1] > &cs.a[0]	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 const	&cs.a[1] > &cs.a[0]	refused || 8	aligned	vector-size
-const	&cs.a[1] > &cs.a[0]	4607182418800017408	double
-const	__builtin_strlen("abc")	3	enum	int	long	block-static
-const	__builtin_strlen("abc")	1	case	assert	chosen	bool	constant-p
-const	__builtin_strlen("abc")	7	width
+const	&cs.a[1] > &cs.a[0]	4607182418800017408 (8 bytes)	double
+const	&cs.a[1] > &cs.a[0]	1 (1 byte)	bool
+const	__builtin_strlen("abc")	3	enum	int	block-static
+const	__builtin_strlen("abc")	1	case	assert	chosen	constant-p
+const	__builtin_strlen("abc")	7 (8 bytes)	width
 const	__builtin_strlen("abc")	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_strlen("abc")	{ 0000000001 }	designator
 const	__builtin_strlen("abc")	2	null
 const	__builtin_strlen("abc")	8	alignas	aligned	vector-size
-const	__builtin_strlen("abc")	4613937818241073152	double
-const	__builtin_popcount(7)	3	enum	int	long	block-static
-const	__builtin_popcount(7)	1	case	assert	chosen	bool	constant-p
-const	__builtin_popcount(7)	7	width
+const	__builtin_strlen("abc")	3 (8 bytes)	long
+const	__builtin_strlen("abc")	4613937818241073152 (8 bytes)	double
+const	__builtin_strlen("abc")	1 (1 byte)	bool
+const	__builtin_popcount(7)	3	enum	int	block-static
+const	__builtin_popcount(7)	1	case	assert	chosen	constant-p
+const	__builtin_popcount(7)	7 (8 bytes)	width
 const	__builtin_popcount(7)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_popcount(7)	{ 0000000001 }	designator
 const	__builtin_popcount(7)	2	null
 const	__builtin_popcount(7)	8	alignas	aligned	vector-size
-const	__builtin_popcount(7)	4613937818241073152	double
-const	__builtin_expect(4, 1)	4	enum	int	long	block-static
-const	__builtin_expect(4, 1)	1	case	assert	chosen	bool	constant-p
-const	__builtin_expect(4, 1)	15	width
+const	__builtin_popcount(7)	3 (8 bytes)	long
+const	__builtin_popcount(7)	4613937818241073152 (8 bytes)	double
+const	__builtin_popcount(7)	1 (1 byte)	bool
+const	__builtin_expect(4, 1)	4	enum	int	block-static
+const	__builtin_expect(4, 1)	1	case	assert	chosen	constant-p
+const	__builtin_expect(4, 1)	15 (8 bytes)	width
 const	__builtin_expect(4, 1)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_expect(4, 1)	{ 000000000001 }	designator
 const	__builtin_expect(4, 1)	2	null
 const	__builtin_expect(4, 1)	8	alignas	aligned	vector-size
-const	__builtin_expect(4, 1)	4616189618054758400	double
-const	__builtin_types_compatible_p(int, const int)	1	enum	case	width	assert	chosen	int	long	bool	block-static	constant-p
+const	__builtin_expect(4, 1)	4 (8 bytes)	long
+const	__builtin_expect(4, 1)	4616189618054758400 (8 bytes)	double
+const	__builtin_expect(4, 1)	1 (1 byte)	bool
+const	__builtin_types_compatible_p(int, const int)	1	enum	case	assert	chosen	int	block-static	constant-p
+const	__builtin_types_compatible_p(int, const int)	1 (8 bytes)	width	long
 const	__builtin_types_compatible_p(int, const int)	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__builtin_types_compatible_p(int, const int)	{ 000001 }	designator
 const	__builtin_types_compatible_p(int, const int)	2	null
 const	__builtin_types_compatible_p(int, const int)	8	alignas	aligned	vector-size
-const	__builtin_types_compatible_p(int, const int)	4607182418800017408	double
-const	__extension__ 4	4	enum	int	long	block-static
-const	__extension__ 4	1	case	assert	chosen	bool	constant-p
-const	__extension__ 4	15	width
+const	__builtin_types_compatible_p(int, const int)	4607182418800017408 (8 bytes)	double
+const	__builtin_types_compatible_p(int, const int)	1 (1 byte)	bool
+const	__extension__ 4	4	enum	int	block-static
+const	__extension__ 4	1	case	assert	chosen	constant-p
+const	__extension__ 4	15 (8 bytes)	width
 const	__extension__ 4	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	__extension__ 4	{ 000000000001 }	designator
 const	__extension__ 4	2	null
 const	__extension__ 4	8	alignas	aligned	vector-size
-const	__extension__ 4	4616189618054758400	double
+const	__extension__ 4	4 (8 bytes)	long
+const	__extension__ 4	4616189618054758400 (8 bytes)	double
+const	__extension__ 4	1 (1 byte)	bool
 const	({ 4; })	refused	enum	width	assert	extent	designator	chosen	null	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	constant-p
 const	({ 4; })	1 || refused	case
 const	({ 4; })	104 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
@@ -3405,22 +3604,477 @@ const	({ 4; })	4	block-static
 const	sizeof(int[x])	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
 const	sizeof(int[x])	2	null
 const	sizeof(int[x])	0	constant-p
-const	sizeof(int (*)[x])	8	enum	int	long	block-static
-const	sizeof(int (*)[x])	1	case	assert	chosen	bool	constant-p
-const	sizeof(int (*)[x])	255	width
+const	sizeof(int (*)[x])	8	enum	int	block-static
+const	sizeof(int (*)[x])	1	case	assert	chosen	constant-p
+const	sizeof(int (*)[x])	255 (8 bytes)	width
 const	sizeof(int (*)[x])	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-const	sizeof(int (*)[x])	256	designator
+const	sizeof(int (*)[x])	256 (2 bytes)	designator
 const	sizeof(int (*)[x])	2	null
 const	sizeof(int (*)[x])	16	alignas	aligned	vector-size
-const	sizeof(int (*)[x])	4620693217682128896	double
-const	sizeof(x++)	4	enum	int	long	block-static
-const	sizeof(x++)	1	case	assert	chosen	bool	constant-p
-const	sizeof(x++)	15	width
+const	sizeof(int (*)[x])	8 (8 bytes)	long
+const	sizeof(int (*)[x])	4620693217682128896 (8 bytes)	double
+const	sizeof(int (*)[x])	1 (1 byte)	bool
+const	sizeof(x++)	4	enum	int	block-static
+const	sizeof(x++)	1	case	assert	chosen	constant-p
+const	sizeof(x++)	15 (8 bytes)	width
 const	sizeof(x++)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
 const	sizeof(x++)	{ 000000000001 }	designator
 const	sizeof(x++)	2	null
 const	sizeof(x++)	8	alignas	aligned	vector-size
-const	sizeof(x++)	4616189618054758400	double
+const	sizeof(x++)	4 (8 bytes)	long
+const	sizeof(x++)	4616189618054758400 (8 bytes)	double
+const	sizeof(x++)	1 (1 byte)	bool
+const	(int)(2.9)	2	enum	null	int	block-static
+const	(int)(2.9)	1	case	assert	chosen	constant-p
+const	(int)(2.9)	3 (8 bytes)	width
+const	(int)(2.9)	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	(int)(2.9)	16777216	designator
+const	(int)(2.9)	8	alignas	aligned	vector-size
+const	(int)(2.9)	2 (8 bytes)	long
+const	(int)(2.9)	4611686018427387904 (8 bytes)	double
+const	(int)(2.9)	1 (1 byte)	bool
+const	(int)-2.9	-2	enum	int	block-static
+const	(int)-2.9	1	case	assert	constant-p
+const	(int)-2.9	refused	width	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	(int)-2.9	98	extent
+const	(int)-2.9	72057594037927936 (8 bytes)	designator
+const	(int)-2.9	2	null
+const	(int)-2.9	98 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(int)-2.9	refused || 16	aligned	vector-size
+const	(int)-2.9	-2 (8 bytes)	long
+const	(int)-2.9	-4611686018427387904 (8 bytes)	double
+const	(int)-2.9	1 (1 byte)	bool
+const	(int)(double)2.9	2	enum	null	int	block-static
+const	(int)(double)2.9	1	case	assert	constant-p
+const	(int)(double)2.9	3 (8 bytes)	width
+const	(int)(double)2.9	102	extent
+const	(int)(double)2.9	16777216	designator
+const	(int)(double)2.9	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	(int)(double)2.9	102 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(int)(double)2.9	refused || 8	aligned	vector-size
+const	(int)(double)2.9	2 (8 bytes)	long
+const	(int)(double)2.9	4611686018427387904 (8 bytes)	double
+const	(int)(double)2.9	1 (1 byte)	bool
+const	(int)(1 ? 2.9 : 1.5)	2	enum	null	int	block-static
+const	(int)(1 ? 2.9 : 1.5)	1	case	assert	constant-p
+const	(int)(1 ? 2.9 : 1.5)	3 (8 bytes)	width
+const	(int)(1 ? 2.9 : 1.5)	102	extent
+const	(int)(1 ? 2.9 : 1.5)	16777216	designator
+const	(int)(1 ? 2.9 : 1.5)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	(int)(1 ? 2.9 : 1.5)	102 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(int)(1 ? 2.9 : 1.5)	refused || 8	aligned	vector-size
+const	(int)(1 ? 2.9 : 1.5)	2 (8 bytes)	long
+const	(int)(1 ? 2.9 : 1.5)	4611686018427387904 (8 bytes)	double
+const	(int)(1 ? 2.9 : 1.5)	1 (1 byte)	bool
+const	(int)__extension__ 2.9	2	enum	null	int	block-static
+const	(int)__extension__ 2.9	1	case	assert	chosen	constant-p
+const	(int)__extension__ 2.9	3 (8 bytes)	width
+const	(int)__extension__ 2.9	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	(int)__extension__ 2.9	16777216	designator
+const	(int)__extension__ 2.9	8	alignas	aligned	vector-size
+const	(int)__extension__ 2.9	2 (8 bytes)	long
+const	(int)__extension__ 2.9	4611686018427387904 (8 bytes)	double
+const	(int)__extension__ 2.9	1 (1 byte)	bool
+const	(int)_Generic(0, int: 2.9)	2	enum	null	int	block-static
+const	(int)_Generic(0, int: 2.9)	1	case	assert	chosen	constant-p
+const	(int)_Generic(0, int: 2.9)	3 (8 bytes)	width
+const	(int)_Generic(0, int: 2.9)	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	(int)_Generic(0, int: 2.9)	16777216	designator
+const	(int)_Generic(0, int: 2.9)	8	alignas	aligned	vector-size
+const	(int)_Generic(0, int: 2.9)	2 (8 bytes)	long
+const	(int)_Generic(0, int: 2.9)	4611686018427387904 (8 bytes)	double
+const	(int)_Generic(0, int: 2.9)	1 (1 byte)	bool
+const	(int)__builtin_choose_expr(1, 2.9, 0)	2	enum	null	int	block-static
+const	(int)__builtin_choose_expr(1, 2.9, 0)	1	case	assert	chosen	constant-p
+const	(int)__builtin_choose_expr(1, 2.9, 0)	3 (8 bytes)	width
+const	(int)__builtin_choose_expr(1, 2.9, 0)	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	(int)__builtin_choose_expr(1, 2.9, 0)	16777216	designator
+const	(int)__builtin_choose_expr(1, 2.9, 0)	8	alignas	aligned	vector-size
+const	(int)__builtin_choose_expr(1, 2.9, 0)	2 (8 bytes)	long
+const	(int)__builtin_choose_expr(1, 2.9, 0)	4611686018427387904 (8 bytes)	double
+const	(int)__builtin_choose_expr(1, 2.9, 0)	1 (1 byte)	bool
+const	(int)2.9i	0	enum	int	block-static
+const	(int)2.9i	1	case	assert	constant-p
+const	(int)2.9i	refused	width
+const	(int)2.9i	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(int)2.9i	256 (2 bytes)	designator
+const	(int)2.9i	refused || 2	chosen
+const	(int)2.9i	2 || 1	null
+const	(int)2.9i	refused || 100	block-extent	pointer-extent	typedef-extent
+const	(int)2.9i	refused || 8	alignas	aligned	vector-size
+const	(int)2.9i	0 (8 bytes)	long	double
+const	(int)2.9i	0 (1 byte)	bool
+const	(_Bool)2.5	1	enum	case	assert	int	block-static	constant-p
+const	(_Bool)2.5	1 (8 bytes)	width	long
+const	(_Bool)2.5	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(_Bool)2.5	{ 000001 }	designator
+const	(_Bool)2.5	refused || 1	chosen
+const	(_Bool)2.5	2	null
+const	(_Bool)2.5	refused || 101	block-extent	pointer-extent	typedef-extent
+const	(_Bool)2.5	refused || 8	alignas	aligned	vector-size
+const	(_Bool)2.5	4607182418800017408 (8 bytes)	double
+const	(_Bool)2.5	1 (1 byte)	bool
+const	(_Bool)1e400	1	enum	case	assert	int	block-static	constant-p
+const	(_Bool)1e400	1 (8 bytes)	width	long
+const	(_Bool)1e400	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	(_Bool)1e400	{ 000001 }	designator
+const	(_Bool)1e400	refused || 1	chosen
+const	(_Bool)1e400	2	null
+const	(_Bool)1e400	refused || 101	block-extent	pointer-extent	typedef-extent
+const	(_Bool)1e400	refused || 8	alignas	aligned	vector-size
+const	(_Bool)1e400	4607182418800017408 (8 bytes)	double
+const	(_Bool)1e400	1 (1 byte)	bool
+const	1 ? 3 : (int)1e30	3	enum	int	block-static
+const	1 ? 3 : (int)1e30	1	case	assert	constant-p
+const	1 ? 3 : (int)1e30	7 (8 bytes)	width
+const	1 ? 3 : (int)1e30	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : (int)1e30	{ 0000000001 }	designator
+const	1 ? 3 : (int)1e30	refused || 1	chosen
+const	1 ? 3 : (int)1e30	2	null
+const	1 ? 3 : (int)1e30	refused || 103	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : (int)1e30	refused || 8	alignas	aligned	vector-size
+const	1 ? 3 : (int)1e30	3 (8 bytes)	long
+const	1 ? 3 : (int)1e30	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (int)1e30	1 (1 byte)	bool
+const	1 ? 3 : (int)(0.5 + 0.6)	3	enum	int	block-static
+const	1 ? 3 : (int)(0.5 + 0.6)	1	case	assert	constant-p
+const	1 ? 3 : (int)(0.5 + 0.6)	7 (8 bytes)	width
+const	1 ? 3 : (int)(0.5 + 0.6)	103	extent
+const	1 ? 3 : (int)(0.5 + 0.6)	{ 0000000001 }	designator
+const	1 ? 3 : (int)(0.5 + 0.6)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	1 ? 3 : (int)(0.5 + 0.6)	2	null
+const	1 ? 3 : (int)(0.5 + 0.6)	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : (int)(0.5 + 0.6)	refused || 8	aligned	vector-size
+const	1 ? 3 : (int)(0.5 + 0.6)	3 (8 bytes)	long
+const	1 ? 3 : (int)(0.5 + 0.6)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (int)(0.5 + 0.6)	1 (1 byte)	bool
+const	1 ? 3 : (0.5 < 1)	3	enum	int	block-static
+const	1 ? 3 : (0.5 < 1)	1	case	assert	constant-p
+const	1 ? 3 : (0.5 < 1)	7 (8 bytes)	width
+const	1 ? 3 : (0.5 < 1)	103	extent
+const	1 ? 3 : (0.5 < 1)	{ 0000000001 }	designator
+const	1 ? 3 : (0.5 < 1)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	1 ? 3 : (0.5 < 1)	2	null
+const	1 ? 3 : (0.5 < 1)	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : (0.5 < 1)	refused || 8	aligned	vector-size
+const	1 ? 3 : (0.5 < 1)	3 (8 bytes)	long
+const	1 ? 3 : (0.5 < 1)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (0.5 < 1)	1 (1 byte)	bool
+const	1 << 31 < 0	1	enum	case	assert	int	block-static	constant-p
+const	1 << 31 < 0	1 (8 bytes)	width	long
+const	1 << 31 < 0	101 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 << 31 < 0	{ 000001 }	designator
+const	1 << 31 < 0	1 || refused	chosen
+const	1 << 31 < 0	2	null
+const	1 << 31 < 0	8 || refused	alignas
+const	1 << 31 < 0	8	aligned	vector-size
+const	1 << 31 < 0	4607182418800017408 (8 bytes)	double
+const	1 << 31 < 0	1 (1 byte)	bool
+const	1 ? 3 : (__INT_MAX__ + 1)	3	enum	int	block-static
+const	1 ? 3 : (__INT_MAX__ + 1)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (__INT_MAX__ + 1)	7 (8 bytes)	width
+const	1 ? 3 : (__INT_MAX__ + 1)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : (__INT_MAX__ + 1)	{ 0000000001 }	designator
+const	1 ? 3 : (__INT_MAX__ + 1)	2	null
+const	1 ? 3 : (__INT_MAX__ + 1)	8	alignas	aligned	vector-size
+const	1 ? 3 : (__INT_MAX__ + 1)	3 (8 bytes)	long
+const	1 ? 3 : (__INT_MAX__ + 1)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (__INT_MAX__ + 1)	1 (1 byte)	bool
+const	1 ? 3 : (1 % 0)	3	enum	int	block-static
+const	1 ? 3 : (1 % 0)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (1 % 0)	7 (8 bytes)	width
+const	1 ? 3 : (1 % 0)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : (1 % 0)	{ 0000000001 }	designator
+const	1 ? 3 : (1 % 0)	2	null
+const	1 ? 3 : (1 % 0)	8	alignas	aligned	vector-size
+const	1 ? 3 : (1 % 0)	3 (8 bytes)	long
+const	1 ? 3 : (1 % 0)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (1 % 0)	1 (1 byte)	bool
+const	(-__INT_MAX__ - 1) / -1 < 0	1	enum	case	assert	int	block-static	constant-p
+const	(-__INT_MAX__ - 1) / -1 < 0	1 (8 bytes)	width	long
+const	(-__INT_MAX__ - 1) / -1 < 0	refused	extent	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas
+const	(-__INT_MAX__ - 1) / -1 < 0	{ 000001 }	designator
+const	(-__INT_MAX__ - 1) / -1 < 0	2	null
+const	(-__INT_MAX__ - 1) / -1 < 0	refused || 8	aligned	vector-size
+const	(-__INT_MAX__ - 1) / -1 < 0	4607182418800017408 (8 bytes)	double
+const	(-__INT_MAX__ - 1) / -1 < 0	1 (1 byte)	bool
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	3	enum	int	block-static
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	1	case	assert	chosen	constant-p
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	7 (8 bytes)	width
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	{ 0000000001 }	designator
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	2	null
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	8	alignas	aligned	vector-size
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	3 (8 bytes)	long
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	1 (1 byte)	bool
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	3	enum	int	block-static
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	7 (8 bytes)	width
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	{ 0000000001 }	designator
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	2	null
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	8	alignas	aligned	vector-size
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	3 (8 bytes)	long
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	1 (1 byte)	bool
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	3	enum	int	block-static
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	1	case	assert	chosen	constant-p
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	7 (8 bytes)	width
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	{ 0000000001 }	designator
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	2	null
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	8	alignas	aligned	vector-size
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	3 (8 bytes)	long
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	1 (1 byte)	bool
+const	1 ? 3 : (x, 0)	3	enum	int	block-static
+const	1 ? 3 : (x, 0)	1	case	assert	constant-p
+const	1 ? 3 : (x, 0)	7 (8 bytes)	width
+const	1 ? 3 : (x, 0)	103	extent
+const	1 ? 3 : (x, 0)	{ 0000000001 }	designator
+const	1 ? 3 : (x, 0)	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	1 ? 3 : (x, 0)	2	null
+const	1 ? 3 : (x, 0)	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : (x, 0)	refused || 8	aligned	vector-size
+const	1 ? 3 : (x, 0)	3 (8 bytes)	long
+const	1 ? 3 : (x, 0)	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : (x, 0)	1 (1 byte)	bool
+const	0 && (1, 2)	0	enum	int	block-static
+const	0 && (1, 2)	1	case	assert	null	constant-p
+const	0 && (1, 2)	refused	width
+const	0 && (1, 2)	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	0 && (1, 2)	256 (2 bytes)	designator
+const	0 && (1, 2)	2	chosen
+const	0 && (1, 2)	8	alignas	aligned	vector-size
+const	0 && (1, 2)	0 (8 bytes)	long	double
+const	0 && (1, 2)	0 (1 byte)	bool
+const	1 ? 3 : ((1, 0) && (1 / 0))	3	enum	int	block-static
+const	1 ? 3 : ((1, 0) && (1 / 0))	1	case	assert	chosen	constant-p
+const	1 ? 3 : ((1, 0) && (1 / 0))	7 (8 bytes)	width
+const	1 ? 3 : ((1, 0) && (1 / 0))	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	1 ? 3 : ((1, 0) && (1 / 0))	{ 0000000001 }	designator
+const	1 ? 3 : ((1, 0) && (1 / 0))	2	null
+const	1 ? 3 : ((1, 0) && (1 / 0))	8	alignas	aligned	vector-size
+const	1 ? 3 : ((1, 0) && (1 / 0))	3 (8 bytes)	long
+const	1 ? 3 : ((1, 0) && (1 / 0))	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : ((1, 0) && (1 / 0))	1 (1 byte)	bool
+const	sizeof(0.5 + 0.6)	8	enum	int	block-static
+const	sizeof(0.5 + 0.6)	1	case	assert	chosen	constant-p
+const	sizeof(0.5 + 0.6)	255 (8 bytes)	width
+const	sizeof(0.5 + 0.6)	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	sizeof(0.5 + 0.6)	256 (2 bytes)	designator
+const	sizeof(0.5 + 0.6)	2	null
+const	sizeof(0.5 + 0.6)	16	alignas	aligned	vector-size
+const	sizeof(0.5 + 0.6)	8 (8 bytes)	long
+const	sizeof(0.5 + 0.6)	4620693217682128896 (8 bytes)	double
+const	sizeof(0.5 + 0.6)	1 (1 byte)	bool
+const	sizeof(1 / 0)	4	enum	int	block-static
+const	sizeof(1 / 0)	1	case	assert	chosen	constant-p
+const	sizeof(1 / 0)	15 (8 bytes)	width
+const	sizeof(1 / 0)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	sizeof(1 / 0)	{ 000000000001 }	designator
+const	sizeof(1 / 0)	2	null
+const	sizeof(1 / 0)	8	alignas	aligned	vector-size
+const	sizeof(1 / 0)	4 (8 bytes)	long
+const	sizeof(1 / 0)	4616189618054758400 (8 bytes)	double
+const	sizeof(1 / 0)	1 (1 byte)	bool
+const	sizeof(char[(int)2.9])	2	enum	null	int	block-static
+const	sizeof(char[(int)2.9])	1	case	assert	chosen	constant-p
+const	sizeof(char[(int)2.9])	3 (8 bytes)	width
+const	sizeof(char[(int)2.9])	102	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	sizeof(char[(int)2.9])	16777216	designator
+const	sizeof(char[(int)2.9])	8	alignas	aligned	vector-size
+const	sizeof(char[(int)2.9])	2 (8 bytes)	long
+const	sizeof(char[(int)2.9])	4611686018427387904 (8 bytes)	double
+const	sizeof(char[(int)2.9])	1 (1 byte)	bool
+const	sizeof(char[(int)(0.5 + 0.6)])	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
+const	sizeof(char[(int)(0.5 + 0.6)])	refused || 1	assert
+const	sizeof(char[(int)(0.5 + 0.6)])	2	null
+const	sizeof(char[(int)(0.5 + 0.6)])	0	constant-p
+const	1 ? 3 : sizeof(char[x])	3	enum	int	block-static
+const	1 ? 3 : sizeof(char[x])	1	case	assert	constant-p
+const	1 ? 3 : sizeof(char[x])	7 (8 bytes)	width
+const	1 ? 3 : sizeof(char[x])	103	extent
+const	1 ? 3 : sizeof(char[x])	{ 0000000001 }	designator
+const	1 ? 3 : sizeof(char[x])	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	1 ? 3 : sizeof(char[x])	2	null
+const	1 ? 3 : sizeof(char[x])	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : sizeof(char[x])	refused || 8	aligned	vector-size
+const	1 ? 3 : sizeof(char[x])	3 (8 bytes)	long
+const	1 ? 3 : sizeof(char[x])	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : sizeof(char[x])	1 (1 byte)	bool
+const	sizeof(sizeof(char[x]))	8	enum	int	block-static
+const	sizeof(sizeof(char[x]))	1	case	assert	chosen	constant-p
+const	sizeof(sizeof(char[x]))	255 (8 bytes)	width
+const	sizeof(sizeof(char[x]))	108	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	sizeof(sizeof(char[x]))	256 (2 bytes)	designator
+const	sizeof(sizeof(char[x]))	2	null
+const	sizeof(sizeof(char[x]))	16	alignas	aligned	vector-size
+const	sizeof(sizeof(char[x]))	8 (8 bytes)	long
+const	sizeof(sizeof(char[x]))	4620693217682128896 (8 bytes)	double
+const	sizeof(sizeof(char[x]))	1 (1 byte)	bool
+const	_Alignof(int[x])	4	enum	int	block-static
+const	_Alignof(int[x])	1	case	assert	chosen	constant-p
+const	_Alignof(int[x])	15 (8 bytes)	width
+const	_Alignof(int[x])	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	_Alignof(int[x])	{ 000000000001 }	designator
+const	_Alignof(int[x])	2	null
+const	_Alignof(int[x])	8	alignas	aligned	vector-size
+const	_Alignof(int[x])	4 (8 bytes)	long
+const	_Alignof(int[x])	4616189618054758400 (8 bytes)	double
+const	_Alignof(int[x])	1 (1 byte)	bool
+const	_Alignof(x)	4	enum	int	block-static
+const	_Alignof(x)	1	case	assert	chosen	constant-p
+const	_Alignof(x)	15 (8 bytes)	width
+const	_Alignof(x)	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	_Alignof(x)	{ 000000000001 }	designator
+const	_Alignof(x)	2	null
+const	_Alignof(x)	8	alignas	aligned	vector-size
+const	_Alignof(x)	4 (8 bytes)	long
+const	_Alignof(x)	4616189618054758400 (8 bytes)	double
+const	_Alignof(x)	1 (1 byte)	bool
+const	__builtin_offsetof(struct S, a[x])	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
+const	__builtin_offsetof(struct S, a[x])	refused || 1	assert
+const	__builtin_offsetof(struct S, a[x])	2	null
+const	__builtin_offsetof(struct S, a[x])	0	constant-p
+const	__builtin_offsetof(struct S, a[z])	0 || refused	enum
+const	__builtin_offsetof(struct S, a[z])	1 || refused	case
+const	__builtin_offsetof(struct S, a[z])	refused	width
+const	__builtin_offsetof(struct S, a[z])	1	assert
+const	__builtin_offsetof(struct S, a[z])	100 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_offsetof(struct S, a[z])	256 (2 bytes) || refused	designator
+const	__builtin_offsetof(struct S, a[z])	2 || refused	chosen
+const	__builtin_offsetof(struct S, a[z])	1 || 2	null
+const	__builtin_offsetof(struct S, a[z])	8 || refused	alignas	aligned	vector-size
+const	__builtin_offsetof(struct S, a[z])	0	int	block-static
+const	__builtin_offsetof(struct S, a[z])	0 (8 bytes)	long	double
+const	__builtin_offsetof(struct S, a[z])	0 (1 byte)	bool
+const	__builtin_offsetof(struct S, a[z])	1 || 0	constant-p
+const	__builtin_offsetof(struct S, a[(0, 1)])	4 || refused	enum	int	block-static
+const	__builtin_offsetof(struct S, a[(0, 1)])	1 || refused	case	chosen
+const	__builtin_offsetof(struct S, a[(0, 1)])	15 (8 bytes) || refused	width
+const	__builtin_offsetof(struct S, a[(0, 1)])	1	assert
+const	__builtin_offsetof(struct S, a[(0, 1)])	104 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_offsetof(struct S, a[(0, 1)])	{ 000000000001 } || refused	designator
+const	__builtin_offsetof(struct S, a[(0, 1)])	2	null
+const	__builtin_offsetof(struct S, a[(0, 1)])	8 || refused	alignas	aligned	vector-size
+const	__builtin_offsetof(struct S, a[(0, 1)])	4 (8 bytes) || refused	long
+const	__builtin_offsetof(struct S, a[(0, 1)])	4616189618054758400 (8 bytes) || refused	double
+const	__builtin_offsetof(struct S, a[(0, 1)])	1 (1 byte) || refused	bool
+const	__builtin_offsetof(struct S, a[(0, 1)])	1 || 0	constant-p
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	4	enum	int	block-static
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	1	case	assert	chosen	constant-p
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	15 (8 bytes)	width
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	{ 000000000001 }	designator
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	2	null
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	8	alignas	aligned	vector-size
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	4 (8 bytes)	long
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	4616189618054758400 (8 bytes)	double
+const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	1 (1 byte)	bool
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	3	enum	int	block-static
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	1	case	assert	constant-p
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	7 (8 bytes)	width
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	103	extent
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	{ 0000000001 }	designator
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	2	null
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	103 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	refused || 8	aligned	vector-size
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	3 (8 bytes)	long
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	4613937818241073152 (8 bytes)	double
+const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	1 (1 byte)	bool
+const	__builtin_abs(-3)	3	enum	int	block-static
+const	__builtin_abs(-3)	1	case	assert	chosen	constant-p
+const	__builtin_abs(-3)	7 (8 bytes)	width
+const	__builtin_abs(-3)	103	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_abs(-3)	{ 0000000001 }	designator
+const	__builtin_abs(-3)	2	null
+const	__builtin_abs(-3)	8	alignas	aligned	vector-size
+const	__builtin_abs(-3)	3 (8 bytes)	long
+const	__builtin_abs(-3)	4613937818241073152 (8 bytes)	double
+const	__builtin_abs(-3)	1 (1 byte)	bool
+const	__builtin_popcount(k4)	1 || refused	enum	case	chosen	int	block-static
+const	__builtin_popcount(k4)	1 (8 bytes) || refused	width	long
+const	__builtin_popcount(k4)	1	assert
+const	__builtin_popcount(k4)	101 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_popcount(k4)	{ 000001 } || refused	designator
+const	__builtin_popcount(k4)	2	null
+const	__builtin_popcount(k4)	8 || refused	alignas	aligned	vector-size
+const	__builtin_popcount(k4)	4607182418800017408 (8 bytes) || refused	double
+const	__builtin_popcount(k4)	1 (1 byte) || refused	bool
+const	__builtin_popcount(k4)	1 || 0	constant-p
+const	__builtin_constant_p(3) ? 4 : x	4	enum	int	block-static
+const	__builtin_constant_p(3) ? 4 : x	1	case	assert	chosen	constant-p
+const	__builtin_constant_p(3) ? 4 : x	15 (8 bytes)	width
+const	__builtin_constant_p(3) ? 4 : x	104	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_constant_p(3) ? 4 : x	{ 000000000001 }	designator
+const	__builtin_constant_p(3) ? 4 : x	2	null
+const	__builtin_constant_p(3) ? 4 : x	8	alignas	aligned	vector-size
+const	__builtin_constant_p(3) ? 4 : x	4 (8 bytes)	long
+const	__builtin_constant_p(3) ? 4 : x	4616189618054758400 (8 bytes)	double
+const	__builtin_constant_p(3) ? 4 : x	1 (1 byte)	bool
+const	__builtin_constant_p(3) ?: x	1	enum	case	assert	int	block-static	constant-p
+const	__builtin_constant_p(3) ?: x	1 (8 bytes)	width	long
+const	__builtin_constant_p(3) ?: x	101	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	__builtin_constant_p(3) ?: x	{ 000001 }	designator
+const	__builtin_constant_p(3) ?: x	refused || 1	chosen
+const	__builtin_constant_p(3) ?: x	2	null
+const	__builtin_constant_p(3) ?: x	refused || 101	block-extent	pointer-extent	typedef-extent
+const	__builtin_constant_p(3) ?: x	refused || 8	alignas	aligned	vector-size
+const	__builtin_constant_p(3) ?: x	4607182418800017408 (8 bytes)	double
+const	__builtin_constant_p(3) ?: x	1 (1 byte)	bool
+const	(int)__builtin_constant_p(x) ? x : 5	5	enum	int	block-static
+const	(int)__builtin_constant_p(x) ? x : 5	1	case	assert	constant-p
+const	(int)__builtin_constant_p(x) ? x : 5	31 (8 bytes)	width
+const	(int)__builtin_constant_p(x) ? x : 5	105	extent
+const	(int)__builtin_constant_p(x) ? x : 5	{ 00000000000001 }	designator
+const	(int)__builtin_constant_p(x) ? x : 5	1 || refused	chosen
+const	(int)__builtin_constant_p(x) ? x : 5	2	null
+const	(int)__builtin_constant_p(x) ? x : 5	105 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	(int)__builtin_constant_p(x) ? x : 5	8 || refused	alignas
+const	(int)__builtin_constant_p(x) ? x : 5	8	aligned	vector-size
+const	(int)__builtin_constant_p(x) ? x : 5	5 (8 bytes)	long
+const	(int)__builtin_constant_p(x) ? x : 5	4617315517961601024 (8 bytes)	double
+const	(int)__builtin_constant_p(x) ? x : 5	1 (1 byte)	bool
+const	!__builtin_constant_p(x) ? 5 : x	5	enum	int	block-static
+const	!__builtin_constant_p(x) ? 5 : x	1	case	assert	constant-p
+const	!__builtin_constant_p(x) ? 5 : x	31 (8 bytes)	width
+const	!__builtin_constant_p(x) ? 5 : x	refused || 105	extent
+const	!__builtin_constant_p(x) ? 5 : x	{ 00000000000001 }	designator
+const	!__builtin_constant_p(x) ? 5 : x	refused	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas
+const	!__builtin_constant_p(x) ? 5 : x	2	null
+const	!__builtin_constant_p(x) ? 5 : x	refused || 8	aligned	vector-size
+const	!__builtin_constant_p(x) ? 5 : x	5 (8 bytes)	long
+const	!__builtin_constant_p(x) ? 5 : x	4617315517961601024 (8 bytes)	double
+const	!__builtin_constant_p(x) ? 5 : x	1 (1 byte)	bool
+const	__builtin_constant_p(x) ? x : k4	4 || refused	enum
+const	__builtin_constant_p(x) ? x : k4	1 || refused	case	chosen
+const	__builtin_constant_p(x) ? x : k4	15 (8 bytes) || refused	width
+const	__builtin_constant_p(x) ? x : k4	1	assert	constant-p
+const	__builtin_constant_p(x) ? x : k4	104 || refused	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
+const	__builtin_constant_p(x) ? x : k4	{ 000000000001 }	designator
+const	__builtin_constant_p(x) ? x : k4	2	null
+const	__builtin_constant_p(x) ? x : k4	8 || refused	alignas	aligned	vector-size
+const	__builtin_constant_p(x) ? x : k4	4	int	block-static
+const	__builtin_constant_p(x) ? x : k4	4 (8 bytes)	long
+const	__builtin_constant_p(x) ? x : k4	4616189618054758400 (8 bytes)	double
+const	__builtin_constant_p(x) ? x : k4	1 (1 byte)	bool
+const	__builtin_constant_p(x) ? x : (1 / 0)	refused	enum	case	width	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static
+const	__builtin_constant_p(x) ? x : (1 / 0)	refused || 1	assert
+const	__builtin_constant_p(x) ? x : (1 / 0)	2	null
+const	__builtin_constant_p(x) ? x : (1 / 0)	0	constant-p
+const	_Generic(0, int: (int)(0.5 + 0.6))	1	enum	case	assert	int	block-static	constant-p
+const	_Generic(0, int: (int)(0.5 + 0.6))	1 (8 bytes)	width	long
+const	_Generic(0, int: (int)(0.5 + 0.6))	101	extent
+const	_Generic(0, int: (int)(0.5 + 0.6))	{ 000001 }	designator
+const	_Generic(0, int: (int)(0.5 + 0.6))	refused	chosen	block-extent	pointer-extent	typedef-extent	alignas
+const	_Generic(0, int: (int)(0.5 + 0.6))	2	null
+const	_Generic(0, int: (int)(0.5 + 0.6))	101 || refused	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
+const	_Generic(0, int: (int)(0.5 + 0.6))	refused || 8	aligned	vector-size
+const	_Generic(0, int: (int)(0.5 + 0.6))	4607182418800017408 (8 bytes)	double
+const	_Generic(0, int: (int)(0.5 + 0.6))	1 (1 byte)	bool
 const	nope	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static	constant-p
 const	0 && nope	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size	int	long	double	bool	block-static	constant-p
 automatic	const int n = 3;	3	static
@@ -3455,6 +4109,8 @@ automatic	const int a = 1; const int b = a + a; const int n = b + b;	104 || refu
 automatic	const int n = n;	refused	static	enum	extent	static-extent
 automatic	const int n = x;	refused	static	enum	extent	static-extent
 automatic	const int n = fv();	refused	static	enum	extent	static-extent
+automatic	const int n = __builtin_constant_p(x) + 7;	refused || 7	static
+automatic	const int n = __builtin_constant_p(x) + 7;	refused	enum	extent	static-extent
 automatic	const int a = x; const int n = 1 ? 3 : a;	3	static
 automatic	const int a = x; const int n = 1 ? 3 : a;	3 || refused	enum
 automatic	const int a = x; const int n = 1 ? 3 : a;	refused	extent
@@ -3498,6 +4154,10 @@ automatic	struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default
 automatic	struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default: 2); struct Q { int a; };	1 || refused	enum
 automatic	struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default: 2); struct Q { int a; };	refused	extent
 automatic	struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default: 2); struct Q { int a; };	101 || refused	static-extent
+automatic	enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };	2	static
+automatic	enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };	2 || refused	enum
+automatic	enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };	refused	extent
+automatic	enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };	102 || refused	static-extent
 automatic	struct W; const int n = sizeof(struct W { int a; });	4	static
 automatic	struct W; const int n = sizeof(struct W { int a; });	4 || refused	enum
 automatic	struct W; const int n = sizeof(struct W { int a; });	refused	extent
@@ -3533,19 +4193,19 @@ init	const char *@ = "abc"	{ &"abc" }	file	static	block	thread
 init	const char *@ = "abc" + 1	{ &"bc" }	file	static	block	thread
 init	const char *@ = &"abc"[1]	{ &"bc" }	file	static	block	thread
 init	char @[] = "abc"	6513249	file	static	block	thread
-init	char @[8] = { "abc" }	6513249	file	static	block	thread
+init	char @[8] = { "abc" }	6513249 (8 bytes)	file	static	block	thread
 init	int *@ = &(int){ 5 }	{ &<05000000> }	file	static	thread
 init	int *@ = &(int){ 5 }	refused	block
 init	int *@ = (int[]){ 7, 8 }	{ &<07000000> }	file	static	thread
 init	int *@ = (int[]){ 7, 8 }	refused	block
 init	struct S *@ = &(struct S){ { 7, 8 }, 9 }	{ &<07000000> }	file	static	thread
 init	struct S *@ = &(struct S){ { 7, 8 }, 9 }	refused	block
-init	int *@ = 0	0	file	static	block	thread
-init	int *@ = (void *)0	0	file	static	block	thread
-init	int *@ = (void *)(2 - 2)	0	file	static	block	thread
-init	int *@ = 2 - 2	0	file	static	block	thread
-init	int *@ = (int *)16	16	file	static	block	thread
-init	int *@ = (int *)16 + 1	20	file	static	block	thread
+init	int *@ = 0	0 (8 bytes)	file	static	block	thread
+init	int *@ = (void *)0	0 (8 bytes)	file	static	block	thread
+init	int *@ = (void *)(2 - 2)	0 (8 bytes)	file	static	block	thread
+init	int *@ = 2 - 2	0 (8 bytes)	file	static	block	thread
+init	int *@ = (int *)16	16 (8 bytes)	file	static	block	thread
+init	int *@ = (int *)16 + 1	20 (8 bytes)	file	static	block	thread
 init	long @ = (long)&x + 4	{ &x+4 }	file	static	block	thread
 init	unsigned long @ = (unsigned long)&x	{ &x }	file	static	block	thread
 init	int @ = (int)(long)&x	refused	file	static	block	thread
@@ -3562,32 +4222,32 @@ init	int *@ = _Generic(x, int: &(int){ 5 }, default: 0)	{ &<05000000> }	file	sta
 init	int *@ = _Generic(x, int: &(int){ 5 }, default: 0)	refused	block
 init	int *@ = 1 ? &(int){ 5 } : 0	{ &<05000000> }	file	static	thread
 init	int *@ = 1 ? &(int){ 5 } : 0	refused	block
-init	long @ = &arr[3] - &arr[1]	2	file	static	block	thread
+init	long @ = &arr[3] - &arr[1]	2 (8 bytes)	file	static	block	thread
 init	int @ = &arr[3] > &arr[1]	1	file	static	block	thread
 init	int @ = &x == &x	1	file	static	block	thread
 init	int @ = &x != 0	1	file	static	block	thread
 init	int @ = &w ? 1 : 2	refused	file	static	block	thread
 init	int *@ = &w	{ &w }	file	static	block	thread
 init	int *@ = &tl	refused	file	static	block	thread
-init	_Bool @ = &x	1	file	static	block	thread
-init	double @ = 1	4607182418800017408	file	static	block	thread
-init	double @ = 1.5f	4609434218613702656	file	static	block	thread
+init	_Bool @ = &x	1 (1 byte)	file	static	block	thread
+init	double @ = 1	4607182418800017408 (8 bytes)	file	static	block	thread
+init	double @ = 1.5f	4609434218613702656 (8 bytes)	file	static	block	thread
 init	float @ = 0.1	1036831949	file	static	block	thread
-init	double @ = 1.0 / 3.0	4599676419421066581	file	static	block	thread
-init	double @ = -0.0	-9223372036854775808	file	static	block	thread
-init	double @ = 1e400	9218868437227405312	file	static	block	thread
-init	double @ = __builtin_nan("")	9221120237041090560	file	static	block	thread
+init	double @ = 1.0 / 3.0	4599676419421066581 (8 bytes)	file	static	block	thread
+init	double @ = -0.0	-9223372036854775808 (8 bytes)	file	static	block	thread
+init	double @ = 1e400	9218868437227405312 (8 bytes)	file	static	block	thread
+init	double @ = __builtin_nan("")	9221120237041090560 (8 bytes)	file	static	block	thread
 init	float @ = __builtin_inff()	2139095040	file	static	block	thread
 init	long double @ = 1.5	{ 00000000000000c0 ff3f000000000000 }	file	static	block	thread
-init	double @ = (float)0.1	4591870180174331904	file	static	block	thread
-init	double @ = 1 ? 2 : 3.5	4611686018427387904	file	static	block	thread
-init	double @ = _Generic(0, int: 1.5, default: 0)	4609434218613702656	file	static	block	thread
-init	double @ = kd * 2	4617315517961601024	file	static	block	thread
-init	double @ = (&arr[3] - &arr[0]) * 1.5	4616752568008179712	file	static	block	thread
+init	double @ = (float)0.1	4591870180174331904 (8 bytes)	file	static	block	thread
+init	double @ = 1 ? 2 : 3.5	4611686018427387904 (8 bytes)	file	static	block	thread
+init	double @ = _Generic(0, int: 1.5, default: 0)	4609434218613702656 (8 bytes)	file	static	block	thread
+init	double @ = kd * 2	4617315517961601024 (8 bytes)	file	static	block	thread
+init	double @ = (&arr[3] - &arr[0]) * 1.5	4616752568008179712 (8 bytes)	file	static	block	thread
 init	int @ = 3.99	3	file	static	block	thread
 init	int @ = -3.99	-3	file	static	block	thread
 init	int @ = 1 ? 2.5 : 1	2	file	static	block	thread
-init	long @ = &arr[3] - &arr[0] ? 2 : 1.5	2	file	static	block	thread
+init	long @ = &arr[3] - &arr[0] ? 2 : 1.5	2 (8 bytes)	file	static	block	thread
 init	__int128 @ = (__int128)5 << 70	{ 0000000000000000 4001000000000000 }	file	static	block	thread
 init	__int128 @ = -1	{ ffffffffffffffff ffffffffffffffff }	file	static	block	thread
 init	unsigned __int128 @ = ~(unsigned __int128)0 / 3	{ 5555555555555555 5555555555555555 }	file	static	block	thread
@@ -3596,7 +4256,7 @@ init	_Complex double @ = 1.0	{ 000000000000f03f 0000000000000000 }	file	static	b
 init	_Complex double @ = 2.0i	{ 0000000000000000 0000000000000040 }	file	static	block	thread
 init	_Complex double @ = { 2.0i }	{ 0000000000000000 0000000000000040 }	file	static	block	thread
 init	_Complex double @ = 1.0 + 2.0i	{ 000000000000f03f 0000000000000040 }	file	static	block	thread
-init	_Complex float @ = 1.0f + 2.0fi	4611686019492741120	file	static	block	thread
+init	_Complex float @ = 1.0f + 2.0fi	4611686019492741120 (8 bytes)	file	static	block	thread
 init	V4 @ = { 1, 2, 3, 4 }	{ 0100000002000000 0300000004000000 }	file	static	block	thread
 init	V4 @ = -(V4){ 1, 2, 3, 4 }	{ fffffffffeffffff fdfffffffcffffff } || refused	file	static	block	thread
 init	V4 @ = (V4){ 1, 2, 3, 4 } + 1	{ 0200000003000000 0400000005000000 } || refused	file	static	block	thread
@@ -3610,28 +4270,28 @@ init	int @ = *pe	refused	file	static	block	thread
 init	int @ = ms.b	refused	file	static	block	thread
 init	int @ = cu.i	5	file	static	block	thread
 init	float @ = cu.f	refused	file	static	block	thread
-init	char @ = ct[1]	98	file	static	block	thread
-init	char @ = ps[1]	98 || refused	file	static	block	thread
+init	char @ = ct[1]	98 (1 byte)	file	static	block	thread
+init	char @ = ps[1]	98 (1 byte) || refused	file	static	block	thread
 init	long @ = ka + 4	{ &x+4 }	file	static	block	thread
-init	char @ = "ab"[1]	98	file	static	block	thread
-init	char @ = ("ab")[1]	98	file	static	block	thread
-init	char @ = 1["ab"]	98	file	static	block	thread
+init	char @ = "ab"[1]	98 (1 byte)	file	static	block	thread
+init	char @ = ("ab")[1]	98 (1 byte)	file	static	block	thread
+init	char @ = 1["ab"]	98 (1 byte)	file	static	block	thread
 init	struct S @ = cs	{ 0100000002000000 2a000000 }	file	static	block	thread
 init	struct S @ = ms	refused	file	static	block	thread
 init	struct S @ = (struct S){ { 4, 5 }, 6 }	{ 0400000005000000 06000000 }	file	static	block	thread
 init	int @ = ((struct S){ { 4, 5 }, 6 }).b	6 || refused	file	static	block	thread
 init	int @ = (int){ 3 }	3	file	static	block	thread
 init	int @ = *(&(int){ 3 })	3	file	static	block	thread
-init	double @ = (double){ 3 }	4613937818241073152	file	static	block	thread
-init	int @[2] = (int[]){ 7, 8 }	34359738375	file	static	block	thread
+init	double @ = (double){ 3 }	4613937818241073152 (8 bytes)	file	static	block	thread
+init	int @[2] = (int[]){ 7, 8 }	34359738375 (8 bytes)	file	static	block	thread
 init	int @ = ({ 3; })	refused	file	static	thread
 init	int @ = ({ 3; })	3	block
 init	int @ = (1, 2)	2 || refused	file	static	block	thread
 init	int @ = x	refused	file	static	block	thread
 init	int @ = fn()	refused	file	static	block	thread
-init	_Bool @ = 0.5	1	file	static	block	thread
-init	unsigned char @ = 300	44	file	static	block	thread
-init	signed char @ = 200	-56	file	static	block	thread
+init	_Bool @ = 0.5	1 (1 byte)	file	static	block	thread
+init	unsigned char @ = 300	44 (1 byte)	file	static	block	thread
+init	signed char @ = 200	-56 (1 byte)	file	static	block	thread
 init	unsigned @ = -1	-1	file	static	block	thread
 init	enum N @ = N1	1	file	static	block	thread
 init	struct S @ = { 1, 2, 3 }	{ 0100000002000000 03000000 }	file	static	block	thread
@@ -3644,23 +4304,23 @@ init	struct S @[3] = { [0 ... 2] = { { 1, 2 }, 3 }, [1].b = 9 }	{ 01000000020000
 init	short @[2][3] = { [0 ... 1] = { [0 ... 1] = 7, 8 } }	{ 0700070008000700 07000800 }	file	static	block	thread
 init	int *@[3] = { [0 ... 2] = &(int){ 5 } }	{ &<05000000> &<05000000> &<05000000> }	file	static	thread
 init	int *@[3] = { [0 ... 2] = &(int){ 5 } }	refused	block
-init	char @[2][4] = { [0 ... 1] = "ab" }	108168751374945	file	static	block	thread
+init	char @[2][4] = { [0 ... 1] = "ab" }	108168751374945 (8 bytes)	file	static	block	thread
 init	struct S @ = { { 1, 2 }, 3, .a = { 9 } }	{ 0900000000000000 03000000 }	file	static	block	thread
 init	int *@[2] = { &x, [0] = 0 }	{ 0000000000000000 0000000000000000 }	file	static	block	thread
 init	int *@[2] = { [0 ... 1] = &x, [1] = &o.b }	{ &x &o+8 }	file	static	block	thread
 init	union U @ = { .f = 1.0f }	1065353216	file	static	block	thread
-init	union { int *p; long n; } @ = { .p = &x, .n = 5 }	5	file	static	block	thread
+init	union { int *p; long n; } @ = { .p = &x, .n = 5 }	5 (8 bytes)	file	static	block	thread
 init	struct { unsigned a : 3, b : 5; } @ = { 5, 9 }	77	file	static	block	thread
 init	struct { long c; int *p; } @ = { 1, &x }	{ 0100000000000000 &x }	file	static	block	thread
 init	struct { int n; int d[]; } @ = { 1, { 2, 3 } }	{ 0100000002000000 03000000 }	file	static	block	thread
-init	struct { union { unsigned f : 4; unsigned u; } k; int next; } @ = { 1, 7 }	30064771073	file	static	block	thread
+init	struct { union { unsigned f : 4; unsigned u; } k; int next; } @ = { 1, 7 }	30064771073 (8 bytes)	file	static	block	thread
 init	struct { struct { char s[2]; short n; }; } @ = { { "", 1 } }	65536	file	static	block	thread
-init	struct N16 @ = { 7 }	7	file	static	block	thread
-init	struct N16 @ = {{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}	7	file	static	block	thread
-init	struct N17 @ = { 7 }	7	file	static	block	thread
-init	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	7	file	static	block	thread
-init	struct N19 @ = { 7 }	7	file	static	block	thread
-init	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	7	file	static	block	thread
+init	struct N16 @ = { 7 }	7 (8 bytes)	file	static	block	thread
+init	struct N16 @ = {{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}	7 (8 bytes)	file	static	block	thread
+init	struct N17 @ = { 7 }	7 (8 bytes)	file	static	block	thread
+init	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	7 (8 bytes)	file	static	block	thread
+init	struct N19 @ = { 7 }	7 (8 bytes)	file	static	block	thread
+init	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	7 (8 bytes)	file	static	block	thread
 local	int @ = 7	07000000	bytes
 local	struct S @ = { 1, 2, 3 }	010000000200000003000000	bytes
 local	struct S @ = { { 1 } }	010000000000000000000000	bytes
@@ -3847,3 +4507,86 @@ steps	one ? p : (void *)0	8	element
 steps	zero ? (void *)0 : p	20	step	size
 steps	zero ? (void *)0 : p	2	difference
 steps	zero ? (void *)0 : p	8	element
+evaluates	v = sizeof(int[f()]);	1 2 12	calls
+evaluates	v = sizeof(int (*)[f()]);	0 0 8	calls
+evaluates	v = sizeof(int[2][f()]);	1 2 24	calls
+evaluates	v = sizeof(int[f()][2]);	1 2 24	calls
+evaluates	v = sizeof(int[f()][f()]);	2 4 36	calls
+evaluates	v = sizeof(int (*[f()])[f()]);	2 4 24	calls
+evaluates	v = sizeof(int (*[2])[f()]);	0 0 16	calls
+evaluates	v = sizeof(a[g()]);	1 2 20	calls
+evaluates	v = sizeof(grid[g()]);	0 0 20	calls
+evaluates	v = sizeof(p[g()]);	1 2 20	calls
+evaluates	v = sizeof(&a[g()]);	0 0 8	calls
+evaluates	v = sizeof(*p + g());	0 0 8	calls
+evaluates	v = sizeof(*(p + g()));	1 2 20	calls
+evaluates	v = sizeof(*(g(), p));	1 2 20	calls
+evaluates	v = sizeof(*(one ? (g(), p) : (g(), g(), p)));	1 2 20	calls
+evaluates	v = sizeof((*p)[g()]);	0 0 4	calls
+evaluates	v = sizeof((int (*)[f()])p);	0 0 8	calls
+evaluates	v = sizeof(*(int (*)[f()])p);	1 2 12	calls
+evaluates	v = sizeof(*(int (*)[f()])(p + g()));	2 4 12	calls
+evaluates	v = sizeof(int[sizeof(int[f()])]);	1 2 48	calls
+evaluates	v = sizeof(sizeof(int[f()]));	0 0 8	calls
+evaluates	(void)sizeof(int[f()]);	1 2 0	calls
+evaluates	v = zero && sizeof(int[f()]);	0 0 0	calls
+evaluates	v = zero ? 1 : sizeof(int[f()]);	1 2 12	calls
+evaluates	__typeof__(int[f()]) b; v = sizeof(b);	1 2 12	calls
+evaluates	__typeof__(int (*)[f()]) q = (void *)p; v = sizeof(*q);	1 2 12	calls
+evaluates	__typeof__(a[g()]) b; v = sizeof(b);	1 2 20	calls
+evaluates	__typeof__(grid[g()]) b; v = sizeof(b);	0 0 20	calls
+evaluates	__typeof__(p + g()) q = p; v = sizeof(*q);	1 2 20	calls
+evaluates	__typeof__(a[g()]) *q = p; v = sizeof(*q);	1 2 20	calls
+evaluates	v = sizeof(__typeof__(int[f()]));	1 2 12	calls
+evaluates	v = sizeof(__typeof__(int (*)[f()]));	0 0 8	calls
+evaluates	v = sizeof(__typeof__(a[g()]));	1 2 20	calls
+evaluates	v = sizeof(__typeof__(a[g()]) *);	0 0 8	calls
+evaluates	__typeof__(__typeof__(int (*)[f()])) q = (void *)p; v = sizeof(*q);	1 2 12	calls
+evaluates	__typeof__(sizeof(int[f()])) q = 1; v = q;	0 0 1	calls
+evaluates	__auto_type q = (int (*)[f()])p; v = sizeof(*q);	1 2 12	calls
+evaluates	v = (char *)((int (*)[f()])p + 1) - (char *)p;	1 2 12	calls
+evaluates	void *q = (int (*)[f()]){ (void *)p }; v = q == p;	1 2 1	calls
+evaluates	int b[f()]; v = sizeof(b);	1 2 12	calls
+evaluates	int b[f()][f()]; v = sizeof(b);	2 4 36	calls
+evaluates	int (*q)[f()] = (void *)p; v = sizeof(*q);	1 2 12	calls
+evaluates	int (*b[f()])[f()]; v = sizeof(b);	2 4 24	calls
+evaluates	static int (*q)[f()]; v = sizeof(q);	1 2 8	calls
+evaluates	int (*q)[f()] = (void *)p, (*r)[g()] = (void *)p; v = sizeof(*q) + sizeof(*r);	2 4 16	calls
+evaluates	for (int i = 0; i < 2; i++) { int b[f()]; v += sizeof(b); }	2 4 24	calls
+evaluates	typedef int T[f()];	1 2 0	calls
+evaluates	typedef int T[f()]; v = sizeof(T) + sizeof(T);	1 2 24	calls
+evaluates	typedef int T[f()]; T b, c; v = sizeof(b) + sizeof(c);	1 2 24	calls
+evaluates	typedef int T[f()]; v = sizeof(T[g()]);	2 4 12	calls
+evaluates	typedef int (*T)[f()]; T q = (void *)p; v = sizeof(*q);	1 2 12	calls
+evaluates	void h(int b[f()]); v = sizeof(&h);	0 0 8	calls
+evaluates	void (*h)(int b[f()]) = 0; v = sizeof(h);	0 0 8	calls
+evaluates	typedef void F(int b[f()]); v = sizeof(F *);	0 0 8	calls
+evaluates	v = (void (*)(int b[f()]))0 == 0;	0 0 1	calls
+evaluates	int (*(*h)(void))[f()] = 0; v = sizeof(h);	1 2 8	calls
+evaluates	typedef int (*F(void))[f()]; v = sizeof(F *);	1 2 8	calls
+evaluates	v = (int (*(*)(void))[f()])0 == 0;	1 2 1	calls
+evaluates	void h(int b[f()]) { }	1 2 0	calls
+evaluates	void h(int b[f()][f()]) { }	2 4 0	calls
+evaluates	void h(int b[static f()]) { }	1 2 0	calls
+evaluates	void h(int (*b)[f()]) { v = sizeof(*b); }	1 2 12	calls
+evaluates	void h(int k, int (*b)[k + f()]) { v = sizeof(*b); }	1 2 20	calls
+evaluates	void h(int (*b)(int c[f()])) { }	0 0 0	calls
+evaluates	void h(int (*(*b)(void))[f()]) { }	1 2 0	calls
+evaluates	void h(b) int b[f()]; { }	1 2 0 || 0 0 0	calls
+evaluates	void h(int k, ...) { __builtin_va_list ap; __builtin_va_start(ap, k); v = sizeof(*__builtin_va_arg(ap, int (*)[f()])); __builtin_va_end(ap); }	1 2 12	calls
+evaluates	v = _Alignof(int[f()]);	0 0 4	calls
+evaluates	v = _Alignof(__typeof__(int[f()]));	0 0 4	calls
+evaluates	v = __alignof__(a[g()]);	0 0 4	calls
+evaluates	v = _Generic((int (*)[f()])p, default: 1);	0 0 1	calls
+evaluates	v = _Generic(sizeof(int[f()]), default: 1);	0 0 1	calls
+evaluates	v = __builtin_types_compatible_p(int[f()], int[3]);	0 0 1	calls
+evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	1 2 0 || 0 0 0	calls
+evaluates	(void)__builtin_constant_p((__typeof__(int (*)[f()]))0);	0 0 0	calls
+evaluates	v = __builtin_choose_expr(1, 2, sizeof(int[f()]));	0 0 2	calls
+evaluates	v = sizeof(struct T { int x; } [f()]); v += sizeof(struct T);	1 2 16	calls
+evaluates	v = sizeof(struct { int x; } [f()]);	1 2 12	calls
+evaluates	v = sizeof(int[sizeof(enum { K = 2 }) + f()]) + K;	1 2 30	calls
+evaluates	(void)(int (*)[sizeof(struct T { int x; }) + f()])p; v = sizeof(struct T);	1 2 4	calls
+evaluates	__typeof__(*(int (*)[f() + sizeof(enum { K = 2 })])p) b; v = sizeof(b) + K;	1 2 30	calls
+evaluates	v = sizeof(int[({ struct T { int x; } t = { f() }; t.x; })]);	1 2 12	calls
+evaluates	v = sizeof(int[({ static int k = 1; f() + k; })]);	1 2 16	calls
