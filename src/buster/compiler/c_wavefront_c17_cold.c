@@ -1593,6 +1593,8 @@ BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uin
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v);
+
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
 {
@@ -1684,7 +1686,8 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty
                 const bool duns = (dst_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
                 const char* fn = is_f64 ? (duns ? "__fixunsdfti" : "__fixdfti") : (duns ? "__fixunssfti" : "__fixsfti");
                 const uint32_t save_mask = (UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) |
-                                           (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_R8) |
+                                           (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_RSI) |
+                                           (UINT32_C(1) << WF_REG_RDI) | (UINT32_C(1) << WF_REG_R8) |
                                            (UINT32_C(1) << WF_REG_R9) | (UINT32_C(1) << WF_REG_R10);
                 wf_emit_load_lval(eng, src, WF_REG_R11);
                 wf_call_save_regs_cold(eng, save_mask);
@@ -1820,6 +1823,12 @@ static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
             rhs = wf_emit_i128_cast_cold(eng, rhs, cty, WF_REG_RAX);
         }
 
+        // The left operand is read into rsi and rdi first. A right operand there, or whose address is there (#5852), is
+        // copied to the frame before that.
+        if ((rhs & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && (wf_val_reg(rhs) == WF_REG_RSI || wf_val_reg(rhs) == WF_REG_RDI))
+        {
+            rhs = wf_spill_vtop_cold(eng, rhs);
+        }
         const uint8_t lbase = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
         const int32_t ldisp = wf_val_disp(lhs);
         const bool is_cmp = ((uint32_t)(kind - WF_TOK_EQ) < 6u);
@@ -1833,9 +1842,10 @@ static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDI, 0u, 0u, 0u, 0));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_R11, 0u, 0u, 0u, 0));
 
-        // Load lhs into (RSI=lo, RDI=hi) first; RSI/RDI never alias expression registers!
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, lbase, 0u, 0u, ldisp));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, lbase, 0u, 0u, ldisp + 8));
+        // Load lhs into (RSI=lo, RDI=hi) first, the register of its address last.
+        const bool hi_first = lbase == WF_REG_RSI;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, hi_first ? WF_REG_RDI : WF_REG_RSI, lbase, 0u, 0u, ldisp + (hi_first ? 8 : 0)));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, hi_first ? WF_REG_RSI : WF_REG_RDI, lbase, 0u, 0u, ldisp + (hi_first ? 0 : 8)));
 
         if (is_shift)
         {

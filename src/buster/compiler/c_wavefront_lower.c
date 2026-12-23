@@ -9456,6 +9456,14 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         {
             val_reg = (dst_reg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
         }
+        if (BUSTER_UNLIKELY(kind != WF_TOK_ASSIGN && lhs_lval && (wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(rty)) &&
+                            (rhs & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(rhs) == val_reg))
+        {
+            // The target's value goes to val_reg first: a right operand there, as `(*q)++` leaves one in r11, moves (#5852).
+            const uint8_t r_reg = (val_reg == WF_REG_RCX || lhs_reg == WF_REG_RCX) ? WF_REG_RDX : WF_REG_RCX;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, r_reg, val_reg, 0u, 0u, 0));
+            rhs = (rhs & ~UINT64_C(15)) | (uint64_t)r_reg;
+        }
 
         if (kind == WF_TOK_ASSIGN)
         {
@@ -12170,78 +12178,89 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
     return ret_v;
 }
 
+// No other value has these three flags together. Such a left operand of an operator is an address that waits in the
+// frame slot of the value's displacement (#5852): expr_sc_meta, at the index in the type's id field, has the operand's
+// type and, from bit 32 on, its displacement. The entries come from that array's end, expr_waits of them: with those
+// of `&&`, `||` and `?:` from its start they are at most one a value-stack entry. The type reads as a struct's, which
+// wf_eval_expr's own paths don't take, so the reducer in cold code sees the value first.
+#define BUSTER_WF_VAL_ADDR_WAITS (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)
+
+// The registers a call may change.
+#define BUSTER_WF_VOLATILE_REGS UINT32_C(0x0fc7)
+
+// rax, rcx, rdx and r11: the registers of the value stack's slots from 5 on, and the scratch register.
+#define BUSTER_WF_DEEP_REGS                                                                                            \
+    ((UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) | (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_R11))
+
+// Whether the operator's left operand has a slot from 5 on and its code needs more registers than are there. Such an
+// operand is not in a register the calls clobber. The right operand is in one of BUSTER_WF_DEEP_REGS, and so is the
+// result; from slot 0 to 3 the right operand has a slot of its own.
+static inline __attribute__((always_inline)) bool wf_expr_op_is_deep(WfVal lv, WfVal rv, uint8_t dst)
+{
+    const uint32_t lv_bit = (lv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u ? UINT32_C(1) << wf_val_reg(lv) : 0u;
+    const uint32_t rv_bit = (rv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u ? UINT32_C(1) << wf_val_reg(rv) : 0u;
+    return (lv & BUSTER_WF_VAL_ADDR_WAITS) == BUSTER_WF_VAL_ADDR_WAITS ||
+           (((BUSTER_WF_DEEP_REGS >> dst) & 1u) != 0u && (rv_bit & BUSTER_WF_DEEP_REGS) != 0u && (lv_bit & BUSTER_WF_VOLATILE_REGS) == 0u);
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
+BUSTER_WF_WARM_OZ
+static WfVal wf_expr_binop_io_cold(WfEngine* eng);
+
 // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
 // deeper subexpressions (divisions clobbering RDX, shifts clobbering RCX, or depth >= 7 reusing RAX) never clobber LHS!
 BUSTER_WF_PRESERVE_COLD_OZ
-static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v, uint32_t push_op)
+static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v)
 {
-    WfVal result;
-    if (wf_val_is_imm(v) || wf_val_is_stack(v))
+    WfVal result = v;
+    const uint8_t reg = wf_val_reg(v);
+    const uint32_t ty = wf_val_type(v);
+    if (wf_val_is_imm(v) || wf_val_is_stack(v) || ((BUSTER_WF_VOLATILE_REGS >> reg) & 1u) == 0u)
     {
         result = v;
     }
-    else
+    else if (wf_ty_is_i128(ty) || wf_ty_is_ldouble(ty))
     {
-        const uint8_t reg = wf_val_reg(v);
-        if (((UINT32_C(0x0fc7) >> reg) & 1u) == 0u)
+        eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+        eng->fn_next_slot -= 16;
+        const int32_t slot = eng->fn_next_slot;
+        const int32_t disp = wf_val_disp(v);
+        if (reg == WF_REG_R11)
         {
-            result = v;
+            wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, reg, disp);
         }
         else
         {
-            const uint8_t op = (uint8_t)((push_op >> 9) & 0x3fu);
-            const bool is_assign = (push_op != 0u) && ((push_op & 0x100u) == 0u) && (op >= WF_TOK_ASSIGN && op <= WF_TOK_SHR_ASSIGN);
-            if (is_assign && wf_val_is_lval(v))
-            {
-                result = v;
-            }
-            else
-            {
-                const uint32_t ty = wf_val_type(v);
-                if (wf_ty_is_i128(ty) || wf_ty_is_ldouble(ty))
-                {
-                    eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-                    eng->fn_next_slot -= 16;
-                    const int32_t slot = eng->fn_next_slot;
-                    const int32_t disp = wf_val_disp(v);
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp + 8));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + 8));
-                    result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
-                }
-                else
-                {
-                    if ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
-                    {
-                        result = v;
-                    }
-                    else
-                    {
-                        eng->fn_next_slot -= 8;
-                        const int32_t slot = eng->fn_next_slot;
-                        uint32_t sty = ty;
-                        if (wf_ty_is_bitfield(ty))
-                        {
-                            sty = wf_ty_strip_bitfield(ty);
-                        }
-                        else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
-                        {
-                            sty = wf_ty_decay_array(eng, ty);
-                        }
-
-                        uint8_t src_r = reg;
-                        if (wf_val_is_lval(v))
-                        {
-                            wf_emit_load_lval(eng, v, WF_REG_R11);
-                            src_r = WF_REG_R11;
-                        }
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, src_r, WF_REG_RBP, 0u, 0u, slot));
-                        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, sty, slot);
-                    }
-                }
-            }
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + 8));
         }
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+    }
+    else if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT)
+    {
+        eng->fn_next_slot -= 8;
+        const int32_t slot = eng->fn_next_slot;
+        uint32_t sty = ty;
+        if (wf_ty_is_bitfield(ty))
+        {
+            sty = wf_ty_strip_bitfield(ty);
+        }
+        else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+        {
+            sty = wf_ty_decay_array(eng, ty);
+        }
+
+        uint8_t src_r = reg;
+        if (wf_val_is_lval(v))
+        {
+            wf_emit_load_lval(eng, v, WF_REG_R11);
+            src_r = WF_REG_R11;
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, src_r, WF_REG_RBP, 0u, 0u, slot));
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, sty, slot);
     }
     return result;
 }
@@ -12505,7 +12524,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                         {
                                             // The second argument is evaluated in dst_reg and may call, so the first one's value waits
                                             // in a frame slot.
-                                            result = wf_spill_vtop_cold(eng, result, 0u);
+                                            result = wf_spill_vtop_cold(eng, result);
                                             const WfVal hint = wf_lower_expr_slice_ex(eng, comma + 1u, end_p, dst_reg, outer_live);
                                             // The parameter is a long: its conversion reads an lvalue, which may be volatile.
                                             if (wf_val_is_lval(hint) && (wf_val_type(hint) & BUSTER_WF_TY_ARRAY) == 0u)
@@ -12585,16 +12604,26 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, uint32_t idx_e, uint8_t breg, uint8_t ireg, uint32_t outer_live)
 {
     WfVal result;
-    if (BUSTER_UNLIKELY(ireg == breg))
+    // From slot 5 on breg is rdx, rcx or rax, which the index's code writes: the base, or the address of a vector, waits in
+    // the frame (#5852).
+    const bool deep = breg == WF_REG_RDX || breg == WF_REG_RCX || breg == WF_REG_RAX;
+    int32_t vec_slot = 0;
+    if (BUSTER_UNLIKELY(deep))
     {
-        base_v = wf_spill_vtop_cold(eng, base_v, 0u);
-        ireg = (breg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
+        base_v = wf_spill_vtop_cold(eng, base_v);
+        ireg = WF_REG_R11;
+        if ((base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u)
+        {
+            eng->fn_next_slot -= 8;
+            vec_slot = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(base_v), WF_REG_RBP, 0u, 0u, vec_slot));
+        }
     }
     uint32_t bty = wf_val_type(base_v);
     // A call leaves its result in rax, which the code of the second operand is free to use, a call there above all: of the
     // caller-saved registers only breg is kept across it.
-    const bool in_scratch = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
-                            ((UINT32_C(0x0fc7) >> wf_val_reg(base_v)) & 1u) != 0u;
+    const bool in_scratch = !deep && (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
+                            ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u;
     const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
     if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
     {
@@ -12603,7 +12632,19 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         wf_emit_mop_fast(eng, mop);
         base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
     }
-    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
+    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, deep ? outer_live : (outer_live | (UINT32_C(1) << breg)));
+    if (BUSTER_UNLIKELY(deep))
+    {
+        if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == breg)
+        {
+            idx_v = wf_spill_vtop_cold(eng, idx_v);
+        }
+        if (vec_slot != 0)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, breg, WF_REG_RBP, 0u, 0u, vec_slot));
+            base_v = (base_v & ~UINT64_C(15)) | (uint64_t)breg;
+        }
+    }
     const bool index_first = (bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u;
     const bool in_breg = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) == breg;
     if (index_first && !in_breg)
@@ -13820,8 +13861,13 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
     const bool r_any_ptr = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (rv_ty & BUSTER_WF_TY_ARRAY) == 0u;
     const bool lv_not_r11 = ((((uint32_t)lv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) != 0u) | (((uint32_t)lv & 15u) != WF_REG_R11)) != 0u;
 
+    if (BUSTER_UNLIKELY(wf_expr_op_is_deep(lv, rv, dst)))
+    {
+        result = wf_expr_deep_binop_cold(eng);
+        done = true;
+    }
     // 1. Plain integer (i8..u64) IMM op IMM constant fold (ALU + SHIFT + DIV/MOD + CMP, #5309)
-    if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
+    else if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
     {
         if (wf_fold_int_binop_impl(eng, tok, lv, rv, lv_ty, rv_ty, dst, &result))
         {
@@ -13966,7 +14012,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     }
     else if (uop == 0xfeu)
     {
-        const uint32_t cty = (uint32_t)(info >> 16);
+        const uint32_t cty = (uint32_t)(info >> 16) & BUSTER_WF_TY_MASK;
         if (cty == BUSTER_WF_TY_VOID)
         {
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
@@ -14068,7 +14114,79 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_spill_vtop_io_cold(WfEngine* eng)
 {
-    return wf_spill_vtop_cold(eng, eng->expr_io[0], (uint32_t)eng->expr_io[1]);
+    WfVal result;
+    const WfVal v = eng->expr_io[0];
+    const uint32_t push_op = (uint32_t)eng->expr_io[1];
+    const uint8_t op = (uint8_t)((push_op >> 9) & 0x3fu);
+    const uint32_t ty = wf_val_type(v);
+    const bool is_assign = (push_op & 0x180u) == 0u && op >= WF_TOK_ASSIGN && op <= WF_TOK_SHR_ASSIGN;
+    const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+    if ((is_assign || is_struct) && (v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == BUSTER_WF_VAL_LVAL &&
+        ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(v)) & 1u) != 0u)
+    {
+        // The object's address waits, not its value (#5852).
+        eng->fn_next_slot -= 8;
+        const int32_t slot = eng->fn_next_slot;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(v), WF_REG_RBP, 0u, 0u, slot));
+        const uint32_t idx = (BUSTER_WF_EXPR_STACK_CAP - 1u - eng->expr_waits) & (BUSTER_WF_EXPR_STACK_CAP - 1u);
+        eng->expr_waits += 1u;
+        eng->expr_sc_meta[idx] = ((uint64_t)(uint32_t)wf_val_disp(v) << 32) | ty;
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_ADDR_WAITS, BUSTER_WF_TY_STRUCT | (idx << BUSTER_WF_TY_ID_SHIFT), slot);
+    }
+    else
+    {
+        result = wf_spill_vtop_cold(eng, v);
+    }
+    return result;
+}
+
+// An operator whose left operand has the value stack's slot 5 or a deeper one (#5852). Those slots' registers are rdx,
+// rcx and rax, which a shift, a division and the conversions write. So the operator's code runs as it would at slot 3:
+// the left operand and the result in rsi, the right operand in rdi, both saved around it, with rax, rcx, rdx and r11
+// free, since from slot 5 on every waiting operand is in the frame.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_deep_binop_cold(WfEngine* eng)
+{
+    WfVal lv = eng->expr_io[0];
+    const uint32_t info = (uint32_t)eng->expr_io[1];
+    WfVal rv = eng->expr_io[2];
+    const uint8_t dst = (uint8_t)(info >> 8);
+    eng->fn_next_slot -= 16;
+    const int32_t save = eng->fn_next_slot;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RSI, WF_REG_RBP, 0u, 0u, save));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, save + 8));
+    if ((rv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(rv)) & 1u) != 0u && wf_val_reg(rv) != WF_REG_RDI)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_RDI, wf_val_reg(rv), 0u, 0u, 0));
+        rv = (rv & ~UINT64_C(15)) | (uint64_t)WF_REG_RDI;
+    }
+    if ((lv & BUSTER_WF_VAL_ADDR_WAITS) == BUSTER_WF_VAL_ADDR_WAITS)
+    {
+        const uint32_t idx = (wf_val_type(lv) & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const uint64_t meta = eng->expr_sc_meta[idx];
+        eng->expr_waits = (uint16_t)(BUSTER_WF_EXPR_STACK_CAP - 1u - idx);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, WF_REG_RBP, 0u, 0u, wf_val_disp(lv)));
+        lv = wf_val_pack(WF_REG_RSI, BUSTER_WF_VAL_LVAL, (uint32_t)meta & BUSTER_WF_TY_MASK, (int32_t)(uint32_t)(meta >> 32));
+    }
+    eng->expr_io[0] = lv;
+    eng->expr_io[1] = (uint64_t)(info & 0xffu) | ((uint64_t)WF_REG_RSI << 8);
+    eng->expr_io[2] = rv;
+    WfVal result = wf_expr_binop_io_cold(eng);
+    if ((result & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(result)) & 1u) != 0u && wf_val_reg(result) != dst)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst, wf_val_reg(result), 0u, 0u, 0));
+        result = (result & ~UINT64_C(15)) | (uint64_t)dst;
+    }
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        const uint8_t r = i == 0u ? WF_REG_RSI : WF_REG_RDI;
+        if (r != dst)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, r, WF_REG_RBP, 0u, 0u, save + (int32_t)(8u * i)));
+        }
+    }
+    eng->expr_io[3] = 0u; // a setcc is no longer the last mop
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -23829,6 +23947,56 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
     return result;
 }
 
+// How far up the literals that an object names go when it ends `over` bytes past what was reserved for it (#5851): a
+// multiple of .data's alignment, so that their layout doesn't change.
+static inline uint64_t wf_init_lit_shift(const WfEngine* eng, uint64_t over)
+{
+    const uint64_t al = eng->data_align != 0u ? eng->data_align : 1u;
+    return (over + al - 1u) & ~(al - 1u);
+}
+
+// An array of unknown size and a flexible array member have no size until their initializer ends, so the literals that
+// it names were placed right after what was reserved, where the object's later elements then went (#5851). When the
+// level lv, which has just ended, wrote past its reserved bytes and something was placed there, this takes it back to its
+// start with everything it wrote reserved, and returns true: the walk reads the same tokens again and writes as much.
+//
+// Only what grows with each reading goes back: the sections' bytes, the relocations and the label fix-ups. The rest is
+// left as the first reading made it, since finding it again changes nothing: a tag keeps its type and an enumerator its
+// value, a name its symbol, an array type its number. A struct without a tag becomes a new type each time, which
+// nothing after the literal can name; the walk reads a literal's type name more than once anyway. No function is lowered
+// meanwhile, as the queue is empty before an object starts. open_array_types.c checks this.
+BUSTER_WF_COLD
+static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
+{
+    const uint32_t stride = lv->root_unbounded && lv->st[0].stride != 0u ? lv->st[0].stride : 1u;
+    const uint64_t written = ((uint64_t)lv->written + stride - 1u) / stride * stride;
+    // The optimizing path keeps some bytes free after the object.
+    const uint64_t gap = lv->restarted ? 0u : lv->reserved_end - lv->data_off - wf_type_byte_size(eng, lv->ty);
+    const uint64_t object_end = lv->data_off + written + gap;
+    const bool over = object_end > lv->reserved_end && !eng->failed;
+    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(eng, object_end - lv->reserved_end) : lv->reserved_end;
+    if (over && (lv->restarted || end > eng->data_cap))
+    {
+        wf_fail_cold(eng, lv->restarted ? "a static initializer's size changed when it was read again" : "data section capacity exceeded");
+    }
+    const bool restart = over && !eng->failed;
+    if (restart)
+    {
+        const uint32_t dirty = eng->data_used > (uint32_t)end ? eng->data_used : (uint32_t)end;
+        memset(eng->data_sec + lv->data_off, 0, dirty - lv->data_off);
+        memset(eng->rodata + lv->start_rodata, 0, eng->rodata_used - lv->start_rodata);
+        eng->data_used = (uint32_t)end;
+        eng->rodata_used = lv->start_rodata;
+        eng->data_reloc_count = lv->start_relocs;
+        eng->data_reloc_max_off = lv->start_reloc_max;
+        eng->label_data_fixup_count = lv->start_labels;
+        lv->reserved_end = (uint32_t)end;
+        lv->restarted = true;
+        lv->state = WF_GINIT_START;
+    }
+    return restart;
+}
+
 // Runs the static initializers on eng->ginit above `base` from `p` (#5443). The top level reads its initializer; a
 // scalar that names a compound literal pushes the literal's level, and when that level ends it is popped and its
 // scalar goes on. The level at `base` stops at `stop_at` or at its end and stays on the stack, for its caller to read
@@ -23850,6 +24018,16 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
             const uint32_t ty = lv->ty;
             const uint32_t data_off = lv->data_off;
             bool braced_str = false;
+            if (!lv->started)
+            {
+                lv->started = true;
+                lv->start_p = p;
+                lv->reserved_end = eng->data_used;
+                lv->start_rodata = eng->rodata_used;
+                lv->start_relocs = eng->data_reloc_count;
+                lv->start_reloc_max = eng->data_reloc_max_off;
+                lv->start_labels = eng->label_data_fixup_count;
+            }
             if (p < limit && kinds[p] == WF_TOK_LBRACE && (ty & BUSTER_WF_TY_ARRAY) != 0u)
             {
                 const uint32_t bstr_esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
@@ -23928,6 +24106,10 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
             {
                 wf_eval_global_lit_finish_cold(eng, &lit, 0u, &p, limit);
             }
+        }
+        else if (level_done && BUSTER_UNLIKELY(lv->started && eng->data_used != lv->reserved_end) && wf_ginit_restart_cold(eng, lv))
+        {
+            p = lv->start_p;
         }
         else if (level_done)
         {
@@ -34208,6 +34390,97 @@ static uint32_t wf_try_defer_inline_lazy_cold(
 // starts at the true depths, and its part of the initializer starts after them (`stream_init_lead`). The open counts
 // are the tile's own depths at the stop, exact because each tile's scan starts at the true depth; the root `{` stays
 // open while the stream is active, and every open token lies before the stop, so the lead fits in the consumed part.
+//
+// Its earlier tokens are gone, so wf_ginit_restart_cold can't read it again. An object without a size that names a
+// literal is built apart instead, and moves back in front of its literals when it ends (#5851).
+
+// Whether a compound literal's `) {` is in the tile's tokens from p on, the object's own or a later one's.
+BUSTER_WF_COLD
+static bool wf_stream_init_has_lit_cold(const uint8_t* kinds, uint32_t p, uint32_t count)
+{
+    const __m512i rparen = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i lbrace = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    bool found = false;
+    for (uint32_t q = p; q < count && !found; q += 64u)
+    {
+        const uint32_t left = count - q;
+        const __mmask64 in = left >= 64u ? ~(__mmask64)0 : (__mmask64)_bzhi_u64(~UINT64_C(0), left);
+        const __mmask64 close = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, kinds + q), rparen);
+        found = _mm512_mask_cmpeq_epi8_mask(close, _mm512_maskz_loadu_epi8(in, kinds + q + 1u), lbrace) != 0u;
+    }
+    return found;
+}
+
+// Moves the stream's object, `size` bytes so far, and its relocations to the middle of .data's free bytes: from the
+// tile's first literal on, its literals take the bytes after what was reserved for it.
+BUSTER_WF_COLD
+static void wf_stream_init_part_cold(WfEngine* eng)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    const uint32_t home = si->data_off;
+    const uint32_t size = si->written > si->min_sz ? si->written : si->min_sz;
+    const uint32_t apart = (uint32_t)(((uint64_t)home + size + eng->data_cap) / 2u) & ~63u;
+    if (home + size > apart || apart + size > eng->data_cap)
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    else
+    {
+        memcpy(eng->data_sec + apart, eng->data_sec + home, size);
+        memset(eng->data_sec + home, 0, size);
+        for (uint32_t i = si->first_reloc; i < eng->data_reloc_count; i += 1u)
+        {
+            eng->data_relocs[i].offset += apart - home;
+        }
+        eng->data_reloc_max_off = eng->data_reloc_count > si->first_reloc ? eng->data_reloc_max_off + (apart - home) : eng->data_reloc_max_off;
+        for (uint32_t i = 0u; i < si->sp; i += 1u)
+        {
+            si->st[i].base_off += (int32_t)(apart - home);
+        }
+        si->home = home;
+        si->data_off = apart;
+        si->apart = true;
+    }
+}
+
+// Brings the stream's object, `size` bytes when it has ended, back to where it belongs, and moves its literals up past
+// it, as wf_ginit_restart_cold lays them out: an object doesn't depend on where the tiles end.
+BUSTER_WF_COLD
+static void wf_stream_init_join_cold(WfEngine* eng, uint32_t size)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    const uint32_t apart = si->data_off;
+    const uint32_t lits = si->home + si->min_sz;
+    const uint32_t lits_size = eng->data_used - lits;
+    const uint64_t shift = size > si->min_sz && lits_size != 0u ? wf_init_lit_shift(eng, size - si->min_sz) : 0u;
+    if (eng->data_used + shift > apart)
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    else
+    {
+        const uint32_t up = (uint32_t)shift;
+        uint32_t reloc_max = 0u;
+        memmove(eng->data_sec + lits + up, eng->data_sec + lits, lits_size);
+        memset(eng->data_sec + lits, 0, up);
+        memcpy(eng->data_sec + si->home, eng->data_sec + apart, size);
+        memset(eng->data_sec + apart, 0, size);
+        for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+        {
+            WfObjReloc* const r = &eng->data_relocs[i];
+            const bool own = i >= si->first_reloc;
+            // A literal has no symbol: its address is an offset in .data. The object's own has one.
+            const bool names_lit = own && r->sym_idx == (UINT32_C(0x80000000) | BUSTER_WF_SH_DATA) && (uint32_t)r->addend - lits <= lits_size;
+            r->addend += names_lit ? (int32_t)up : 0;
+            r->offset += !own ? 0u : (r->offset >= apart ? si->home - apart : up);
+            reloc_max = r->offset > reloc_max ? r->offset : reloc_max;
+        }
+        eng->data_reloc_max_off = reloc_max;
+        eng->data_used += up;
+        si->data_off = si->home;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_eof)
 {
@@ -34217,6 +34490,12 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     const uint8_t* const kinds = tile->kind;
     const uint32_t stop_at = is_eof ? count : (count > 1024u ? count - 1024u : 0u);
     p += eng->stream_init_lead;
+
+    const bool open_size = si->root_unbounded || (si->gty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    if (open_size && !si->apart && wf_stream_init_has_lit_cold(kinds, p, count))
+    {
+        wf_stream_init_part_cold(eng);
+    }
 
     // 16-wide AVX-512 flat integer array fast lane (e.g. multi-megabyte embedded font/icon/LUT U8/U16/U32/U64 arrays).
     if (si->sp == 1u && si->st[0].is_array)
@@ -34248,6 +34527,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     }
     eng->ginit_top = base;
 
+    if (BUSTER_UNLIKELY(si->apart && eng->data_used > si->data_off))
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
     if (si->sp == 0u)
     {
         if (p < count && kinds[p] == WF_TOK_SEMI)
@@ -34275,6 +34558,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             {
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
+        }
+        if (BUSTER_UNLIKELY(si->apart && !eng->failed))
+        {
+            wf_stream_init_join_cold(eng, written);
         }
         if (si->data_off + written > eng->data_used)
         {
@@ -34326,6 +34613,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             memset(tile->kind + p - lead, WF_TOK_LBRACE, open_b);
             memset(tile->kind + p - open_p, WF_TOK_LPAREN, open_p);
         }
+    }
+    if (BUSTER_UNLIKELY(si->apart && eng->failed))
+    {
+        eng->data_used = eng->data_cap; // the next unit of a batch clears what is used, and this reached past it
     }
     eng->stream_init_lead = (uint16_t)lead;
     return p - lead;
@@ -34547,6 +34838,8 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->data_off = doff;
                         si->written = 0u;
                         si->min_sz = min_sz;
+                        si->first_reloc = eng->data_reloc_count;
+                        si->apart = false;
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;

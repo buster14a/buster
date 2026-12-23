@@ -894,35 +894,38 @@ static void b2x_gen_control(B2xGen* g)
                 "bb3:\n  %4:i64 = iconst 13\n  br bb5\nbb4:\n  %5:i64 = neg %1\n  br bb5\nbb5:\n  %6:i64 = phi %3, %1, %4, %5\n  ret %6\n", BUSTER_B2X_ARGS(types[t]));
     }
     // Ranges of cases with one target, which K-Emit searches. Most of their ends are values that the index takes, as are most of
-    // the values beside them. i64 has two lists because one from below 0 to the largest value overflows in K-Emit (#6144).
-    static const char* const ranges[4][3] = {
+    // the values beside them.
+    static const char* const ranges[3][3] = {
         { "i32", "switch_ranges_i32", "-2147483648 => bb2, -2147483647 => bb2, -128 => bb1, -127 => bb1, -2 => bb3, -1 => bb3, 0 => bb3, 2 => bb3, 3 => bb3, 7 => bb2, 127 => bb3, "
                                       "128 => bb3, 255 => bb1, 32767 => bb2, 32768 => bb2, 65535 => bb3, 2147483646 => bb1, 2147483647 => bb1" },
         // An unsigned index's ascend as unsigned numbers.
         { "i32", "switch_ranges_u32", "0 => bb3, 1 => bb3, 7 => bb2, 127 => bb3, 128 => bb3, 2147483647 => bb1, 2147483648 => bb1, 4294967168 => bb2, 4294967294 => bb3, 4294967295 => bb3" },
-        { "i64", "switch_ranges_i64", "-9223372036854775807 => bb1, -2147483648 => bb3, -2147483647 => bb3, -128 => bb1, -2 => bb2, -1 => bb2" },
-        { "i64", "switch_ranges_i64_above", "1 => bb1, 2 => bb1, 3 => bb1, 127 => bb3, 128 => bb3, 2147483647 => bb2, 2147483648 => bb2, 4294967295 => bb1, 4294967296 => bb1, "
-                                            "1311768467463790320 => bb3, 9223372036854775806 => bb2, 9223372036854775807 => bb2" },
+        { "i64", "switch_ranges_i64", "-9223372036854775807 => bb1, -2147483648 => bb3, -2147483647 => bb3, -128 => bb1, -2 => bb2, -1 => bb2, 1 => bb1, 2 => bb1, 3 => bb1, 127 => bb3, "
+                                      "128 => bb3, 2147483647 => bb2, 2147483648 => bb2, 4294967295 => bb1, 4294967296 => bb1, 1311768467463790320 => bb3, 9223372036854775806 => bb2, "
+                                      "9223372036854775807 => bb2" },
     };
-    for (uint32_t r = 0u; r < 4u; r += 1u)
+    for (uint32_t r = 0u; r < 3u; r += 1u)
     {
         b2x_def(g, B2X_ANY, ranges[r][1], "$a, i64", "i64",
                 "  br_table %0, default bb4 [$b]\nbb1:\n  %2:i64 = iconst 11\n  %3:i64 = mul %1, %2\n  br bb5\nbb2:\n  br bb5\n"
                 "bb3:\n  %4:i64 = iconst 13\n  br bb5\nbb4:\n  %5:i64 = neg %1\n  br bb5\nbb5:\n  %6:i64 = phi %3, %1, %4, %5\n  ret %6\n", BUSTER_B2X_ARGS(ranges[r][0], ranges[r][2]));
     }
     // Enough cases for a jump table: from -2 to 126, all up to 8 and the even ones above, so that 127 is the first value past its
-    // end. A masked index lies inside more often.
-    for (uint32_t t = 0u; t < 4u; t += 1u)
+    // end. A masked index lies inside more often. The last also has the least and the largest value, whose distance is 0 in 64
+    // bits (#6144), and must be searched.
+    for (uint32_t t = 0u; t < 5u; t += 1u)
     {
-        const char* const ty = types[1u + (t & 1u)];
-        const bool masked = t >= 2u;
-        b2x_def(g, B2X_ANY, masked ? "switch_table_masked_$a" : "switch_table_$a", "$a, i64", "i64", "", BUSTER_B2X_ARGS(ty));
+        const char* const ty = types[t == 4u ? 2u : 1u + (t & 1u)];
+        const bool masked = t == 2u || t == 3u;
+        b2x_def(g, B2X_ANY, t == 4u ? "switch_table_ends" : masked ? "switch_table_masked_$a" : "switch_table_$a", "$a, i64", "i64", "", BUSTER_B2X_ARGS(ty));
         g->used -= 2u; // reopen the body
         b2x_put(g, masked ? "  %%7:%s = iconst 127\n  %%8:%s = and %%0, %%7\n  br_table %%8, default bb4 [" : "  br_table %%0, default bb4 [", ty, ty);
+        b2x_put(g, t == 4u ? "-9223372036854775808 => bb2, " : "");
         for (int32_t v = -2; v <= 126; v += v < 8 ? 1 : 2)
         {
             b2x_put(g, "%s%d => bb%d", v == -2 ? "" : ", ", v, 1 + (v + 2) * 5 % 3);
         }
+        b2x_put(g, t == 4u ? ", 9223372036854775807 => bb3" : "");
         b2x_put(g, "]\nbb1:\n  %%2:i64 = iconst 11\n  %%3:i64 = mul %%1, %%2\n  br bb5\nbb2:\n  br bb5\nbb3:\n  %%4:i64 = iconst 13\n  br bb5\nbb4:\n  %%5:i64 = neg %%1\n  br bb5\n"
                    "bb5:\n  %%6:i64 = phi %%3, %%1, %%4, %%5\n  ret %%6\n}\n");
     }
