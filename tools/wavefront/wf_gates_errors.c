@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// What buster-wf-cc and buster-wf-opt say of the same unit (#6089), which wf_gates_fixtures.c includes: `wf_gates --fixture
+// errors|names|references BUSTER_WF_CC CLANG BUSTER_WF_OPT`. buster-wf-opt finds most errors in a function's body because
+// -O0's lowering reads the body first, only for its checks. That reading is to go (docs/wavefront-one-front-end.md), and
+// these suites say what may not go with it.
+//
+//   errors      every unit that another suite has buster-wf-cc refuse, those of diag/errors.txt, and each body of
+//               diag/error-bodies.txt in eight functions (wf_er_functions); the valid units beside them must compile
+//   names       names/names.txt: a function sees the names as they are where it stands
+//   references  references/references.txt: what makes a driver read a function that it holds back
+//
+// To add a unit: a line of its file, which says what the columns are. What a driver gets wrong today is in the line's KNOWN
+// column. The suite fails when that changes, so a fix deletes it there.
+#include <sys/resource.h>
+
+// ---------------------------------------------------------------------------
+// 1. The units
+// ---------------------------------------------------------------------------
+
+typedef struct WfErUnit WfErUnit;
+struct WfErUnit
+{
+    const char* set;
+    const char* name;
+    // The message of both drivers or a part of it, "*" for any, "ok" for a unit that compiles, or the exit status of its program.
+    const char* expected;
+    // What a driver does instead today, or "".
+    const char* known;
+    // What buster-wf-opt says with --opt-strict: "=" for buster-wf-cc's message, "ok" if it compiles the unit, a part of its
+    // message, or NULL if it isn't asked.
+    const char* strict;
+    const char* text;
+    bool ask_clang;
+};
+
+#define BUSTER_WF_ER_UNITS 2048u
+static WfErUnit wf_er_units[BUSTER_WF_ER_UNITS];
+static uint32_t wf_er_count;
+
+// The functions that a body of diag/error-bodies.txt goes into, each called w. REASON is why the optimizer can't compile it,
+// from its front end (before the body, in it, and after the error), from the emitter, which has no register to spare for a
+// case's value, and from the last step, which has no room left for the thread-local object (as in opt_exec/late_refusal.c).
+// B2 refuses only when memory runs out.
+typedef struct WfErFunction WfErFunction;
+struct WfErFunction
+{
+    const char* name;
+    const char* specifier;
+    const char* result;
+    const char* parameter;
+    const char* first;
+    const char* last;
+    const char* after;
+    const char* reason;
+};
+
+static const WfErFunction wf_er_functions[] = {
+    { "alone", "", NULL, "", "", "", "", NULL },
+    { "held back", "static inline ", NULL, "", "", "", "int u(int a, int* p) { w(a, 1, p); return a; }", NULL },
+    { "returning a complex value", "", "double _Complex", "", "", "", "", "a complex value" },
+    { "with a complex parameter", "", NULL, ", double _Complex z", "", "", "", "a complex value" },
+    { "after a complex value", "", NULL, "", "double _Complex z = a; a = z == 1.0;", "", "", "a _Complex type" },
+    { "before a complex value", "", NULL, "", "", "double _Complex z = a; a = z == 1.0;", "", "a _Complex type" },
+    { "with a switch that needs a register", "", NULL, "",
+      "int v1 = p[1], v2 = p[2], v3 = p[3], v4 = p[4], v5 = p[5], v6 = p[6], v7 = p[7], v8 = p[8], v9 = p[9], v10 = p[10], v11 = p[11], v12 = p[12]; "
+      "switch (*(long*)p) { case 1L << 32: a += 1; break; case 1L << 33: a += 2; break; case 1L << 34: a += 3; break; case 1L << 35: a += 4; }",
+      "a += b + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12;", "", "a switch case outside 32 bits with every register in use" },
+    { "with a large thread-local object", "", NULL, "", "static _Thread_local signed char c[(256 << 10) - 48] = { 1 }; a += c[b];", "", "", "no room for a constant" },
+};
+
+// buster-wf-cc refuses these for want of support. The optimizer writes the functions at the end of the file, when it knows
+// the alignment and the binding, and gets them right.
+static const char* const wf_er_optimizer_takes[] = {
+    "int ar_late(void) __attribute__((aligned(256)))",
+    "int ar_self(void) __attribute__((aligned(256)))",
+    "#pragma weak pw_q\nreturn 0;",
+};
+
+static void wf_er_add(WfFx* fx, WfErUnit unit)
+{
+    if (wf_er_count < BUSTER_WF_ER_UNITS)
+    {
+        wf_er_units[wf_er_count++] = unit;
+    }
+    else
+    {
+        wf_fx_fail(fx, "%s: %s: no room for another unit", unit.set, unit.name);
+    }
+}
+
+// The formatted text, which lives as long as the process, as the files' do: the units point into them.
+__attribute__((format(printf, 1, 2))) static const char* wf_er_format(const char* format, ...)
+{
+    char* text = NULL;
+    va_list args;
+    va_start(args, format);
+    const int n = vasprintf(&text, format, args);
+    va_end(args);
+    return n < 0 ? "" : text;
+}
+
+// Splits LINE at its first COUNT - 1 bars, and turns \n in the last column into a newline. False if there are fewer.
+static bool wf_er_columns(char* line, char** columns, uint32_t count)
+{
+    uint32_t n = 1u;
+    columns[0] = line;
+    for (char* bar = strchr(line, '|'); bar != NULL && n < count; bar = strchr(columns[n - 1u], '|'))
+    {
+        *bar = '\0';
+        columns[n++] = bar + 1;
+    }
+    if (n == count)
+    {
+        char* to = columns[count - 1u];
+        for (const char* from = to; *from != '\0'; from += 1)
+        {
+            const bool newline = from[0] == '\\' && from[1] == 'n';
+            *to++ = newline ? '\n' : *from;
+            from += newline ? 1 : 0;
+        }
+        *to = '\0';
+    }
+    return n == count;
+}
+
+// The text of tests/wavefront's file NAME, or NULL.
+static char* wf_er_read(WfFx* fx, const char* name)
+{
+    char path[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, path, name);
+    char* text = NULL;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL && fseek(fp, 0, SEEK_END) == 0)
+    {
+        const long size = ftell(fp);
+        rewind(fp);
+        text = size > 0 ? calloc(1u, (size_t)size + 1u) : NULL;
+        if (text != NULL && fread(text, 1u, (size_t)size, fp) != (size_t)size)
+        {
+            free(text);
+            text = NULL;
+        }
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    if (text == NULL)
+    {
+        wf_fx_fail(fx, "%s: can't be read, or is empty", path);
+    }
+    return text;
+}
+
+// The units of FILE: NAME|EXPECTED|KNOWN|UNIT, or NAME|UNIT if they are all EXPECTED.
+static void wf_er_add_file(WfFx* fx, const char* set, const char* file, const char* expected)
+{
+    char* const text = wf_er_read(fx, file);
+    char* rest = NULL;
+    for (char* line = text != NULL ? strtok_r(text, "\n", &rest) : NULL; line != NULL; line = strtok_r(NULL, "\n", &rest))
+    {
+        char* columns[4] = { line };
+        const uint32_t count = expected != NULL ? 2u : 4u;
+        if (line[0] == '#')
+        {
+            // A comment.
+        }
+        else if (!wf_er_columns(line, columns, count))
+        {
+            wf_fx_fail(fx, "%s: a line without %u columns: %s", file, count, line);
+        }
+        else
+        {
+            const bool own = expected == NULL;
+            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own });
+        }
+    }
+}
+
+// The function F with the STATEMENTS, which returns RESULT.
+static const char* wf_er_function(const WfErFunction* f, const char* declarations, const char* result, const char* statements)
+{
+    const bool returns = strcmp(result, "void") != 0;
+    return wf_er_format("%s\n%s%s w(int a, int b, int* p%s)\n{\n    %s\n    %s\n    %s\n    %s\n}\n%s\n", declarations, f->specifier,
+                        f->result != NULL ? f->result : result, f->parameter, f->first, statements, f->last, returns ? "return a;" : "", f->after);
+}
+
+// Each body of diag/error-bodies.txt in each function: both drivers must find the error, and --opt-strict must not report its
+// refusal instead. And a valid body in each: without an error, --opt-strict still refuses the function, for the reason that
+// its row gives. A stage that learns to compile one needs another function here, or nothing tests its refusals any more.
+static void wf_er_add_bodies(WfFx* fx)
+{
+    char* const text = wf_er_read(fx, "diag/error-bodies.txt");
+    char* rest = NULL;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_er_functions); i += 1u)
+    {
+        const WfErFunction* const f = &wf_er_functions[i];
+        const char* const strict = f->reason != NULL ? wf_er_format("--opt-strict: 'w' can't be optimized: %s", f->reason) : "ok";
+        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true });
+    }
+    for (char* line = text != NULL ? strtok_r(text, "\n", &rest) : NULL; line != NULL; line = strtok_r(NULL, "\n", &rest))
+    {
+        char* columns[5] = { line };
+        if (line[0] == '#')
+        {
+            // A comment.
+        }
+        else if (!wf_er_columns(line, columns, 5u))
+        {
+            wf_fx_fail(fx, "diag/error-bodies.txt: a line without 5 columns: %s", line);
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_er_functions); i += 1u)
+            {
+                const WfErFunction* const f = &wf_er_functions[i];
+                // A function that returns a complex value can't be one that returns nothing.
+                if (f->result == NULL || strcmp(columns[2], "void") != 0)
+                {
+                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u });
+                }
+            }
+        }
+    }
+}
+
+// Units of another suite's table that buster-wf-cc refuses, which that suite checks. clang takes some of them.
+static void wf_er_add_refused(WfFx* fx, const char* set, const char* const* texts, uint32_t count, uint32_t* taken)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        bool takes = false;
+        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(wf_er_optimizer_takes); t += 1u)
+        {
+            takes = takes || strstr(texts[i], wf_er_optimizer_takes[t]) != NULL;
+        }
+        *taken += takes ? 1u : 0u;
+        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", takes ? "opt accepts" : "", NULL, texts[i], false });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. The judge
+// ---------------------------------------------------------------------------
+
+enum WfErOutcome
+{
+    WF_ER_REFUSES,
+    WF_ER_ACCEPTS,
+    WF_ER_CRASHES,
+    WF_ER_FAILS,
+};
+
+typedef struct WfErSaid WfErSaid;
+struct WfErSaid
+{
+    enum WfErOutcome outcome;
+    int rc;
+    char message[2048];
+};
+
+// What DRIVER says of SRC. It refuses with exit 1, a message and no object; LEVEL and STRICT are options or NULL.
+static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* level, const char* strict, const char* src, const char* obj)
+{
+    WfErSaid said = { .outcome = WF_ER_FAILS };
+    char text[4096] = { 0 };
+    (void)unlink(obj);
+    said.rc = BUSTER_WF_FX_RUN(NULL, fx->log, driver, "-c", src, "-o", obj, level, strict);
+    FILE* const fp = fopen(fx->log, "r");
+    if (fp != NULL)
+    {
+        (void)!fread(text, 1u, sizeof(text) - 1u, fp);
+        fclose(fp);
+    }
+    // `fatal error: wavefront compile failed (FILE): MESSAGE`, and the optimizer's says `wavefront opt compile failed`.
+    const char* const failed = strstr(text, " failed (");
+    const char* const message = failed != NULL ? strstr(failed, "): ") : NULL;
+    snprintf(said.message, sizeof(said.message), "%s", message != NULL ? message + 3 : "");
+    said.message[strcspn(said.message, "\n")] = '\0';
+    const bool object = wf_path_exists(obj);
+    if (said.rc == 0 && object)
+    {
+        said.outcome = WF_ER_ACCEPTS;
+    }
+    else if (said.rc == 1 && !object && said.message[0] != '\0')
+    {
+        said.outcome = WF_ER_REFUSES;
+    }
+    else if (said.rc > 128 && said.rc != 128 + SIGALRM)
+    {
+        said.outcome = WF_ER_CRASHES;
+    }
+    return said;
+}
+
+// What KNOWN says of DRIVER, "cc" or "opt": copies it to WHAT, without its name. The items end at a comma.
+static bool wf_er_known(const char* known, const char* driver, char what[static 256])
+{
+    const size_t n = strlen(driver);
+    bool found = false;
+    for (const char* item = known; item != NULL && !found; item = strchr(item, ','))
+    {
+        item += strspn(item, ", ");
+        found = strncmp(item, driver, n) == 0 && item[n] == ' ';
+        snprintf(what, 256u, "%.*s", found ? (int)strcspn(item + n + 1u, ",") : 0, found ? item + n + 1u : "");
+    }
+    return found;
+}
+
+// Whether DRIVER does with the unit what it should. What is wrong as its KNOWN column says is no failure, but false as well.
+static bool wf_er_judge(WfFx* fx, const WfErUnit* unit, const char* driver, bool compiles, const WfErSaid* said)
+{
+    static const char* const words[] = { "refuses", "accepts", "crashes", "fails" };
+    static const char refuses[] = "refuses: ";
+    char known[256];
+    const bool listed = wf_er_known(unit->known, driver, known);
+    bool right = false;
+    if (!listed)
+    {
+        const bool any = strcmp(unit->expected, "*") == 0;
+        right = compiles ? said->outcome == WF_ER_ACCEPTS : said->outcome == WF_ER_REFUSES && (any || strstr(said->message, unit->expected) != NULL);
+    }
+    else if (strncmp(known, refuses, sizeof(refuses) - 1u) == 0)
+    {
+        right = said->outcome == WF_ER_REFUSES && strstr(said->message, known + sizeof(refuses) - 1u) != NULL;
+    }
+    else
+    {
+        right = strcmp(known, "accepts") == 0              ? said->outcome == WF_ER_ACCEPTS
+                : strcmp(known, "accepts or crashes") == 0 ? said->outcome == WF_ER_ACCEPTS || said->outcome == WF_ER_CRASHES
+                                                           : false;
+    }
+    if (!right)
+    {
+        wf_fx_fail(fx, "%s: %s: %s %s it (exit %d%s%s). %s `%s`:\n%s", unit->set, unit->name, driver, words[said->outcome], said->rc, said->message[0] != '\0' ? ": " : "",
+                   said->message, listed ? "If that is a fix, delete what its KNOWN column says:" : compiles ? "It must compile:" : "It must refuse it with", listed ? known : unit->expected,
+                   unit->text);
+    }
+    return right && !listed;
+}
+
+// Runs the unit's program and compares its exit status.
+static void wf_er_program(WfFx* fx, const WfErUnit* unit, const char* driver, const char* exe)
+{
+    const int want = atoi(unit->expected);
+    const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, exe);
+    if (rc != want)
+    {
+        wf_fx_fail(fx, "%s: %s: the program from %s exits with %d, not %d:\n%s", unit->set, unit->name, driver, rc, want, unit->text);
+    }
+}
+
+// Asks clang and both drivers of every WORKERS-th unit.
+static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
+{
+    static const char* const names[2] = { "cc", "opt" };
+    const char* const drivers[2] = { fx->cc, fx->extra };
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    (void)data; // the units are in wf_er_units
+    wf_fx_out(fx, src, "unit-%u.c", worker);
+    wf_fx_out(fx, obj, "unit-%u.o", worker);
+    wf_fx_out(fx, exe, "unit-%u", worker);
+    for (uint32_t i = worker; i < wf_er_count; i += workers)
+    {
+        const WfErUnit* const unit = &wf_er_units[i];
+        const bool program = unit->expected[0] >= '0' && unit->expected[0] <= '9';
+        const bool compiles = program || strcmp(unit->expected, "ok") == 0;
+        WfErSaid said[2];
+        bool plain[2];
+        wf_fx_need(fx, wf_write_text(src, unit->text) ? 0 : 1, "writing a unit");
+        if (unit->ask_clang)
+        {
+            const int rc = program ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", src, "-o", exe)
+                                   : BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-fsyntax-only", src);
+            if (compiles ? rc != 0 : !wf_fx_exited_refusing(rc))
+            {
+                wf_fx_fail(fx, "%s: %s: clang %s it (exit %d):\n%s", unit->set, unit->name, compiles ? "refuses" : "doesn't refuse", rc, unit->text);
+            }
+            else if (program)
+            {
+                wf_er_program(fx, unit, "clang", exe);
+            }
+        }
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            said[d] = wf_er_ask(fx, drivers[d], d != 0u ? "-O2" : NULL, NULL, src, obj);
+            plain[d] = wf_er_judge(fx, unit, names[d], compiles, &said[d]);
+            if (plain[d] && program && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking a unit"))
+            {
+                wf_er_program(fx, unit, names[d], exe);
+            }
+        }
+        if (plain[0] && plain[1] && !compiles && strcmp(said[0].message, said[1].message) != 0)
+        {
+            wf_fx_fail(fx, "%s: %s: cc says `%s`, opt `%s`:\n%s", unit->set, unit->name, said[0].message, said[1].message, unit->text);
+        }
+        if (unit->strict != NULL)
+        {
+            const WfErSaid strict = wf_er_ask(fx, fx->extra, "-O2", "--opt-strict", src, obj);
+            const bool same = strcmp(unit->strict, "=") == 0;
+            const bool right = strcmp(unit->strict, "ok") == 0 ? strict.outcome == WF_ER_ACCEPTS
+                               : strict.outcome != WF_ER_REFUSES ? false
+                               : same                            ? strcmp(strict.message, said[0].message) == 0
+                                                                 : strstr(strict.message, unit->strict) != NULL;
+            if (!right)
+            {
+                wf_fx_fail(fx, "%s: %s: opt --opt-strict exits with %d and says `%s`, not `%s`:\n%s", unit->set, unit->name, strict.rc, strict.message,
+                           same ? said[0].message : unit->strict, unit->text);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. The suites
+// ---------------------------------------------------------------------------
+
+static void wf_er_run(WfFx* fx, const char* suite)
+{
+    uint32_t known = 0u;
+    uint32_t valid = 0u;
+    if (fx->extra[0] == '\0')
+    {
+        wf_fx_fail(fx, "--fixture %s compares BUSTER_WF_CC with a buster-wf-opt, the argument after clang", suite);
+    }
+    else
+    {
+        // A crash is a result here and leaves no core file.
+        const struct rlimit none = { 0u, 0u };
+        (void)setrlimit(RLIMIT_CORE, &none);
+        wf_fx_split(fx, suite, wf_er_worker, NULL);
+    }
+    for (uint32_t i = 0u; i < wf_er_count; i += 1u)
+    {
+        const char first = wf_er_units[i].expected[0];
+        known += wf_er_units[i].known[0] != '\0' ? 1u : 0u;
+        valid += strcmp(wf_er_units[i].expected, "ok") == 0 || (first >= '0' && first <= '9') ? 1u : 0u;
+    }
+    printf("%s: %u failures over %u units that both drivers must refuse alike and %u that both must compile, with an entry in KNOWN for %u\n", suite, fx->bad, wf_er_count - valid, valid, known);
+}
+
+static void wf_er_errors(WfFx* fx)
+{
+    uint32_t taken = 0u;
+    wf_er_add_file(fx, "diag/tokens-bad.txt", "diag/tokens-bad.txt", "*");
+    wf_er_add_file(fx, "diag/tokens-ok.txt", "diag/tokens-ok.txt", "ok");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_diagnostics); i += 1u)
+    {
+        const WfFxUnit* const unit = &wf_fx_diagnostics[i];
+        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false });
+    }
+    wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
+    wf_er_add_refused(fx, "pragma", wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), &taken);
+    if (taken != BUSTER_WF_FX_COUNT(wf_er_optimizer_takes))
+    {
+        wf_fx_fail(fx, "wf_er_optimizer_takes: %u units hold one of its %u texts", taken, BUSTER_WF_FX_COUNT(wf_er_optimizer_takes));
+    }
+    wf_er_add_file(fx, "diag/errors.txt", "diag/errors.txt", NULL);
+    wf_er_add_bodies(fx);
+    wf_er_run(fx, "errors");
+}
+
+static void wf_er_names(WfFx* fx)
+{
+    wf_er_add_file(fx, "names", "names/names.txt", NULL);
+    wf_er_run(fx, "names");
+}
+
+static void wf_er_references(WfFx* fx)
+{
+    wf_er_add_file(fx, "references", "references/references.txt", NULL);
+    wf_er_run(fx, "references");
+}

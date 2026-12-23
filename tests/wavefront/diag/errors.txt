@@ -1,0 +1,113 @@
+# Units that break a constraint of C17 in a function body: NAME|MESSAGE|KNOWN|UNIT, where \n is a newline (#6089). `wf_gates --fixture errors` has
+# clang, buster-wf-cc and buster-wf-opt -O2 refuse each. The two drivers give the same message, which holds MESSAGE, and leave no object. `*` is any
+# message. KNOWN is empty, or what a driver does instead today, and the issue: when that changes, the suite fails until the line says so.
+asm_no_paren|'' unsupported inline assembly||int f(int a) { __asm__ "nop"; return a; }
+break_outside|'break' statement not in loop or switch statement||int f(void) { break; return 1; }
+break_in_if|'break' statement not in loop or switch statement||int f(int a) { if (a) { break; } return 1; }
+break_in_stmt_expr|'break' statement not in loop or switch statement||int f(int a) { return ({ break; a; }); }
+break_with_complex_parameter|'break' statement not in loop or switch statement||int f(_Complex double z) { break; return 0; }
+break_after_vla|'break' statement not in loop or switch statement||int f(int n) { int a[n]; int y = sizeof a; break; return y; }
+continue_outside|'continue' statement not in loop statement||int f(void) { continue; return 1; }
+continue_in_switch|'continue' statement not in loop statement||int f(int a) { switch (a) { case 1: continue; } return 0; }
+double_to_ptr|a floating value and a pointer cannot be converted to each other||int* f(double d) { return (int*)d; }
+ptr_to_double|a floating value and a pointer cannot be converted to each other||double f(int* p) { return (double)p; }
+double_ptr_assign|a floating value and a pointer cannot be converted to each other||int* f(double d) { int* p; p = d; return p; }
+double_ptr_return|a floating value and a pointer cannot be converted to each other||int* f(double d) { return d; }
+init_ptr_double|a floating value and a pointer cannot be converted to each other||int f(void) { int* p = 1.5; return p != 0; }
+goto_vla|a jump into the scope of a variably modified declaration||int f(int n) { goto l; int a[n]; a[0] = 1; l: return n; }
+cast_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return (int)s; }
+cond_mismatch|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(int c, struct S s) { return c ? s : 1; }
+return_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s; }
+neg_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return -s; }
+and_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s && 1; }
+cond_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s ? 1 : 2; }
+assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
+struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
+incomplete_param_use|a struct or union value cannot be converted to a scalar type||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
+init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
+incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
+void_value|a void expression cannot be used as a value||void g(void); int f(void) { int a = g(); return a; }
+void_value_cast|a void expression cannot be used as a value||void g(void); int f(void) { return (int)g(); }
+vla_init|an array of variable length cannot be initialized||int f(int n) { int a[n] = { 1 }; return a[0]; }
+static_vla|an array of variable length has automatic storage duration||int f(int n) { static int a[n]; return a[0]; }
+undeclared_call|call of undeclared function 'nowhere'||int f(void) { return nowhere(1); }
+call_int|called object is not a function or function pointer||int f(int a) { return a(1); }
+call_struct|called object is not a function or function pointer||struct S { int a; }; int f(struct S s) { return s(1); }
+dup_case|duplicate case value||int f(int a) { switch (a) { case 1: return 1; case 1: return 2; } return 0; }
+dup_case_far|duplicate case value||int f(int a) { switch (a) { case 1: { switch (a) { case 1: return 4; } } return 1; case 2: return 3; case 1: return 2; } return 0; }
+unknown_attr_in_expr|expected ';' after an expression||int f(int a) { return a __attribute__((x)) + 1; }
+empty_parens|expected an expression after '('||int f(void) { return (); }
+nested_function|function definition is not allowed here||int f(void) { int g(void) { return 1; } return g(); }
+deref_int|indirection requires a pointer operand||int f(int a) { return *a; }
+deref_struct|indirection requires a pointer operand||struct S { int a; }; int f(struct S s) { return *s; }
+deref_double|indirection requires a pointer operand||int f(double d) { return *d; }
+static_reads_object|initializer element is not a compile-time constant: it reads an object||int x; int f(void) { static int y = x; return y; }
+init_member_array|invalid initializer designator||int f(void) { int a[2] = { .x = 1 }; return a[0]; }
+mod_float|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value||double f(double a, double b) { return a % b; }
+shift_float|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value||int f(double d) { return 1 << d; }
+xor_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value||int f(double d) { return d ^ 1; }
+add_structs|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S a, struct S b) { return (a + b).a; }
+cmp_struct|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S a, struct S b) { return a == b; }
+add_struct_int|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S s) { return s + 1; }
+bad_desig|no member named 'b'||struct S { int a; }; int f(void) { struct S s = { .b = 1 }; return s.a; }
+no_member|no member named 'b'||struct S { int a; }; int f(struct S* s) { return s->b; }
+no_member_store|no member named 'b'||struct S { int a; }; void f(struct S* s) { s->b = 1; }
+no_member_call|no member named 'b'||struct S { int (*a)(void); }; int f(struct S* s) { return s->b(); }
+no_member_offsetof|no member named 'b'||struct S { int a; }; int f(void) { return __builtin_offsetof(struct S, b); }
+compound_no_member|no member named 'b'||struct S { int a; }; int f(void) { return ((struct S){ .b = 1 }).a; }
+init_no_member|no member named 'c'||struct S { int a; }; int f(void) { struct S s = { .c = 1 }; return s.a; }
+no_member_nested|no member named 'y'||struct S { struct { int x; } a; }; int f(struct S* s) { return s->a.y; }
+return_nothing_struct|non-void function should return a value||struct S { int a; }; struct S f(void) { return; }
+return_nothing_struct_local|non-void function should return a value||struct S { int a; }; struct S f(void) { struct S s; return; }
+static_nonconst|not a constant in an integer constant expression: 'a'||int f(int a) { static int b = a; return b; }
+case_nonconst|not a constant in an integer constant expression: 'b'||int f(int a, int b) { switch (a) { case b: return 1; } return 0; }
+case_not_constant_call|not a constant in an integer constant expression: 'g'||int g(void); int f(int a) { switch (a) { case g(): return 1; } return 0; }
+static_reads_parameter|not a constant in an integer constant expression: 'x'||int f(int x) { static int y = x; return y; }
+dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
+label_twice_nested|redefinition of label 'l'||int f(int a) { if (a) { l: a = 1; } l: return a; }
+sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return sizeof(struct T); }
+incomplete_alignof|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return _Alignof(struct T); }
+static_assert_in_dead|static assertion failed: dead||int f(void) { return 1; { _Static_assert(0, "dead"); } }
+dead_after_return|static assertion failed: dead||static inline int dead(void) { _Static_assert(0,"dead"); return 0; }\nint live(void) { return 1; return dead(); }
+dead_in_if_0|static assertion failed: dead||static inline int dead(void) { _Static_assert(0,"dead"); return 0; }\nint live(void) { if (0) return dead(); return 1; }
+dead_through_another|static assertion failed: dead||static inline int dead(void) { _Static_assert(0,"dead"); return 0; }\nstatic inline int wrap(void) { return dead(); }\nint live(void) { return wrap(); }
+static_never_named|static assertion failed: dead||static int dead(void){ _Static_assert(0, "dead"); return 0; }\nint live(void) { return 1; }
+dead_in_static_initializer|static assertion failed: dead||static inline int dead(void){ _Static_assert(0, "dead"); return 0; }\nint live(void) { static int (*p)(void) = dead; return 0; }
+static_assert_in_stmt_expr|static assertion failed: in||int f(void) { return ({ _Static_assert(0, "in"); 1; }); }
+static_assert_in_struct|static assertion failed: in||int f(void) { struct T { int a; _Static_assert(0, "in"); } t; return 1; }
+static_assert|static assertion failed: no||int f(void) { _Static_assert(0, "no"); return 1; }
+addr_bitfield|the address of a bit-field cannot be taken||struct S { int a : 3; }; int* f(struct S* s) { return &s->a; }
+too_few|too few arguments to function call||int g(int, int); int f(void) { return g(1); }
+too_many|too many arguments to function call||int g(int); int f(void) { return g(1, 2); }
+missing_operand_call|unexpected ')' after ','||int g(int, int); int f(int a) { return g(a, ); }
+missing_operand|unexpected ';' after '+'||int f(int a) { return a + ; }
+for_two_semis|unexpected ';' after 'a'||int f(int a) { for (a = 0; a < 1) { } return a; }
+extern_init|unexpected '=' after 'a'||int f(void) { extern int a = 1; return a; }
+two_operands|unexpected 'b' after 'a'||int f(int a, int b) { return a b; }
+else_without_if|unexpected 'else' after '{'||int f(int a) { else return a; }
+two_types|unexpected 'float' after 'int'||int f(void) { int float a = 1; return a; }
+member_two_types|unexpected 'float' after 'int'||int f(void) { struct { int float a; } s; return 1; }
+missing_semi_decl|unexpected 'int' after '1'||int f(void) { int a = 1 int b = 2; return a + b; }
+missing_semi_expr|unexpected 'return' after '1'||int f(int a) { a = 1 return a; }
+case_no_colon|unexpected 'return' after '1'||int f(int a) { switch (a) { case 1 return 1; } return 0; }
+do_no_while|unexpected 'return' after '}'||int f(int a) { do { a = 1; } return a; }
+missing_paren_if|unmatched closing ')'||int f(int a) { if a) return 1; return 0; }
+undeclared_in_sizeof|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(nowhere); }
+undeclared_in_typeof|use of undeclared identifier 'nowhere'||int f(void) { __typeof__(nowhere) a = 1; return a; }
+undeclared_in_dead_arm|use of undeclared identifier 'nowhere'||int f(void) { return 1 ? 2 : nowhere; }
+undeclared_after_and|use of undeclared identifier 'nowhere'||int f(void) { return 0 && nowhere; }
+undeclared_type|use of undeclared identifier 'nowhere'||int f(void) { nowhere a; return 1; }
+undeclared_static_init|use of undeclared identifier 'nowhere'||int f(void) { static int* p = &nowhere; return p != 0; }
+undeclared_array_size|use of undeclared identifier 'nowhere'||int f(void) { int a[nowhere]; return 1; }
+undeclared|use of undeclared identifier 'y'||int f(void) { return y; }
+undef_label|use of undeclared label 'l'||int f(void) { goto l; return 1; }
+goto_undefined_in_nested|use of undeclared label 'l'||int f(int a) { if (a) { goto l; } { return 1; } }
+goto_in_dead_code|use of undeclared label 'nowhere'||int f(void) { return 1; goto nowhere; }
+return_struct_from_void|void function should not return a value||struct S { int a; }; void f(struct S s) { return s; }
+# buster-wf-cc compiles these, and buster-wf-opt mostly crashes on them.
+cast_to_struct|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
+dot_on_ptr|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
+member_int|*|cc accepts, opt accepts or crashes, #5564|int f(int a) { return a.b; }
+dot_on_ptr_local|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(struct S s) { struct S* p = &s; return p.a; }
+dot_on_ptr_store|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; void f(struct S* p) { p.a = 1; }
+member_int_store|*|cc accepts, opt accepts or crashes, #5564|void f(int a) { a.b = 1; }
