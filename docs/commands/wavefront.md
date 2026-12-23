@@ -1738,7 +1738,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     of boundary values. Every one must match, and B2's checker must accept it. Seven kinds of fault are then seeded one at
     a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
-    may match.
+    may match. Nor may two `long double`s that differ in the exponent alone, though both are 0 as a `double`.
   - **Native code (`tools/wavefront/wf_opt_b2_native.c`, #6125):** `--exec` then puts each function through K-Emit and the
     encoder as well, for a processor with BMI and BMI2 and for baseline x86-64, and calls it with the same inputs. It must
     give the IR's result and output, and every bit of the globals that the IR's run defines. It must write nothing beside
@@ -1750,7 +1750,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
       with the next one.
     - `b2n_refusals` counts the functions that K-Emit refuses, by reason. A change of a count fails the test.
     - Four kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
-      register that doesn't come back, a store right behind a global, and one to the unreadable page behind it.
+      register that doesn't come back, a store right behind a global, and one to the unreadable page behind it. So must
+      code that returns a `long double` whose exponent alone is wrong.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An

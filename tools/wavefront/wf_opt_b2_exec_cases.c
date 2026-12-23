@@ -845,6 +845,13 @@ static void b2x_gen_aggregates(B2xGen* g)
     for (uint32_t o = 0u; o < 4u; o += 1u)
     {
         b2x_def(g, B2X_RANDOM, "$a_f80", "f64, f64", "void", "  %2:f80 = fpext %0\n  %3:f80 = fpext %1\n  %4:f80 = $a %2, %3\n" BUSTER_B2X_LONG_OUT("4"), BUSTER_B2X_ARGS(fops[o]));
+        b2x_def(g, B2X_RANDOM, "$a_f80_ret", "f64, f64", "f80", "  %2:f80 = fpext %0\n  %3:f80 = fpext %1\n  %4:f80 = $a %2, %3\n  ret %4\n", BUSTER_B2X_ARGS(fops[o]));
+    }
+    // An integer times 2**-16000, and times 2**-16001: results that differ in the exponent alone, and as a double are 0.
+    static const char* const tiny[2][2] = { { "tiny", "0x17f" }, { "tinier", "0x17e" } };
+    for (uint32_t t = 0u; t < 2u; t += 1u)
+    {
+        b2x_def(g, B2X_ANY, "ret_f80_$a", "i64", "f80", "  %1:f80 = fconst 0x8000000000000000 $b\n  %2:f80 = sitofp %0\n  %3:f80 = fmul %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(tiny[t][0], tiny[t][1]));
     }
     b2x_def(g, B2X_ANY, "fneg_f80", "f64", "f64", "  %1:f80 = fpext %0\n  %2:f80 = fneg %1\n  %3:f64 = fptrunc %2\n  ret %3\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_RANDOM, "fma_f80", "f64, f64, f64", "void", "  %3:f80 = fpext %0\n  %4:f80 = fpext %1\n  %5:f80 = fpext %2\n  %6:f80 = fma %3, %4, %5\n" BUSTER_B2X_LONG_OUT("6"), BUSTER_B2X_ARGS(""));

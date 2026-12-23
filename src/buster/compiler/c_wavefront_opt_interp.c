@@ -2268,11 +2268,12 @@ static void wf_interp_pop_frame(WfInterpState* st)
     st->depth -= 1u;
 }
 
-// What the entry function returned.
+// What the entry function returned. A long double's sign and exponent are in the high word, without the padding above them.
 static void wf_interp_set_result(WfOptInterpResult* res, const WfInterpVal* rval)
 {
+    const bool wide = rval->ty == WF_IR_TY_I128 || rval->ty == WF_IR_TY_V128;
     res->ret_u64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[0] : rval->v.u64;
-    res->ret_hi64 = rval->ty == WF_IR_TY_I128 || rval->ty == WF_IR_TY_V128 ? rval->v.u128[1] : 0u;
+    res->ret_hi64 = wide ? rval->v.u128[1] : rval->ty == WF_IR_TY_F80 ? rval->v.u128[1] & 0xFFFFu : 0u;
     res->ret_f64 = rval->ty == WF_IR_TY_F64 ? rval->v.f64 : (rval->ty == WF_IR_TY_F32 ? (double)rval->v.f32 : (double)rval->v.f80);
     res->exit_code = (int32_t)wf_interp_sext_i64(rval->ty, rval->v.u64);
 }

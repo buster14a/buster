@@ -1100,6 +1100,33 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
     return ok;
 }
 
+// Runs the code of ret_f80_tinier for ret_f80_tiny, whose results differ from its own in the exponent alone.
+static bool b2n_fault_exponent(B2nNative* n, uint32_t inputs)
+{
+    uint32_t at[2] = { UINT32_MAX, UINT32_MAX };
+    for (uint32_t i = 0u; i < n->suite.gen.count; i += 1u)
+    {
+        at[0] = strcmp(n->suite.gen.cases[i].name, "ret_f80_tiny") == 0 ? i : at[0];
+        at[1] = strcmp(n->suite.gen.cases[i].name, "ret_f80_tinier") == 0 ? i : at[1];
+    }
+    bool seen = false;
+    if (at[0] != UINT32_MAX && at[1] != UINT32_MAX)
+    {
+        B2nFunc* const f = &n->funcs[0][b2n_func_of(n, at[0])];
+        const B2nFunc was = *f;
+        *f = n->funcs[0][b2n_func_of(n, at[1])];
+        b2n_run(n, at[0], at[0] + 1u, inputs, true);
+        seen = f->refused == NULL && n->shared->counts[B2N_DIFFERS] == 1u;
+        *f = was;
+    }
+    printf("[exec]   planted in native code %-29s %2u, found %2u\n", "a long double's exponent", 1u, seen ? 1u : 0u);
+    if (!seen)
+    {
+        fprintf(stderr, "[exec] FAIL: the code of ret_f80_tinier in ret_f80_tiny isn't found\n");
+    }
+    return seen;
+}
+
 // Every generated function as native code over INPUTS inputs at most and, with FAULTS, with mistakes in some.
 static bool b2n_run_suite(uint32_t inputs, bool faults)
 {
@@ -1123,6 +1150,7 @@ static bool b2n_run_suite(uint32_t inputs, bool faults)
         ok = counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
         ok = b2n_check_refusals(n) && ok;
         ok = (!faults || b2n_faults(n, inputs)) && ok;
+        ok = (!faults || b2n_fault_exponent(n, inputs)) && ok;
     }
     if (n != NULL)
     {

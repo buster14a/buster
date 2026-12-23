@@ -215,16 +215,37 @@ static bool b2x_same_trace(B2xPair* p)
     return same;
 }
 
+static bool b2x_same_value(const WfOptInterpResult* a, const WfOptInterpResult* b)
+{
+    return a->exited == b->exited && a->exit_code == b->exit_code && a->ret_u64 == b->ret_u64 && a->ret_hi64 == b->ret_hi64 &&
+           memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0;
+}
+
+// A result for a message, as HIGH:LOW where it has a high word.
+static void b2x_value_text(char* text, size_t room, const WfOptInterpResult* r)
+{
+    if (r->ret_hi64 != 0u)
+    {
+        snprintf(text, room, "0x%llx:%016llx", (unsigned long long)r->ret_hi64, (unsigned long long)r->ret_u64);
+    }
+    else
+    {
+        snprintf(text, room, "0x%llx", (unsigned long long)r->ret_u64);
+    }
+}
+
 static bool b2x_same_result(B2xPair* p)
 {
     const WfOptInterpResult* const a = &p->ir_res;
     const WfOptInterpResult* const b = &p->machine_res;
-    const bool same = a->exited == b->exited && a->exit_code == b->exit_code && a->ret_u64 == b->ret_u64 && a->ret_hi64 == b->ret_hi64 &&
-                      memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0;
+    const bool same = b2x_same_value(a, b);
     if (!same)
     {
-        snprintf(p->why, sizeof(p->why), "returns 0x%llx (exit %d), the IR returns 0x%llx (exit %d)", (unsigned long long)b->ret_u64,
-                 b->exit_code, (unsigned long long)a->ret_u64, a->exit_code);
+        char returned[40];
+        char wanted[40];
+        b2x_value_text(returned, sizeof(returned), b);
+        b2x_value_text(wanted, sizeof(wanted), a);
+        snprintf(p->why, sizeof(p->why), "returns %s (exit %d), the IR returns %s (exit %d)", returned, b->exit_code, wanted, a->exit_code);
     }
     const bool same_out = a->stdout_len == b->stdout_len && a->stderr_len == b->stderr_len &&
                           memcmp(a->stdout_buf, b->stdout_buf, a->stdout_len) == 0 && memcmp(a->stderr_buf, b->stderr_buf, a->stderr_len) == 0;
@@ -1023,6 +1044,35 @@ enum B2xControl
 };
 
 // Plants each control in random function C, the first two in the entry block's first operation that reads a register.
+// Whether two results that are long doubles are the same exactly when their ten bytes are. A and B differ in the exponent alone,
+// and as a double both are 0. C is A with something in its padding.
+static bool b2x_control_long_double(void)
+{
+    WfInterpVal a;
+    memset(&a, 0, sizeof(a));
+    a.ty = WF_IR_TY_F80;
+    WfInterpVal b = a;
+    a.v.u128[0] = UINT64_C(0x8000000000000000);
+    a.v.u128[1] = 383u; // 2**-16000
+    b.v.u128[0] = UINT64_C(0x8000000000000000);
+    b.v.u128[1] = 382u;
+    WfInterpVal c = a;
+    c.v.u128[1] |= UINT64_C(0xA5A5A5A5A5A50000);
+    WfOptInterpResult r[3];
+    memset(r, 0, sizeof(r));
+    wf_interp_set_result(&r[0], &a);
+    wf_interp_set_result(&r[1], &b);
+    wf_interp_set_result(&r[2], &c);
+    const bool differ = !b2x_same_value(&r[0], &r[1]);
+    const bool same = b2x_same_value(&r[0], &r[2]);
+    printf("[exec]   control a long double's exponent %8u, caught %4u\n", 1u, differ && same ? 1u : 0u);
+    if (!differ || !same)
+    {
+        fprintf(stderr, "[exec] FAIL: long doubles %s\n", differ ? "with the same ten bytes differ" : "with other exponents are the same");
+    }
+    return differ && same;
+}
+
 static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uint64_t* runs)
 {
     const uint32_t fi = s->mod.syms[b2x_symbol(s, c->name)].func_idx;
@@ -1146,6 +1196,7 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         printf("[exec]   control %-25s %6u, caught %4u\n", controls[k].name, controls[k].seeded, controls[k].rejected);
         seen = seen && controls[k].seeded != 0u && controls[k].seeded == controls[k].rejected;
     }
+    seen = (!ok || !faults || b2x_control_long_double()) && seen;
     if (ok && faults)
     {
         printf("[exec] faults: %llu runs (%.0f ms)\n", (unsigned long long)f.runs, (double)(b2x_now_ns() - t1) / 1e6);
