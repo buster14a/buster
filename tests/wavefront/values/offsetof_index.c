@@ -34,6 +34,21 @@ int ox_argument(int n) { return ox_add(ox_id(n), __builtin_offsetof(OxData, a[ox
 unsigned long ox_effect(int n) { return __builtin_offsetof(OxData, a[n++]) * 100 + n; }
 int ox_condition(int n) { return __builtin_offsetof(OxData, a[n]) > 12 ? __builtin_offsetof(OxData, s[n].c) : -(int)__builtin_offsetof(OxData, a[n]); }
 
+// As many as one offsetof may have.
+typedef struct
+{
+    struct
+    {
+        char c;
+        int m[3][3];
+    } s[2][2][2][2][2][2][2];
+} OxDeep;
+
+unsigned long ox_eight(int* i)
+{
+    return __builtin_offsetof(OxDeep, s[i[0]][i[1]][i[2]][i[3]][i[4]][i[5]][i[6]].m[i[7]][2]);
+}
+
 // A local variable that hides an enumerator, and builtins.
 enum { OX_INDEX = 2 };
 unsigned long ox_hidden(int n)

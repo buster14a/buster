@@ -2947,7 +2947,7 @@ static uint32_t wf_const_push_value_cold(WfEngine* eng, int64_t* vstack, uint8_t
 // out_cls, when non-NULL, receives the result's type class (int, unsigned int, long, unsigned long) as
 // wf_const_class() encodes it, or BUSTER_WF_CONST_CLS_NONE. out_name receives the first name that keeps the value from being
 // a constant, whose own value is read as 0, or 0. The operator that it is an operand of may leave it unevaluated, as in
-// `1 || n`; then the value is a constant (#6109).
+// `1 || n`; then the value is a constant, unless the name isn't declared, which C doesn't allow there either (#6109).
 BUSTER_WF_COLD
 static int64_t wf_eval_const_expr_named_cold(
     WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls, uint32_t* out_name)
@@ -2964,6 +2964,7 @@ static int64_t wf_eval_const_expr_named_cold(
     int64_t vtop = 0;
     uint32_t vty = 0u;
     uint32_t vname = 0u; // the name that keeps the value from being a constant, or 0
+    uint32_t missing = 0u; // the first name without a declaration
     long double vflt = 0.0L;
     __float128 vqflt = 0;
     uint8_t vflt_kind = 0u;
@@ -3086,6 +3087,7 @@ static int64_t wf_eval_const_expr_named_cold(
                     vtop = 0;
                     vty = 0u;
                     vname = id;
+                    missing = missing == 0u && b == 0u ? id : missing;
                 }
                 got_atom = true;
                 break;
@@ -3488,7 +3490,7 @@ static int64_t wf_eval_const_expr_named_cold(
         p = generic_s;
         complete = false;
     }
-    *out_name = vname;
+    *out_name = missing != 0u ? missing : vname;
 
     if (out_next != NULL)
     {

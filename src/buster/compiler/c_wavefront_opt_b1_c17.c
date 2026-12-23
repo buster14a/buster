@@ -1467,16 +1467,22 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                 const uint32_t ety = wf_ty_deref_ext(fc->eng, (cur_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, cur_ty) : cur_ty);
                 const uint32_t size = wf_type_byte_size(fc->eng, ety);
                 int64_t idx = 0;
-                if ((wf_b1d_extent_is_runtime(fc, kinds, datas, s, e) || !wf_try_const_expr_cold(fc->eng, s, e, &idx)) &&
-                    *count < BUSTER_WF_OFFSETOF_INDEXES)
+                if (wf_b1d_extent_is_runtime(fc, kinds, datas, s, e) || !wf_try_const_expr_cold(fc->eng, s, e, &idx))
                 {
                     idx = 0;
-                    indexes[*count] = (WfOffsetofIndex){
-                        .s = s,
-                        .e = e,
-                        .size = size,
-                    };
-                    *count += 1u;
+                    if (*count < BUSTER_WF_OFFSETOF_INDEXES)
+                    {
+                        indexes[*count] = (WfOffsetofIndex){
+                            .s = s,
+                            .e = e,
+                            .size = size,
+                        };
+                        *count += 1u;
+                    }
+                    else
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "an offsetof with more than eight subscripts that are not constant");
+                    }
                 }
                 p = after;
                 total_off += idx * (int64_t)size;

@@ -888,6 +888,19 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "int f(int i) { static int a[i]; return sizeof a; }", "'i'", false },
     { "int f(int i) { int a[4] = {[i] = 1}; return a[0]; }", "'i'", false },
     { "int f(int i) { int a[missing]; return i; }", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 || missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 0 && missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 ? 3 : missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 5 ?: missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 || (n + missing) };", "undeclared identifier 'missing'", false },
+    { "int a[1 || missing];", "undeclared identifier 'missing'", false },
+    { "struct S { int a[1 || missing]; } s;", "undeclared identifier 'missing'", false },
+    { "_Static_assert(1 || missing, \"\");", "undeclared identifier 'missing'", false },
+    { "int f(int i) { switch (i) { case 1 || missing: return 1; } return 0; }", "undeclared identifier 'missing'", false },
+    { "int f(int i) { int a[1 || missing]; return i; }", "undeclared identifier 'missing'", false },
+    { "unsigned long f(int i) { return __builtin_offsetof(struct { int a[4]; }, a[i || missing]); }", "undeclared identifier 'missing'", false },
+    { "unsigned long f(int i) { return __builtin_offsetof(struct { int a[4]; }, a[1 || missing]); }", "undeclared identifier 'missing'", false },
+    { "int f(int i) { switch (i) { case 1 || i: return 1; } return sizeof(int[1 || i]); }", NULL, true },
     { "int f(int n, int a[n], int b[static 2], int c[*]); int g(int m, int a[m]) { return a[0]; }", NULL, true },
 };
 
@@ -897,6 +910,12 @@ static const WfVlRow wf_vl_const_object[] = {
     { "int a[k];", "'k'", false },
     { "struct S { int a[k]; } s;", "'k'", false },
     { "int f(int i) { switch (i) { case k: return 1; } return 0; }", "'k'", false },
+};
+
+// The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
+static const WfVlRow wf_vl_offsetof_indexes[] = {
+    { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][1]); }", NULL, true },
+    { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][n]); }", NULL, false },
 };
 
 static const WfVlRow wf_vl_deep_constant[] = {
@@ -1718,6 +1737,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A name that is not a constant where C asks for one (#6109), which was read as 0.
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "not a constant in an integer constant expression", .prefix = "const int k = 3;\n" },
+    { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
     // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and
