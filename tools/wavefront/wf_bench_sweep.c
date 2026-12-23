@@ -353,10 +353,12 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         paths[BUSTER_WFS_PADS + 1u + pad] = wfb_text("%s/head/p%s/buster-wf-cc", directory, wfs_pads[pad]);
     }
     paths[BUSTER_WFS_PADS] = ":::";
-    // Two pads at one placement end it. A function that the change moved is only named: there the arms differ in layout too.
-    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_WFS_PADS), "the base's placements");
-    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_WFS_PADS + 1u, BUSTER_WFS_PADS), "the head's placements");
-    if (wfb_check_placements_cmd(paths, 2u * BUSTER_WFS_PADS + 1u) != 0)
+    // Two pads at one placement end it, and so does a buster-wf-opt without the function that stands for B1's code. A function
+    // that the change moved is only named: there the arms differ in layout too.
+    const uint32_t required = optimizing ? BUSTER_WFB_HOT_SYM_COUNT : BUSTER_WFB_HOT_SYM_REQUIRED;
+    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_WFS_PADS, required), "the base's placements");
+    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_WFS_PADS + 1u, BUSTER_WFS_PADS, required), "the head's placements");
+    if (wfb_check_placements_cmd(paths, 2u * BUSTER_WFS_PADS + 1u, required) != 0)
     {
         printf("sweep: the change moved the functions above, so the arms differ in layout at those pads; read the whole sweep, not one pad\n");
     }
