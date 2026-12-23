@@ -2925,6 +2925,8 @@ struct WfEngine
     bool use_dense_huge;
     // Active local tag bindings on tag_undo; sits in use_dense_huge's padding next to ctrl[0].
     uint16_t tag_undo_count;
+    // Entries at the end of expr_sc_meta: the addresses that wait in the frame (#5852).
+    uint16_t expr_waits;
 
     // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
     // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100

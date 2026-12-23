@@ -1205,8 +1205,14 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0
     of a step and the load of a bit-field write no general register but their destination, and the conversions of an
     `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
-    the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). With five or more operands waiting,
-    [#5852](https://github.com/buster14a/buster/issues/5852)'s faults remain.
+    the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+  - `deep_operand.c` ([#5852](https://github.com/buster14a/buster/issues/5852)): the same operands, and shifts, divisions,
+    subscripts, structs, vectors and `__int128` values, with 0 to 12 others waiting to their left. The rule: a register that
+    holds a live operand, or the address of a pending assignment target, is written only by its owner, and no value waits in
+    `r11`. The value stack's slots from 5 on have `rdx`, `rcx` and `rax`, which shifts, divisions and conversions write, so
+    there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
+    struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
+    `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

@@ -9451,6 +9451,14 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         {
             val_reg = (dst_reg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
         }
+        if (BUSTER_UNLIKELY(kind != WF_TOK_ASSIGN && lhs_lval && (wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(rty)) &&
+                            (rhs & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(rhs) == val_reg))
+        {
+            // The target's value goes to val_reg first: a right operand there, as `(*q)++` leaves one in r11, moves (#5852).
+            const uint8_t r_reg = (val_reg == WF_REG_RCX || lhs_reg == WF_REG_RCX) ? WF_REG_RDX : WF_REG_RCX;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, r_reg, val_reg, 0u, 0u, 0));
+            rhs = (rhs & ~UINT64_C(15)) | (uint64_t)r_reg;
+        }
 
         if (kind == WF_TOK_ASSIGN)
         {
@@ -12164,78 +12172,89 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
     return ret_v;
 }
 
+// No other value has these three flags together. Such a left operand of an operator is an address that waits in the
+// frame slot of the value's displacement (#5852): expr_sc_meta, at the index in the type's id field, has the operand's
+// type and, from bit 32 on, its displacement. The entries come from that array's end, expr_waits of them: with those
+// of `&&`, `||` and `?:` from its start they are at most one a value-stack entry. The type reads as a struct's, which
+// wf_eval_expr's own paths don't take, so the reducer in cold code sees the value first.
+#define BUSTER_WF_VAL_ADDR_WAITS (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)
+
+// The registers a call may change.
+#define BUSTER_WF_VOLATILE_REGS UINT32_C(0x0fc7)
+
+// rax, rcx, rdx and r11: the registers of the value stack's slots from 5 on, and the scratch register.
+#define BUSTER_WF_DEEP_REGS                                                                                            \
+    ((UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) | (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_R11))
+
+// Whether the operator's left operand has a slot from 5 on and its code needs more registers than are there. Such an
+// operand is not in a register the calls clobber. The right operand is in one of BUSTER_WF_DEEP_REGS, and so is the
+// result; from slot 0 to 3 the right operand has a slot of its own.
+static inline __attribute__((always_inline)) bool wf_expr_op_is_deep(WfVal lv, WfVal rv, uint8_t dst)
+{
+    const uint32_t lv_bit = (lv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u ? UINT32_C(1) << wf_val_reg(lv) : 0u;
+    const uint32_t rv_bit = (rv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u ? UINT32_C(1) << wf_val_reg(rv) : 0u;
+    return (lv & BUSTER_WF_VAL_ADDR_WAITS) == BUSTER_WF_VAL_ADDR_WAITS ||
+           (((BUSTER_WF_DEEP_REGS >> dst) & 1u) != 0u && (rv_bit & BUSTER_WF_DEEP_REGS) != 0u && (lv_bit & BUSTER_WF_VOLATILE_REGS) == 0u);
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
+BUSTER_WF_WARM_OZ
+static WfVal wf_expr_binop_io_cold(WfEngine* eng);
+
 // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
 // deeper subexpressions (divisions clobbering RDX, shifts clobbering RCX, or depth >= 7 reusing RAX) never clobber LHS!
 BUSTER_WF_PRESERVE_COLD_OZ
-static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v, uint32_t push_op)
+static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v)
 {
-    WfVal result;
-    if (wf_val_is_imm(v) || wf_val_is_stack(v))
+    WfVal result = v;
+    const uint8_t reg = wf_val_reg(v);
+    const uint32_t ty = wf_val_type(v);
+    if (wf_val_is_imm(v) || wf_val_is_stack(v) || ((BUSTER_WF_VOLATILE_REGS >> reg) & 1u) == 0u)
     {
         result = v;
     }
-    else
+    else if (wf_ty_is_i128(ty) || wf_ty_is_ldouble(ty))
     {
-        const uint8_t reg = wf_val_reg(v);
-        if (((UINT32_C(0x0fc7) >> reg) & 1u) == 0u)
+        eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+        eng->fn_next_slot -= 16;
+        const int32_t slot = eng->fn_next_slot;
+        const int32_t disp = wf_val_disp(v);
+        if (reg == WF_REG_R11)
         {
-            result = v;
+            wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, reg, disp);
         }
         else
         {
-            const uint8_t op = (uint8_t)((push_op >> 9) & 0x3fu);
-            const bool is_assign = (push_op != 0u) && ((push_op & 0x100u) == 0u) && (op >= WF_TOK_ASSIGN && op <= WF_TOK_SHR_ASSIGN);
-            if (is_assign && wf_val_is_lval(v))
-            {
-                result = v;
-            }
-            else
-            {
-                const uint32_t ty = wf_val_type(v);
-                if (wf_ty_is_i128(ty) || wf_ty_is_ldouble(ty))
-                {
-                    eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-                    eng->fn_next_slot -= 16;
-                    const int32_t slot = eng->fn_next_slot;
-                    const int32_t disp = wf_val_disp(v);
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp + 8));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + 8));
-                    result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
-                }
-                else
-                {
-                    if ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
-                    {
-                        result = v;
-                    }
-                    else
-                    {
-                        eng->fn_next_slot -= 8;
-                        const int32_t slot = eng->fn_next_slot;
-                        uint32_t sty = ty;
-                        if (wf_ty_is_bitfield(ty))
-                        {
-                            sty = wf_ty_strip_bitfield(ty);
-                        }
-                        else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
-                        {
-                            sty = wf_ty_decay_array(eng, ty);
-                        }
-
-                        uint8_t src_r = reg;
-                        if (wf_val_is_lval(v))
-                        {
-                            wf_emit_load_lval(eng, v, WF_REG_R11);
-                            src_r = WF_REG_R11;
-                        }
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, src_r, WF_REG_RBP, 0u, 0u, slot));
-                        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, sty, slot);
-                    }
-                }
-            }
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, reg, 0u, 0u, disp + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + 8));
         }
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+    }
+    else if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT)
+    {
+        eng->fn_next_slot -= 8;
+        const int32_t slot = eng->fn_next_slot;
+        uint32_t sty = ty;
+        if (wf_ty_is_bitfield(ty))
+        {
+            sty = wf_ty_strip_bitfield(ty);
+        }
+        else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+        {
+            sty = wf_ty_decay_array(eng, ty);
+        }
+
+        uint8_t src_r = reg;
+        if (wf_val_is_lval(v))
+        {
+            wf_emit_load_lval(eng, v, WF_REG_R11);
+            src_r = WF_REG_R11;
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, src_r, WF_REG_RBP, 0u, 0u, slot));
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, sty, slot);
     }
     return result;
 }
@@ -12499,7 +12518,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                         {
                                             // The second argument is evaluated in dst_reg and may call, so the first one's value waits
                                             // in a frame slot.
-                                            result = wf_spill_vtop_cold(eng, result, 0u);
+                                            result = wf_spill_vtop_cold(eng, result);
                                             const WfVal hint = wf_lower_expr_slice_ex(eng, comma + 1u, end_p, dst_reg, outer_live);
                                             // The parameter is a long: its conversion reads an lvalue, which may be volatile.
                                             if (wf_val_is_lval(hint) && (wf_val_type(hint) & BUSTER_WF_TY_ARRAY) == 0u)
@@ -12579,16 +12598,26 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, uint32_t idx_e, uint8_t breg, uint8_t ireg, uint32_t outer_live)
 {
     WfVal result;
-    if (BUSTER_UNLIKELY(ireg == breg))
+    // From slot 5 on breg is rdx, rcx or rax, which the index's code writes: the base, or the address of a vector, waits in
+    // the frame (#5852).
+    const bool deep = breg == WF_REG_RDX || breg == WF_REG_RCX || breg == WF_REG_RAX;
+    int32_t vec_slot = 0;
+    if (BUSTER_UNLIKELY(deep))
     {
-        base_v = wf_spill_vtop_cold(eng, base_v, 0u);
-        ireg = (breg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
+        base_v = wf_spill_vtop_cold(eng, base_v);
+        ireg = WF_REG_R11;
+        if ((base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u)
+        {
+            eng->fn_next_slot -= 8;
+            vec_slot = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(base_v), WF_REG_RBP, 0u, 0u, vec_slot));
+        }
     }
     uint32_t bty = wf_val_type(base_v);
     // A call leaves its result in rax, which the code of the second operand is free to use, a call there above all: of the
     // caller-saved registers only breg is kept across it.
-    const bool in_scratch = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
-                            ((UINT32_C(0x0fc7) >> wf_val_reg(base_v)) & 1u) != 0u;
+    const bool in_scratch = !deep && (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
+                            ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u;
     const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
     if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
     {
@@ -12597,7 +12626,19 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         wf_emit_mop_fast(eng, mop);
         base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
     }
-    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
+    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, deep ? outer_live : (outer_live | (UINT32_C(1) << breg)));
+    if (BUSTER_UNLIKELY(deep))
+    {
+        if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == breg)
+        {
+            idx_v = wf_spill_vtop_cold(eng, idx_v);
+        }
+        if (vec_slot != 0)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, breg, WF_REG_RBP, 0u, 0u, vec_slot));
+            base_v = (base_v & ~UINT64_C(15)) | (uint64_t)breg;
+        }
+    }
     const bool index_first = (bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u;
     const bool in_breg = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) == breg;
     if (index_first && !in_breg)
@@ -13814,8 +13855,13 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
     const bool r_any_ptr = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (rv_ty & BUSTER_WF_TY_ARRAY) == 0u;
     const bool lv_not_r11 = ((((uint32_t)lv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) != 0u) | (((uint32_t)lv & 15u) != WF_REG_R11)) != 0u;
 
+    if (BUSTER_UNLIKELY(wf_expr_op_is_deep(lv, rv, dst)))
+    {
+        result = wf_expr_deep_binop_cold(eng);
+        done = true;
+    }
     // 1. Plain integer (i8..u64) IMM op IMM constant fold (ALU + SHIFT + DIV/MOD + CMP, #5309)
-    if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
+    else if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
     {
         if (wf_fold_int_binop_impl(eng, tok, lv, rv, lv_ty, rv_ty, dst, &result))
         {
@@ -13960,7 +14006,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     }
     else if (uop == 0xfeu)
     {
-        const uint32_t cty = (uint32_t)(info >> 16);
+        const uint32_t cty = (uint32_t)(info >> 16) & BUSTER_WF_TY_MASK;
         if (cty == BUSTER_WF_TY_VOID)
         {
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
@@ -14062,7 +14108,79 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_spill_vtop_io_cold(WfEngine* eng)
 {
-    return wf_spill_vtop_cold(eng, eng->expr_io[0], (uint32_t)eng->expr_io[1]);
+    WfVal result;
+    const WfVal v = eng->expr_io[0];
+    const uint32_t push_op = (uint32_t)eng->expr_io[1];
+    const uint8_t op = (uint8_t)((push_op >> 9) & 0x3fu);
+    const uint32_t ty = wf_val_type(v);
+    const bool is_assign = (push_op & 0x180u) == 0u && op >= WF_TOK_ASSIGN && op <= WF_TOK_SHR_ASSIGN;
+    const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+    if ((is_assign || is_struct) && (v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == BUSTER_WF_VAL_LVAL &&
+        ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(v)) & 1u) != 0u)
+    {
+        // The object's address waits, not its value (#5852).
+        eng->fn_next_slot -= 8;
+        const int32_t slot = eng->fn_next_slot;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(v), WF_REG_RBP, 0u, 0u, slot));
+        const uint32_t idx = (BUSTER_WF_EXPR_STACK_CAP - 1u - eng->expr_waits) & (BUSTER_WF_EXPR_STACK_CAP - 1u);
+        eng->expr_waits += 1u;
+        eng->expr_sc_meta[idx] = ((uint64_t)(uint32_t)wf_val_disp(v) << 32) | ty;
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_ADDR_WAITS, BUSTER_WF_TY_STRUCT | (idx << BUSTER_WF_TY_ID_SHIFT), slot);
+    }
+    else
+    {
+        result = wf_spill_vtop_cold(eng, v);
+    }
+    return result;
+}
+
+// An operator whose left operand has the value stack's slot 5 or a deeper one (#5852). Those slots' registers are rdx,
+// rcx and rax, which a shift, a division and the conversions write. So the operator's code runs as it would at slot 3:
+// the left operand and the result in rsi, the right operand in rdi, both saved around it, with rax, rcx, rdx and r11
+// free, since from slot 5 on every waiting operand is in the frame.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_expr_deep_binop_cold(WfEngine* eng)
+{
+    WfVal lv = eng->expr_io[0];
+    const uint32_t info = (uint32_t)eng->expr_io[1];
+    WfVal rv = eng->expr_io[2];
+    const uint8_t dst = (uint8_t)(info >> 8);
+    eng->fn_next_slot -= 16;
+    const int32_t save = eng->fn_next_slot;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RSI, WF_REG_RBP, 0u, 0u, save));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, save + 8));
+    if ((rv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(rv)) & 1u) != 0u && wf_val_reg(rv) != WF_REG_RDI)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_RDI, wf_val_reg(rv), 0u, 0u, 0));
+        rv = (rv & ~UINT64_C(15)) | (uint64_t)WF_REG_RDI;
+    }
+    if ((lv & BUSTER_WF_VAL_ADDR_WAITS) == BUSTER_WF_VAL_ADDR_WAITS)
+    {
+        const uint32_t idx = (wf_val_type(lv) & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const uint64_t meta = eng->expr_sc_meta[idx];
+        eng->expr_waits = (uint16_t)(BUSTER_WF_EXPR_STACK_CAP - 1u - idx);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, WF_REG_RBP, 0u, 0u, wf_val_disp(lv)));
+        lv = wf_val_pack(WF_REG_RSI, BUSTER_WF_VAL_LVAL, (uint32_t)meta & BUSTER_WF_TY_MASK, (int32_t)(uint32_t)(meta >> 32));
+    }
+    eng->expr_io[0] = lv;
+    eng->expr_io[1] = (uint64_t)(info & 0xffu) | ((uint64_t)WF_REG_RSI << 8);
+    eng->expr_io[2] = rv;
+    WfVal result = wf_expr_binop_io_cold(eng);
+    if ((result & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(result)) & 1u) != 0u && wf_val_reg(result) != dst)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst, wf_val_reg(result), 0u, 0u, 0));
+        result = (result & ~UINT64_C(15)) | (uint64_t)dst;
+    }
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        const uint8_t r = i == 0u ? WF_REG_RSI : WF_REG_RDI;
+        if (r != dst)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, r, WF_REG_RBP, 0u, 0u, save + (int32_t)(8u * i)));
+        }
+    }
+    eng->expr_io[3] = 0u; // a setcc is no longer the last mop
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
