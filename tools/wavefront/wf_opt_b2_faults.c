@@ -95,7 +95,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_ENTRY_REG] = { "K-RA: wrong register in a block's entry state", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_ARG_SIGN] = { "K-RA: argument extended the other way", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_PARAM] = { "K-RA: another parameter", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
-    [B2_FAULT_RA_SCRATCH] = { "K-RA: a copy's scratch register is its source's", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_SCRATCH] = { "K-RA: a copy's or table's scratch register is its source's", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_DROP_STORE] = { "K-Match: dropped store", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ADD_SUB] = { "K-Match: ADD_RR as SUB_RR", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_CONDITION] = { "K-Match: inverted condition", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -368,7 +368,10 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     if (selected)
     {
         b2_fault_operand(f, B2_FAULT_RA_SRC0, b, k, &pm->src0_reg, st);
-        b2_fault_operand(f, B2_FAULT_RA_SRC1, b, k, &pm->src1_reg, st);
+        if (op != WF_MOP2_JMP_TABLE) // its src1 is a scratch register: any other free one is as good
+        {
+            b2_fault_operand(f, B2_FAULT_RA_SRC1, b, k, &pm->src1_reg, st);
+        }
         b2_fault_operand(f, B2_FAULT_RA_SRC2, b, k, &pm->idx_reg, st);
     }
     if (in_blk_edge)
@@ -470,6 +473,12 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     if (op == WF_MOP2_COPY && pm0.src1_reg < 16u && b2_fault_take(f, B2_FAULT_RA_SCRATCH))
     {
         pm->dst_reg = pm0.src1_reg;
+        b2_fault_try(f, B2_FAULT_RA_SCRATCH, b, k, false);
+        *pm = pm0;
+    }
+    if (op == WF_MOP2_JMP_TABLE && pm0.src0_reg < 16u && pm0.src1_reg < 16u && b2_fault_take(f, B2_FAULT_RA_SCRATCH))
+    {
+        pm->src1_reg = pm0.src0_reg;
         b2_fault_try(f, B2_FAULT_RA_SCRATCH, b, k, false);
         *pm = pm0;
     }
