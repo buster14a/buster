@@ -146,7 +146,7 @@ The debugger **must** read each variable's value where this table says, and `<op
 | Variable | Where it is |
 | --- | --- |
 | Parameter in one register | That register until its own store ends, then its home. A home register counts until the epilogue restores it |
-| Structure or `__int128` in two registers | Both, as pieces, until the second store ends, then its slot. The second piece is only as long as the data, 4 bytes in a 12-byte structure |
+| Structure or `__int128` in two registers | Both, as pieces, until the second store ends, then its slot. If one register is reused before that, each half has a place of its own: its register until its own store ends, then its half of the slot. The second piece is only as long as the data, 4 bytes in a 12-byte structure |
 | Structure whose first half is padding | An empty piece, then the one register that carries the second half, then its slot |
 | Structure of size 0 | Its slot. Nothing is passed |
 | Parameter on the stack | Its slot, at every instruction |
@@ -169,17 +169,21 @@ read back exactly and pass `llvm-dwarfdump --verify`. It left out 13 scopes that
 
 ## Unwinding at every instruction
 
-Today's unwind rows are right at calls only. These are right everywhere, in every build:
+Today's unwind rows are right at calls only. These are right everywhere, in every build. The table gives the row that
+holds after each step. A realigned function has two frame pointers: the first one, which its prologue sets, and a second
+one at an aligned address, which points at the first.
 
-| Position | How to find the caller | |
-| --- | --- | --- |
-| Entry, after `push rbp`, after `mov rbp, rsp` | CFA is `rsp+8`, `rsp+16`, `rbp+16` | as today |
-| Body of a realigned function | CFA is `[rbp]+16` | as today |
-| After its epilogue restores `rbp` | CFA is `rbp+16` | new |
-| At every function's `ret` | CFA is `rsp+8`, and every saved register holds the caller's value again | new |
-| Realign stub, from its start | CFA is `rbp+16`, with the frame's saved registers back | new |
-| After the stub sets `rbp`, its final jump included | CFA is `[rbp]+16` | new |
-| While `rbx` is borrowed and the prologue hasn't saved it | The caller's `rbx` is at `[rsp]` | new |
+| After | `rbp` holds | CFA | |
+| --- | --- | --- | --- |
+| Entry | The caller's `rbp` | `rsp+8` | as today |
+| `push rbp` | The caller's `rbp` | `rsp+16` | as today |
+| `mov rbp, rsp`, through an ordinary function's body | This function's frame pointer | `rbp+16` | as today |
+| The jump to the realign stub, until the stub sets `rbp` | This function's first frame pointer | `rbp+16`, with the saved registers' slots again, because the stub's code stands after `ret` | new in the stub |
+| The stub setting `rbp`, through the jump back and the body | The second frame pointer | `[rbp]+16` | new in the stub |
+| The realigned epilogue's `mov rbp, [rbp]` | The first frame pointer again, which is still this function's | `rbp+16` | new |
+| The reloads of the saved registers | No change | No change. Their slots keep the caller's values, so the row still holds | as today |
+| `leave`, before `ret` | The caller's `rbp` | `rsp+8`, and every saved register holds the caller's value again | new |
+| A borrowing `push rbx`, until its `pop` | No change | No change. If the prologue hasn't saved `rbx`, the caller's is at `[rsp]` | new |
 
 - **The saved registers matter at `ret`,** because their slots are then below `rsp`, and `perf` copies only the stack
   above it. Without the restores, `perf` found the caller's caller from none of 26 samples on a `ret`. With them it did
@@ -188,10 +192,11 @@ Today's unwind rows are right at calls only. These are right everywhere, in ever
   is an expression, which `wf_objcheck` can't read yet. M5 teaches it.
 
 **The check.** Hand-made functions with these prologues, epilogues, borrows and stubs were stepped through 142
-instructions in gdb and lldb. At each one, every variable read right where the table above gives it a place and was
-hidden elsewhere, and the caller's variables were right. Eleven planted faults were all caught, among them a missing
-split, a range one instruction late and a stub without its own rows. Structures that are padded or 12 bytes long also
-read right, before and after they are stored.
+instructions in gdb and lldb. At each one, every variable read right where [its table](#variables-and-scopes) gives it a
+place and was hidden elsewhere, and the caller's variables were right. Thirteen planted faults were all caught, among
+them a missing split, a range one instruction late, a stub without its own rows, and a stale row after either restore of
+`rbp`. Structures that are padded, 12 bytes long, or lose their first register before the second store also read right
+at every instruction.
 
 ## Object layout
 
@@ -300,7 +305,10 @@ width without a mispredict, plus the write.
 **Memory.** Newline tables take 16 bytes for every 64 bytes of source. They cover only the 256 KB that waiting functions
 need, in 64 KB, and an index entry every 4 KB of source lets a deferred function rebuild its own window later. On
 `sqlite3.c` the debug copy then needs about 2.00 MB: 1.28 MB of sections, 0.39 MB of token positions and 0.34 MB for the
-rest. That is right at the size of one 2 MiB page, so the budget allows for two.
+rest. That is right at the size of one 2 MiB page, so the budget allows for two. A small unit doesn't pay for them:
+these tables start in 4 KiB pages and go on in 2 MiB ones once about 270 KiB are touched, as in [the C++
+design](cxx-rust-frontends.md). [#6142](https://github.com/buster14a/buster/issues/6142) shows the cost of doing
+otherwise.
 
 **Writing.** Into a new object, `writev` takes the sections straight from those buffers, so its list of seven pieces has
 to grow. After a short write it calls `writev` again from where it stopped. Today's fallback copies the pieces into the
@@ -327,6 +335,10 @@ It passes when the upper end of the interval of `-g` against plain is at most 1.
 cases. Identical copies run alongside. If their interval misses 1.00 or is wider than half a point each way, the run is
 repeated.
 
+**Small units are measured too,** because `sqlite3.c` can't show a fixed cost per object. M0 and M3 compile a batch of
+many small units with `-g`, Lua's and musl's, and report its page faults, its CPU time and its output size, each on its
+own.
+
 ## Order of work
 
 M5 lands before M3, which relies on its unwind rows. Each milestone has its own issue and pull request, and its tests
@@ -334,7 +346,7 @@ run on every host version that exists by then.
 
 | | What it builds | It passes when |
 | --- | --- | --- |
-| M0 | Censuses of positions, rows, rows that don't fit the template, type identity and variable lifetimes on the seven corpora. The three `wf_bench` additions. Every part's price on the 9700X, from throwaway code, with the extra write and M5's rows | The measured parts add up to at most 8% in both cases, with the margin reported. If not, the owner sees it before M1 |
+| M0 | Censuses of positions, rows, rows that don't fit the template, type identity and variable lifetimes on the seven corpora. The three `wf_bench` additions. Every part's price on the 9700X, from throwaway code, with the extra write, M5's rows and a batch of small units | The measured parts add up to at most 8% in both cases, with the margin reported. If not, the owner sees it before M1 |
 | M1 | The debug copy, positions through every lowering path, `#line`, the options, `-g1` | The ordinary copy is unchanged, a `-g` object without its debug sections equals the plain one, positions equal clang's token dump, and every function has its lines |
 | M2 | Rows for every sub-expression | Rows from the engine's own positions agree with clang's lines, columns and marks, apart from reviewed exceptions, and give clang's stops. No row is missing. No default is chosen yet |
 | M5 | Unwinding at every instruction | `wf_objcheck` proves the row at every reachable instruction, with no fallback, and tells `undefined` from "same value". musl's `__unmapself`, which leaves its stack on purpose, is listed and checked on its own. Plain compiles stay inside the 1% gate |
@@ -370,8 +382,10 @@ run on every host version that exists by then.
 
 - `cpuid` with a parameter in `rbx`, then with nothing saved, and both compare-exchange outcomes: the saved value
   during, the right value before and after, and the caller's `rbx` throughout.
-- A realigned function stepped from entry through its stub to `ret`, with a changed seventh argument.
-- Structures in two registers, 12 bytes long, padded and empty, stopped between their stores.
+- A realigned function stepped from entry through its stub, both restores of `rbp` and `ret`, with a changed seventh
+  argument.
+- Structures in two registers, 12 bytes long, padded and empty, stopped between their stores, also with the first
+  register reused before the second store.
 - A register reused by a declaration whose initializer calls a function, and `char` and `_Bool` locals that are
   narrowed.
 - Two anonymous enums, a pointer declared before its tag is complete, a shadowing tag, `int (*)(int)` and `int
@@ -382,17 +396,22 @@ run on every host version that exists by then.
 **Every milestone**
 
 - Stripping a `-g` object's debug sections gives the plain object, byte for byte, on every corpus.
+- The tests at every instruction compare the values that a debugger reads with the ones the program holds there, not
+  only the shape of the DWARF.
 - Planted faults must fail: a deleted body range, a range one instruction off, a missing split, an `undefined` rule for
-  a live register, a stub without its rules, and a dropped row.
+  a live register, a stub without its rules, the wrong row after each step of the unwind table, and a dropped row.
 - A comparer checks functions, scopes, types, member offsets, lines, columns and marks against clang's, with a reviewed
   list of exceptions. Clang's `-dump-tokens` is the outside check for positions. It places a macro used inside another
   macro's argument at the outer one, which is the one exception.
-- `llvm-dwarfdump --verify` and `readelf` report nothing, and objects link with `buster-ld`, lld and GNU ld.
-- Paired 9700X runs measure plain compiles and `-g` in both cases.
+- `llvm-dwarfdump --verify` and `readelf` report nothing. Objects link with `buster-ld`, lld and GNU ld, also with
+  section garbage collection, and still read right afterwards.
+- Paired 9700X runs measure `-g` in both cases, and plain compiles, which keep today's 1% gate.
 
 Two checks run on whole corpora instead of fixtures. **One owner per register:** no two variables may claim a register
-at the same address, and none may claim one that is borrowed. **Two builds agree:** a program built with and without
-`--wf-memory-locals` must show the same variables at every statement.
+at the same address, and none may claim one that is borrowed. **Two builds agree:** at every statement, a program built
+with and without `--wf-memory-locals` must show the same value for each variable that has one. A variable has one from
+its initializer or first store to the end of its lifetime. Outside that, C gives it no value to compare, so a separate
+check looks only at its place: hidden if it lives in a register, shown throughout its block if it lives in memory.
 
 ## What would refute it
 
@@ -402,6 +421,7 @@ at the same address, and none may claim one that is borrowed. **Two builds agree
   largest counted row, and it grows with them.
 - A reader in the table above needs more than the layout gives it.
 - M5's rows cost plain compiles more than 1%.
+- A batch of small units pays a fixed cost per object that `sqlite3.c` hides.
 
 ## Left out
 
