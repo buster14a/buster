@@ -136,6 +136,35 @@ pack(push, \
 1)\
 ")
 SC_PACKED(operator_operand);
+_Pragma("pack()")
+// An escape that a splice cuts between its two characters is still one escape: the operand is read behind phase 2.
+_Pragma("pack(push, 1) /\
+* \\
+" \\\
+\ \\
+\
+" *\
+/")
+SC_PACKED(operator_escapes);
+_Pragma("pack(\
+pop) // \\
+" pack(2) \\
+\")
+SC_PACKED(operator_escapes_pop);
+#define SC_PRAGMA(x) _Pragma(#x)
+SC_PRAGMA(pack(push, 1) /\
+* "a\\
+"b" *\
+/)
+SC_PACKED(operator_stringized);
+SC_PRAGMA(pack(\
+pop))
+#define SC_BODY_ESCAPES _Pragma("pack(push, 1) /* \\
+" \\\
+\ */")
+SC_BODY_ESCAPES
+SC_PACKED(operator_body);
+_Pragma("pack(push, 1)")
 #define SC_POP _Pragma("pack(p\
 op)")
 SC_POP
@@ -152,6 +181,24 @@ int sc_saved_inner = SC_SAVED;
 #pragma pop_macro(\
 "SC_SAVED")
 int sc_saved_outer = SC_SAVED;
+
+// The same pragmas with splices beside the quotes, in the names, and beside escapes in what follows them.
+#pragma push_macro(\
+"SC_SAVED"\
+) /* "\\
+"" */
+#undef SC_SAVED
+#define SC_SAVED 3
+int sc_saved_spliced = SC_SAVED;
+#pragma pop_macro("\
+SC_SAVED\
+") // "\\
+"
+int sc_saved_restored = SC_SAVED;
+#pragma pack(1) // "\\
+"
+SC_PACKED(directive_escapes);
+#pragma pack()
 
 int sc_last = 1; /* x *\
 / int sc_end_of_file = 2;

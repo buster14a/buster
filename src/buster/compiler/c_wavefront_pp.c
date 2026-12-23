@@ -13832,19 +13832,20 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
     {
         d += 1u;
     }
-    const uint32_t end = (uint32_t)wf_scan_string(src, d, eng->src_arena_cap);
+    // Phase 2 comes before the escapes (#5970): the operand is read by its characters without the splices, so that one
+    // between a backslash and the quote or backslash it escapes doesn't part them.
+    const WfSplLiteral lit = wf_spl_literal(src, d, eng->src_arena_cap);
     uint8_t buf[1024];
     uint32_t n = 0u;
-    uint32_t i = d + 1u;
-    const uint32_t last = end > d + 1u ? end - 1u : d + 1u;
+    const uint64_t last = lit.open ? d + 1u : lit.last;
+    uint64_t i = wf_spl_skip(src, d + 1u, last);
     while (i < last && n < sizeof(buf))
     {
-        // An ordinary splice is still in the literal's text (#5970).
-        const uint32_t splice = wf_spl_len(src, i, last);
-        const bool esc = src[i] == '\\' && i + 1u < last && (src[i + 1u] == '"' || src[i + 1u] == '\\');
-        buf[n] = src[i + (esc ? 1u : 0u)];
-        n += splice != 0u ? 0u : 1u;
-        i += splice != 0u ? splice : (esc ? 2u : 1u);
+        const uint64_t next = wf_spl_skip(src, i + 1u, last);
+        const bool esc = src[i] == '\\' && next < last && (src[next] == '"' || src[next] == '\\');
+        buf[n] = src[esc ? next : i];
+        n += 1u;
+        i = esc ? wf_spl_skip(src, next + 1u, last) : next;
     }
     if (i < last)
     {
