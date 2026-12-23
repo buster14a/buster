@@ -653,6 +653,32 @@ static void wf_dr_host_tier(WfFx* fx)
     wf_dr_same(fx, fx->cc, "--host-tier=zen5's diagnostic", "tier/err0.txt", "tier/err1.txt");
 }
 
+// buster-wf --bench-front (#6135): a unit that every pass reads prints its report. One that stops at an #error or a missing
+// header is refused with the engine's reason and prints no report, whose time would be that of the part it had read.
+static void wf_dr_bench_front(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "bench/good.c", "#define A(x) x\nint f(void) { return A(1); }\n" },
+        { "bench/error.c", "#define A(x) x\n#error stop here\nint f(void) { return A(1); }\n" },
+        { "bench/missing.c", "#include \"missing.h\"\nint x;\n" },
+    };
+    static const char report[] = "bench-front (Stages 1-3 warm)";
+    static const char* const refused[2][2] = { { "error.c", "#error directive" }, { "missing.c", "'missing.h' file not found" } };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    if (wf_dr_need(fx, "--bench-front of a good unit", fx->extra, "bench", "--bench-front 3 good.c") && !wf_file_has(fx->log, report))
+    {
+        wf_fx_fail(fx, "--bench-front 3 good.c: no report");
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(refused); i += 1u)
+    {
+        wf_dr_refuse(fx, refused[i][1], fx->extra, "bench", "--bench-front 3 %s", refused[i][0]);
+        if (wf_file_has(fx->log, report))
+        {
+            wf_fx_fail(fx, "--bench-front 3 %s: a report of a failed pass", refused[i][0]);
+        }
+    }
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -661,6 +687,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_accepted(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
+        wf_dr_bench_front(fx);
     }
     printf("option fixtures: %u failures\n", fx->bad);
 }

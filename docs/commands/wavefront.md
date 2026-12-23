@@ -215,7 +215,8 @@ single, multi-input and option behaviour unchanged.
 
 **Tests:** `wf_gates --fixture options BUSTER_WF_CC CLANG BUSTER_WF` and `--fixture driver`, with the same arguments, run by
 `wf_gates`' `self` gate ([suites](#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
-`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt` and `--host-tier`. `driver` checks
+`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
+prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
