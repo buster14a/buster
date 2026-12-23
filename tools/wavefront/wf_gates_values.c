@@ -280,6 +280,8 @@ struct WfVlUnit
 // vla_scope.c has arrays of variable length (#5560): their storage, left in every way 20,000 times, and vla_types.c variably
 // modified types: sizes at run time, steps over arrays of such sizes, typedefs, casts and parameters. vla_align.c asks for more
 // alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
+// edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
+// optimizer borrows on the back edge (#6100).
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -439,6 +441,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "declarator_types", true },
     { "dense", true },
     { "digraph", true },
+    { "edge_borrow", false },
     { "elide", true },
     { "empty_asm", true },
     { "esc_range", false },
