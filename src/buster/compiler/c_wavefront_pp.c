@@ -10687,57 +10687,27 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
 
 static inline uint32_t wf_guard_skip_bc(const uint8_t* src, uint32_t p, uint32_t end)
 {
-    uint32_t result;
+    const uint32_t from = p;
+    uint32_t result = end;
     bool done = false;
-    const __m512i v_star = _mm512_set1_epi8('*');
     const __m512i v_slash = _mm512_set1_epi8('/');
-    while (p + 129u <= end)
+    while (!done && p + 1u < end)
     {
-        const uint8_t* const b = src + p;
-        const __mmask64 s0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b), v_star);
-        const __mmask64 s1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b + 64u), v_star);
-        const uint64_t lo = _mm512_mask_cmpeq_epi8_mask(s0, _mm512_loadu_si512(b + 1u), v_slash);
-        const uint64_t hi = _mm512_mask_cmpeq_epi8_mask(s1, _mm512_loadu_si512(b + 65u), v_slash);
-        if ((lo | hi) != 0u)
+        const uint32_t rem = end - 1u - p;
+        const uint64_t valid = _bzhi_u64(~UINT64_C(0), rem < 64u ? rem : 64u);
+        const __mmask64 s0 = wf_star_or_newline(_mm512_loadu_si512((const void*)(src + p)));
+        const uint64_t hit = (uint64_t)_mm512_mask_cmpeq_epi8_mask(s0, _mm512_loadu_si512((const void*)(src + p + 1u)), v_slash) & valid;
+        if (hit != 0u)
         {
-            const uint32_t off = lo != 0u ? (uint32_t)_tzcnt_u64(lo) : 64u + (uint32_t)_tzcnt_u64(hi);
-            result = p + off + 2u;
-            done = true;
-            break;
+            // A `*/`, or a slash that starts a line, which a splice may join to a star (#5969).
+            const uint32_t slash = p + (uint32_t)_tzcnt_u64(hit) + 1u;
+            done = src[slash - 1u] == '*' || wf_comment_spliced_star_cold(src, from, slash) != 0u;
+            result = done ? slash + 1u : end;
+            p = slash + 1u;
         }
-        p += 128u;
-    }
-    if (!done)
-    {
-        while (p + 65u <= end)
+        else
         {
-            const uint8_t* const b = src + p;
-            const __mmask64 s0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b), v_star);
-            const uint64_t lo = _mm512_mask_cmpeq_epi8_mask(s0, _mm512_loadu_si512(b + 1u), v_slash);
-            if (lo != 0u)
-            {
-                result = p + (uint32_t)_tzcnt_u64(lo) + 2u;
-                done = true;
-                break;
-            }
             p += 64u;
-        }
-        if (!done)
-        {
-            while (p + 1u < end)
-            {
-                if (src[p] == '*' && src[p + 1u] == '/')
-                {
-                    result = p + 2u;
-                    done = true;
-                    break;
-                }
-                p += 1u;
-            }
-            if (!done)
-            {
-                result = end;
-            }
         }
     }
     return result;
@@ -13869,10 +13839,12 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
     const uint32_t last = end > d + 1u ? end - 1u : d + 1u;
     while (i < last && n < sizeof(buf))
     {
+        // An ordinary splice is still in the literal's text (#5970).
+        const uint32_t splice = wf_spl_len(src, i, last);
         const bool esc = src[i] == '\\' && i + 1u < last && (src[i + 1u] == '"' || src[i + 1u] == '\\');
         buf[n] = src[i + (esc ? 1u : 0u)];
-        n += 1u;
-        i += esc ? 2u : 1u;
+        n += splice != 0u ? 0u : 1u;
+        i += splice != 0u ? splice : (esc ? 2u : 1u);
     }
     if (i < last)
     {
@@ -14012,6 +13984,16 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
+    if (BUSTER_UNLIKELY(memchr(eng->src + q, '\\', next - q) != NULL))
+    {
+        // Splices (#5970): the readers below take the line's text without them, from a copy.
+        const uint32_t off = wf_src_arena_alloc_cold(eng, (uint32_t)(next - q) + 3u);
+        if (!eng->failed)
+        {
+            next = off + wf_pp_copy_spliced_cold(eng->src, q, next, eng->src_arena + off, (uint32_t)(next - q) + 3u);
+            q = off;
+        }
+    }
     const uint8_t* const src = eng->src;
     uint64_t p = wf_pp_skip_ws(src, q, next);
     const uint64_t kw_s = p;

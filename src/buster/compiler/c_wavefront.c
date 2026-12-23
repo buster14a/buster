@@ -5215,11 +5215,11 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
         else if (c == '/' && pos + 1u < lim && s[pos + 1u] == '*')
         {
             uint32_t q = pos + 2u;
-            while (q + 1u < lim && !(s[q] == '*' && s[q + 1u] == '/'))
+            while (q + 1u < lim && !(s[q] == '*' && (s[q + 1u] == '/' || s[q + 1u] == '\\')))
             {
                 q += 1u;
             }
-            more = q + 1u < lim;
+            more = q + 1u < lim && s[q + 1u] == '/'; // a splice may cut the `*/` (#5969): the block ends there
             pos = q + 2u;
         }
         else if (c == '#')
