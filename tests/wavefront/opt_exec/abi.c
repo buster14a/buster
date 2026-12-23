@@ -102,6 +102,31 @@ EACH_TYPE(DEFINE_PICK)
 EACH_VECTOR(DECLARE_VECTOR_PICK)
 EACH_VECTOR(DEFINE_VECTOR_PICK)
 
+// A function that returns an object in memory gets the object's address before its own arguments, and returns it in rax (#6145).
+// C can't see that, so abi_main.c's assembly stands in between: observeMemory24 and the others are called like the function in
+// abi_target, call it with the same arguments, and note the address that came and the one that goes back.
+extern void (*abi_target)(void);
+extern void* abi_given;
+extern void* abi_returned;
+#define EACH_IN_MEMORY(X) X(Memory24, 24) X(Memory72, 72) X(Memory32, 10)
+#define DECLARE_OBSERVE(T, bytes) struct T observe##T(int which, struct T v, double between, struct T w);
+EACH_IN_MEMORY(DECLARE_OBSERVE)
+#define DEFINE_ADDRESS(T, bytes)                                                                                             \
+    static void address##T(void)                                                                                             \
+    {                                                                                                                        \
+        struct T v, w, got;                                                                                                  \
+        memset(&v, 3, sizeof(v));                                                                                            \
+        memset(&w, 5, sizeof(w));                                                                                            \
+        abi_given = 0;                                                                                                       \
+        abi_returned = 0;                                                                                                    \
+        abi_target = (void (*)(void))THEIRS(pick##T);                                                                        \
+        got = observe##T(1, v, 2.0, w);                                                                                      \
+        CHECK(abi_given != 0);                                                                                               \
+        CHECK(abi_returned == abi_given);                                                                                    \
+        CHECK(memcmp(&got, &v, bytes) == 0);                                                                                 \
+    }
+EACH_IN_MEMORY(DEFINE_ADDRESS)
+
 // More vectors than the eight that go in registers, beside a double that takes one of those and an integer that goes to the stack
 // before them; and as variable arguments, past the registers too.
 Int4x4 THEIRS(vectors)(Int4x4 a, Real8x2 b, double c, Char1x8 d, Int4x4 e, Real4x2 f, Int4x4 g, Char1x16 h, int i, int j, int k, int l, int m, int n, int o,
@@ -266,6 +291,8 @@ int MINE(run)(void)
 #define CALL_CHECK(T, bytes) check##T();
     EACH_TYPE(CALL_CHECK)
     EACH_VECTOR(CALL_CHECK)
+#define CALL_ADDRESS(T, bytes) address##T();
+    EACH_IN_MEMORY(CALL_ADDRESS)
     const Int4x4 v = { 1, 20, 300, 4000 };
     const Short2x4 h = { 1, 2, 3, 4 };
     const struct Vector16 in = { v };
