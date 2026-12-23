@@ -1273,3 +1273,20 @@
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one
 #6172	-	when	a new struct	accepted	after	after-a-held-back-one
+#5839	-	convert	-g_##s	b:30f c:c63 sc:c63 uc:ec8 s:ea8 us:03b i:243 u:d3e l:2cb ul:3cc x:bae ux:487 f:dcd d:51b ld:8a4 / b:5f5 c:bd3 sc:bd3 uc:d79 s:5e7 us:7ac i:04a u:ac1 l:f88 ul:684 x:9dc ux:0f2 f:91a d:fb2 ld:4cf	initializer
+#5839	-	convert	-g_##s	b:814 c:c22 sc:c22 uc:19c s:c43 us:e28 i:a56 u:fe0 l:7cd ul:b6a x:ff0 ux:6c3 f:617 d:c66 ld:731 / b:de3 c:0e5 sc:0e5 uc:e31 s:0b2 us:350 i:cc7 u:cca l:abc ul:dbc x:73a ux:1fe f:383 d:610 ld:4cf	cast
+#5839	-	convert	-g_##s	b:df3 c:6d9 sc:6d9 uc:5ac s:c70 us:fb3 i:4ae u:464 l:e5b ul:649 x:73d ux:71f f:fc2 d:c74 ld:fc7 / b:6c8 c:ea2 sc:ea2 uc:ffc s:743 us:ed3 i:6b1 u:7f5 l:246 ul:f72 x:a3b ux:75f f:ede d:edd ld:6aa	argument	returned
+#5839	-	convert	-g_##s	b:364 c:5d6 sc:5d6 uc:8c9 s:0f0 us:cdb i:0b5 u:b4e l:dd3 ul:a1e x:e41 ux:ebf f:ff4 d:c58 ld:6e5 / wide:4cf variadic:2f4 old:2f4 size:092 if:484 not:41b and:692 or:692 select:39c while:484 comma:4cf	used
+#5839	-	convert	~g_##s	b:371 c:dbd sc:dbd uc:95b s:cd0 us:00a i:d1d u:674 l:1af ul:a6c x:fc9 ux:280 / b:7e3 c:8a8 sc:8a8 uc:8a8 s:a88 us:a88 i:778 u:778 l:0e6 ul:0e6 x:615 ux:615 f:03a d:3a5 ld:b97	initializer
+#5839	-	convert	~g_##s	b:6d9 c:1bc sc:1bc uc:ccc s:1e9 us:325 i:d1a u:3f8 l:50e ul:442 x:46a ux:3cd / b:09c c:5c4 sc:5c4 uc:a38 s:6d1 us:1d6 i:71d u:11b l:3c9 ul:816 x:8da ux:c01 f:036 d:eb3 ld:b97	cast
+#5839	-	convert	~g_##s	b:a1c c:63d sc:63d uc:186 s:480 us:4d8 i:475 u:db4 l:238 ul:103 x:513 ux:e8a / b:964 c:f4e sc:f4e uc:e9a s:299 us:8c5 i:802 u:9bd l:310 ul:9e9 x:268 ux:3b7 f:0fe d:d3e ld:3ca	argument	returned
+#5839	-	convert	~g_##s	b:61c c:7f8 sc:7f8 uc:62c s:b67 us:9b3 i:e9b u:2cb l:b73 ul:e63 x:20d ux:a44 / wide:b97 variadic:0cc old:0cc size:6f4 if:139 not:247 and:022 or:022 select:e5e while:139 comma:b97	used
+#5853	-	convert	-ga_##s	b:30f c:b8a sc:b8a uc:da3 s:0a5 us:722 i:243 u:d3e l:2cb ul:3cc x:bae ux:487 f:dcd d:51b ld:8a4 / b:5f5 c:bd3 sc:bd3 uc:d79 s:5e7 us:7ac i:04a u:ac1 l:945 ul:6ee x:45b ux:6b9 f:279 d:c77 ld:137	initializer
+#5853	-	convert	-ga_##s	b:814 c:7c5 sc:7c5 uc:9d9 s:8cd us:455 i:a56 u:fe0 l:7cd ul:b6a x:ff0 ux:6c3 f:617 d:c66 ld:731 / b:de3 c:0e5 sc:0e5 uc:e31 s:0b2 us:350 i:cc7 u:cca l:7ab ul:70a x:991 ux:424 f:6a8 d:819 ld:137	cast
+#5853	-	convert	-ga_##s	b:df3 c:40d sc:40d uc:0ed s:cba us:60f i:4ae u:464 l:e5b ul:649 x:73d ux:71f f:fc2 d:c74 ld:fc7 / b:6c8 c:ea2 sc:ea2 uc:ffc s:743 us:ed3 i:6b1 u:7f5 l:6f4 ul:f03 x:cfd ux:aae f:c56 d:48f ld:4ed	argument
+#5853	-	convert	-ga_##s	b:df3 c:46c sc:46c uc:316 s:266 us:6e4 i:4ae u:464 l:e5b ul:649 x:73d ux:71f f:fc2 d:c74 ld:fc7 / b:6c8 c:ea2 sc:ea2 uc:ffc s:743 us:ed3 i:6b1 u:7f5 l:f5d ul:cb8 x:cfd ux:aae f:c56 d:48f ld:4ed	returned
+#5853	-	convert	-ga_##s	b:364 c:902 sc:902 uc:c58 s:0f7 us:323 i:0b5 u:b4e l:dd3 ul:a1e x:e41 ux:ebf f:ff4 d:c58 ld:6e5 / wide:137 variadic:2f4 old:2f4 size:092 if:484 not:41b and:692 or:692 select:39c while:484 comma:137	used
+#5996	-	into	g_##s	b:d36 c:80b sc:80b uc:1e1 s:8b2 us:5e0 i:d1f u:f25 l:e2d ul:12c x:74e ux:74e f:877 d:edf ld:7c4 / popcount:e53 popcountl:c71 popcountll:c71 clz:3ec clzll:8de ctz:ca6 ctzll:79f bswap16:8c1 bswap32:d44 bswap64:224	builtin
+#5996	-	into	*p_##s	b:d36 c:80b sc:80b uc:1e1 s:8b2 us:5e0 i:d1f u:f25 l:e2d ul:12c x:74e ux:74e f:877 d:edf ld:7c4 / popcount:e53 popcountl:c71 popcountll:c71 clz:3ec clzll:8de ctz:ca6 ctzll:79f bswap16:8c1 bswap32:d44 bswap64:224	builtin
+#6239	-	into	g_##s	b:71d c:33f sc:33f uc:34c s:ec7 us:d71 i:eca u:a68 l:eca ul:a68 x:897 ux:ac5 / index:a1a offset:ec1 back:bf3 step:ec1 length:8ca switch:476 shift:a08 shiftl:849	integer
+#6239	-	into	*p_##s	b:71d c:33f sc:33f uc:34c s:ec7 us:d71 i:eca u:a68 l:eca ul:a68 x:897 ux:ac5 / index:a1a offset:ec1 back:bf3 step:ec1 length:8ca switch:476 shift:a08 shiftl:849	integer

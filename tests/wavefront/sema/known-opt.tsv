@@ -22,3 +22,15 @@
 #6148	T1	run	one ? srow : (void *)0	right	step
 #6148	O1	run	one ? srow : vp	16	step
 #6169	T1	run	one ? fp : (void *)0	8	step
+#5839	-	convert	-g_##s	right	initializer	cast	argument	returned	used
+#5853	-	convert	-ga_##s	right	initializer	cast	argument	returned	used
+#6186	-	convert	ta_##s += 1	b:e2b c:278 sc:44d uc:a70 s:c6d us:628 i:e92 u:023 l:71d ul:046 x:e30 ux:2e9 f:8c1 d:01e ld:a46 / b:12a c:267 sc:267 uc:9c7 s:74e us:74e i:86a u:33a l:702 ul:99d x:547 ux:924 f:c4f d:45b ld:4b6	initializer
+#6186	-	convert	ta_##s += 1	b:8db c:41d sc:206 uc:52c s:86f us:6d1 i:dd8 u:815 l:a91 ul:8f2 x:207 ux:1e8 f:e5d d:9cb ld:a71 / b:09a c:da2 sc:da2 uc:ac3 s:14b us:420 i:6a3 u:326 l:d3e ul:a41 x:b25 ux:ee9 f:f5c d:496 ld:4b6	cast
+#6186	-	convert	ta_##s += 1	b:eca c:7ae sc:8df uc:4cd s:d73 us:715 i:9d8 u:182 l:34f ul:be1 x:e61 ux:f23 f:e37 d:267 ld:f11 / b:69b c:c07 sc:c07 uc:cb4 s:ec0 us:083 i:1e9 u:06c l:5d2 ul:5ef x:6ac ux:fa0 f:91d d:ecd ld:bd9	argument	returned
+#6186	-	convert	ta_##s += 1	b:58b c:752 sc:87d uc:bbc s:dbb us:268 i:7b3 u:3c5 l:bb6 ul:b91 x:48d ux:a67 f:879 d:f8f ld:e25 / wide:4b6 variadic:dd8 old:dd8 size:092 if:ef8 not:33b and:7f9 or:7f9 select:d34 while:ef8 comma:4b6	used
+#5839	-	convert	~g_##s	right	initializer	cast	argument	returned	used
+#6186	-	into	g_##s	b:ad2 c:db3 sc:db3 uc:798 s:de0 us:4fb i:d92 u:5ba l:ac9 ul:6f6 f:2e3 d:33d / b:7ee c:8b6 sc:8b6 uc:8b6 s:fb6 us:fb6 i:8ab u:8ab l:25b ul:217 x:2c9 ux:00d f:d74 d:c4d ld:e59	atomic +=
+#5996	-	into	g_##s	right	builtin
+#6186	-	into	*p_##s	b:ad2 c:db3 sc:db3 uc:798 s:de0 us:4fb i:d92 u:5ba l:ac9 ul:6f6 f:2e3 d:33d / b:7ee c:8b6 sc:8b6 uc:8b6 s:fb6 us:fb6 i:8ab u:8ab l:25b ul:217 x:2c9 ux:00d f:d74 d:c4d ld:e59	atomic +=
+#5996	-	into	*p_##s	right	builtin
+#6186	-	into	gb.s	b3u:737 b5s:039 b1b:ad2 b8uc:798 b40ul:d59 b33l:d92 b32u:5ba / b:16c c:5c1 sc:5c1 uc:5c1 s:64e us:64e i:f43 u:f43 l:a53 ul:a53 x:b9e ux:b9e f:504 d:3ae ld:760	atomic +=
