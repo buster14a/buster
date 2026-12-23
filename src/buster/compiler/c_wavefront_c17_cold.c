@@ -1284,6 +1284,82 @@ static void wf_emit_bitfield_store_split_cold(WfEngine* eng, uint8_t base, int32
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
 }
 
+// The parts of a short field of 3, 5, 6 or 7 bytes (#6006): 2 and 1, 4 and 1, 4 and 2, and 4, 2 and 1 bytes.
+static inline uint32_t wf_bitfield_part_log2(uint32_t left)
+{
+    return left >= 4u ? 2u : (left >= 2u ? 1u : 0u);
+}
+
+static inline uint32_t wf_bitfield_load_op(uint32_t ssz)
+{
+    return ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
+}
+
+static inline uint32_t wf_bitfield_store_op(uint32_t ssz)
+{
+    return ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
+}
+
+// Loads the 3, 5, 6 or 7 bytes of a short field into dst_reg, zero-extended, in two loads that end with its last byte.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitfield_load_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint8_t dst_reg)
+{
+    const uint8_t lo = wf_bitfield_scratch_cold((1u << dst_reg) | (1u << base));
+    const uint32_t first = bytes == 3u ? 1u : 2u;
+    const uint32_t last = bytes == 7u ? 2u : wf_bitfield_part_log2(bytes - (1u << first));
+    const uint32_t at = bytes - (1u << last);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, lo, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(first), 2u, lo, base, 0u, 0u, disp));
+    wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(last), 2u, dst_reg, base, 0u, 0u, disp + (int32_t)at));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(at * 8u)));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, dst_reg, lo, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, lo, 0u, 0u, 0u, 0));
+}
+
+// Stores val_reg's low bw bits into a short field of 3, 5, 6 or 7 bytes, part by part.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitfield_store_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint32_t boff, uint32_t bw, uint8_t val_reg)
+{
+    const uint32_t avoid = (1u << val_reg) | (1u << base);
+    const uint8_t tmp = wf_bitfield_scratch_cold(avoid);
+    const uint8_t rmw = wf_bitfield_scratch_cold(avoid | (1u << tmp));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, rmw, 0u, 0u, 0u, 0));
+    uint32_t at = 0u;
+    while (at < bytes)
+    {
+        const uint32_t ssz = wf_bitfield_part_log2(bytes - at);
+        const uint32_t part_bits = 8u << ssz;
+        // The field's bits in this part, counted from the field's first byte.
+        const uint32_t lo = at == 0u ? boff : at * 8u;
+        const uint32_t end = at * 8u + part_bits;
+        const uint32_t hi = boff + bw < end ? boff + bw : end;
+        const uint32_t shift = lo - at * 8u;
+        const int32_t part_disp = disp + (int32_t)at;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, tmp, val_reg, 0u, 0u, 0));
+        if (lo > boff)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(lo - boff)));
+        }
+        if (hi - lo < part_bits)
+        {
+            const uint32_t mask = (1u << (hi - lo)) - 1u;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, tmp, 0u, 0u, 0u, (int32_t)mask));
+            if (shift > 0u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 2u, tmp, 0u, 0u, 0u, (int32_t)shift));
+            }
+            wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(ssz), 2u, rmw, base, 0u, 0u, part_disp));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, rmw, 0u, 0u, 0u, (int32_t)~(mask << shift)));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 2u, tmp, rmw, 0u, 0u, 0));
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_store_op(ssz), 2u, tmp, base, 0u, 0u, part_disp));
+        at += 1u << ssz;
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, rmw, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
 {
@@ -1297,17 +1373,24 @@ static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
     const uint32_t boff = wf_ty_bf_off(ty);
     const uint32_t bw = wf_ty_bf_width(ty);
     const bool is_uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
-    const uint32_t ssz = ty & 3u;
+    const uint32_t bytes = wf_ty_bf_bytes(ty);
+    const uint32_t ssz = (uint32_t)__builtin_ctz(bytes);
     const uint8_t base = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
     const int32_t disp = wf_val_disp(v);
-    const uint32_t lop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
-    if (BUSTER_UNLIKELY(boff + bw > (8u << ssz)))
+    if (BUSTER_UNLIKELY(boff + bw > 8u * bytes))
     {
         wf_emit_bitfield_load_split_cold(eng, base, disp, ssz, boff, bw, is_uns, dst_reg);
     }
     else
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(lop, ssz == 3u ? 3u : 2u, dst_reg, base, 0u, 0u, disp));
+        if (BUSTER_UNLIKELY((bytes & (bytes - 1u)) != 0u))
+        {
+            wf_emit_bitfield_load_parts_cold(eng, base, disp, bytes, dst_reg);
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(ssz), ssz == 3u ? 3u : 2u, dst_reg, base, 0u, 0u, disp));
+        }
         if (is_uns && bw <= 31u)
         {
             if (boff > 0u)
@@ -1345,7 +1428,8 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
     const uint32_t ty = wf_val_type(lhs);
     const uint32_t boff = wf_ty_bf_off(ty);
     const uint32_t bw = wf_ty_bf_width(ty);
-    const uint32_t ssz = ty & 3u;
+    const uint32_t bytes = wf_ty_bf_bytes(ty);
+    const uint32_t ssz = (uint32_t)__builtin_ctz(bytes);
     const uint8_t base = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
     const int32_t disp = wf_val_disp(lhs);
     const uint64_t mask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
@@ -1356,9 +1440,13 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SETCC, 2u, val_reg, 0u, WF_CC_NE, 0u, 0));
     }
 
-    if (BUSTER_UNLIKELY(boff + bw > (8u << ssz)))
+    if (BUSTER_UNLIKELY(boff + bw > 8u * bytes))
     {
         wf_emit_bitfield_store_split_cold(eng, base, disp, ssz, boff, bw, val_reg);
+    }
+    else if (BUSTER_UNLIKELY((bytes & (bytes - 1u)) != 0u))
+    {
+        wf_emit_bitfield_store_parts_cold(eng, base, disp, bytes, boff, bw, val_reg);
     }
     else
     {
@@ -1462,7 +1550,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
     const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
     const uint32_t boff = wf_ty_bf_off(raw_ty);
     const uint32_t bw = wf_ty_bf_width(raw_ty);
-    const uint32_t ssz = raw_ty & 3u;
+    const uint32_t ssz = (uint32_t)__builtin_ctz(wf_ty_bf_bytes(raw_ty));
     const uint8_t base = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
     const int32_t disp = wf_val_disp(lhs);
     const uint64_t mask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
@@ -1504,6 +1592,8 @@ BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal s
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v);
 
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
@@ -1596,7 +1686,8 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty
                 const bool duns = (dst_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
                 const char* fn = is_f64 ? (duns ? "__fixunsdfti" : "__fixdfti") : (duns ? "__fixunssfti" : "__fixsfti");
                 const uint32_t save_mask = (UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) |
-                                           (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_R8) |
+                                           (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_RSI) |
+                                           (UINT32_C(1) << WF_REG_RDI) | (UINT32_C(1) << WF_REG_R8) |
                                            (UINT32_C(1) << WF_REG_R9) | (UINT32_C(1) << WF_REG_R10);
                 wf_emit_load_lval(eng, src, WF_REG_R11);
                 wf_call_save_regs_cold(eng, save_mask);
@@ -1732,6 +1823,12 @@ static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
             rhs = wf_emit_i128_cast_cold(eng, rhs, cty, WF_REG_RAX);
         }
 
+        // The left operand is read into rsi and rdi first. A right operand there, or whose address is there (#5852), is
+        // copied to the frame before that.
+        if ((rhs & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && (wf_val_reg(rhs) == WF_REG_RSI || wf_val_reg(rhs) == WF_REG_RDI))
+        {
+            rhs = wf_spill_vtop_cold(eng, rhs);
+        }
         const uint8_t lbase = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);
         const int32_t ldisp = wf_val_disp(lhs);
         const bool is_cmp = ((uint32_t)(kind - WF_TOK_EQ) < 6u);
@@ -1745,9 +1842,10 @@ static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDI, 0u, 0u, 0u, 0));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_R11, 0u, 0u, 0u, 0));
 
-        // Load lhs into (RSI=lo, RDI=hi) first; RSI/RDI never alias expression registers!
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, lbase, 0u, 0u, ldisp));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, lbase, 0u, 0u, ldisp + 8));
+        // Load lhs into (RSI=lo, RDI=hi) first, the register of its address last.
+        const bool hi_first = lbase == WF_REG_RSI;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, hi_first ? WF_REG_RDI : WF_REG_RSI, lbase, 0u, 0u, ldisp + (hi_first ? 8 : 0)));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, hi_first ? WF_REG_RSI : WF_REG_RDI, lbase, 0u, 0u, ldisp + (hi_first ? 0 : 8)));
 
         if (is_shift)
         {

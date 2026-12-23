@@ -26,6 +26,10 @@ A current bug to reproduce in ten minutes:
   ([#4961](https://github.com/buster14a/buster/issues/4961)):
   `src/buster/compiler/c_wavefront*.c` and `tools/wavefront/`, built as
   `buster-wf-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
+- **C++ and Rust front ends** on the same engine
+  ([#6135](https://github.com/buster14a/buster/issues/6135)): a
+  [design](docs/cxx-rust-frontends.md) with measurements. Its first step, C++
+  text, is being built. Nothing here compiles C++ or Rust yet.
 - **The linker**: `build/compiler link-foreign` and the standalone
   `build/buster-ld`, a separate executable, with the link representation, the
   object import, the foreign linker and the executable writer

@@ -47,6 +47,23 @@ newest. Claude Code loads only its first 200 lines or 25 KB, so a cut
 line marks where that ends; the older notes follow it, and agents grep the
 folder for them. `~/llm-memory/AGENTS.md` has the full rules.
 
+## Choosing a model
+
+Three notes in `~/llm-memory/projects/buster-fast/` say which model and
+reasoning effort suits which kind of work on this repository:
+
+- `model-picks-for-buster-work.md`: the picks for design, planning,
+  implementation, tuning, algorithm research and review. Start here.
+- `model-selection-report.md`: the evidence and costs behind them, how to
+  review plans and pull requests, context size, and the limits of the data.
+- `model-selection-benchmarks.md`: the benchmark scores by model and effort.
+
+They are dated recommendations from public benchmarks, none of which tests CPU
+SIMD or Zen 5 tuning; a comparison on the 9700X decides what is faster. Check
+the date before relying on them. They don't permit an agent to start review
+agents or to change a session's model unasked. When the picks change, update
+the notes, not this section.
+
 ## Syncing from a cloud session
 
 With `llm-memory.branch` set, sync never commits to local `main`, so it can't

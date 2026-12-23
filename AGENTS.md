@@ -48,7 +48,11 @@ the object writer, which no product used). The C compiler is the wavefront engin
 ([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
 built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
-[#5156](https://github.com/buster14a/buster/issues/5156).
+[#5156](https://github.com/buster14a/buster/issues/5156). C++ and then Rust
+front ends are being added to the same engine, one approved step at a time
+([#6135](https://github.com/buster14a/buster/issues/6135),
+[design](docs/cxx-rust-frontends.md)). They leave C's objects unchanged and its
+speed within 1%.
 
 This is a fresh compiler, not a compatibility branch of `buster14a/buster-legacy`.
 Do not inherit that repository's frameworks, historical token parsers, CI
@@ -350,6 +354,9 @@ cloned at `~/llm-memory` on the owner's computers:
   has the rules. Codex's automatic memories are not copied there.
 - Don't save what this repository records, and never save secrets.
 - After saving, run `~/llm-memory/bin/llm-memory sync` to share it.
+- Which model and effort suits which work:
+  `~/llm-memory/projects/buster-fast/model-picks-for-buster-work.md`
+  ([guide](docs/commands/llm-memory.md#choosing-a-model)).
 - A hook sets it up in the cloud ([guide](docs/commands/llm-memory.md)).
   Elsewhere, without `~/llm-memory`, skip this.
 

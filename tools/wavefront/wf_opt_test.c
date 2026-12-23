@@ -581,9 +581,72 @@ static bool test_opt1_fn_section_refused(void)
     return ok;
 }
 
+// What the rest of a unit says of a function (#6080). The attributes of its earlier declarations are its own, and a C17
+// inline definition isn't static: another unit may have the external one, and a declaration in this unit can make one
+// (6.7.4p7). The definitions with and without parameters are captured in two places.
+static bool test_opt1_fn_declared(void)
+{
+    typedef struct WfOptDeclared WfOptDeclared;
+    struct WfOptDeclared
+    {
+        const char* name;
+        uint32_t flags;
+        uint32_t attrs;
+    };
+    static const char src[] =
+        "static int hidden(int x) __attribute__((noinline));\n"
+        "static int hidden(int x) { return x + 1; }\n"
+        "static inline int helper(int x) __attribute__((cold));\n"
+        "static inline int helper(int x) { return x + 2; }\n"
+        "static inline int nothing(void) { return 3; }\n"
+        "inline __attribute__((always_inline)) int only(int x);\n"
+        "inline int only(int x) { return x + 4; }\n"
+        "inline __attribute__((always_inline)) int only_nothing(void);\n"
+        "inline int only_nothing(void) { return 5; }\n"
+        "inline int later(int x) { return x + 6; }\n"
+        "extern int later(int x);\n"
+        "int plain(int x) __attribute__((pure));\n"
+        "int plain(int x) { return hidden(x) + helper(x) + nothing() + only(x) + only_nothing() + later(x); }\n";
+    static const WfOptDeclared declared[] = {
+        { "hidden", BUSTER_WF_OPT_FN_STATIC, BUSTER_WF_OPT_ATTR_NOINLINE },
+        { "helper", BUSTER_WF_OPT_FN_STATIC | BUSTER_WF_OPT_FN_INLINE, BUSTER_WF_OPT_ATTR_COLD },
+        { "nothing", BUSTER_WF_OPT_FN_STATIC | BUSTER_WF_OPT_FN_INLINE, 0u },
+        { "only", BUSTER_WF_OPT_FN_INLINE | BUSTER_WF_OPT_FN_C99_INLINE, BUSTER_WF_OPT_ATTR_ALWAYS_INLINE },
+        { "only_nothing", BUSTER_WF_OPT_FN_INLINE | BUSTER_WF_OPT_FN_C99_INLINE, BUSTER_WF_OPT_ATTR_ALWAYS_INLINE },
+        { "later", BUSTER_WF_OPT_FN_INLINE | BUSTER_WF_OPT_FN_C99_INLINE, 0u },
+        { "plain", 0u, BUSTER_WF_OPT_ATTR_PURE },
+    };
+    const uint32_t flag_mask = BUSTER_WF_OPT_FN_STATIC | BUSTER_WF_OPT_FN_INLINE | BUSTER_WF_OPT_FN_C99_INLINE;
+    const uint32_t attr_mask = BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_COLD | BUSTER_WF_OPT_ATTR_ALWAYS_INLINE | BUSTER_WF_OPT_ATTR_PURE;
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    bool ok = wf_opt_test_compile_mem(src, &cfg, 0u);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL [fn_declared]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+    }
+    for (uint32_t i = 0u; i < sizeof(declared) / sizeof(declared[0]) && !t_eng.failed; i += 1u)
+    {
+        const WfOptFnDesc* const fn = wf_opt_test_find_fn(&t_eng, declared[i].name);
+        const uint32_t flags = fn != NULL ? fn->flags & flag_mask : 0u;
+        const uint32_t attrs = fn != NULL ? fn->attr_flags & attr_mask : 0u;
+        if (fn == NULL || flags != declared[i].flags || attrs != declared[i].attrs)
+        {
+            fprintf(stderr, "FAIL [fn_declared]: %s has flags %#x and attributes %#x, not %#x and %#x\n", declared[i].name, flags, attrs,
+                    declared[i].flags, declared[i].attrs);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_fn_declared] PASS\n");
+    }
+    return ok;
+}
+
 // Test 6: Opt-1.3 function & struct-field attributes (noreturn, returns_twice, pure, const, always_inline,
 // noinline, cold, hot, packed, aligned, may_alias, target). A function's section attribute fails the compile, since
-// the engine keeps functions in .text (#5572); test_opt1_fn_section_refused checks that.
+// the engine keeps functions in .text (#5572); test_opt1_fn_section_refused checks that. test_opt1_fn_declared has the
+// attributes that come from another declaration.
 static bool test_opt1_attrs_and_struct_fields(void)
 {
     bool ok = true;
@@ -710,6 +773,7 @@ static bool test_opt1_attrs_and_struct_fields(void)
         printf("  [opt1_attrs_and_struct_fields] PASS\n");
     }
     ok = test_opt1_fn_section_refused() && ok;
+    ok = test_opt1_fn_declared() && ok;
     return ok;
 }
 

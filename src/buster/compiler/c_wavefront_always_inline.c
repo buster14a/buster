@@ -8,6 +8,8 @@
 // block is the kept-back body: the arguments go to slots of the caller's frame, the names the caller hides get their
 // file-scope meaning back, and the body is lowered from a slice of the lazy tile. A body that can't stand inside another
 // function, or that is better off with registers of its own, is called as before.
+//
+// Above -O0 the bodies are in the optimizer's store, for the functions that take -O0's code there (#6080).
 
 // These functions run once an expansion, hundreds of times in a unit that has any, and never in most units: away from the
 // hot text, but optimized for speed, which `cold` isn't.
@@ -80,6 +82,63 @@ struct WfAlwaysInline
     uint32_t param_types[BUSTER_WF_AI_MAX_PARAMS];
 };
 
+// How many definitions there are to look through: the optimizer's, which has every body of the unit where it runs, or the
+// kept-back ones.
+static inline uint32_t wf_ai_def_count(const WfEngine* eng)
+{
+#if BUSTER_WF_OPT
+    return wf_opt_should_capture(eng) ? eng->opt->store.fn_count : eng->inl_def_count;
+#else
+    return eng->inl_def_count;
+#endif
+}
+
+#if BUSTER_WF_OPT
+// Captured function I as the definition that -O0 would have kept back. The unit has ended, so all that its declarations say
+// is known: whether one of them is always_inline, and whether one makes the definition external (C17 6.7.4p7).
+BUSTER_WF_AI_TEXT
+static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
+{
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[i];
+    const WfBind b = eng->binds[fn->name_id];
+    const uint32_t flags = fn->flags;
+    const bool kept = (flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_OLD_STYLE | BUSTER_WF_OPT_FN_WEAK)) == BUSTER_WF_OPT_FN_DEFERRED_INLINE;
+    uint8_t inl = kept && (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u ? BUSTER_WF_INL_ALWAYS : 0u;
+    inl |= (flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u ? BUSTER_WF_INL_VARIADIC : 0u;
+    inl |= (flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u ? BUSTER_WF_INL_PARAMS_LAZY : 0u;
+    inl |= (flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b) ? BUSTER_WF_INL_C99_ONLY : 0u;
+    return (WfDeferredInline){
+        .name_id = fn->name_id,
+        .ret_ty = fn->wf_ret_ty,
+        .fn_flags = fn->wf_fn_flags,
+        .nparams = fn->nparams,
+        .param_off = fn->param_off,
+        .tok_off = fn->tok_off,
+        .data_off = fn->data_off,
+        .tok_count = fn->tok_count,
+        .inl_flags = inl,
+        .pack = fn->pragma_pack,
+    };
+}
+#endif
+
+// Definition i: of the kept-back ones at defs or, put together in room, of the optimizer's.
+static inline const WfDeferredInline* wf_ai_def(const WfEngine* eng, const WfDeferredInline* defs, uint32_t i, WfDeferredInline* room)
+{
+#if BUSTER_WF_OPT
+    const bool captured = wf_opt_should_capture(eng);
+    if (captured)
+    {
+        *room = wf_ai_captured_def(eng, i);
+    }
+    return captured ? room : defs + i;
+#else
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(room);
+    return defs + i;
+#endif
+}
+
 // The place of name_id among the first count of names, or count. names is aligned and has 16 more after its last.
 static inline uint32_t wf_ai_find(const uint32_t* names, uint32_t count, uint32_t name_id)
 {
@@ -99,7 +158,7 @@ BUSTER_WF_UNLIKELY_OZ
 static bool wf_ai_list_defs_cold(const WfEngine* eng, WfAlwaysInline* st)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-    const uint32_t count = eng->inl_def_count;
+    const uint32_t count = wf_ai_def_count(eng);
     const bool fits = count < BUSTER_WF_AI_MAX_DEFS;
     uint32_t n = st->def_count;
     if (fits && st->listed == 0u)
@@ -110,9 +169,11 @@ static bool wf_ai_list_defs_cold(const WfEngine* eng, WfAlwaysInline* st)
     }
     for (uint32_t i = st->listed; i < count && fits; i += 1u)
     {
-        st->def_names[n] = defs[i].name_id;
+        WfDeferredInline room;
+        const WfDeferredInline* const d = wf_ai_def(eng, defs, i, &room);
+        st->def_names[n] = d->name_id;
         st->defs[n] = (uint16_t)i;
-        n += (defs[i].inl_flags & BUSTER_WF_INL_ALWAYS) != 0u ? 1u : 0u;
+        n += (d->inl_flags & BUSTER_WF_INL_ALWAYS) != 0u ? 1u : 0u;
     }
     st->def_count = n;
     st->listed = fits ? count : st->listed;
@@ -127,6 +188,15 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     WfTile* const lt = eng->lazy_tile;
     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
     eng->lazy_tile_used = base + d->tok_count + 64u;
+#if BUSTER_WF_OPT
+    if (wf_opt_should_capture(eng))
+    {
+        const WfOptUnitStore* const s = &eng->opt->store;
+        memcpy(lt->kind + base, s->tok_kind + d->tok_off, d->tok_count);
+        memcpy(lt->data + base, s->tok_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+    }
+    else
+#endif
     if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
@@ -347,7 +417,8 @@ static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn
 BUSTER_WF_AI_TEXT
 static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
 {
-    const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + def_idx;
+    WfDeferredInline room;
+    const WfDeferredInline* const d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, def_idx, &room);
     const uint32_t index = st->fn_count++;
     WfAlwaysInlineFn* const f = &st->fns[index];
     st->fn_names[index] = d->name_id;
@@ -393,8 +464,18 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         else if ((flags & WF_AI_REFUSE) == 0u)
         {
             f->nparams = (uint16_t)d->nparams;
-            memcpy(st->param_ids + st->param_used, eng->inl_param_ids + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
-            memcpy(st->param_types + st->param_used, eng->inl_param_types + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
+#if BUSTER_WF_OPT
+            if (wf_opt_should_capture(eng))
+            {
+                memcpy(st->param_ids + st->param_used, eng->opt->store.param_ids + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
+                memcpy(st->param_types + st->param_used, eng->opt->store.param_wf_tys + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
+            }
+            else
+#endif
+            {
+                memcpy(st->param_ids + st->param_used, eng->inl_param_ids + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
+                memcpy(st->param_types + st->param_used, eng->inl_param_types + d->param_off, (size_t)d->nparams * sizeof(uint32_t));
+            }
         }
         st->param_used += f->nparams;
         if ((flags & WF_AI_REFUSE) == 0u)
@@ -420,8 +501,8 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
     const uint32_t count = st->fn_count;
     uint32_t result = wf_ai_find(st->fn_names, count, name_id);
     *ok = result < count;
-    if (!*ok && eng->inl_def_count != 0u && count < BUSTER_WF_AI_MAX_FNS &&
-        (st->listed == eng->inl_def_count || wf_ai_list_defs_cold(eng, st)))
+    if (!*ok && wf_ai_def_count(eng) != 0u && count < BUSTER_WF_AI_MAX_FNS &&
+        (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
         const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
         *ok = at < st->def_count;
@@ -470,7 +551,8 @@ static WfAlwaysInline* wf_ai_state_cold(WfEngine* eng)
 static bool wf_ai_expands(const WfEngine* eng, const WfAlwaysInline* st, uint32_t fi)
 {
     const WfAlwaysInlineFn* const f = &st->fns[fi];
-    const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + f->def;
+    WfDeferredInline room;
+    const WfDeferredInline* const d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, f->def, &room);
     const uint32_t flags = f->flags;
     // An inline definition without an external one has nothing to call.
     const bool must = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
@@ -783,7 +865,8 @@ BUSTER_WF_AI_TEXT
 static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32_t p, uint32_t rp, uint32_t save_mask, uint8_t call_dst)
 {
     const WfAlwaysInlineFn* const f = &st->fns[fi];
-    const WfDeferredInline* const d = (const WfDeferredInline*)eng->inl_defs + f->def;
+    WfDeferredInline room;
+    const WfDeferredInline* const d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, f->def, &room);
     WfTile* const caller = eng->tile;
     if (save_mask != 0u)
     {
@@ -910,6 +993,27 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     return result;
 }
 
+#if BUSTER_WF_OPT
+// A function that is only checked keeps its calls, since each called body gets a check of its own (wf_opt_codegen_check_left).
+// But a call of an inline definition without an external one is noted if the body can be expanded: the optimizer would call
+// it, and there is nothing to call (#6080).
+BUSTER_WF_AI_TEXT
+static void wf_ai_note_needed(WfEngine* eng, uint32_t id, WfBind bv)
+{
+    // The intrinsics are static: only another function's definition is worth reading.
+    if (eng->opt->needs_expansion == 0u && (bv & (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) == 0u)
+    {
+        WfAlwaysInline* const st = wf_ai_state_cold(eng);
+        bool ok = false;
+        const uint32_t fi = st != NULL ? wf_ai_fn(eng, st, id, &ok) : 0u;
+        if (ok && (st->fns[fi].flags & WF_AI_REFUSE) == 0u && (wf_ai_captured_def(eng, st->fns[fi].def).inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u)
+        {
+            eng->opt->needs_expansion = id;
+        }
+    }
+}
+#endif
+
 // A direct call of an always_inline function, after wf_eval_direct_call_hot's set-up: its expansion, or the call it would
 // have been.
 BUSTER_WF_PRESERVE_UNLIKELY
@@ -923,7 +1027,16 @@ static WfExprOut wf_eval_always_inline_call_cold(
 #else
     const bool traced = false;
 #endif
-    WfAlwaysInline* const st = !traced && !eng->failed ? wf_ai_state_cold(eng) : NULL;
+#if BUSTER_WF_OPT
+    const bool checked = wf_only_checking(eng);
+    if (checked && !eng->failed)
+    {
+        wf_ai_note_needed(eng, id, bv);
+    }
+#else
+    const bool checked = false;
+#endif
+    WfAlwaysInline* const st = !traced && !checked && !eng->failed ? wf_ai_state_cold(eng) : NULL;
     bool ok = false;
     const uint32_t fi = st != NULL ? wf_ai_fn(eng, st, id, &ok) : 0u;
     if (ok && wf_ai_expands(eng, st, fi))

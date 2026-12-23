@@ -20,8 +20,12 @@ and the measurements of what can run concurrently ([#5717](https://github.com/bu
 design with a measured prototype; the engine does not use it.
 
 [C++ and Rust front ends](../cxx-rust-frontends.md) on this engine: work done on request, one reader whose typed tape the
-emitters and the constant evaluator read, the budget with its ranges, and the five measurements (X0) that come before any
-code ([#6135](https://github.com/buster14a/buster/issues/6135)). It is a design; the engine does not use it.
+emitters and the constant evaluator read, and a budget that rests mostly on measured rates (X0,
+[#6135](https://github.com/buster14a/buster/issues/6135)). Its first step, C++ text, is being built; the engine compiles only C.
+
+[Debug information](../wavefront-debug-info.md) for `-g`: a second copy of the engine, clang's stops with a line-table row
+for every sub-expression, variables and unwinding that are right at every instruction, and a budget against its limit of 8%
+of a compile ([#6180](https://github.com/buster14a/buster/issues/6180)). It is a design; `buster-wf-cc` ignores `-g`.
 
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
@@ -566,8 +570,13 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   parameters and names. The intrinsics' headers define 4,104 of these functions and radbin calls 64 of them, so a
   definition costs one flag, and the first call lists their names for a look through 16 at a time.
 - **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
-- **The optimizing path** has no inliner yet and calls these functions
-  ([#6080](https://github.com/buster14a/buster/issues/6080)).
+- **Above `-O0`** ([#6080](https://github.com/buster14a/buster/issues/6080)) the expansion serves the functions that take
+  `-O0`'s code there. The bodies come from the optimizer's store, where all of a unit's are by the time the first function is
+  lowered, so one behind its caller is expanded too, as clang does. The optimizing path itself has no inliner yet
+  ([#6090](https://github.com/buster14a/buster/issues/6090)) and calls these functions. Where that leaves a call with nothing
+  to call, of a C17 inline definition whose body can be expanded, the calling function takes `-O0`'s code. The pass that
+  checks each function first finds these calls (`wf_ai_note_needed`), those in code that never runs included. It expands
+  nothing itself: each called body is checked once, on its own.
 - **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values`, below.
 
 ## Header declarations are read by the phrase in front of their name (#5928)
@@ -854,6 +863,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     ([below](#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized objects and functions
     that take and return the types; clang builds the harness from the same header, so each type crosses compilers. At every
     tile target too.
+  - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and
+    unions whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
+    field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+    compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+    before a `PROT_NONE` page too. At every tile target.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -968,6 +982,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     stop, read from the tile's own depths, rewritten as those tokens; the next tile starts with them, and its scan
     starts at the true depth. The two functions are cold; no other function's instructions change, and the gate
     corpora's objects are unchanged. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan.
+  - `open_array.c` ([#5851](https://github.com/buster14a/buster/issues/5851)): arrays of unknown size and flexible
+    array members that name compound literals, at file scope and thread-local. Such an object has no size until its
+    initializer ends, and its literals were placed right after what was reserved for it, so its later elements
+    overwrote them. The walk now measures itself: when a level of `wf_init_global_run_cold` ends past its reserved
+    bytes and placed a literal there, `wf_ginit_restart_cold` takes the sections back to the level's start, reserves
+    what it wrote and has it read again. Without such a literal nothing is read twice. An initializer longer than a tile can't be
+    read again: from the first tile with a literal on, its object is built in the middle of `.data`'s free bytes
+    (`wf_stream_init_part_cold`) and moved back in front of its literals at the end (`wf_stream_init_join_cold`), so
+    that object and literals can each have about half of what `.data` has left, or the compile fails with
+    `data section capacity exceeded`. Both put the literals at the same offsets: the object is identical at every tile
+    target. A second reading changes no type, symbol or constant: `open_array_types.c`, which declares types inside such
+    an initializer, gives the same object when its arrays have sizes and are read once. `open_array_gnu.c` has compound
+    literals with a flexible array member, compared with gcc's build, since clang refuses them. The block-scope `static`
+    objects in it name compound literals, which C17 6.7.9p4 forbids and gcc and clang refuse: that is wavefront's own
+    extension, checked against values written in the fixture, and no conformance result.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).
@@ -1193,13 +1222,27 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
     `rax`, and the operands waiting to the left of the subscript, are kept across a call between the brackets. The
     expression typer finds the type of `E2` when `E1` is no pointer.
+  - `const_ptr.c` ([#5590](https://github.com/buster14a/buster/issues/5590)): `->`, `[]`, `*` and `&` on constant
+    pointers. One that fits a signed 32-bit immediate has no register: `wf_expr_postfix_rare_cold` and
+    `wf_emit_index_complex` load it before they add an offset. Reads, writes, compound assignments, nested members,
+    member arrays and bit-fields go to pages mapped at a 32-bit address, one with bit 31 set and a 64-bit one, and
+    offsets are checked against `offsetof`.
+  - `const_ptr_addr.c` (#5590): `&((T*)N)->m` and `&((T*)N)[i]` for constants `N` that point at no object, 0 among them,
+    as a hand-written `offsetof` has. **This is a compatibility contract, not defined C**: the address is `N` plus the
+    offset, modulo 2^64, as clang and gcc give it. The unit dereferences none.
   - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
     `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
     in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0
     of a step and the load of a bit-field write no general register but their destination, and the conversions of an
     `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
-    the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). With five or more operands waiting,
-    [#5852](https://github.com/buster14a/buster/issues/5852)'s faults remain.
+    the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+  - `deep_operand.c` ([#5852](https://github.com/buster14a/buster/issues/5852)): the same operands, and shifts, divisions,
+    subscripts, structs, vectors and `__int128` values, with 0 to 12 others waiting to their left. The rule: a register that
+    holds a live operand, or the address of a pending assignment target, is written only by its owner, and no value waits in
+    `r11`. The value stack's slots from 5 on have `rdx`, `rcx` and `rax`, which shifts, divisions and conversions write, so
+    there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
+    struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
+    `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -1299,6 +1342,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
     Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
     sets (#5308).
+  - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
+    [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
+    comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+    80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
   - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
     backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
     bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
@@ -1376,6 +1423,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
     `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
     to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
+  - `always_linkage_a.c`, `always_linkage_b.c` and `always_linkage_main.c` with `always_linkage.h`
+    ([#6080](https://github.com/buster14a/buster/issues/6080)): the same for `always_inline` C17 inline definitions, over two
+    units whose bodies differ. A direct call has its own unit's body and needs no external definition, an address is the
+    external definition's, and a later `extern` declaration makes one. Objects of clang, `buster-wf-cc` and
+    `buster-wf-opt -O2` are linked in all nine pairings, their symbols are compared, and every tile target gives the same.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
     pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
     array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
@@ -2043,9 +2095,10 @@ full section say, has its constants, data, relocations and symbols taken back (`
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences and thread-local ones of labels, and
-`__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
-these (#5994).
+compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
+([above](#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)). The report names the assembly's template and
+the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
@@ -2132,9 +2185,15 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
-  give the object that `--bisect-fn` gives when it keeps them from being optimized.
+  give the object that `--bisect-fn` gives when it keeps them from being optimized. Their `always_inline` calls are expanded
+  in both.
+- `tests/wavefront/opt_exec/inline_late.c` and the value fixtures `always_inline_c99.c`, `always_inline_needed.c` and
+  `always_inline_scope.c`: functions that nothing defines but inline
+  ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
+  function in turn. The first program calls its functions before it defines them.
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
-  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
+  object that is returned in memory (#6145).
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
   gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
 - `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
@@ -2862,8 +2921,20 @@ A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite
 a token moves to that token's end, and one between a directive's `#` and the end of its name moves in front of the
 `#`. The line keeps its length and every newline, so later lines keep their numbers, a token after the joined one
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
-source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
-that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303, #5937)
+and #5293's continuation lines in skipped groups are not covered.
+
+**A comment's end (#5969).** A splice that cuts `*/` leaves the slash first on its physical line. A newline and a star differ
+in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
+slash behind either: one AND more for each vector (`wf_star_or_newline`). A slash behind a newline goes to
+`wf_comment_spliced_close_cold`, which moves the splices behind the `*/` in place if a star stands before them. The lexer
+takes comments that open and close in one 64-byte block without that scan; there a backslash in the comment sends it to
+`wf_comment_block_spliced_cold`. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
+directive's comment may go on past its line.
+
+**`#define` names (#5968) and pragmas (#5970).** A splice between `#define` and the name joins nothing, so no rewrite
+happens: the slow directive path skips it as `#undef` and `#ifdef` do. A `#pragma` line with a backslash is read from a
+copy without its splices, and `_Pragma`'s operand drops them as it is destringized. `splice_comment.c` holds these.
 
 A splice inside a string literal stays where it is, since the literal's readers skip a backslash-newline, unless it
 stands inside an escape: `"a\\⏎b"` is `"a\b"`, and `"\1\⏎1"` is `"\11"` (#5775). Every later stage reads the literal's
@@ -2883,8 +2954,7 @@ written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `w
 punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
 two tokens without a known place always have one, since they can't touch. A `#define` body with
 splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
-the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
-(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
+the source, where `#` tells `{` from the digraph `<%`.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy

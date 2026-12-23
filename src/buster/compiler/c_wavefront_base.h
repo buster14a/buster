@@ -709,14 +709,39 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32
     return (base_ty & (7u | BUSTER_WF_TY_PUNSIGNED)) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
 }
 
+// A bit-field that packing places at a byte, with its bits in fewer bytes than its type's unit has: the record may end
+// with them, so an access covers those bytes alone (#6006). It is a pair of offset and width that no other field has:
+// the offset, at most 7, plus 56, and 65 less the width. Other pairs with an offset of 8 or more end inside a unit.
+static inline __attribute__((always_inline)) bool wf_ty_bf_is_short(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return off >= 56u && off + ((t >> 14) & 63u) + 1u > 64u;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
 {
-    return (t >> 8) & 63u;
+    const uint32_t off = (t >> 8) & 63u;
+    return wf_ty_bf_is_short(t) ? off - 56u : off;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
 {
-    return ((t >> 14) & 63u) + 1u;
+    const uint32_t width = ((t >> 14) & 63u) + 1u;
+    return wf_ty_bf_is_short(t) ? 65u - width : width;
+}
+
+// The type of a field that packing places BIT_OFF bits, at most 7, into its first byte.
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_packed_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
+{
+    const bool is_short = ((bit_off + bit_width + 7u) >> 3) < (1u << (base_ty & 3u));
+    return is_short ? wf_ty_make_bitfield(base_ty, bit_off + 56u, 65u - bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
+}
+
+// How many bytes an access of the field covers, one that crosses its unit's end (#5558) aside: its unit's, or a short
+// field's own, from 1 to 7.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_bytes(uint32_t t)
+{
+    return wf_ty_bf_is_short(t) ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : 1u << (t & 3u);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
@@ -2232,7 +2257,10 @@ struct WfStreamInit
     uint32_t data_off;
     uint32_t written;
     uint32_t min_sz;
+    uint32_t first_reloc; // data_reloc_count at the initializer's start
+    uint32_t home; // where the object belongs when it is built apart
     uint32_t sp;
+    bool apart; // built at data_off in .data's free bytes, away from the literals it names (wf_stream_init_part_cold)
     WfInitFrame st[16];
 };
 
@@ -2287,9 +2315,19 @@ struct WfGInitLevel
     uint32_t ty;
     uint32_t sp;
     uint32_t written;
+    // Where the level started, so that wf_ginit_restart_cold can read it again: its first token and what the sections
+    // and tables held. reserved_end is where the bytes set aside for the object end, and the literals it names start.
+    uint32_t start_p;
+    uint32_t reserved_end;
+    uint32_t start_rodata;
+    uint32_t start_relocs;
+    uint32_t start_reloc_max;
+    uint32_t start_labels;
     uint8_t state;
     uint8_t trailing_rparen;
     bool root_unbounded;
+    bool started; // the start above is recorded: not a stream's frames, nor a scalar's
+    bool restarted;
 };
 
 // Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
@@ -2925,6 +2963,8 @@ struct WfEngine
     bool use_dense_huge;
     // Active local tag bindings on tag_undo; sits in use_dense_huge's padding next to ctrl[0].
     uint16_t tag_undo_count;
+    // Entries at the end of expr_sc_meta: the addresses that wait in the frame (#5852).
+    uint16_t expr_waits;
 
     // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
     // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100
