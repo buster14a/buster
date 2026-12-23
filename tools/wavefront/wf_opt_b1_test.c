@@ -1355,6 +1355,8 @@ static bool b1_run_refusals(void)
         "typedef int V __attribute__((vector_size(16)));\n"
         "typedef int V32 __attribute__((vector_size(32)));\n"
         "typedef __float128 Q;\n"
+        "union U { int i; float f; };\n"
+        "struct P { struct K *k; };\n"
         "_Atomic int at;\n"
         "_Atomic double ad;\n"
         "void done(int *);\n"
@@ -1404,15 +1406,22 @@ static bool b1_run_refusals(void)
         "int r_vla_pointer(int n, void *p) { int (*q)[n] = p; return q[1][0]; }\n"
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
         "int r_proto(void) { double later(float); return later(2); }\n"
+        "int r_union_cast(int x) { return ((union U)x).i; }\n"
+        "int r_member_of_pointer(struct K *k) { return k.a; }\n"
+        "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
+        "void r_member_of_int(int x) { x.a = 1; }\n"
+        "int r_member_through_int_pointer(int *p) { return p->a; }\n"
+        "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
-                                           "r_vector_not", "r_vector_designated", "r_builtin" };
+                                           "r_vector_not", "r_vector_designated", "r_builtin",
+                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
