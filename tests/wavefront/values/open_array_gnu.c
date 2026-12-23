@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // What open_array.c (#5851) can't hold, since clang refuses it: compound literals with a flexible array member, whose
-// own literals must lie outside them, which gcc accepts at file scope, and block-scope static objects that name
-// compound literals, which only wavefront accepts: gcc's build prints the values that they must have.
+// own literals must lie outside them, which gcc accepts at file scope as GNU C.
+// og_block is another matter: C17 6.7.9p4 forbids the address of a block-scope compound literal in a static
+// initializer, and gcc and clang refuse it. Wavefront accepts it as an extension of its own, giving the literal static
+// storage. gcc's build only prints the values written here, so that part shows no conformance.
 // The values suite builds this program with wavefront and with gcc and compares their output.
 
 #include <stdint.h>

@@ -972,7 +972,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     (`wf_stream_init_part_cold`) and moved back in front of its literals at the end (`wf_stream_init_join_cold`), so
     that object and literals can each have about half of what `.data` has left, or the compile fails with
     `data section capacity exceeded`. Both put the literals at the same offsets: the object is identical at every tile
-    target. `open_array_gnu.c`, compared with gcc's build, has the forms that clang refuses.
+    target. A second reading changes no type, symbol or constant: `open_array_types.c`, which declares types inside such
+    an initializer, gives the same object when its arrays have sizes and are read once. `open_array_gnu.c` has compound
+    literals with a flexible array member, compared with gcc's build, since clang refuses them. The block-scope `static`
+    objects in it name compound literals, which C17 6.7.9p4 forbids and gcc and clang refuse: that is wavefront's own
+    extension, checked against values written in the fixture, and no conformance result.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).

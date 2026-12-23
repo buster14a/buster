@@ -4808,6 +4808,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "nested_regs",
                                 "open_array",
                                 "open_array_gnu",
+                                "open_array_types",
                                 "paren_depth",
                                 "pointee_addr",
                                 "pp_tmpl",

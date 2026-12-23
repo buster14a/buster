@@ -23823,6 +23823,12 @@ static inline uint64_t wf_init_lit_shift(const WfEngine* eng, uint64_t over)
 // it names were placed right after what was reserved, where the object's later elements then went (#5851). When the
 // level lv, which has just ended, wrote past its reserved bytes and something was placed there, this takes it back to its
 // start with everything it wrote reserved, and returns true: the walk reads the same tokens again and writes as much.
+//
+// Only what grows with each reading goes back: the sections' bytes, the relocations and the label fix-ups. The rest is
+// left as the first reading made it, since finding it again changes nothing: a tag keeps its type and an enumerator its
+// value, a name its symbol, an array type its number. A struct without a tag becomes a new type each time, which
+// nothing after the literal can name; the walk reads a literal's type name more than once anyway. No function is lowered
+// meanwhile, as the queue is empty before an object starts. open_array_types.c checks this.
 BUSTER_WF_COLD
 static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
 {
