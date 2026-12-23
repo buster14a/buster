@@ -89,6 +89,7 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([below](#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
+| `wf_sema` | `tools/wavefront/wf_sema.c`, `wf_sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([below](#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
@@ -3157,7 +3158,7 @@ clang's object or stop the compile with a diagnostic naming them:
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required` (EXTRA: the driver's level), `pptok`, `values`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
+`required` (EXTRA: the driver's level), `pptok`, `sema` (EXTRA: the driver's level), `values`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
 `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
@@ -3496,6 +3497,38 @@ tested whole. Each cell is a unit of its own, and its answer is the refusal or t
   `wf_pptok --refresh clang gcc tests/wavefront/pptok/expected.tsv`. Without that the check fails on the cells that
   have no answer. When a bug is about one spelling, add the spellings like it, not only the one reported. Leave out
   units whose behaviour is undefined, such as one that stringizes a lone `\`.
+
+## Types and constant expressions (`wf_sema`, #4961)
+
+One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
+of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
+`wf_sema` therefore crosses forms with places, 21,248 cells in 17 matrices, and judges each cell for itself. A cell is a
+unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints.
+
+- **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
+  both. They take 9 and 15 seconds on four CPUs. clang only links the 311 programs.
+- **The files** are in `tests/wavefront/sema/`:
+
+| File | Holds | Written by |
+| --- | --- | --- |
+| `expected.tsv` | clang's and gcc's answers, `CLANG \|\| GCC` where they differ | `wf_sema --refresh` |
+| `picks.tsv` | whose answer counts where they differ, and why: clang's, unless C17 settles it or GNU C defines the extension | hand |
+| `known.tsv` | the cells that `buster-wf-cc` gets wrong, by issue and by the slice of work that owns the fix (T1 to O2, which the design for shared types and constants defines), with its wrong answer | hand, from `--list` |
+| `known-opt.tsv` | only where `buster-wf-opt -O2` differs from that | hand, from `--list` |
+
+- **The check counts five kinds of failure apart:** a wrong value, a missing refusal, a false refusal, an abnormal end, and a
+  driver that breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails.
+  So does a wrong cell that isn't listed, and a listed one that is right or wrong in another way.
+- **After a fix,** delete the lines of the cells that are right now. `wf_sema --list DRIVER EXPECTED PICKS KNOWN CLANG` prints them
+  with `right` for an answer, and new wrong cells with `?` for the issue and the slice.
+- **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
+- **`wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]`** prints a cell's unit, with the names that a report gives.
+- **To add a form or a place,** edit the tables in `wf_sema_cells.c` and run
+  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about two minutes. It
+  fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
+  at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
+- **A program that is wrong runs twice,** with its stack in another place the second time. If the answers differ, as an address
+  does, the answer is `unsteady`.
 
 ## C17 diagnostic pairs (#5636)
 

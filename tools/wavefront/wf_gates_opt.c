@@ -811,6 +811,25 @@ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
     return ok;
 }
 
+// Types and constant expressions (#4961) from the optimizing driver, whose known failures are buster-wf-cc's but for a few.
+static bool wf_opt_sema(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_sema.log", cfg->tmp_dir);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "sema", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 300u)) == 0;
+    if (ok)
+    {
+        printf("  [self] types and constant expressions (#4961) from buster-wf-opt -O2 PASS\n");
+        wf_print_file_lines(log, "self", "sema: ");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture sema with buster-wf-opt -O2:\n");
+        wf_print_file_tail(log, 4096u);
+    }
+    return ok;
+}
+
 // What a program's output can't show, or only by luck, is read back from the object: a prefetch's four hints and the lock of
 // the 16-byte compare-exchange, whose threads may never meet.
 static bool wf_opt_unseen(const WfGateCfg* cfg)
@@ -1295,9 +1314,10 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
+    const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

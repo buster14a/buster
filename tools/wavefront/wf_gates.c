@@ -2905,7 +2905,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[10] = {
+    } steps[11] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
@@ -2916,13 +2916,14 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
+        { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
     };
-    char log[10][PATH_MAX];
-    pid_t pid[10];
+    char log[11][PATH_MAX];
+    pid_t pid[11];
     // The diagnostic pairs' report, a TSV of every run (#5636).
     char diag_report[PATH_MAX];
     snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < 10u; i += 1u)
+    for (uint32_t i = 0u; i < 11u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         if (steps[i].suite == NULL)
@@ -2955,7 +2956,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < 10u; i += 1u)
+    for (uint32_t i = 0u; i < 11u; i += 1u)
     {
         const int rc = wf_wait_proc(pid[i]);
         if (rc != 0)
@@ -2977,6 +2978,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-wf-cc");
+            }
+            else if (strcmp(steps[i].suite, "sema") == 0)
+            {
+                wf_print_file_lines(log[i], "self", "sema: ");
             }
         }
         if (i == 4u && include_ok)

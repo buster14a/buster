@@ -1,0 +1,123 @@
+// Whose answer is right where clang and gcc differ (tools/wavefront/wf_sema.c): clang|gcc TAB matrix TAB row TAB place TAB
+// other row TAB reason, with `*` for any and `-` for no other row. The first line that fits a cell decides it.
+// The rule is clang's answer, unless C17 settles the question or GNU C defines the extension; then the reason says so.
+// wf_sema --refresh only reads this file: a difference that no line decides fails, and so does a line that decides none.
+//
+// Types and declarators.
+gcc	decl	*	for	-	C17 6.8.5p3: only an object can be declared there
+clang	decl	*	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	decl	_Atomic int @	cast	-	a cast to an atomic type keeps it: C17 6.2.5p26 doesn't count `_Atomic` as a qualifier
+gcc	decl	_Atomic int @	compound-literal	-	C17 6.5.2.5p1: any complete object type can have a compound literal; clang refuses an atomic one
+clang	decl	_Atomic int @	va-arg	-	clang reads no atomic type from a variable argument list
+clang	decl	int *_Atomic @	cast	-	a cast to an atomic type keeps it: C17 6.2.5p26 doesn't count `_Atomic` as a qualifier
+gcc	decl	int *_Atomic @	compound-literal	-	C17 6.5.2.5p1: any complete object type can have a compound literal; clang refuses an atomic one
+clang	decl	int *_Atomic @	va-arg	-	clang reads no atomic type from a variable argument list
+gcc	type	const int @(void)	*	*	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
+gcc	type	*	*	const int @(void)	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
+clang	type	int @[3]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+clang	type	int @[]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+clang	type	const int @[3]	condition	int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+clang	type	const int @[3]	condition	int @[]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+clang	aligned	*	*	*	the largest alignment that T's declarations ask for overrides the type's; without one, the later declaration's type has it. gcc goes by the first
+clang	vector	*	repeated	*	the largest alignment that T's declarations ask for overrides the type's; gcc goes by the first
+gcc	vector	*	assigned	*	GNU C: vectors of different signedness need a cast; clang's lax conversions let them pass
+clang	varies	struct M { int a[n]; };	body	-	C17 6.7.2.1p9: no member has a variable size; gcc allows it as an extension
+//
+// Expressions.
+clang	expr	({ x; })	*	-	a statement expression gives a value, without a bit-field's width
+clang	expr	({ so.u; })	*	-	a statement expression gives a value, without a bit-field's width
+gcc	expr	tx	auto	-	GNU C defines `__auto_type` by the initializer's value, which isn't atomic; so does C23's `auto`
+gcc	expr	ap	auto	-	GNU C defines `__auto_type` by the initializer's value, which isn't atomic; so does C23's `auto`
+clang	expr	*&ax	alignof	-	an object's own alignment doesn't pass through `*&`
+clang	expr	*(int *)pl	alignof	-	the cast's type gives the alignment
+clang	expr	so.u	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	(so.u)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	__extension__ so.u	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	_Generic(0, int: so.u)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	__builtin_choose_expr(1, so.u, 0)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	(0, so.u)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	(so.u = 1)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	(so.u += 1)	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	++so.u	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	so.u++	*	-	`x++` gives a value without the width
+clang	expr	so.i	*	-	a bit-field has its declared type, and its width beside it; gcc makes a type of the width
+clang	expr	so.w	*	-	a bit-field wider than `int` keeps its declared type; C17 6.3.1.1p2 doesn't promote it
+clang	expr	(0, so.w)	*	-	a bit-field wider than `int` keeps its declared type; C17 6.3.1.1p2 doesn't promote it
+clang	expr	+so.w	*	-	a bit-field wider than `int` keeps its declared type; C17 6.3.1.1p2 doesn't promote it
+clang	expr	fn	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	*fn	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	**fn	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	*fp	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	***fp	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	_Generic(0, int: fn)	alignof	-	the alignment of a function, which GNU C leaves to the target
+clang	expr	ra	*	-	C17 6.3.2.1p3: the decay of an array in a register is undefined
+clang	expr	ra[1]	*	-	C17 6.3.2.1p3: the decay of an array in a register is undefined
+//
+// Redeclarations.
+clang	redecl	*	block	int x(void) { return 1; }	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	*	inner-block	int x(void) { return 1; }	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	*	file-then-block	int x(void) { return 1; }	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	*	two-functions	int x(void) { return 1; }	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	int x(void) { return 1; }	block	*	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	int x(void) { return 1; }	inner-block	*	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	int x(void) { return 1; }	block-then-file	*	C17 6.9.1: a function is defined at file scope only; gcc nests them
+clang	redecl	int x(void) { return 1; }	two-functions	*	C17 6.9.1: a function is defined at file scope only; gcc nests them
+gcc	redecl	const int x(void);	*	*	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
+gcc	redecl	*	*	const int x(void);	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
+clang	names	static int a; void f(void) { long a; { extern int a; } }	file	-	undefined by C17 6.2.2p7: clang takes the static object
+gcc	names	int *restrict f(void); int *f(void);	file	-	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
+clang	names	int g(void) { return f(); } int f(void);	file	-	C17 6.5.1p2: a name needs a declaration before its use
+//
+// Integer constants.
+clang	const	*	aligned	-	an attribute's argument needs an accepted constant, as `_Alignas` does; gcc folds
+clang	const	*	vector-size	-	an attribute's argument needs an accepted constant, as `_Alignas` does; gcc folds
+clang	const	*	assert	-	`e || 1` needs e's value first; gcc drops e
+clang	const	*	static-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	*	extern-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	*	member-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	*	initialized-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	*	literal-extent	-	C17 allows no variable length here, so a known value is enough, marked as an extension
+clang	const	(1, 2)	*	-	a comma folds, marked as an extension
+clang	const	x * 0	*	-	a variable has no value, whatever it is multiplied by
+clang	const	0 * (1 << 99)	*	-	an operand out of range is accepted, marked as an extension
+clang	const	__INT_MAX__ + 1 < 0	*	-	an overflow is accepted, marked as an extension
+clang	const	"a"	*	-	C17 6.5.16.1p1: a pointer becomes a `_Bool`, but not a `long` without a cast
+clang	const	"abc"[1] - 'a'	*	-	an element of a string literal folds
+clang	const	(int){ 3 }	*	-	a compound literal can be read
+clang	const	((struct S){ { 1, 2 }, 5 }).b	*	-	a compound literal can be read
+clang	const	((struct S){ { 1, 2 }, 5 }).a[1]	*	-	an array inside a struct literal can be read without `const`
+clang	const	((const int[]){ 1, 2 })[1]	*	-	an element of a `const` array literal can be read
+clang	const	((int[]){ 1, 2 })[1]	*	-	an element of any array literal can be read inside a function, where it is automatic
+clang	const	z	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	k4	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	sk	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	cs.b	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	cs.a[1]	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	*(&cs.b)	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	*(&cs.a[2] - 1)	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	(&cs)->b	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	ca[1]	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	cu.i	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	ct[1] - 'a'	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	(int)cd	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	*pk	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	*(int *)&k4	*	-	a `const` object with a constant initializer folds, marked as an extension
+clang	const	wk	*	-	a weak object has no value: another definition can replace it
+clang	const	&x == 0	*	-	the address of an object is never null
+clang	const	({ 4; })	*	-	a statement expression folds inside a function
+clang	const	*(const int *)(const void *)&k4	*	-	a pointer that went through `void *` designates no object
+//
+// Automatic objects.
+clang	automatic	*	static	-	a `const` object with a constant initializer folds, marked as an extension
+clang	automatic	*	enum	-	a `const` object with a constant initializer folds, marked as an extension
+clang	automatic	*	static-extent	-	a `const` object with a constant initializer folds, marked as an extension
+//
+// Static initializers.
+clang	init	V4 @ = -(V4){ 1, 2, 3, 4 }	*	-	arithmetic on vector constants folds
+clang	init	V4 @ = (V4){ 1, 2, 3, 4 } + 1	*	-	arithmetic on vector constants folds
+clang	init	int @ = *pk	*	-	a `const` pointer's value can be read through
+clang	init	char @ = ps[1]	*	-	a `const` pointer's value can be read through
+clang	init	int @ = ((struct S){ { 4, 5 }, 6 }).b	*	-	a compound literal can be read
+clang	init	int @ = (1, 2)	*	-	a comma folds
+clang	local	int @[2] = (int[]){ 7, 8 }	bytes	-	an array takes a compound literal of its type; C17 6.7.9p16 has no such initializer
+gcc	local	int @[3] = { [0 ... 2] = fn() }	bytes	-	GNU C evaluates a range's value once; clang can't compile one with a side effect
