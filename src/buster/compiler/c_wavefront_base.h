@@ -80,6 +80,16 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #include <buster/compiler/c_wavefront_opt.h>
 #endif
 
+// The C++ front end's text (#6135): 1 in buster-wf-cxx, where the engine's lexer, interner and preprocessor read C++ and
+// a tile goes to cxx_text.c instead of the lowering. 0 everywhere else: C's drivers then compile the same tokens as
+// before, so that what stands under it can't change them.
+#ifndef BUSTER_WF_CXX
+#define BUSTER_WF_CXX 0
+#endif
+#if BUSTER_WF_CXX
+#include <buster/compiler/cxx.h>
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -202,7 +212,11 @@ __asm__(
 #ifndef BUSTER_WF_L2_SETS
 #define BUSTER_WF_L2_SETS 4096u
 #endif
+#if BUSTER_WF_CXX
+#define BUSTER_WF_L2_MASK (eng->cxx.long_name_mask) // the table grows (cxx_grow_long_names)
+#else
 #define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
+#endif
 
 // L1D 16 KB active-macro bloom filter (2048 * 64 = 131,072 bits).
 #define BUSTER_WF_BLOOM_WORDS 2048u
@@ -225,7 +239,11 @@ __asm__(
 // to 12.
 #define BUSTER_WF_REALIGN_BYTES_MAX 212u
 
+#if BUSTER_WF_CXX
+#define BUSTER_WF_MAX_IDENTS 524288u // 45 of clang's headers with their tables have over 131,072
+#else
 #define BUSTER_WF_MAX_IDENTS 131072u
+#endif
 #define BUSTER_WF_MAX_MACROS 32768u
 #define BUSTER_WF_MAX_STRUCTS 8192u
 #define BUSTER_WF_MAX_ARRAYS 2048u
@@ -414,6 +432,23 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_SIGNBIT = 144,
     WF_TOK_KW_BUILTIN_SIGNBITF = 145,
     WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+#if BUSTER_WF_CXX
+    // C++'s keywords have the kinds of cxx_token.h, from the same first one on; C's names above mean nothing there.
+    WF_TOK_KW_LAST = CXX_TOK_KW_LAST,
+    WF_TOK_MACRO_IDENT,
+    WF_TOK_PP_PARAM,
+    WF_TOK_PP_PASTE,
+    WF_TOK_PP_STR,
+    WF_TOK_PP_PLACEMARKER,
+    WF_TOK_PP_EMPTY,
+    WF_TOK_PP_NUMBER,
+    WF_TOK_PRAGMA_PACK,
+    WF_TOK_RAW_BYTES,
+    WF_TOK_PRAGMA_OP,
+    WF_TOK_STRAY,
+    WF_TOK_PP_VA_OPT_OPEN,
+    WF_TOK_PP_VA_OPT_CLOSE,
+#else
     WF_TOK_KW_LAST = 146,
     WF_TOK_MACRO_IDENT = 147,
     WF_TOK_PP_PARAM = 148,
@@ -428,6 +463,7 @@ enum WfTokKind
     WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+#endif
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -482,7 +518,11 @@ static inline const char* wf_stray_reason(uint8_t c)
     return reason;
 }
 
+#if BUSTER_WF_CXX
+#define BUSTER_WF_KW_COUNT BUSTER_CXX_WORD_COUNT
+#else
 #define BUSTER_WF_KW_COUNT 93u
+#endif
 // The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
 // names so baked and fresh engines agree without shifting any existing identifier id.
 #define BUSTER_WF_ASM_KW_ID 323u
@@ -1658,10 +1698,22 @@ enum WfMacroKind
 
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
+#if BUSTER_WF_CXX
+#define BUSTER_WF_MAX_HDR_CACHE 4096u // Boost.Geometry reaches 2,600
+#define BUSTER_WF_HDR_HT_SIZE 8192u
+#define BUSTER_WF_PP_MAX_PARAMS 256u // [implimits]; nlohmann/json has a macro with 66
+#define BUSTER_WF_PP_HS_CAP (32u << 20) // Boost.Spirit needs over 2 M, and PCL's lists of point types over 8 M
+#define BUSTER_WF_PP_WORK_CAP (4u << 20)
+#else
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
+#define BUSTER_WF_HDR_HT_SIZE 2048u
+#define BUSTER_WF_PP_MAX_PARAMS 64u
+#define BUSTER_WF_PP_HS_CAP 131072u
+#define BUSTER_WF_PP_WORK_CAP 524288u
+#endif
+_Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the header tables stay at most half full");
 #define BUSTER_WF_MAX_DEP_EXTRA 4096u
 #define BUSTER_WF_DEP_SEEN_SLOTS 8192u
-#define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
 #define BUSTER_WF_CUR_DIR_SLOTS 128u
@@ -3176,6 +3228,9 @@ struct WfEngine
     // state holds for the unit whose number it has. At the tail so no hot field moves.
     struct WfAlwaysInline* always_inline;
     uint32_t always_inline_unit;
+#if BUSTER_WF_CXX
+    CxxUnit cxx;
+#endif
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

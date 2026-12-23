@@ -13,6 +13,10 @@
 #define BUSTER_WF_CLS_SLASH 0x86u
 
 #define BUSTER_WF_CLS_DUP 0x40u
+#if BUSTER_WF_CXX
+// `<:` in C++, until the bytes behind it say whether it is a digraph ([lex.pptoken]/3.2). No token's kind.
+#define BUSTER_WF_CLS_LT_COLON 13u
+#endif
 
 // Bytes a plain 3-byte character constant may hold between its quotes: ASCII other than a quote (an empty or '''
 // constant, #5419), a backslash, which starts an escape, and a physical line end. A byte above 0x7f is a signed
@@ -89,7 +93,11 @@ static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
     [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '+')]  = WF_TOK_INC,
     [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '-')] = WF_TOK_DEC,
     [BUSTER_WF_M_LO(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_OR_ASSIGN,
+#if BUSTER_WF_CXX
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = BUSTER_WF_CLS_LT_COLON,
+#else
     [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = WF_TOK_LBRACKET,
+#endif
     [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '<')]    = WF_TOK_SHL,
     [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_LE,
     [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_GE,
@@ -1458,6 +1466,9 @@ static const uint8_t wf_spl_cls[256] = {
     ['p'] = BUSTER_WF_SPL_WORD | BUSTER_WF_SPL_EXP,
     ['q' ... 'z'] = BUSTER_WF_SPL_WORD,
     [0x80 ... 0xff] = BUSTER_WF_SPL_WORD,
+#if BUSTER_WF_CXX
+    ['$'] = BUSTER_WF_SPL_WORD, // a digit separator (cxx_source.c)
+#endif
     [' '] = BUSTER_WF_SPL_BLANK,
     ['\t'] = BUSTER_WF_SPL_BLANK,
     ['\v'] = BUSTER_WF_SPL_BLANK,
@@ -1553,6 +1564,9 @@ static inline bool wf_splice_joins(uint8_t a, uint8_t b)
     joins = joins || (a == '-' && b == '>');
     joins = joins || (b == '=' && assign_a);
     joins = joins || (a == b && double_a);
+#if BUSTER_WF_CXX
+    joins = joins || (a == ':' && b == ':') || ((a == '.' || a == '>') && b == '*') || (a == '=' && b == '>');
+#endif
     return joins;
 }
 
@@ -1613,6 +1627,31 @@ static WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len)
             lit.open = false;
         }
     }
+#if BUSTER_WF_CXX
+    // A suffix is part of the literal: the word behind it, read over its splices.
+    if (!lit.open && lit.end < len && (wf_spl_cls[src[lit.end]] & BUSTER_WF_SPL_WORD) != 0u)
+    {
+        uint8_t word[16] = { 0 };
+        uint32_t n = 0u;
+        uint64_t last = lit.last;
+        uint64_t p = lit.end;
+        bool cut = lit.end != lit.last + 1u;
+        while (p < len && (wf_spl_cls[src[p]] & BUSTER_WF_SPL_WORD) != 0u)
+        {
+            word[n < 15u ? n : 15u] = src[p];
+            n += 1u;
+            cut = cut || (n > 1u && p != last + 1u);
+            last = p;
+            p = wf_spl_skip(src, p + 1u, len);
+        }
+        if (cxx_literal_suffix(word, 0u, n < 15u ? n : 15u, quote == '"') != 0u)
+        {
+            lit.cut = lit.cut || cut;
+            lit.last = last;
+            lit.end = p;
+        }
+    }
+#endif
     return lit;
 }
 
@@ -2437,9 +2476,15 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
             // A punctuator, longest first: ... <<= >>=, then the two-character ones.
             const uint64_t q2 = q < len ? wf_spl_skip(src, q + 1u, len) : len;
             const uint8_t c3 = q2 < len ? src[q2] : 0u;
+#if BUSTER_WF_CXX
+            const bool three = (c == '.' && c2 == '.' && c3 == '.') || ((c == '<' || c == '>') && c2 == c && c3 == '=') || (c == '-' && c2 == '>' && c3 == '*') || (c == '<' && c2 == '=' && c3 == '>');
+            const bool scope = (c == ':' && c2 == ':') || (c == '.' && c2 == '*');
+#else
             const bool three = (c == '.' && c2 == '.' && c3 == '.') || ((c == '<' || c == '>') && c2 == c && c3 == '=');
+            const bool scope = false;
+#endif
             const bool assign = c2 == '=' && (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^' || c == '!' || c == '<' || c == '>' || c == '=');
-            const bool two = assign || (c == '-' && c2 == '>') || (c == c2 && (c == '+' || c == '-' || c == '<' || c == '>' || c == '&' || c == '|' || c == '#'));
+            const bool two = assign || scope || (c == '-' && c2 == '>') || (c == c2 && (c == '+' || c == '-' || c == '<' || c == '>' || c == '&' || c == '|' || c == '#'));
             last = three ? q2 : (two ? q : p);
             p = wf_spl_skip(src, last + 1u, len);
             pe = last + 1u;
@@ -5259,6 +5304,9 @@ static inline uint64_t wf_scan_string_src(const uint8_t* src, uint64_t pos, uint
         newlines |= nl;
         p += 64u;
     }
+#if BUSTER_WF_CXX
+    result += open ? 0u : cxx_literal_suffix(src, result, len, true);
+#endif
     *out_nl = newlines != 0u;
     return result;
 }
@@ -5455,6 +5503,9 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
         p = wf_spl_skip(src, p, len);
     }
     WfCharConst result = { .end = p + 1u, .value = 0u, .ty = 0u };
+#if BUSTER_WF_CXX
+    result.end += p < len && src[p] == '\'' ? cxx_literal_suffix(src, p + 1u, len, false) : 0u;
+#endif
     if (p >= len || src[p] != '\'')
     {
         // Cut short by a newline or the end: refuse it, while keeping a safe end and value for callers that go on.
@@ -5469,10 +5520,17 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
     }
     else
     {
+#if BUSTER_WF_CXX
+        if (prefix == '8' && eng->cxx.dialect < CXX_DIALECT_17)
+        {
+            err = "a u8 character constant needs C++17";
+        }
+#else
         if (prefix == '8')
         {
             err = "a u8 character constant needs C23";
         }
+#endif
         else if (units == 0u)
         {
             err = "empty character constant";
@@ -5516,7 +5574,11 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
 {
     uint32_t data = cc.value;
+#if BUSTER_WF_CXX
+    if (cc.ty == BUSTER_WF_CHAR_BAD || src_off != UINT32_MAX) // C++'s characters have types of their own: the tape reads them
+#else
     if (cc.ty == BUSTER_WF_CHAR_BAD)
+#endif
     {
         *out_kind = WF_TOK_SPELL;
         data = src_off;
@@ -5623,6 +5685,9 @@ static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t 
     {
         *out_val = val;
         result = p + 1u;
+#if BUSTER_WF_CXX
+        result += cxx_literal_suffix(src, result, len, false);
+#endif
     }
     else
     {
@@ -5740,6 +5805,14 @@ static uint64_t wf_splice_join_tokens_cold(WfEngine* eng, uint64_t pos, uint64_t
         start = tile->data[t];
         glued = k == WF_TOK_INT || k == WF_TOK_IDENT || k == WF_TOK_DOT || k == WF_TOK_PLUS || k == WF_TOK_MINUS;
     }
+#if BUSTER_WF_CXX
+    // A literal whose suffix goes on behind the splice: its datum is its place, or its quote's.
+    if (may_join && start == pos && t > eng->lex_start_count && (tile->kind[t - 1u] == WF_TOK_STR || tile->kind[t - 1u] == WF_TOK_SPELL))
+    {
+        t -= 1u;
+        start = tile->data[t];
+    }
+#endif
     uint64_t result = next;
     if (start < pos && wf_splice_rewrite_cold(eng, start, false))
     {
@@ -6717,6 +6790,25 @@ static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const u
     return joins && (uint64_t)datas[t] + (uint64_t)lens[t] == next;
 }
 
+#if BUSTER_WF_CXX
+// The `<:` pairs at the bits of `pairs`, which start tokens of the 64 bytes at src: each is the digraph for `[`, but in `<::`
+// without a `:` or a `>` behind it, whose `<` stands alone ([lex.pptoken]/3.2).
+BUSTER_WF_PRESERVE_FE_COLD
+static __m512i cxx_lex_lt_colon_cold(const uint8_t* src, __m512i cls, uint64_t pairs, uint64_t* io_starts, uint64_t* io_ends)
+{
+    uint64_t alone = 0u;
+    for (uint64_t m = pairs; m != 0u; m &= m - 1u)
+    {
+        const uint32_t i = (uint32_t)_tzcnt_u64(m);
+        alone |= cxx_lt_stands_alone(src + i) ? UINT64_C(1) << i : 0u;
+    }
+    *io_starts |= alone << 1;
+    *io_ends |= alone;
+    cls = _mm512_mask_mov_epi8(cls, (__mmask64)pairs, _mm512_set1_epi8(WF_TOK_LBRACKET));
+    return _mm512_mask_mov_epi8(cls, (__mmask64)alone, _mm512_set1_epi8(WF_TOK_LT));
+}
+#endif
+
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
@@ -6743,6 +6835,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     const __m512i second_hi = _mm512_load_si512(wf_op_second + 64u);
     const __m512i v_char_eq = _mm512_set1_epi8('=');
     const __m512i v_char_gt = _mm512_set1_epi8('>');
+#if BUSTER_WF_CXX
+    const __m512i v_lt_colon = _mm512_set1_epi8(BUSTER_WF_CLS_LT_COLON);
+#endif
 
     uint64_t pos = eng->lex_pos;
     uint32_t count = start_count;
@@ -6925,7 +7020,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                         if (rem_hi != 0u)
                         {
                             const uint32_t qe = (uint32_t)__builtin_ctzll(rem_hi);
-                            if (src[pos + qe] == '"' && pos + qe < len)
+                            if (src[pos + qe] == '"' && pos + qe < len
+#if BUSTER_WF_CXX
+                                && wf_ident_char_lut[src[pos + qe + 1u]] == 0u // a suffix takes the rare path
+#endif
+                            )
                             {
                                 sp_lit_off = (uint32_t)(pos + sp);
                                 sp_lit_aux = qe - sp + 1u;
@@ -6940,7 +7039,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     // and decodes a prefix with its constant (#5419, #5451). A quote in lane 0 may follow a word
                     // character at the end of the previous block, so it takes the rare path too.
                     else if (sc == '\'' && sp - 1u < 61u && ((word >> (sp - 1u)) & 1u) == 0u && pos + sp + 2u < len &&
-                             wf_char3_mid_lut[src[pos + sp + 1u]] != 0u && src[pos + sp + 2u] == '\'')
+                             wf_char3_mid_lut[src[pos + sp + 1u]] != 0u && src[pos + sp + 2u] == '\''
+#if BUSTER_WF_CXX
+                             && wf_ident_char_lut[src[pos + sp + 3u]] == 0u
+#endif
+                    )
                     {
                         sp_lit_off = (uint32_t)(pos + sp);
                         sp_lit_aux = (uint32_t)src[pos + sp + 1u];
@@ -7022,6 +7125,13 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 }
             }
 
+#if BUSTER_WF_CXX
+            const uint64_t lt_colon = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)starts, cls, v_lt_colon);
+            if (BUSTER_UNLIKELY(lt_colon != 0u))
+            {
+                cls = cxx_lex_lt_colon_cold(src + pos, cls, lt_colon, &starts, &ends);
+            }
+#endif
             const uint32_t ntok = (uint32_t)__builtin_popcountll(starts);
             const __m512i sp_v = _mm512_maskz_compress_epi8((__mmask64)starts, v_iota);
             const __m512i ep_v = _mm512_maskz_compress_epi8((__mmask64)ends, v_sh1);

@@ -715,8 +715,17 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/c_wavefront_lex.c>
 #include <buster/compiler/c_wavefront_intern.c>
 #include <buster/compiler/c_wavefront_pp.c>
+#if BUSTER_WF_CXX
+#include <buster/compiler/cxx_source.c>
+#include <buster/compiler/cxx_macros.c>
+#endif
 #include <buster/compiler/c_wavefront_encode.c>
 #include <buster/compiler/c_wavefront_lower.c>
+#if BUSTER_WF_CXX
+#include <buster/compiler/cxx_tape.c>
+#include <buster/compiler/cxx_names.c>
+#include <buster/compiler/cxx_index.c>
+#endif
 #if BUSTER_WF_OPT
 #include <buster/compiler/c_wavefront_opt.c>
 #endif
@@ -1046,6 +1055,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
         WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || is_medium) ? hs : s);
         eng->l2_idents = (WfL2Set*)wf_slab_alloc(l2_s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
+#if BUSTER_WF_CXX
+        eng->cxx.long_name_mask = BUSTER_WF_L2_SETS - 1u;
+#endif
         eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
         eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
@@ -1110,7 +1122,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_tok_data = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->pp_param_cap = 131072u;
         eng->pp_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_param_cap * sizeof(uint32_t), 64u);
-        eng->pp_hs_cap = 131072u;
+        eng->pp_hs_cap = BUSTER_WF_PP_HS_CAP;
         eng->pp_hs_pool = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_hs_cap * sizeof(uint32_t), 64u);
         eng->pp_flat_dep_cap = 65536u;
         eng->pp_flat_deps = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_flat_dep_cap * sizeof(uint32_t), 64u);
@@ -1119,7 +1131,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_tmpl_used = 1u;
         eng->pp_bc = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->pp_bc_cap * sizeof(uint32_t), 64u);
         eng->pp_bc_used = 0u;
-        eng->pp_work_cap = 524288u;
+        eng->pp_work_cap = BUSTER_WF_PP_WORK_CAP;
         eng->pp_work_in = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
         eng->pp_work_out = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
         eng->pp_spill_cap = 262144u;
@@ -2533,7 +2545,14 @@ static inline bool wf_path_is_special_input(const char* path)
 BUSTER_WF_COLD
 static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
 {
+#if BUSTER_WF_CXX
+    uint32_t start = wf_source_bom_len(eng->src_arena, sz);
+    uint32_t length = (uint32_t)sz - start;
+    cxx_normalise(eng, &start, &length);
+    sz = (uint64_t)start + length;
+#else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
+#endif
     eng->cur_src_start = start;
     eng->cur_src_end = (uint32_t)sz;
     eng->inc_depth = 0u;
@@ -3537,6 +3556,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
             eng->lex_pos = wf_pp_push_file_by_path_cold(eng, resolved, dir_idx, eng->lex_pos);
         }
     }
+#if BUSTER_WF_CXX
+    cxx_push_command_text(eng);
+#endif
 }
 
 static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t max_fill, uint32_t* pending_exp_io)
@@ -4762,12 +4784,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const uint64_t t2 = timed ? wf_now_ns() : 0u;
         tile->count = lower_end;
         memset(tile->kind + lower_end, 0, BUSTER_WF_TILE_PAD);
+#if BUSTER_WF_CXX
+        const uint64_t t3 = t2;
+        const uint32_t consumed = cxx_take_tile(eng, true_eof && !has_defer);
+        wf_perf_pop(eng, ps_st);
+#else
         eng->carry_brace = 0u;
         eng->carry_paren = 0u;
         wf_structure_tile(eng);
         const uint64_t t3 = timed ? wf_now_ns() : 0u;
         wf_perf_pop(eng, ps_st);
         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
+#endif
         const uint64_t t4 = timed ? wf_now_ns() : 0u;
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
         if (BUSTER_UNLIKELY(eng->unity_pop_stage != 0u))
@@ -4827,7 +4855,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 memmove(tile->kind, tile->kind + consumed, rem_lower);
                 memmove(tile->data, tile->data + consumed, (size_t)rem_lower * sizeof(uint32_t));
             }
-            if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
@@ -4878,7 +4906,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
             tile->dyn_line_count = 0u;
-            if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
@@ -4908,7 +4936,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     }
 #endif
 
-    if (!eng->failed && eng->inl_def_count > 0u)
+    if (!BUSTER_WF_CXX && !eng->failed && eng->inl_def_count > 0u)
     {
         const uint64_t ti0 = timed ? wf_now_ns() : 0u;
         wf_emit_referenced_inlines_cold(eng);
@@ -4919,7 +4947,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     }
 
     const uint64_t te0 = timed ? wf_now_ns() : 0u;
+#if BUSTER_WF_CXX
+    const bool built = cxx_end_tape(eng); // no object yet (#6135)
+#else
     const bool built = !eng->failed && wf_build_elf(eng);
+#endif
     const uint64_t te1 = timed ? wf_now_ns() : 0u;
     if (timed)
     {

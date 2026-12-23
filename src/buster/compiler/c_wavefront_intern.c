@@ -9,6 +9,7 @@
 
 #include <buster/compiler/c_wavefront_base.h>
 
+#if !BUSTER_WF_CXX // C++'s are cxx_words
 static const char* const wf_keywords[BUSTER_WF_KW_COUNT] = {
     "void",
     "char",
@@ -204,6 +205,14 @@ static const uint8_t wf_kw_tok_kind[BUSTER_WF_KW_COUNT + 1u] = {
     WF_TOK_KW_THREAD_LOCAL,
 };
 
+#endif
+
+#if BUSTER_WF_CXX
+static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
+{
+    return id <= BUSTER_CXX_WORD_COUNT ? eng->cxx.kind_of_word[id] : (uint8_t)WF_TOK_IDENT;
+}
+#else
 static inline uint8_t wf_kw_kind_for_id(uint32_t id)
 {
     uint8_t result;
@@ -293,6 +302,7 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
     }
     return result;
 }
+#endif
 
 static const uint8_t wf_len_mask24[25][32] __attribute__((aligned(64))) = {
     { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
@@ -1286,6 +1296,40 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
     }
 }
 
+#if BUSTER_WF_CXX
+// Doubles the table of names longer than 24 bytes, which a unit with clang's own tables fills. Without the memory it stays.
+BUSTER_WF_COLD
+static void cxx_grow_long_names(WfEngine* eng)
+{
+    const uint32_t sets = eng->cxx.long_name_mask + 1u;
+    const uint32_t mask = sets * 2u - 1u;
+    WfL2Set* const to = (WfL2Set*)wf_slab_alloc(&eng->slab, (uint64_t)sets * 2u * sizeof(WfL2Set), 64u);
+    for (uint32_t i = 0u; i < sets * 8u && to != NULL; i += 1u)
+    {
+        const WfL2Set* const from = &eng->l2_idents[i >> 3];
+        const uint32_t hash = from->hash[i & 7u];
+        if (hash != 0u)
+        {
+            uint32_t at = hash & mask;
+            uint32_t empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
+            while (empty == 0u)
+            {
+                at = (at + 1u) & mask;
+                empty = (uint32_t)_mm256_testn_epi32_mask(_mm256_load_si256((const __m256i*)to[at].hash), _mm256_set1_epi32(-1));
+            }
+            const uint32_t w = (uint32_t)_tzcnt_u32(empty);
+            to[at].hash[w] = hash;
+            to[at].id_len[w] = from->id_len[i & 7u];
+        }
+    }
+    if (to != NULL)
+    {
+        eng->l2_idents = to;
+        eng->cxx.long_name_mask = mask;
+    }
+}
+#endif
+
 // Compact 8-way AVX2 L2 probe & insert exclusively for >24B identifiers; mode: 0=raw id, 1=baked.
 BUSTER_WF_WARM_FE
 static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
@@ -1294,6 +1338,12 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     bool done = false;
     const __m256i vhash = _mm256_set1_epi32((int)hash);
     const __m256i vzero = _mm256_setzero_si256();
+#if BUSTER_WF_CXX
+    if (BUSTER_UNLIKELY(eng->cxx.long_name_count > (BUSTER_WF_L2_MASK + 1u) * 6u))
+    {
+        cxx_grow_long_names(eng);
+    }
+#endif
     WfL2Set* const restrict l2_base = eng->l2_idents;
     uint32_t* restrict str_off = eng->ident_str_off;
     uint8_t* restrict pool = eng->str_pool;
@@ -1404,6 +1454,9 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                         eng->ident_count = new_id;
                         eng->ident_str_len[new_id] = (uint16_t)len;
                         set->hash[w] = hash;
+#if BUSTER_WF_CXX
+                        eng->cxx.long_name_count += 1u;
+#endif
                         if (w == 0u)
                         {
                             if (eng->l2_dirty_count < 4096u)
@@ -2092,6 +2145,9 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
                 }
                 *out_val = 0;
                 result = true;
+#if BUSTER_WF_CXX
+                result = !(name_len <= BUSTER_CXX_IF_WORD_BYTES && cxx_text_if_word(eng, name, name_len) != 0u);
+#endif
             }
             else
             {
@@ -2784,6 +2840,9 @@ static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_seed_keywords(WfEngine* eng)
 {
+#if BUSTER_WF_CXX
+    cxx_seed_words(eng);
+#else
     for (uint32_t i = 0u; i < BUSTER_WF_KW_COUNT; i += 1u)
     {
         const uint32_t len = (uint32_t)strlen(wf_keywords[i]);
@@ -2834,6 +2893,7 @@ static void wf_seed_keywords(WfEngine* eng)
             wf_set_bind(eng, iid, wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_i128(i128_defs[i].is_uns)));
         }
     }
+#endif
 }
 
 BUSTER_WF_PRESERVE_COLD

@@ -7,6 +7,15 @@
 
 #include <buster/compiler/c_wavefront_base.h>
 
+#if BUSTER_WF_CXX
+// cxx_macros.c's, which is included behind this file.
+static int64_t cxx_answer(WfEngine* eng, uint32_t query, const WfPpTok* toks, uint32_t start, uint32_t end);
+static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, int64_t* out_value);
+static void cxx_dynamic_macro(WfEngine* eng, uint32_t kind, WfPpTok* out);
+static uint32_t cxx_spell_for_string(const WfEngine* eng, const WfPpTok* token, uint8_t* out, uint32_t capacity);
+static inline bool cxx_word_is_macro(const uint64_t* macro_bits);
+#endif
+
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
 BUSTER_WF_COLD static void wf_pp_materialize_all_lazy_cold(WfEngine* eng);
 
@@ -5032,7 +5041,11 @@ static uint32_t wf_pp_char_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t 
 {
     const WfCharConst cc = wf_char_const_cold(eng, buf, qpos, len, true);
     const uint32_t n = (uint32_t)(cc.end - start);
+#if BUSTER_WF_CXX
+    const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off);
+#else
     const uint32_t off = cc.ty == BUSTER_WF_CHAR_BAD ? wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off) : wf_lit_src_at(eng, buf + start, src_off, n);
+#endif
     t->kind = WF_TOK_INT;
     t->len = (uint8_t)(cc.end - qpos);
     t->data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_INT, &t->kind, off);
@@ -5048,7 +5061,7 @@ static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t
 {
     uint32_t result;
     const uint32_t off = wf_pp_lit_src_keep_cold(eng, text, n, src_off);
-    if (cc.ty != 0u && cc.ty != BUSTER_WF_CHAR_BAD)
+    if (!BUSTER_WF_CXX && cc.ty != 0u && cc.ty != BUSTER_WF_CHAR_BAD)
     {
         *out_kind = WF_TOK_INT64;
         if (off == UINT32_MAX)
@@ -5341,7 +5354,11 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 uint32_t ty;
                 if (is_l || val > UINT32_MAX)
                 {
+#if BUSTER_WF_CXX
+                    ty = wf_ty_scalar(3u, is_u || val > (uint64_t)INT64_MAX);
+#else
                     ty = wf_ty_scalar(3u, is_u || (!is_l && val > (uint64_t)INT64_MAX));
+#endif
                 }
                 else if (is_u || (val > (uint64_t)INT32_MAX && (is_hex || buf[0] == '0')))
                 {
@@ -5772,7 +5789,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             uint32_t cval = 0u;
             const uint64_t endq = wf_scan_char(eng, buf, p, len, &cval);
             out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - p), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
-            if (BUSTER_UNLIKELY((int32_t)cval < 0))
+            if (BUSTER_WF_CXX || BUSTER_UNLIKELY((int32_t)cval < 0))
             {
                 // '\377' is -1, and an INT token's value is below 2^31 (#5419); one that clang refuses is kept (#5895).
                 (void)wf_pp_char_tok_cold(eng, buf, p, len, p, cur_off, &out[n - 1u]);
@@ -5805,7 +5822,11 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
         uint32_t step = 1u;
         // Digraphs (#5303): '<:' '<%' ':>' '%>' '%:' '%:%:' are '[' '{' ']' '}' '#' '##'. Their len, 2 (4), keeps
         // their spelling for # (wf_pp_spell_tok_cold).
+#if BUSTER_WF_CXX
+        const uint8_t dk = cxx_lt_stands_alone(buf + p) ? (uint8_t)0u : wf_pp_digraph_kind(c, c1);
+#else
         const uint8_t dk = wf_pp_digraph_kind(c, c1);
+#endif
         if (BUSTER_UNLIKELY(dk != 0u))
         {
             const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < len && buf[p + 3u] == ':';
@@ -5918,7 +5939,11 @@ static uint64_t wf_pp_lit_src_end_cold(const WfEngine* eng, uint32_t off)
         {
             end += src[end] == '\\' && end + 1u < lim ? 2u : 1u;
         }
+#if BUSTER_WF_CXX
+        end += end < lim && src[end] == '\'' ? 1u + cxx_literal_suffix(src, end + 1u, lim, false) : 0u;
+#else
         end = end < lim && src[end] == '\'' ? end + 1u : end;
+#endif
     }
     else
     {
@@ -6218,7 +6243,11 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
             buf[w++] = ' ';
         }
         uint8_t sp[1024];
+#if BUSTER_WF_CXX
+        const uint32_t sl = cxx_spell_for_string(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
+#else
         const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
+#endif
         if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
         {
             w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
@@ -6233,6 +6262,14 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
             }
             for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
             {
+#if BUSTER_WF_CXX
+                if (sp[j] == '\n') // in a raw string
+                {
+                    buf[w++] = '\\';
+                    sp[j] = 'n';
+                }
+                else
+#endif
                 if (sp[j] == '\\' || sp[j] == '"')
                 {
                     buf[w++] = '\\';
@@ -6343,13 +6380,35 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
             if (!done)
             {
                 uint8_t buf[512 + 64];
+#if BUSTER_WF_CXX
+                // The prefix of a string stands in front of its place.
+                const uint32_t prefix = lk == WF_TOK_STR ? wf_pp_str_prefix_cold(eng, lhs->data, buf) : 0u;
+                const uint32_t l1 = prefix + wf_pp_spell_tok_cold(eng, lhs, buf + prefix, 246u);
+#else
                 const uint32_t l1 = wf_pp_spell_tok_cold(eng, lhs, buf, 250u);
+#endif
                 const uint32_t l2 = wf_pp_spell_tok_cold(eng, rhs, buf + l1, 250u);
                 const uint32_t total = l1 + l2;
                 // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the at most 500 bytes of text.
                 _mm512_storeu_si512((void*)(buf + total), _mm512_setzero_si512());
                 WfPpTok tmp[4];
+#if BUSTER_WF_CXX
+                uint32_t start = 0u;
+                uint32_t length = total;
+                const uint8_t* text = buf;
+                if (rk == WF_TOK_STR && lhs_id)
+                {
+                    text = cxx_pasted_text(eng, buf, total, &start, &length); // `R ## "(a)"`
+                }
+                const uint32_t nt = wf_pp_lex_buffer_cold(eng, text, length, lhs->src_off, false, tmp, 4u);
+                if (nt != 1u)
+                {
+                    // `::`, `.*`, `->*` and `<=>` are two tokens up to the tape, so a paste can't make them.
+                    wf_fail_cold(eng, "'##' doesn't make one token, or makes '::', '.*', '->*' or '<=>', which isn't supported");
+                }
+#else
                 const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
+#endif
                 if (nt > 0u)
                 {
                     tmp[0].flags = (uint8_t)((tmp[0].flags & ~BUSTER_WF_PP_SPACE) | (lhs->flags & BUSTER_WF_PP_SPACE));
@@ -6954,6 +7013,13 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
+#if BUSTER_WF_CXX
+    if (m->dyn_kind >= BUSTER_CXX_DYNAMIC_FILE_NAME)
+    {
+        cxx_dynamic_macro(eng, m->dyn_kind, &out);
+    }
+    else
+#endif
     if (m->dyn_kind == 1u)
     {
         // __LINE__
@@ -7035,15 +7101,19 @@ struct WfPpExpFrame
     uint16_t cur_body_i;
     uint16_t arg_count;
     uint32_t arg_tok_base;
-    uint32_t arg_start[64];
-    uint32_t arg_len[64];
+    uint32_t arg_start[BUSTER_WF_PP_MAX_PARAMS];
+    uint32_t arg_len[BUSTER_WF_PP_MAX_PARAMS];
     // Parameters whose argument this call has already prescanned, and where that expansion lies in scratch: a
     // parameter used again copies it, since an argument is macro-replaced once (C17 6.10.3.1) and a second
     // expansion would take new __COUNTER__ values (#5332).
+#if BUSTER_WF_CXX
+    uint64_t pre_done[BUSTER_WF_PP_MAX_PARAMS / 64u];
+#else
     uint64_t pre_done;
+#endif
     uint32_t pre_param;
-    uint32_t pre_start[64];
-    uint32_t pre_len[64];
+    uint32_t pre_start[BUSTER_WF_PP_MAX_PARAMS];
+    uint32_t pre_len[BUSTER_WF_PP_MAX_PARAMS];
     uint32_t va_gap_off;
     uint32_t va_gap_len;
     uint32_t va_pred_bi;
@@ -7128,7 +7198,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].cur_body_i = 0u;
         frames[0].arg_count = 0u;
         frames[0].arg_tok_base = 0u;
+#if BUSTER_WF_CXX
+        memset(frames[0].pre_done, 0, sizeof(frames[0].pre_done));
+#else
         frames[0].pre_done = 0u;
+#endif
         frames[0].pre_param = 0u;
         frames[0].va_gap_off = 0u;
         frames[0].va_gap_len = 0u;
@@ -7172,9 +7246,13 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint8_t* const bfls = eng->pp_tok_flags + bstart;
                 const uint32_t* const bds = eng->pp_tok_data + bstart;
                 const uint64_t* const mac_bits = eng->is_macro_bits;
+#if BUSTER_WF_CXX
+                const bool kw_mac = cxx_word_is_macro(mac_bits);
+#else
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u) ||
                                     (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+#endif
                 const uint32_t inv_soff = fr->inv_src_off;
                 const uint32_t body_i_start = fr->cur_body_i;
                 uint32_t cur_bi = fr->cur_body_i;
@@ -7203,7 +7281,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             bool va_empty = true;
                             if (va_pi != UINT32_MAX && va_al > 0u)
                             {
+#if BUSTER_WF_CXX
+                                const bool va_known = va_pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[va_pi >> 6] >> (va_pi & 63u)) & 1u) != 0u;
+#else
                                 const bool va_known = va_pi < 64u && ((fr->pre_done >> va_pi) & 1u) != 0u;
+#endif
                                 if (va_known)
                                 {
                                     va_empty = fr->pre_len[va_pi] == 0u;
@@ -7258,7 +7340,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].cur_body_i = 0u;
                                             frames[fp].arg_count = 0u;
                                             frames[fp].arg_tok_base = 0u;
+#if BUSTER_WF_CXX
+                                            memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
+#else
                                             frames[fp].pre_done = 0u;
+#endif
                                             frames[fp].pre_param = 0u;
                                             frames[fp].va_gap_off = 0u;
                                             frames[fp].va_gap_len = 0u;
@@ -7395,7 +7481,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (prescan)
                         {
                             // Normal parameter: C17 prescan argument tokens first!
+#if BUSTER_WF_CXX
+                            const bool pre_cached = pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[pi >> 6] >> (pi & 63u)) & 1u) != 0u;
+#else
                             const bool pre_cached = pi < 64u && ((fr->pre_done >> pi) & 1u) != 0u;
+#endif
                             if (pre_cached)
                             {
                                 const uint32_t pl = fr->pre_len[pi];
@@ -7473,7 +7563,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].cur_body_i = 0u;
                                         frames[fp].arg_count = 0u;
                                         frames[fp].arg_tok_base = 0u;
+#if BUSTER_WF_CXX
+                                        memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
+#else
                                         frames[fp].pre_done = 0u;
+#endif
                                         frames[fp].pre_param = 0u;
                                         frames[fp].va_gap_off = 0u;
                                         frames[fp].va_gap_len = 0u;
@@ -7808,9 +7902,13 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     parent->cur_body_i = (uint16_t)parent->va_pred_bi;
                 }
                 const uint32_t pp = parent->pre_param;
-                parent->pre_start[pp & 63u] = fr->out_base;
-                parent->pre_len[pp & 63u] = fr->out_cnt;
+                parent->pre_start[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_base;
+                parent->pre_len[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_cnt;
+#if BUSTER_WF_CXX
+                parent->pre_done[(pp >> 6) & (BUSTER_WF_PP_MAX_PARAMS / 64u - 1u)] |= pp < BUSTER_WF_PP_MAX_PARAMS ? UINT64_C(1) << (pp & 63u) : UINT64_C(0);
+#else
                 parent->pre_done |= pp < 64u ? UINT64_C(1) << pp : UINT64_C(0);
+#endif
                 fp -= 1u;
                 continue;
             }
@@ -8133,12 +8231,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         }
                         else if (depth == 1u && (!is_var || arg_idx < fixed_params))
                         {
-                            if (arg_idx < 64u)
+                            if (arg_idx < BUSTER_WF_PP_MAX_PARAMS)
                             {
                                 fr->arg_len[arg_idx] = scr_used - fr->arg_start[arg_idx];
                             }
                             arg_idx += 1u;
-                            if (arg_idx < 64u)
+                            if (arg_idx < BUSTER_WF_PP_MAX_PARAMS)
                             {
                                 fr->arg_start[arg_idx] = scr_used;
                                 fr->arg_len[arg_idx] = 0u;
@@ -8214,14 +8312,14 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         continue;
                     }
 
-                    if (arg_idx < 64u)
+                    if (arg_idx < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         fr->arg_len[arg_idx] = scr_used - fr->arg_start[arg_idx];
                     }
                     const uint32_t raw_args = (saw_any_arg_tok || arg_idx > 0u) ? (arg_idx + 1u) : 0u;
                     uint32_t total_args = raw_args;
                     // Pad missing trailing variadic/empty args cleanly with empty ranges.
-                    while (total_args < nparams && total_args < 64u)
+                    while (total_args < nparams && total_args < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         fr->arg_start[total_args] = scr_used;
                         fr->arg_len[total_args] = 0u;
@@ -8233,7 +8331,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     wf_pp_hs_intersect_add_fast(eng, tok.hs_off, tok.hs_len, rparen_tok.hs_off, rparen_tok.hs_len, id, &nhs_off, &nhs_len);
 
                     fr->arg_count = (uint16_t)total_args;
+#if BUSTER_WF_CXX
+                    memset(fr->pre_done, 0, sizeof(fr->pre_done));
+#else
                     fr->pre_done = 0u;
+#endif
                     fr->subst_base = scr_used;
                     fr->macro_id = id;
                     fr->hs_off = nhs_off;
@@ -8702,8 +8804,8 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         bool has_long_param = false;
         int32_t va_param_idx = -1;
         uint64_t param_k8[16];
-        uint32_t param_off[64];
-        uint16_t param_len[64];
+        uint32_t param_off[BUSTER_WF_PP_MAX_PARAMS];
+        uint16_t param_len[BUSTER_WF_PP_MAX_PARAMS];
         uint32_t param_count = 0u;
         uint32_t body_p = 0u;
 
@@ -8741,7 +8843,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 if (work[p] == '.' && p + 2u < wlen && work[p + 1u] == '.' && work[p + 2u] == '.')
                 {
                     is_variadic = true;
-                    if (param_count < 64u)
+                    if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         va_param_idx = (int32_t)param_count;
                         if (param_count < 16u)
@@ -8778,7 +8880,13 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         p += 1u;
                     }
                     const bool is_gnu_va = (p + 2u < wlen && work[p] == '.' && work[p + 1u] == '.' && work[p + 2u] == '.');
-                    if (param_count < 64u)
+#if BUSTER_WF_CXX
+                    if (BUSTER_UNLIKELY(param_count == BUSTER_WF_PP_MAX_PARAMS))
+                    {
+                        wf_fail_cold(eng, "a macro has more than 256 parameters");
+                    }
+#endif
+                    if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         param_off[param_count] = ps;
                         param_len[param_count] = (uint16_t)plen;
@@ -9474,7 +9582,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 
             uint8_t k = wf_pp_single_tok[c];
             uint32_t step = 1u;
+#if BUSTER_WF_CXX
+            const uint8_t dk = cxx_lt_stands_alone(bp + p) ? (uint8_t)0u : wf_pp_digraph_kind(c, c1);
+#else
             const uint8_t dk = wf_pp_digraph_kind(c, c1);
+#endif
             if (dk != 0u)
             {
                 const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < body_bytes && bp[p + 3u] == ':';
@@ -10040,6 +10152,14 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             uint32_t sbuf_i = 0u;
             bool found_clang_inc = false;
+#if BUSTER_WF_CXX
+            const char* library_dirs[3];
+            const uint32_t library_count = eng->cxx.no_library_dirs ? 0u : cxx_library_dirs(library_dirs);
+            for (uint32_t i = 0u; i < library_count && eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS; i += 1u)
+            {
+                eng->inc_dirs[eng->inc_dir_count++] = library_dirs[i];
+            }
+#endif
 #ifdef __clang_major__
             wf_pp_clang_include_dir(eng->sys_inc_buf[sbuf_i], (uint32_t)sizeof(eng->sys_inc_buf[0]), (uint32_t)__clang_major__);
             if (access(eng->sys_inc_buf[sbuf_i], R_OK | X_OK) == 0)
@@ -10515,6 +10635,38 @@ static void wf_pp_cur_dir_note_miss_cold(WfEngine* eng, int32_t slot, const char
     }
 }
 
+#if BUSTER_WF_CXX
+// A directory with a header's name is no match, and the search goes on (#6217): with Qt's directories, <QtCore> is the file
+// qt6/QtCore/QtCore, and the directory qt6/QtCore comes first. Only a name without a dot is asked for, which saves a system
+// call for each <x.h>.
+BUSTER_WF_COLD
+static bool cxx_may_name_directory(const char* name)
+{
+    const char* const slash = strrchr(name, '/');
+    return strchr(slash != NULL ? slash : name, '.') == NULL;
+}
+
+BUSTER_WF_COLD
+static bool cxx_names_directory(const char* name, const char* path)
+{
+    struct stat st;
+    return cxx_may_name_directory(name) && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// The open file, or -1 for a directory, which it closes.
+BUSTER_WF_COLD
+static int cxx_not_directory(int fd, const char* name)
+{
+    struct stat st;
+    if (fd >= 0 && cxx_may_name_directory(name) && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+    {
+        close(fd);
+        fd = -1;
+    }
+    return fd;
+}
+#endif
+
 BUSTER_WF_WARM_FE
 static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_angled, bool is_next,
                                        char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
@@ -10572,7 +10724,11 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                 const int dfd = slash == 0u ? AT_FDCWD : wf_pp_cur_dir_get_fd_cold(eng, cd_slot, dir_ptr, dir_len, dh, false);
                 (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
                 const int acc = (dfd >= 0 || dfd == AT_FDCWD) ? faccessat(dfd, name, R_OK, 0) : access(out_path, R_OK);
+#if BUSTER_WF_CXX
+                if (acc == 0 && !cxx_names_directory(name, out_path))
+#else
                 if (acc == 0)
+#endif
                 {
                     if (out_dir_idx != NULL)
                     {
@@ -10610,9 +10766,16 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                 const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
                 if (dfd >= 0)
                 {
-                    if (faccessat(dfd, name, R_OK, 0) == 0)
+                    bool found = faccessat(dfd, name, R_OK, 0) == 0;
+                    if (found)
                     {
                         wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
+#if BUSTER_WF_CXX
+                        found = !cxx_names_directory(name, out_path);
+#endif
+                    }
+                    if (found)
+                    {
                         if (out_dir_idx != NULL)
                         {
                             *out_dir_idx = d;
@@ -10660,7 +10823,11 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
         const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
         if (dfd >= 0)
         {
+#if BUSTER_WF_CXX
+            const int fd = cxx_not_directory(openat(dfd, name, O_RDONLY), name);
+#else
             const int fd = openat(dfd, name, O_RDONLY);
+#endif
             if (fd >= 0)
             {
                 wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
@@ -12549,6 +12716,9 @@ static uint64_t wf_pp_push_fd_cold(
                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
                             start += bom;
                             got -= bom;
+#if BUSTER_WF_CXX
+                            cxx_normalise(eng, &start, &got);
+#endif
                             plen = (uint32_t)strlen(full_path);
                             poff = start >= BUSTER_WF_VFS_ARENA_BASE
                                        ? wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)full_path, plen)
@@ -12841,6 +13011,9 @@ static int wf_pp_open_or_vfs_cold(
             {
                 wf_pp_join_slash_path(cp, slash, name, nlen, resolved, resolved_cap);
                 fd = (dfd >= 0 || dfd == AT_FDCWD) ? openat(dfd, name, O_RDONLY) : open(resolved, O_RDONLY);
+#if BUSTER_WF_CXX
+                fd = cxx_not_directory(fd, name);
+#endif
                 if (fd >= 0)
                 {
                     dir_idx = UINT32_MAX;
@@ -14379,6 +14552,25 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             }
             char name[512];
             bool is_angled = false;
+#if BUSTER_WF_CXX
+            // Anything but a header's name is replaced first, as an #include's operand is.
+            WfPpTok replaced[128];
+            if (toks[start].kind != WF_TOK_STR && toks[start].kind != WF_TOK_LT && toks[start].kind != WF_TOK_STRAY)
+            {
+                for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
+                {
+                    const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
+                    if (mid != 0u)
+                    {
+                        wf_hdr_rec_use_macro_cold(eng, mid);
+                    }
+                }
+                end = wf_pp_expand_stream_cold(eng, toks + start, end - start, replaced, 128u, false, NULL, NULL);
+                replaced[0].kind = end != 0u ? replaced[0].kind : (uint8_t)WF_TOK_OTHER;
+                toks = replaced;
+                start = 0u;
+            }
+#endif
             if (toks[start].kind == WF_TOK_STR)
             {
                 const uint32_t soff = toks[start].data;
@@ -14418,6 +14610,12 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 }
             }
         }
+#if BUSTER_WF_CXX
+        else
+        {
+            result = cxx_answer(eng, qid, toks, start, end);
+        }
+#else
         else
         {
             uint8_t sbuf[128];
@@ -14479,6 +14677,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 }
             }
         }
+#endif
     }
     return result;
 }
@@ -14525,7 +14724,11 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
         if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
             (d == eng->has_builtin_id || d == eng->has_attribute_id ||
              d == eng->has_feature_id || d == eng->has_extension_id ||
-             d == eng->has_include_id || d == eng->has_include_next_id) &&
+             d == eng->has_include_id || d == eng->has_include_next_id
+#if BUSTER_WF_CXX
+             || cxx_is_query(eng, d)
+#endif
+             ) &&
             i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN)
         {
             uint32_t q = i + 2u;
@@ -14759,7 +14962,11 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
             const uint32_t d = raw[i].data;
             if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
                 d == eng->has_feature_id || d == eng->has_extension_id ||
-                d == eng->has_include_id || d == eng->has_include_next_id)
+                d == eng->has_include_id || d == eng->has_include_next_id
+#if BUSTER_WF_CXX
+                || cxx_is_query(eng, d)
+#endif
+                )
             {
                 has_q = true;
             }
@@ -14820,7 +15027,11 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
 
     for (uint32_t i = 0u; i < nf; i += 1u)
     {
+#if BUSTER_WF_CXX
+        const uint8_t k = cxx_if_kind(fin[i].kind);
+#else
         const uint8_t k = fin[i].kind;
+#endif
         if (want_val)
         {
             if (k == WF_TOK_LPAREN)
@@ -14855,6 +15066,12 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             {
                 v.v = wf_pp_spell_lit_value_cold(eng, fin[i].data);
             }
+#if BUSTER_WF_CXX
+            else if (k == CXX_TOK_TRUE)
+            {
+                v.v = 1;
+            }
+#endif
             else if (k == WF_TOK_PP_NUMBER)
             {
                 const uint32_t d = fin[i].data;
@@ -14862,6 +15079,12 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
                 {
                     const uint8_t* const text = wf_ident_ptr(eng, d);
                     const uint32_t len = (uint32_t)eng->ident_str_len[d];
+#if BUSTER_WF_CXX
+                    if (cxx_if_number(text, len, &v.v, &v.uns))
+                    {
+                    }
+                    else
+#endif
                     if (!wf_diagnose_numeric_cold(eng, text, len) && wf_pp_number_is_imaginary(text, len))
                     {
                         wf_fail_cold(eng, "imaginary constants are not supported");
@@ -15049,7 +15272,12 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
     uint32_t nf = n;
     bool regrown = false;
     int64_t result = 0;
+#if BUSTER_WF_CXX
+    regrown = has_m && cxx_if_line_value(eng, toks, n, &result);
+    if (has_m && !regrown)
+#else
     if (has_m)
+#endif
     {
         const uint32_t counter = eng->pp_counter;
         const bool too_long = check_n && n > eng->pp_work_cap;
@@ -15342,6 +15570,9 @@ static inline WfIfxTok wf_ifx_num(int64_t v, bool uns)
 static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfIfxTok* o)
 {
     bool ok = true;
+#if BUSTER_WF_CXX
+    bool uns = false;
+#endif
     *o = wf_ifx_num(0, false);
     if (k == WF_TOK_INT)
     {
@@ -15361,6 +15592,19 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
             o->uns = (eng->i64_type[d] & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
         }
     }
+#if BUSTER_WF_CXX
+    else if (cxx_is_if_word(k))
+    {
+        const uint8_t op = cxx_if_kind(k);
+        o->kind = op == k ? o->kind : (uint8_t)WF_IFX_OP;
+        o->tok = op == k ? o->tok : op;
+        o->u.val = k == CXX_TOK_TRUE ? 1 : 0;
+    }
+    else if (k == WF_TOK_PP_NUMBER && d != 0u && d <= eng->ident_count && cxx_if_number(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d], &o->u.val, &uns))
+    {
+        o->uns = uns ? 1u : 0u;
+    }
+#endif
     else if (k == WF_TOK_PP_NUMBER)
     {
         if (d != 0u && d < BUSTER_WF_MAX_IDENTS && d <= eng->ident_count)
@@ -15662,6 +15906,9 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         }
         ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
                           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
+#if BUSTER_WF_CXX
+                          !cxx_is_query(eng, id) &&
+#endif
                           id != eng->defined_ident_id);
         if (!ok)
         {
@@ -15867,6 +16114,10 @@ static bool wf_ifx_tokenize(WfIfx* x, const uint8_t* s, uint32_t n, WfIfxTok* ou
                 t.tok = WF_IFX_SP_LINE;
                 t.u.s.off = i;
                 t.u.s.len = e - i;
+#if BUSTER_WF_CXX
+                const uint8_t word = e - i <= BUSTER_CXX_IF_WORD_BYTES ? cxx_text_if_word(x->eng, s + i, e - i) : 0u;
+                ok = ok && (word == 0u || wf_ifx_from_pp(x->eng, word, 0u, 0u, &t));
+#endif
                 if (e - i == 7u && memcmp(s + i, "defined", 7u) == 0)
                 {
                     t.tok = WF_IFX_SP_TABLE;
@@ -16795,6 +17046,12 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 if (cp > 0u)
                 {
                     wf_copy_small_16(buf + w, direct_src, cp);
+#if BUSTER_WF_CXX
+                    if (k == WF_TOK_PP_NUMBER)
+                    {
+                        cxx_number_restore(buf + w, cp);
+                    }
+#endif
                     w += cp;
                 }
             }
@@ -16811,7 +17068,11 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 if (sl == 0u)
                 {
                     WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
+#if BUSTER_WF_CXX
+                    sl = cxx_spell_for_string(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
+#else
                     sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
+#endif
                     lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
                 }
                 if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
@@ -16827,6 +17088,14 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                     }
                     for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
                     {
+#if BUSTER_WF_CXX
+                        if (sp[j] == '\n') // in a raw string
+                        {
+                            buf[w++] = '\\';
+                            sp[j] = 'n';
+                        }
+                        else
+#endif
                         if (sp[j] == '\\' || sp[j] == '"')
                         {
                             buf[w++] = '\\';
@@ -16851,6 +17120,99 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
     return res;
 }
 
+#if BUSTER_WF_CXX
+// The start of the token behind the blanks and comments at p, or `end`.
+BUSTER_WF_COLD
+static uint64_t cxx_skip_blanks(const uint8_t* src, uint64_t p, uint64_t end)
+{
+    bool more = true;
+    while (more && p < end)
+    {
+        const bool line_comment = src[p] == '/' && src[p + 1u] == '/';
+        const bool comment = src[p] == '/' && src[p + 1u] == '*';
+        more = line_comment || comment || src[p] == ' ' || (src[p] >= '\t' && src[p] <= '\r');
+        p += line_comment || comment ? 2u : (more ? 1u : 0u);
+        while ((line_comment || comment) && p < end && !(line_comment ? src[p] == '\n' : src[p] == '*' && src[p + 1u] == '/'))
+        {
+            p += 1u;
+        }
+        p += comment ? 2u : 0u;
+    }
+    return p < end ? p : end;
+}
+
+// The start of the n-th token from the one at p on, over names and numbers alone. `end` when something else is between.
+BUSTER_WF_COLD
+static uint64_t cxx_skip_words(const uint8_t* src, uint64_t p, uint32_t n, uint64_t end)
+{
+    for (; n != 0u && p < end; n -= 1u)
+    {
+        const uint64_t start = p;
+        while (p < end && (wf_ident_char_lut[src[p]] != 0u || src[p] == '.' || src[p] == '$'))
+        {
+            p += 1u;
+        }
+        p = p != start ? cxx_skip_blanks(src, p, end) : end;
+    }
+    return p;
+}
+
+static inline bool cxx_token_has_place(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i)
+{
+    return (kinds[i] == WF_TOK_STR || (kinds[i] >= WF_TOK_LPAREN && kinds[i] <= WF_TOK_INC)) && datas[i] >= eng->cur_src_start && datas[i] < eng->cur_src_end;
+}
+
+// Whether the identifier of that many bytes starts at p.
+static inline bool cxx_is_name_at(const uint8_t* src, uint64_t p, const uint8_t* name, uint32_t bytes)
+{
+    return src[p] == name[0] && memcmp(src + p, name, bytes) == 0 && wf_ident_char_lut[src[p + bytes]] == 0u;
+}
+
+// The place in the source of token i of the tile's n, a macro's name that intern recorded no place for. The nearest token
+// in front of it that has one, a punctuator or a string, leads to it over names and numbers; with a directive between the
+// two, the nearest behind it does. UINT32_MAX when both fail.
+BUSTER_WF_COLD
+static uint32_t cxx_place_of(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint32_t n)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t end = eng->cur_src_end;
+    const uint8_t* const name = wf_ident_ptr(eng, datas[i]);
+    const uint32_t bytes = eng->ident_str_len[datas[i]];
+    uint64_t place = end;
+    uint32_t before = i;
+    while (before != 0u && i - before < 64u && (before == i || !cxx_token_has_place(eng, kinds, datas, before)))
+    {
+        before -= 1u;
+    }
+    if (before != i && cxx_token_has_place(eng, kinds, datas, before))
+    {
+        uint64_t p = datas[before];
+        uint8_t spelling[16];
+        const WfPpTok t = { .kind = kinds[before], .data = datas[before] };
+        p = kinds[before] == WF_TOK_STR ? wf_scan_string(src, p, eng->src_arena_cap) : p + wf_pp_spell_tok_cold(eng, &t, spelling, (uint32_t)sizeof(spelling) - 1u);
+        p = cxx_skip_words(src, cxx_skip_blanks(src, p, end), i - before - 1u, end);
+        place = p < end && cxx_is_name_at(src, p, name, bytes) ? p : end;
+    }
+    uint32_t behind = i + 1u;
+    while (behind < n && behind - i < 64u && !cxx_token_has_place(eng, kinds, datas, behind))
+    {
+        behind += 1u;
+    }
+    if (place == end && behind < n && cxx_token_has_place(eng, kinds, datas, behind))
+    {
+        const uint64_t stop = datas[behind];
+        const uint64_t least = stop > eng->cur_src_start + 4096u ? stop - 4096u : eng->cur_src_start;
+        for (uint64_t p = stop; p > least && place == end;)
+        {
+            p -= 1u;
+            const bool starts = p == least || wf_ident_char_lut[src[p - 1u]] == 0u;
+            place = starts && cxx_is_name_at(src, p, name, bytes) && cxx_skip_words(src, p, behind - i, end) == stop ? p : place;
+        }
+    }
+    return place < end ? (uint32_t)place : UINT32_MAX;
+}
+#endif
+
 static inline uint32_t wf_pp_resolve_inv_soff(
     const WfEngine* eng, const WfTile* tile, uint32_t start_count,
     const uint8_t* out_k, const uint32_t* out_d, uint32_t out_n,
@@ -16874,6 +17236,15 @@ static inline uint32_t wf_pp_resolve_inv_soff(
         res = d_off;
         found = true;
     }
+#if BUSTER_WF_CXX
+    if (!found && src_k[in_i] == WF_TOK_MACRO_IDENT)
+    {
+        const uint32_t place = cxx_place_of(eng, src_k, src_d, in_i, src_end);
+        found = place != UINT32_MAX;
+        res = found ? place : res;
+        *last_soff = found && place > *last_soff ? place : *last_soff;
+    }
+#endif
     if (!found && in_i + 1u < src_end)
     {
         const uint8_t nk1 = src_k[in_i + 1u];
@@ -17250,6 +17621,14 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                     ok = false;
                     break;
                 }
+#if BUSTER_WF_CXX
+                // `#x ## _suffix` and `L ## #x` make one string: the general expander does.
+                if (cur.kind == WF_TOK_PP_PARAM && (cur.flags & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u)
+                {
+                    ok = false;
+                    break;
+                }
+#endif
                 if (an == 0u)
                 {
                     acc[an++] = cur;
@@ -18372,6 +18751,14 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     }
                     const uint32_t alo = sub_s[p];
                     const uint32_t ahi = sub_e[p];
+#if BUSTER_WF_CXX
+                    // What a paste makes in the argument may name a macro, which has to be replaced before the call.
+                    if (BUSTER_UNLIKELY(has_rt_paste && wf_flat_range_has_kind(cur, alo, ahi, WF_TOK_PP_PASTE)))
+                    {
+                        ok = false;
+                        break;
+                    }
+#endif
                     if (!wf_bitmask1024_any_range(mac_mask, alo, ahi))
                     {
                         continue;
@@ -23382,9 +23769,13 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     }
     else if (BUSTER_LIKELY(!spilled))
     {
+#if BUSTER_WF_CXX
+        const bool kw_mac = cxx_word_is_macro(eng->is_macro_bits);
+#else
         const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
                             (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+#endif
         WfSoaCtx ctx;
         ctx.eng = eng;
         ctx.p2 = st;
@@ -24656,6 +25047,19 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     {
         const char* name;
         uint8_t dk;
+#if BUSTER_WF_CXX
+    } dyns[9] = {
+        { "__LINE__", 1u },
+        { "__FILE__", 2u },
+        { "__COUNTER__", 3u },
+        { "__DATE__", 4u },
+        { "__TIME__", 5u },
+        { "__BASE_FILE__", 6u },
+        { "__FILE_NAME__", BUSTER_CXX_DYNAMIC_FILE_NAME },
+        { "__INCLUDE_LEVEL__", BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL },
+        { "__TIMESTAMP__", BUSTER_CXX_DYNAMIC_TIMESTAMP },
+    };
+#else
     } dyns[6] = {
         { "__LINE__", 1u },
         { "__FILE__", 2u },
@@ -24664,7 +25068,8 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         { "__TIME__", 5u },
         { "__BASE_FILE__", 6u },
     };
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+#endif
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(dyns) / sizeof(dyns[0])); i += 1u)
     {
         const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)dyns[i].name, (uint32_t)strlen(dyns[i].name));
         if (i == 0u)
@@ -24706,6 +25111,9 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 
     wf_pp_seed_pragma_op_cold(eng);
 
+#if BUSTER_WF_CXX
+    cxx_seed_queries(eng);
+#else
     // Standard x86-64 Linux C17 / GNU17 predefined macros (matching glibc & Clang headers):
     static const char* const predefs[] = {
         "__STDC__ 1",
@@ -24983,6 +25391,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     // after __auto_type's fixed identifier id.
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
     wf_pp_materialize_all_lazy_cold(eng);
+#endif
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
@@ -25057,5 +25466,7 @@ static void wf_pp_seed_predefines_cold(WfEngine* eng)
         wf_pp_seed_base_predefines_cold(eng);
         eng->pp_base_seeded = true;
     }
+#if !BUSTER_WF_CXX // cxx_push_command_text has -D and -U
     wf_pp_seed_cli_predefs_cold(eng);
+#endif
 }
