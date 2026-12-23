@@ -113,8 +113,14 @@ its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
   ([foreign string merging](../foreign-string-merging.md)), or whose pool has
   32 MB or more.
 
-Without the two merges the daemon patches such an edit too, where the change
-keeps its sections' sizes or fits `--incremental`'s slack.
+With `--no-merge-strings` and `--no-dedup-unwind` the daemon patches those too, if
+every section keeps its size: a letter of a string that another object has, or a
+byte of a constant, takes it 0.6 ms on the 9700X, and by default as long as the
+whole link, 20 to 52 ms for three large inputs
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23)).
+An edit of code or of an unwind record takes the same either way, and one of a
+string that no other object has up to 0.1 ms more with the merges. A string that
+grows is a full link with them and without: string sections have no slot.
 
 A reference to another string or constant of the object is patched. Every changed
 `.eh_frame` section's entries in `.eh_frame_hdr` are rewritten, for one object or

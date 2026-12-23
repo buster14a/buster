@@ -79,3 +79,18 @@ linker on the daily and dispatched runs and on pull requests that change
 requests whose changes reach the benchmark. `link-foreign-plain` is
 link-foreign with `--no-merge-strings` and `--no-dedup-unwind`: by default it
 merges, as the other linkers do.
+
+**`link-foreign` changed its meaning in
+[#6108](https://github.com/buster14a/buster/pull/6108)**, which made merging the
+default. To compare a log with one from before it, match the rows that do the
+same work:
+
+| Work | Before #6108 | From it on |
+| --- | --- | --- |
+| Without merging | `link-foreign` | `link-foreign-plain` |
+| With merging | `link-foreign-merging` | `link-foreign` |
+
+The step from one `link-foreign` to the other is the merging's cost, 0 to 13%,
+and not a regression. No job compares these rows with an earlier run's: `c027`
+and `c028` time the pull request's own binary, and no case records a move
+([docs/ci.md](../ci.md), "Bisection on a move").
