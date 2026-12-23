@@ -1585,7 +1585,7 @@ typedef struct GenVerdict GenVerdict;
 struct GenVerdict
 {
     GenResult result;
-    int unit_status; // of its unit's last case: the unit's program ended with this, and no case's result tells it
+    int unit_status; // of its unit's last case, or of the case alone: the program ended with this, and no case's result tells it
     char reason[BUSTER_GEN_REASON];
 };
 
@@ -2328,7 +2328,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                         snprintf(c->verdict.reason, BUSTER_GEN_REASON, "right alone; in the unit --cases %u..%u %s: %.120s", cfg->first + begin, cfg->first + begin + count - 1u,
                                  gen_result_names[verdicts[i].result], verdicts[i].reason);
                     }
-                    c->verdict.unit_status = unit_status;
+                    c->verdict.unit_status = unit_status != 0 ? unit_status : c->verdict.unit_status; // either one fails the run
                 }
                 c->judged = ok;
             }
@@ -2396,7 +2396,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
         {
             unexpected += 1u;
             (void)fflush(stdout);
-            fprintf(stderr, "the program of the unit that ends with case %u answered every case and ended with status %d\n", number, v->unit_status);
+            fprintf(stderr, "the program of the unit that ends with case %u, or of that case alone, answered every case and ended with status %d\n", number, v->unit_status);
         }
         if (k != NULL)
         {
@@ -2549,6 +2549,11 @@ static const GenFault gen_faults[] = {
       "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } static void *wrong(void *o, const void *p, size_t n) { memcpy(o, p, n); *(char *)o ^= 1; return o; } "
       "unsigned long f0(unsigned char *out) { void *(*memcpy)(void *, const void *, size_t) = wrong;",
       GEN_WRONG, 0u, 1u, true, false, true },
+    // The first of two cases is wrong, and the program ends with 3 only where that case is alone.
+    { "wrong, and exit alone", GEN_EXPR, "unsigned long f0(unsigned char *out) {",
+      "void _exit(int); extern __attribute__((weak)) unsigned long f1(unsigned char *); __attribute__((destructor)) static void ends(void) { if (!f1) _exit(3); } static void *wrong(void *o, const void *p, size_t n) { memcpy(o, p, n); *(char *)o ^= 1; return o; } "
+      "unsigned long f0(unsigned char *out) { void *(*memcpy)(void *, const void *, size_t) = wrong;",
+      GEN_WRONG, 0u, 2u, true, false, true },
     { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false, false, false }, // the run must fail for want of results
 };
 
