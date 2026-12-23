@@ -1365,6 +1365,65 @@ static void b2x_gen_random_vectors(B2xGen* g, uint32_t n)
     b2x_put(g, "  %%9000:ptr = symaddr @out\n  store %%9000, %%%u align 16 alias 0\n  ret\n}\n", sum);
 }
 
+// Sixteen doubles and a value of 16 bytes live through a loop, one more than there are registers. On the back edge two of
+// the doubles change places or one becomes a constant, in their spill slots, so the edge borrows a register: at some places
+// of the wide value among the others, the one that holds it, whose upper half has to come back too (#6100).
+static void b2x_gen_borrowed_edges(B2xGen* g)
+{
+    enum
+    {
+        REALS = 16,
+        WORD = 100,
+        INIT = 200,
+        PHI = 300,
+        SCALED = 400,
+        NEXT = 500,
+        SUM = 600,
+    };
+    static const char* const types[3] = { "v128", "i128", "f80" };
+    for (uint32_t n = 0u; n < 3u * 2u * (REALS + 1u); n += 1u)
+    {
+        const char* const ty = types[n % 3u];
+        const uint32_t place = n / 6u;
+        const bool constant = (n / 3u) % 2u != 0u;
+        const uint32_t moved = constant ? 1u : 2u; // the last doubles, which no operation in the loop uses
+        char name[48];
+        snprintf(name, sizeof(name), "loop_borrow_%s_%s_%u", ty, constant ? "constant" : "swap", place);
+        b2x_def(g, B2X_RANDOM, "$a", "i64, i64, i64", "void",
+                "  %4:ptr = symaddr @buf\n  %5:f64 = fconst 0x3ff0000000000000\n  %6:f64 = fconst 0x3fe0000000000000\n  %7:f64 = fconst 0x3ff8000000000000\n"
+                "  %8:i64 = iconst 3\n  %9:i64 = and %2, %8\n  %10:i64 = iconst 0\n  %11:ptr = symaddr @big\n  %12:i64 = iconst 16\n  %13:ptr = ptradd %11, %12\n",
+                BUSTER_B2X_ARGS(name));
+        g->used -= 2u; // reopen the body
+        for (uint32_t k = 0u; k <= REALS; k += 1u)
+        {
+            if (k == place)
+            {
+                b2x_put(g, "  %%20:%s = load %%4 align 16 alias 0\n", ty);
+            }
+            if (k < REALS)
+            {
+                b2x_put(g, "  %%%u:i64 = add %%%u, %%1\n  %%%u:f64 = sitofp %%%u\n", WORD + k, k == 0u ? 0u : WORD + k - 1u, INIT + k, WORD + k);
+            }
+        }
+        b2x_put(g, "  br bb1\nbb1:\n  %%30:i64 = phi2 %%10, %%32\n");
+        for (uint32_t k = 0u; k < REALS; k += 1u)
+        {
+            b2x_put(g, "  %%%u:f64 = phi2 %%%u, %%%u\n", PHI + k, INIT + k, k + moved < REALS ? NEXT + k : constant ? 7u : PHI + (k ^ 1u));
+        }
+        b2x_put(g, "  store %%11, %%20 align 16 alias 0\n  store %%13, %%20 align 16 alias 0\n");
+        for (uint32_t k = 0u; k + moved < REALS; k += 1u)
+        {
+            b2x_put(g, "  %%%u:f64 = fmul %%%u, %%6\n  %%%u:f64 = fadd %%%u, %%5\n", SCALED + k, PHI + k, NEXT + k, SCALED + k);
+        }
+        b2x_put(g, "  %%31:i64 = iconst 1\n  %%32:i64 = add %%30, %%31\n  %%33:i1 = icmp ule %%32, %%9\n  cond_br %%33, bb1, bb2\nbb2:\n");
+        for (uint32_t k = 0u; k < REALS; k += 1u)
+        {
+            b2x_put(g, "  %%%u:f64 = fsub %%%u, %%%u\n", SUM + k, k == 0u ? 5u : SUM + k - 1u, k + moved < REALS ? NEXT + k : PHI + k);
+        }
+        b2x_put(g, "  %%40:i64 = iconst 32\n  %%41:ptr = ptradd %%11, %%40\n  store %%41, %%%u align 16 alias 0\n  %%42:ptr = symaddr @out\n  store %%42, %%20 align 16 alias 0\n  ret\n}\n", SUM + REALS - 1u);
+    }
+}
+
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
 
@@ -1399,6 +1458,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_crowded_calls(g);
     b2x_gen_control(g);
     b2x_gen_vectors(g);
+    b2x_gen_borrowed_edges(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);

@@ -1122,6 +1122,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
     the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands
     or operators waiting; an address too deep is not left to the integer evaluator, which reads a name as 0.
+  - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
+    `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
+    `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
   - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
     functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [below](#pragmas-in-a-captured-body).
   - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
@@ -1727,11 +1730,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
   - **`--exec`** generates about 5,000 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and `vec.bin`
-    with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21 sizes and classes of
-    aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and without, `__int128` and
-    `long double`, calls through a spilled pointer, and 200 random functions with more live values than registers and 60 with
-    more live vectors. Each runs over up to 1,000 combinations of boundary values. Every one must match, and B2's checker must
+    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
+    `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
+    sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
+    without, `__int128` and `long double`, calls through a spilled pointer, 200 random functions with more live
+    values than registers, 60 with more live vectors, and 102 loops whose back edge borrows a register among doubles
+    and a 16-byte value (#6100). Each runs over up to 1,000 combinations of boundary values. Every one must match, and
+    B2's checker must
     accept it. Seven kinds of fault are then seeded one at a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match.
