@@ -27,6 +27,8 @@
 //   0..15  : GPR  (rax=0, rcx=1, rdx=2, rbx=3, rsp=4[res], rbp=5[res], rsi=6, rdi=7, r8=8..r15=15)
 //   16..31 : XMM/YMM/ZMM (xmm0=16..xmm15=31)
 //   32..39 : Opmask (k0=32[res], k1=33..k7=39)
+//   48..63 : XMM/YMM/ZMM (xmm16=48..xmm31=63), in the encoder's vector instructions alone (c_wavefront_opt_vec.h). Bit 4 is
+//            set in every vector register's number. 40..47 are no registers. B2 allocates none of these.
 #define BUSTER_WF_B2_GPR_RAX 0u
 #define BUSTER_WF_B2_GPR_RCX 1u
 #define BUSTER_WF_B2_GPR_RDX 2u
@@ -46,6 +48,7 @@
 
 #define BUSTER_WF_B2_XMM_BASE 16u
 #define BUSTER_WF_B2_KMASK_BASE 32u
+#define BUSTER_WF_B2_XMM_HIGH_BASE 48u
 #define BUSTER_WF_B2_PHYS_REG_COUNT 40u
 
 // Allocatable masks inside each 16-lane register class (rsp=4 & rbp=5 reserved per #5520/#5525).
@@ -330,7 +333,8 @@ enum WfOptMopOp
 #define BUSTER_WF_VMOP_F_SPILL_FOLD UINT8_C(0x40)    // K-RA may fold spilled src into [rbp - slot]
 #define BUSTER_WF_VMOP_F_SIDE_EFFECT UINT8_C(0x80)   // volatile / atomic / call / store / term / trap
 
-// Physical WfOptPhysMop flags (uint8_t)
+// Physical WfOptPhysMop flags (uint8_t). In a vector instruction (c_wavefront_opt_vec.h) HAS_IMM says something else, that a
+// memory operand is one repeated element.
 #define BUSTER_WF_PMOP_F_HAS_IMM UINT8_C(0x01)
 #define BUSTER_WF_PMOP_F_HAS_MEM UINT8_C(0x02)
 #define BUSTER_WF_PMOP_F_MEM_RIP UINT8_C(0x04)

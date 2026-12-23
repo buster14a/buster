@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path K-Enc: scalar x86-64 encoder and branch relaxation for WfOptPhysMop (#5829, #5520 M2).
+// Wavefront optimizing path K-Enc: x86-64 encoder and branch relaxation for WfOptPhysMop (#5829, #5520 M2).
 // c_wavefront_opt_enc.h has the operand rules and the contract.
 //
 // Layout:
 //   1. Forms: one row an instruction shape (BUSTER_WF_ENC_FORM_LIST), the tables made from it, and the op -> form map.
 //   2. wf_opt_enc_lanes: 64 ops at a time, each op's form and its bytes at fixed places of a 16-byte lane, with a mask
 //      of the bytes that are there. Every branch is encoded short.
-//   3. wf_opt_enc_relax: from all-short, widen the branches that don't reach until none is left.
-//   4. wf_opt_enc_pack: put the long forms into the lanes and compress them into text.
-//   5. wf_opt_enc_job: the entry point, with labels' and relocations' final offsets.
+//   3. wf_opt_enc_vectors: the vector instructions of a job that has some (c_wavefront_opt_vec.h), into the same lanes. The
+//      ops before it see NOPs there, and a job without them runs none of it.
+//   4. wf_opt_enc_relax: from all-short, widen the branches that don't reach until none is left.
+//   5. wf_opt_enc_pack: put the long forms into the lanes and compress them into text.
+//   6. wf_opt_enc_job: the entry point, with labels' and relocations' final offsets.
 //
 // An op's lane, before compression:
 //   byte 0      1          2          3        4       5      6    7  8..11              12..15
 //        66/F2/F3  REX / C4   0F / VEX1  VEX2     opcode  ModRM  SIB  -  disp, or the imm   imm beside a disp
+//        62        EVEX1      EVEX2      EVEX3    of an EVEX instruction. A two-byte VEX prefix has bytes 2 and 3 alone.
 // Bytes 0..6 are kept as columns of 64 ops until the pack; bytes 8..15 are the op's own disp and imm32.
 #pragma once
 
 #include <immintrin.h>
 
 #include <buster/base.h>
+#include <buster/compiler/c_wavefront_opt.h>
 #include <buster/compiler/c_wavefront_opt_enc.h>
 #include <buster/compiler/host_isa.h>
 
@@ -422,17 +426,23 @@ static bool wf_opt_enc_work_init(WfOptEncWork* w, WfOptIrArena* arena, uint32_t 
     w->batch_bm = (uint64_t*)wf_opt_ir_arena_alloc(arena, batches * sizeof(uint64_t), 64u);
     w->batch_jm = (uint64_t*)wf_opt_ir_arena_alloc(arena, batches * sizeof(uint64_t), 64u);
     w->batch_rm = (uint64_t*)wf_opt_ir_arena_alloc(arena, batches * sizeof(uint64_t), 64u);
-    w->br_op = (uint32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(uint32_t), 64u);
-    w->br_dist = (int32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(int32_t), 64u);
-    w->br_final = (int32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(int32_t), 64u);
-    w->br_rank = (uint32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(uint32_t), 64u);
+    // First a job's ops without its vector instructions, and once their lanes are made, four arrays of the branches: with room
+    // of its own, either would be one more huge page to clear in every unit.
+    w->plain = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, n * sizeof(WfOptPhysMop), 64u);
+    _Static_assert(sizeof(WfOptPhysMop) == 4u * sizeof(uint32_t), "an op has room for one entry of each");
+    if (w->plain != NULL)
+    {
+        w->br_op = (uint32_t*)(void*)w->plain;
+        w->br_dist = (int32_t*)(void*)w->plain + n;
+        w->br_final = (int32_t*)(void*)w->plain + 2u * n;
+        w->br_rank = (uint32_t*)(void*)w->plain + 3u * n;
+    }
     w->br_grow = (uint32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(uint32_t), 64u);
     w->br_cum = (uint32_t*)wf_opt_ir_arena_alloc(arena, n * sizeof(uint32_t), 64u);
     w->br_long = (uint64_t*)wf_opt_ir_arena_alloc(arena, (batches + 1u) * sizeof(uint64_t), 64u);
     const bool ok = w->lanes != NULL && w->op_off != NULL && w->batch_br != NULL && w->batch_bm != NULL &&
-                    w->batch_jm != NULL && w->batch_rm != NULL && w->br_op != NULL && w->br_dist != NULL &&
-                    w->br_final != NULL && w->br_rank != NULL && w->br_grow != NULL && w->br_cum != NULL &&
-                    w->br_long != NULL;
+                    w->batch_jm != NULL && w->batch_rm != NULL && w->plain != NULL && w->br_grow != NULL &&
+                    w->br_cum != NULL && w->br_long != NULL;
     w->op_cap = ok ? op_cap : 0u;
     return ok;
 }
@@ -763,7 +773,524 @@ static __attribute__((noinline)) void wf_opt_enc_lanes(const WfOptEncJob* job, W
 }
 
 // ---------------------------------------------------------------------------
-// 3. Branch relaxation
+// 3. Vector instructions
+// ---------------------------------------------------------------------------
+
+// A shape's operands. Routes: bits 0 and 1 are where ModRM.reg comes from (nothing, dst, src0, idx), bits 2 and 3 a register
+// ModRM.rm or the base (dst, src0, src1, idx; an index follows src0 and src1), bits 4 and 5 VEX.vvvv (nothing, dst, src0,
+// src1). Classes: what ModRM.reg and a register ModRM.rm must be, and whether there is memory.
+#define BUSTER_WF_VR_R_D 0x01
+#define BUSTER_WF_VR_R_S0 0x02
+#define BUSTER_WF_VR_R_X 0x03
+#define BUSTER_WF_VR_M_D 0x00
+#define BUSTER_WF_VR_M_S0 0x04
+#define BUSTER_WF_VR_M_S1 0x08
+#define BUSTER_WF_VR_M_X 0x0C
+#define BUSTER_WF_VR_V_D 0x10
+#define BUSTER_WF_VR_V_S0 0x20
+#define BUSTER_WF_VR_V_S1 0x30
+#define BUSTER_WF_VR_LANES 0x40 // the index is a vector
+#define BUSTER_WF_VR_TIED 0x80  // dst_reg must be src0_reg
+#define BUSTER_WF_VC_G 1
+#define BUSTER_WF_VC_V 2
+#define BUSTER_WF_VC_K 4
+#define BUSTER_WF_VC(reg, rm) ((reg) | (rm) << 3)
+#define BUSTER_WF_VC_MEM 0x40   // needs a memory operand
+#define BUSTER_WF_VC_NOMEM 0x80 // takes none
+
+enum WfOptViRoutes
+{
+    WF_VS_NONE_R = 0,
+    WF_VS_UN_R = BUSTER_WF_VR_R_D | BUSTER_WF_VR_M_S0,
+    WF_VS_UN_G_R = WF_VS_UN_R,
+    WF_VS_UN_K_R = WF_VS_UN_R,
+    WF_VS_MOV_R = WF_VS_UN_R,
+    WF_VS_LOAD_R = WF_VS_UN_R,
+    WF_VS_STORE_R = BUSTER_WF_VR_R_X | BUSTER_WF_VR_M_S0,
+    WF_VS_BIN_R = BUSTER_WF_VR_R_D | BUSTER_WF_VR_V_S0 | BUSTER_WF_VR_M_S1,
+    WF_VS_CMP_R = WF_VS_BIN_R,
+    WF_VS_TRI_R = BUSTER_WF_VR_R_D | BUSTER_WF_VR_V_S1 | BUSTER_WF_VR_M_X | BUSTER_WF_VR_TIED,
+    WF_VS_SHIFT_R = BUSTER_WF_VR_V_D | BUSTER_WF_VR_M_S0,
+    WF_VS_NARROW_R = BUSTER_WF_VR_R_S0 | BUSTER_WF_VR_M_D,
+    WF_VS_TO_G_R = WF_VS_NARROW_R,
+    WF_VS_SIGNS_R = WF_VS_UN_R,
+    WF_VS_GATHER_R = WF_VS_UN_R | BUSTER_WF_VR_LANES,
+    WF_VS_SCATTER_R = WF_VS_STORE_R | BUSTER_WF_VR_LANES,
+    WF_VS_K_MOV_R = WF_VS_UN_R,
+    WF_VS_K_STORE_R = WF_VS_STORE_R,
+    WF_VS_K_FROM_G_R = WF_VS_UN_R,
+    WF_VS_K_TO_G_R = WF_VS_UN_R,
+    WF_VS_K_UN_R = WF_VS_UN_R,
+    WF_VS_K_BIN_R = WF_VS_BIN_R,
+    WF_VS_K_TEST_R = BUSTER_WF_VR_R_S0 | BUSTER_WF_VR_M_S1,
+};
+
+enum WfOptViClasses
+{
+    WF_VS_NONE_C = BUSTER_WF_VC_NOMEM,
+    WF_VS_UN_C = BUSTER_WF_VC(BUSTER_WF_VC_V, BUSTER_WF_VC_V),
+    WF_VS_UN_G_C = BUSTER_WF_VC(BUSTER_WF_VC_V, BUSTER_WF_VC_G) | BUSTER_WF_VC_NOMEM,
+    WF_VS_UN_K_C = BUSTER_WF_VC(BUSTER_WF_VC_V, BUSTER_WF_VC_K) | BUSTER_WF_VC_NOMEM,
+    WF_VS_MOV_C = WF_VS_UN_C | BUSTER_WF_VC_NOMEM,
+    WF_VS_LOAD_C = WF_VS_UN_C | BUSTER_WF_VC_MEM,
+    WF_VS_STORE_C = WF_VS_LOAD_C,
+    WF_VS_BIN_C = WF_VS_UN_C,
+    WF_VS_CMP_C = BUSTER_WF_VC(BUSTER_WF_VC_K, BUSTER_WF_VC_V),
+    WF_VS_TRI_C = WF_VS_UN_C,
+    WF_VS_SHIFT_C = BUSTER_WF_VC(0, BUSTER_WF_VC_V),
+    WF_VS_NARROW_C = WF_VS_UN_C,
+    WF_VS_TO_G_C = WF_VS_UN_G_C,
+    WF_VS_SIGNS_C = BUSTER_WF_VC(BUSTER_WF_VC_G, BUSTER_WF_VC_V) | BUSTER_WF_VC_NOMEM,
+    WF_VS_GATHER_C = WF_VS_LOAD_C,
+    WF_VS_SCATTER_C = WF_VS_LOAD_C,
+    WF_VS_K_MOV_C = BUSTER_WF_VC(BUSTER_WF_VC_K, BUSTER_WF_VC_K),
+    WF_VS_K_STORE_C = WF_VS_K_MOV_C | BUSTER_WF_VC_MEM,
+    WF_VS_K_FROM_G_C = BUSTER_WF_VC(BUSTER_WF_VC_K, BUSTER_WF_VC_G) | BUSTER_WF_VC_NOMEM,
+    WF_VS_K_TO_G_C = BUSTER_WF_VC(BUSTER_WF_VC_G, BUSTER_WF_VC_K) | BUSTER_WF_VC_NOMEM,
+    WF_VS_K_UN_C = WF_VS_K_MOV_C | BUSTER_WF_VC_NOMEM,
+    WF_VS_K_BIN_C = WF_VS_K_UN_C,
+    WF_VS_K_TEST_C = WF_VS_K_UN_C,
+};
+
+// The list's columns, one byte an instruction. The memory operand's has the masking in bits 6 and 7, the rest's the feature
+// in bits 5 to 7.
+#define BUSTER_WF_VI_TABLE(table, value) \
+    static const uint8_t table[256] __attribute__((aligned(64))) = { \
+        BUSTER_WF_VI_LIST(value) \
+    }
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(opcode),
+BUSTER_WF_VI_TABLE(wf_enc_vi_opcode, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(prefix),
+BUSTER_WF_VI_TABLE(wf_enc_vi_prefix, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(vex),
+BUSTER_WF_VI_TABLE(wf_enc_vi_vex, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(shape##_R),
+BUSTER_WF_VI_TABLE(wf_enc_vi_routes, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(shape##_C),
+BUSTER_WF_VI_TABLE(wf_enc_vi_classes, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)((tuple) | (masking) << 6),
+BUSTER_WF_VI_TABLE(wf_enc_vi_memory, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)((rest) | (feature) << 5),
+BUSTER_WF_VI_TABLE(wf_enc_vi_rest, BUSTER_WF_VI);
+#undef BUSTER_WF_VI
+
+// An operation on masks of 1, 2, 4 and 8 bytes, by its row of enum WfOptViSize: the mandatory prefix, W in bit 2, what is
+// added to the opcode in bit 3 and the feature from bit 4 on.
+#define BUSTER_WF_VZ(prefix, w, add, feature) (uint8_t)((prefix) | (w) << 2 | (add) << 3 | (feature) << 4)
+static const uint8_t wf_enc_vi_size[64] __attribute__((aligned(64))) = {
+    [4 * WF_VZ_PLAIN] = BUSTER_WF_VZ(1, 0, 0, WF_VF_DQ),      BUSTER_WF_VZ(0, 0, 0, WF_VF_F),    BUSTER_WF_VZ(1, 1, 0, WF_VF_BW),  BUSTER_WF_VZ(0, 1, 0, WF_VF_BW),
+    [4 * WF_VZ_G] = BUSTER_WF_VZ(1, 0, 0, WF_VF_DQ),          BUSTER_WF_VZ(0, 0, 0, WF_VF_F),    BUSTER_WF_VZ(3, 0, 0, WF_VF_BW),  BUSTER_WF_VZ(3, 1, 0, WF_VF_BW),
+    [4 * WF_VZ_SHIFT] = BUSTER_WF_VZ(1, 0, 0, WF_VF_DQ),      BUSTER_WF_VZ(1, 1, 0, WF_VF_F),    BUSTER_WF_VZ(1, 0, 1, WF_VF_BW),  BUSTER_WF_VZ(1, 1, 1, WF_VF_BW),
+    [4 * WF_VZ_DQ] = BUSTER_WF_VZ(1, 0, 0, WF_VF_DQ),         BUSTER_WF_VZ(0, 0, 0, WF_VF_DQ),   BUSTER_WF_VZ(1, 1, 0, WF_VF_BW),  BUSTER_WF_VZ(0, 1, 0, WF_VF_BW),
+    [4 * WF_VZ_UNPACK] = BUSTER_WF_VZ(0, 0, 0, WF_VF_NONE),   BUSTER_WF_VZ(1, 0, 0, WF_VF_F),    BUSTER_WF_VZ(0, 0, 0, WF_VF_BW),  BUSTER_WF_VZ(0, 1, 0, WF_VF_BW),
+};
+
+// The ops after the last whole four, then zeros.
+static inline __attribute__((always_inline)) __m512i wf_opt_enc_last_ops(const WfOptPhysMop* ops, uint32_t n)
+{
+    return _mm512_maskz_loadu_epi64((__mmask8)((1u << (2u * (n & 3u))) - 1u), (const void*)(ops + (n & ~3u)));
+}
+
+// Whether an op of these is a vector instruction. The numbers from BUSTER_WF_VI_OP on read as others in the loop above, so
+// this decides which loop a job gets, and not its caller. They are the highest numbers, so a maximum finds them.
+static __attribute__((noinline)) bool wf_opt_enc_has_vectors(const WfOptPhysMop* restrict ops, uint32_t n)
+{
+    __m512i most = wf_opt_enc_last_ops(ops, n);
+    for (uint32_t i = 0u; i < (n & ~3u); i += 4u)
+    {
+        most = _mm512_max_epu8(most, _mm512_loadu_si512((const void*)(ops + i)));
+    }
+    return (_mm512_cmpge_epu8_mask(most, _mm512_set1_epi8((char)BUSTER_WF_VI_OP)) & UINT64_C(0x0001000100010001)) != 0u;
+}
+
+// Four ops, with NOPs for the vector instructions, whose last 8 bytes stay: the lanes get them from here.
+static inline __attribute__((always_inline)) __m512i wf_opt_enc_blank_four(__m512i four)
+{
+    const __m512i op = _mm512_and_si512(four, _mm512_set1_epi32(0xFF));
+    const uint32_t vectors = _mm512_mask_cmpge_epu32_mask((__mmask16)0x1111u, op, _mm512_set1_epi32(BUSTER_WF_VI_OP));
+    return _mm512_mask_mov_epi32(four, (__mmask16)(vectors * 3u), _mm512_setzero_si512());
+}
+
+// The job's ops, blank where a vector instruction is. OUT has room for four more.
+static __attribute__((noinline)) void wf_opt_enc_blank(const WfOptPhysMop* restrict ops, uint32_t n, WfOptPhysMop* restrict out)
+{
+    for (uint32_t i = 0u; i < (n & ~3u); i += 4u)
+    {
+        _mm512_storeu_si512((void*)(out + i), wf_opt_enc_blank_four(_mm512_loadu_si512((const void*)(ops + i))));
+    }
+    _mm512_storeu_si512((void*)(out + (n & ~3u)), wf_opt_enc_blank_four(wf_opt_enc_last_ops(ops, n)));
+}
+
+// Entry INST of a table of 256 bytes; UPPER has the entries from 128 on.
+static inline __attribute__((always_inline)) __m512i wf_opt_enc_by_inst(const uint8_t* table, __m512i inst, __mmask64 upper)
+{
+    const __m512i lo = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)table), inst, _mm512_load_si512((const void*)(table + 64)));
+    const __m512i hi = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)(table + 128)), inst, _mm512_load_si512((const void*)(table + 192)));
+    return _mm512_mask_mov_epi8(lo, upper, hi);
+}
+
+// The bytes in which a bit of WANT is not in HAVE.
+static inline __attribute__((always_inline)) __mmask64 wf_opt_enc_lacks(__m512i want, __m512i have)
+{
+    const __m512i missing = _mm512_andnot_si512(have, want);
+    return _mm512_test_epi8_mask(missing, missing);
+}
+
+// The class of each register, by its number's upper half.
+static inline __attribute__((always_inline)) __m512i wf_opt_enc_class(__m512i class_of, __m512i reg)
+{
+    return _mm512_shuffle_epi8(class_of, _mm512_and_si512(_mm512_srli_epi16(reg, 4), _mm512_set1_epi8(0x0F)));
+}
+
+// 16 bytes that each say whether the job's processor has a feature, for a lookup by _mm512_shuffle_epi8.
+static __m512i wf_opt_enc_features(uint64_t isa)
+{
+    uint8_t have[16] = { 0u };
+    have[WF_VF_F] = (isa & BUSTER_WF_ISA_AVX512F) != 0u ? 0xFFu : 0u;
+    have[WF_VF_BW] = (isa & BUSTER_WF_ISA_AVX512BW) != 0u ? 0xFFu : 0u;
+    have[WF_VF_DQ] = (isa & BUSTER_WF_ISA_AVX512DQ) != 0u ? 0xFFu : 0u;
+    have[WF_VF_VBMI] = (isa & BUSTER_WF_ISA_AVX512VBMI) != 0u ? 0xFFu : 0u;
+    have[WF_VF_VBMI2] = (isa & BUSTER_WF_ISA_AVX512VBMI2) != 0u ? 0xFFu : 0u;
+    return _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(const void*)have));
+}
+
+// The same for the VEX forms: enum WfOptViVex's features times 2, plus 1 for 32 bytes.
+static __m512i wf_opt_enc_vex_features(uint64_t isa)
+{
+    const uint8_t avx = (isa & BUSTER_WF_ISA_AVX) != 0u ? 0xFFu : 0u;
+    const uint8_t avx2 = (isa & BUSTER_WF_ISA_AVX2) != 0u ? 0xFFu : 0u;
+    const uint8_t fma = (isa & BUSTER_WF_ISA_FMA) != 0u ? 0xFFu : 0u;
+    const uint8_t have[16] = { avx, avx, avx, avx2, avx2, avx2, fma, fma };
+    return _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(const void*)have));
+}
+
+// The second pass over a job with vector instructions, whose other ops wf_opt_enc_lanes has done: the vector instructions'
+// bytes go into the lanes, and then every op gets its offset again.
+static __attribute__((noinline)) void wf_opt_enc_vectors(const WfOptEncJob* job, WfOptEncWork* w, WfOptEncResult* res)
+{
+    const uint32_t n = job->op_count;
+    uint32_t* const restrict op_off = w->op_off;
+    const __m512i have = wf_opt_enc_features(job->isa);
+    const __m512i have_vex = wf_opt_enc_vex_features(job->isa);
+    const __mmask64 have_short = (job->isa & BUSTER_WF_ISA_AVX512VL) != 0u ? ~(__mmask64)0u : (__mmask64)0u;
+
+    // Byte B of op K of 8 (two vectors) at 8 B + K.
+    const __m512i columns = _mm512_add_epi8(_mm512_set1_epi64(INT64_C(0x7060504030201000)),
+                                            _mm512_mullo_epi64(_mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7), _mm512_set1_epi64(INT64_C(0x0101010101010101))));
+    const __m512i even32 = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+    // By a width's upper half: the bit that says in a prefix that there is a form of this length. By its lower half: a mask's
+    // size as a power of two, or 0x80.
+    const __m512i length_bit = _mm512_broadcast_i32x4(_mm_setr_epi8(0, WF_VP_16, WF_VP_32, 0, (char)WF_VP_64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    const __m512i mask_size = _mm512_broadcast_i32x4(_mm_setr_epi8(-128, 0, 1, -128, 2, -128, -128, -128, 3, -128, -128, -128, -128, -128, -128, -128));
+    // By a register's upper half: its class, one bit.
+    const __m512i class_of = _mm512_broadcast_i32x4(_mm_setr_epi8(BUSTER_WF_VC_G, BUSTER_WF_VC_V, BUSTER_WF_VC_K, BUSTER_WF_VC_V, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i b01 = _mm512_set1_epi8(0x01);
+    const __m512i b02 = _mm512_set1_epi8(0x02);
+    const __m512i b03 = _mm512_set1_epi8(0x03);
+    const __m512i b04 = _mm512_set1_epi8(0x04);
+    const __m512i b05 = _mm512_set1_epi8(0x05);
+    const __m512i b07 = _mm512_set1_epi8(0x07);
+    const __m512i b08 = _mm512_set1_epi8(0x08);
+    const __m512i b0f = _mm512_set1_epi8(0x0F);
+    const __m512i b10 = _mm512_set1_epi8(0x10);
+    const __m512i b20 = _mm512_set1_epi8(0x20);
+    const __m512i b28 = _mm512_set1_epi8(0x28);
+    const __m512i b38 = _mm512_set1_epi8(0x38);
+    const __m512i b40 = _mm512_set1_epi8(0x40);
+    const __m512i b60 = _mm512_set1_epi8(0x60);
+    const __m512i b80 = _mm512_set1_epi8((char)0x80);
+    const __m512i bc0 = _mm512_set1_epi8((char)0xC0);
+    const __m512i bf8 = _mm512_set1_epi8((char)0xF8);
+
+    WfOptPhysMop last[BUSTER_WF_ENC_BATCH] __attribute__((aligned(64)));
+    int32_t scaled[BUSTER_WF_ENC_BATCH] __attribute__((aligned(64)));
+    uint32_t text = 0u;
+    uint32_t nrel = 0u;
+    uint64_t bad = 0u;
+    uint32_t b = 0u;
+    for (; b < n && bad == 0u; b += BUSTER_WF_ENC_BATCH)
+    {
+        const WfOptPhysMop* src = job->ops + b;
+        const uint32_t batch = b / BUSTER_WF_ENC_BATCH;
+        uint8_t* const lane = w->lanes + (size_t)batch * BUSTER_WF_ENC_LANE_BYTES;
+        uint8_t* const tails = lane + BUSTER_WF_ENC_LANE_COLUMNS * 64u;
+        if (n - b < BUSTER_WF_ENC_BATCH)
+        {
+            memset(last, 0, sizeof(last));
+            memcpy(last, src, (size_t)(n - b) * sizeof(WfOptPhysMop));
+            src = last;
+        }
+        __m512i col[8];
+        for (uint32_t k = 0u; k < 8u; k += 1u)
+        {
+            col[k] = _mm512_permutex2var_epi8(_mm512_loadu_si512((const void*)(src + 8u * k)), columns, _mm512_loadu_si512((const void*)(src + 8u * k + 4u)));
+        }
+        wf_opt_enc_transpose(col);
+        __m512i m_lo = _mm512_load_si512((const void*)(lane + 448u));
+        __m512i m_hi = _mm512_load_si512((const void*)(lane + 512u));
+        const __mmask64 k_vi = _mm512_cmpge_epu8_mask(col[0], bc0);
+        if (k_vi != 0u)
+        {
+            const __m512i width = col[1];
+            const __m512i cs = col[2];
+            const __m512i flags = col[3];
+            const __m512i inst = _mm512_ternarylogic_epi32(bc0, cs, col[0], 0xCA);
+            const __mmask64 upper = _mm512_movepi8_mask(inst);
+            const __m512i opcodes = wf_opt_enc_by_inst(wf_enc_vi_opcode, inst, upper);
+            const __m512i prefix = wf_opt_enc_by_inst(wf_enc_vi_prefix, inst, upper);
+            const __m512i vex = wf_opt_enc_by_inst(wf_enc_vi_vex, inst, upper);
+            const __m512i routes = wf_opt_enc_by_inst(wf_enc_vi_routes, inst, upper);
+            const __m512i classes = wf_opt_enc_by_inst(wf_enc_vi_classes, inst, upper);
+            const __m512i memory = wf_opt_enc_by_inst(wf_enc_vi_memory, inst, upper);
+            const __m512i rest = wf_opt_enc_by_inst(wf_enc_vi_rest, inst, upper);
+
+            const __mmask64 k_mem = _mm512_mask_test_epi8_mask(k_vi, flags, b02);
+            const __mmask64 k_sym = _mm512_mask_test_epi8_mask(k_mem, flags, b04);
+            const __mmask64 k_not_reg = _mm512_mask_test_epi8_mask(k_mem, flags, b08);
+            const __mmask64 k_tpoff = k_sym & k_not_reg;
+            const __mmask64 k_rip = k_sym & ~k_tpoff;
+            const __mmask64 k_frame = k_not_reg & ~k_tpoff;
+            const __mmask64 k_repeat = _mm512_test_epi8_mask(flags, b01);
+            const __mmask64 k_imm = _mm512_test_epi8_mask(rest, b10);
+            const __mmask64 k_lanes = _mm512_test_epi8_mask(routes, b40);
+
+            // The operands. An instruction whose result is a register in ModRM.rm stores the value in idx instead when there is
+            // a memory operand, at src0 and src1. An operand that isn't there is 0x80.
+            const __m512i dst = _mm512_min_epu8(col[4], b80);
+            const __m512i src0 = _mm512_min_epu8(col[5], b80);
+            const __m512i src1 = _mm512_min_epu8(col[6], b80);
+            const __m512i idx = _mm512_min_epu8(col[7], b80);
+            const __mmask64 k_r0 = _mm512_test_epi8_mask(routes, b01);
+            const __mmask64 k_r1 = _mm512_test_epi8_mask(routes, b02);
+            const __mmask64 k_m0 = _mm512_test_epi8_mask(routes, b04);
+            const __mmask64 k_m1 = _mm512_test_epi8_mask(routes, b08);
+            const __mmask64 k_v0 = _mm512_test_epi8_mask(routes, b10);
+            const __mmask64 k_v1 = _mm512_test_epi8_mask(routes, b20);
+            const __mmask64 k_to_mem = k_mem & ~(k_m0 | k_m1);
+            const __mmask64 k_no_reg = ~(k_r0 | k_r1);
+            __m512i reg = _mm512_mask_blend_epi8(k_r1, _mm512_maskz_mov_epi8(k_r0, dst), _mm512_mask_blend_epi8(k_r0, src0, idx));
+            reg = _mm512_mask_mov_epi8(reg, k_to_mem, idx);
+            __m512i rm = _mm512_mask_blend_epi8(k_m1, _mm512_mask_blend_epi8(k_m0 | k_to_mem, dst, src0), _mm512_mask_blend_epi8(k_m0, src1, idx));
+            __m512i vvvv = _mm512_mask_blend_epi8(k_v1, _mm512_maskz_mov_epi8(k_v0, dst), _mm512_mask_blend_epi8(k_v0, src0, src1));
+            const __m512i index = _mm512_mask_blend_epi8(k_m1, src1, _mm512_mask_blend_epi8(k_m0, idx, b80));
+            const __mmask64 k_no_base = _mm512_mask_test_epi8_mask(k_tpoff, rm, b80);
+            const __m512i base = _mm512_mask_mov_epi8(rm, k_rip | k_frame | k_no_base, b05);
+            const __mmask64 k_index = _mm512_mask_testn_epi8_mask(k_mem, index, b80);
+
+            // Register classes. The numbers 40 to 47 have a mask's upper half, and are none.
+            const __mmask64 k_masks = _mm512_testn_epi8_mask(prefix, _mm512_set1_epi8((char)WF_VP_ALL)) & _mm512_testn_epi8_mask(vex, b60);
+            const __m512i want_v = _mm512_mask_blend_epi8(k_masks, _mm512_set1_epi8(BUSTER_WF_VC_V), _mm512_set1_epi8(BUSTER_WF_VC_K));
+            const __m512i want_index = _mm512_mask_blend_epi8(k_lanes, _mm512_set1_epi8(BUSTER_WF_VC_G), _mm512_set1_epi8(BUSTER_WF_VC_V));
+            uint64_t wrong = wf_opt_enc_lacks(_mm512_and_si512(classes, b07), wf_opt_enc_class(class_of, reg));
+            wrong |= ~k_mem & wf_opt_enc_lacks(_mm512_and_si512(_mm512_srli_epi16(classes, 3), b07), wf_opt_enc_class(class_of, rm));
+            wrong |= (k_v0 | k_v1) & wf_opt_enc_lacks(want_v, wf_opt_enc_class(class_of, vvvv));
+            wrong |= k_index & wf_opt_enc_lacks(want_index, wf_opt_enc_class(class_of, index));
+            wrong |= _mm512_mask_cmpneq_epi8_mask(k_mem, _mm512_and_si512(base, _mm512_set1_epi8((char)0xF0)), zero);
+            wrong |= _mm512_cmpeq_epi8_mask(_mm512_and_si512(dst, bf8), b28) | _mm512_cmpeq_epi8_mask(_mm512_and_si512(src0, bf8), b28);
+            wrong |= _mm512_cmpeq_epi8_mask(_mm512_and_si512(src1, bf8), b28) | _mm512_cmpeq_epi8_mask(_mm512_and_si512(idx, bf8), b28);
+
+            // Memory where there is none, or none where it is needed; an index that can't be; an immediate where the symbol is;
+            // and an instruction that overwrites its first operand in another register.
+            wrong |= _mm512_test_epi8_mask(classes, _mm512_mask_blend_epi8(k_mem, b40, b80));
+            wrong |= _mm512_mask_cmpeq_epi8_mask(k_index & ~k_lanes, index, b04) | (k_rip & k_index) | (k_lanes & ~k_index) | (k_sym & k_imm);
+            wrong |= _mm512_mask_cmpneq_epi8_mask(_mm512_movepi8_mask(routes), dst, src0);
+            wrong |= _mm512_testn_epi8_mask(classes, classes); // a number past the list's end
+
+            // Masks. A gather's destination is not its index.
+            const __m512i mask_reg = _mm512_and_si512(cs, b07);
+            const __m512i masking = _mm512_and_si512(_mm512_srli_epi16(memory, 6), b03);
+            const __mmask64 k_masked = _mm512_test_epi8_mask(cs, b07);
+            const __mmask64 k_zero = _mm512_test_epi8_mask(cs, b08);
+            const __mmask64 k_needed = _mm512_cmpeq_epi8_mask(masking, b02);
+            const __mmask64 k_never = _mm512_cmpeq_epi8_mask(masking, b03);
+            wrong |= (k_zero & (~k_masked | k_to_mem | _mm512_test_epi8_mask(masking, masking))) | (k_needed & ~k_masked) | (k_never & k_masked);
+            wrong |= _mm512_mask_cmpeq_epi8_mask(k_lanes & ~k_r1, reg, index);
+            wrong |= k_repeat & (~k_mem | _mm512_testn_epi8_mask(memory, b20));
+
+            // Which forms there are, by the length and the processor, and by the operands: VEX has no mask, no repeated element,
+            // no register from 16 on and no shift of memory by an immediate.
+            const __m512i length = _mm512_mask_mov_epi8(zero, _mm512_testn_epi8_mask(width, b0f), _mm512_shuffle_epi8(length_bit, _mm512_and_si512(_mm512_srli_epi16(width, 4), b0f)));
+            const __m512i size = _mm512_shuffle_epi8(mask_size, _mm512_min_epu8(width, b0f));
+            const __m512i sized = _mm512_permutexvar_epi8(_mm512_ternarylogic_epi32(_mm512_slli_epi16(_mm512_and_si512(rest, b07), 2), size, b03, 0xF8), _mm512_load_si512((const void*)wf_enc_vi_size));
+            const __mmask64 k_32 = _mm512_test_epi8_mask(length, b40);
+            const __m512i vex_family = _mm512_slli_epi16(_mm512_and_si512(vex, b03), 1);
+            const __m512i vex_feature = _mm512_mask_add_epi8(vex_family, k_32, vex_family, b01);
+            // Bit 4 of these is the fifth bit of a vector register's own number.
+            const __m512i high_reg = _mm512_and_si512(reg, _mm512_srli_epi16(reg, 1));
+            const __m512i high_rm = _mm512_and_si512(rm, _mm512_srli_epi16(rm, 1));
+            const __m512i high_v = _mm512_and_si512(vvvv, _mm512_srli_epi16(vvvv, 1));
+            const __m512i high_index = _mm512_and_si512(index, _mm512_srli_epi16(index, 1));
+            const __mmask64 k_high_rm = _mm512_mask_test_epi8_mask(~k_mem, high_rm, b10);
+            const __mmask64 k_high_index = _mm512_mask_test_epi8_mask(k_mem, high_index, b10);
+            const __mmask64 k_shift_mem = k_mem & k_v0 & ~k_v1;
+            const __mmask64 k_wide_only = k_masked | k_zero | k_repeat | _mm512_test_epi8_mask(high_reg, b10) | k_high_rm |
+                                          _mm512_test_epi8_mask(high_v, b10) | k_high_index | k_shift_mem;
+            const __mmask64 k_has_vex = _mm512_test_epi8_mask(_mm512_and_si512(vex, b60), length) & _mm512_test_epi8_mask(_mm512_shuffle_epi8(have_vex, vex_feature), b80);
+            const __mmask64 k_has_mask_op = k_masks & _mm512_testn_epi8_mask(size, b80) &
+                                            _mm512_test_epi8_mask(_mm512_shuffle_epi8(have, _mm512_and_si512(_mm512_srli_epi16(sized, 4), b0f)), b80);
+            const __mmask64 k_shorter = _mm512_mask_testn_epi8_mask(_mm512_test_epi8_mask(prefix, b80), length, b80);
+            const __mmask64 k_can_evex = _mm512_test_epi8_mask(_mm512_and_si512(prefix, _mm512_set1_epi8((char)WF_VP_ALL)), length) &
+                                         _mm512_test_epi8_mask(_mm512_shuffle_epi8(have, _mm512_and_si512(_mm512_srli_epi16(rest, 5), b07)), b80) & (have_short | ~k_shorter);
+            const __mmask64 k_can_vex = (k_has_vex & ~k_wide_only) | k_has_mask_op;
+
+            // The displacement, and what is left of it in units of an EVEX memory operand.
+            __m512i tail[8];
+            __m512i disp[4];
+            __m512i units[4];
+            __mmask16 whole[4];
+            for (uint32_t k = 0u; k < 8u; k += 1u)
+            {
+                tail[k] = _mm512_load_si512((const void*)(tails + (size_t)k * 64u));
+            }
+            const __m512i w_evex = _mm512_and_si512(prefix, b10);
+            const __m512i length_log = _mm512_and_si512(_mm512_srli_epi16(length, 6), b03);
+            __m512i unit = _mm512_and_si512(memory, b0f);
+            unit = _mm512_mask_add_epi8(unit, _mm512_test_epi8_mask(memory, b10), unit, length_log);
+            unit = _mm512_mask_mov_epi8(unit, k_repeat, _mm512_or_si512(b02, _mm512_srli_epi16(w_evex, 4)));
+            const __m128i unit_of[4] = { _mm512_castsi512_si128(unit), _mm512_extracti32x4_epi32(unit, 1), _mm512_extracti32x4_epi32(unit, 2), _mm512_extracti32x4_epi32(unit, 3) };
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                const __m512i count = _mm512_cvtepu8_epi32(unit_of[k]);
+                disp[k] = _mm512_permutex2var_epi32(tail[2u * k], even32, tail[2u * k + 1u]);
+                units[k] = _mm512_srav_epi32(disp[k], count);
+                whole[k] = _mm512_cmpeq_epi32_mask(_mm512_sllv_epi32(units[k], count), disp[k]);
+                _mm512_store_si512((void*)(scaled + 16u * k), units[k]);
+            }
+            const __m512i base7 = _mm512_and_si512(base, b07);
+            const __mmask64 k_disp0 = wf_opt_enc_mask(_mm512_testn_epi32_mask(disp[0], disp[0]), _mm512_testn_epi32_mask(disp[1], disp[1]), _mm512_testn_epi32_mask(disp[2], disp[2]), _mm512_testn_epi32_mask(disp[3], disp[3]));
+            const __mmask64 k_d0 = _mm512_mask_cmpneq_epi8_mask(k_mem & k_disp0 & ~k_tpoff, base7, b05);
+            const __mmask64 k_vex_d8 = k_mem & wf_opt_enc_fits8(disp) & ~(k_d0 | k_sym);
+            const __mmask64 k_evex_d8 = k_mem & wf_opt_enc_fits8(units) & wf_opt_enc_mask(whole[0], whole[1], whole[2], whole[3]) & ~(k_d0 | k_sym);
+
+            // EVEX where VEX can't be, and where its shorter displacement outweighs its longer prefix.
+            const __mmask64 k_evex = ~k_can_vex | (k_can_evex & k_evex_d8 & ~k_vex_d8);
+            wrong |= k_evex & ~k_can_evex;
+            const __mmask64 k_d8 = (k_evex & k_evex_d8) | (~k_evex & k_vex_d8);
+            const __mmask64 k_d32 = k_mem & ~(k_d0 | k_d8);
+            const __mmask64 k_sib = ((k_index | _mm512_mask_cmpeq_epi8_mask(k_mem, base7, b04)) & ~k_rip) | k_no_base;
+
+            // The prefix's fields.
+            __m512i pp = _mm512_and_si512(_mm512_srli_epi16(_mm512_mask_blend_epi8(k_evex, vex, prefix), 2), b03);
+            pp = _mm512_mask_mov_epi8(pp, k_masks, _mm512_and_si512(sized, b03));
+            __mmask64 k_w = (k_evex & _mm512_test_epi8_mask(prefix, b10)) | (~k_evex & _mm512_test_epi8_mask(vex, b10));
+            k_w = (k_w & ~k_masks) | (k_masks & _mm512_test_epi8_mask(sized, b04));
+            const __m512i map = _mm512_and_si512(prefix, b03);
+
+            // Two sources trade places, and a move becomes its other form, where that saves VEX a byte: the two-byte prefix has
+            // no bit for a register ModRM.rm from 8 on.
+            const __mmask64 k_two = ~(k_evex | k_w) & _mm512_cmpeq_epi8_mask(map, b01);
+            const __mmask64 k_high_m = _mm512_mask_test_epi8_mask(k_two & ~k_mem, rm, b08);
+            const __mmask64 k_swap = _mm512_mask_testn_epi8_mask(k_high_m & _mm512_movepi8_mask(vex), vvvv, b08);
+            const __mmask64 k_turn = _mm512_mask_testn_epi8_mask(_mm512_mask_cmpeq_epi8_mask(k_high_m, classes, _mm512_set1_epi8((char)WF_VS_MOV_C)), reg, b08);
+            const __m512i old_rm = rm;
+            rm = _mm512_mask_mov_epi8(_mm512_mask_mov_epi8(rm, k_swap, vvvv), k_turn, reg);
+            vvvv = _mm512_mask_mov_epi8(vvvv, k_swap, old_rm);
+            reg = _mm512_mask_mov_epi8(reg, k_turn, old_rm);
+            __m512i opcode = _mm512_mask_add_epi8(opcodes, k_turn, opcodes, b10);
+            opcode = _mm512_mask_add_epi8(opcode, k_masks & _mm512_test_epi8_mask(sized, b08), opcode, b01);
+
+            // The bits of registers, as EVEX's first byte has them: R, X, B and the reg field's fifth. All are stored inverted.
+            const __m512i low_rm = _mm512_mask_mov_epi8(rm, k_mem, base);
+            __m512i rxb = _mm512_ternarylogic_epi32(_mm512_slli_epi16(_mm512_and_si512(reg, b08), 4), _mm512_slli_epi16(_mm512_and_si512(low_rm, b08), 2), _mm512_and_si512(high_reg, b10), 0xFE);
+            rxb = _mm512_mask_add_epi8(rxb, _mm512_mask_test_epi8_mask(k_index, index, b08) | k_high_rm, rxb, b40);
+            const __mmask64 k_short_vex = k_two & _mm512_testn_epi8_mask(rxb, b60);
+            const __m512i nv = _mm512_slli_epi16(_mm512_andnot_si512(vvvv, b0f), 3);
+            const __m512i evex1 = _mm512_or_si512(_mm512_xor_si512(rxb, _mm512_set1_epi8((char)0xF0)), map);
+            const __m512i vex1 = _mm512_or_si512(_mm512_xor_si512(rxb, _mm512_set1_epi8((char)0xE0)), map);
+            const __m512i w_bit = _mm512_maskz_mov_epi8(k_w, b80);
+            const __m512i evex2 = _mm512_ternarylogic_epi32(_mm512_or_si512(nv, w_bit), pp, b04, 0xFE);
+            const __mmask64 k_high_v = _mm512_test_epi8_mask(high_v, b10) | k_high_index;
+            __m512i evex3 = _mm512_ternarylogic_epi32(_mm512_slli_epi16(_mm512_and_si512(cs, b08), 4), _mm512_slli_epi16(length_log, 5), mask_reg, 0xFE);
+            evex3 = _mm512_mask_add_epi8(evex3, k_repeat, evex3, b10);
+            evex3 = _mm512_mask_add_epi8(evex3, ~k_high_v, evex3, b08);
+            const __mmask64 k_long = (k_32 & ~k_masks) | (k_masks & _mm512_test_epi8_mask(rest, b08));
+            const __m512i vex2 = _mm512_ternarylogic_epi32(nv, pp, _mm512_maskz_mov_epi8(k_long, b04), 0xFE);
+            const __m512i vex_r = _mm512_andnot_si512(rxb, b80);
+
+            // ModRM and SIB.
+            __m512i mod = _mm512_mask_mov_epi8(bc0, k_mem, zero);
+            mod = _mm512_mask_mov_epi8(mod, k_d8, b40);
+            mod = _mm512_mask_mov_epi8(mod, k_d32 & ~(k_rip | k_no_base), b80);
+            const __m512i reg3 = _mm512_and_si512(_mm512_slli_epi16(_mm512_and_si512(_mm512_mask_blend_epi8(k_no_reg, reg, rest), b07), 3), b38);
+            const __m512i rm3 = _mm512_and_si512(low_rm, b07);
+            const __m512i modrm = _mm512_ternarylogic_epi32(mod, reg3, _mm512_mask_mov_epi8(rm3, k_sib, b04), 0xFE);
+            const __m512i index3 = _mm512_mask_mov_epi8(b20, k_index, _mm512_and_si512(_mm512_slli_epi16(index, 3), b38));
+            const __m512i scale = _mm512_maskz_mov_epi8(k_index, _mm512_and_si512(_mm512_slli_epi16(cs, 2), bc0));
+            const __m512i sib = _mm512_ternarylogic_epi32(scale, index3, base7, 0xFE);
+
+            // The bytes there are, and the lanes.
+            const __mmask64 k_modrm = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(0x3F));
+            __m512i head = _mm512_mask_blend_epi8(k_short_vex, _mm512_set1_epi8(0x1E), _mm512_set1_epi8(0x1C));
+            head = _mm512_mask_mov_epi8(head, k_evex, _mm512_set1_epi8(0x1F));
+            head = _mm512_mask_add_epi8(head, k_modrm, head, b20);
+            head = _mm512_mask_add_epi8(head, k_sib, head, b40);
+            __m512i end = _mm512_maskz_mov_epi8(k_imm, _mm512_mask_blend_epi8(k_mem, b01, b10));
+            end = _mm512_mask_add_epi8(end, k_d8, end, b01);
+            end = _mm512_mask_add_epi8(end, k_d32, end, b0f);
+            m_lo = _mm512_mask_mov_epi8(m_lo, k_vi, head);
+            m_hi = _mm512_mask_mov_epi8(m_hi, k_vi, end);
+            const __m512i bytes[7] = {
+                _mm512_set1_epi8(0x62),
+                _mm512_mask_blend_epi8(k_evex, _mm512_set1_epi8((char)0xC4), evex1),
+                _mm512_mask_mov_epi8(_mm512_mask_blend_epi8(k_evex, vex1, evex2), k_short_vex, _mm512_set1_epi8((char)0xC5)),
+                _mm512_mask_blend_epi8(k_evex, _mm512_or_si512(vex2, _mm512_mask_blend_epi8(k_short_vex, w_bit, vex_r)), evex3),
+                opcode,
+                modrm,
+                sib,
+            };
+            for (uint32_t c = 0u; c < 7u; c += 1u)
+            {
+                uint8_t* const at = lane + (size_t)c * 64u;
+                _mm512_store_si512((void*)at, _mm512_mask_mov_epi8(_mm512_load_si512((const void*)at), k_vi, bytes[c]));
+            }
+            _mm512_store_si512((void*)(lane + 448u), m_lo);
+            _mm512_store_si512((void*)(lane + 512u), m_hi);
+            const uint64_t shortened = k_vi & k_evex & k_d8;
+            for (uint32_t k = 0u; k < 8u && shortened != 0u; k += 1u)
+            {
+                const __mmask16 low = (__mmask16)_pdep_u32((uint32_t)(shortened >> (8u * k)) & 0xFFu, 0x5555u);
+                const __m512i in_units = _mm512_cvtepu32_epi64(_mm256_load_si256((const __m256i*)(const void*)(scaled + 8u * k)));
+                _mm512_store_si512((void*)(tails + (size_t)k * 64u), _mm512_mask_mov_epi32(tail[k], low, in_units));
+            }
+            w->batch_rm[batch] |= k_vi & k_sym;
+            nrel += (uint32_t)__builtin_popcountll(k_vi & k_sym);
+            bad = wrong & k_vi;
+        }
+
+        // Offsets, as in the loop above.
+        const __m512i len = _mm512_add_epi8(_mm512_popcnt_epi8(m_lo), _mm512_popcnt_epi8(m_hi));
+        const __m512i s1 = _mm512_add_epi8(len, _mm512_bslli_epi128(len, 1));
+        const __m512i s2 = _mm512_add_epi8(s1, _mm512_bslli_epi128(s1, 2));
+        const __m512i s4 = _mm512_add_epi8(s2, _mm512_bslli_epi128(s2, 4));
+        const __m512i ends = _mm512_add_epi8(s4, _mm512_bslli_epi128(s4, 8));
+        const __m128i sixteen[4] = { _mm512_castsi512_si128(ends), _mm512_extracti32x4_epi32(ends, 1), _mm512_extracti32x4_epi32(ends, 2), _mm512_extracti32x4_epi32(ends, 3) };
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            _mm512_storeu_si512((void*)(op_off + b + 16u * k + 1u), _mm512_add_epi32(_mm512_cvtepu8_epi32(sixteen[k]), _mm512_set1_epi32((int)text)));
+            text += (uint32_t)_mm_extract_epi8(sixteen[k], 15);
+        }
+    }
+    if (bad != 0u)
+    {
+        res->status = WF_ENC_ERR_OP;
+        res->fail_op = b - BUSTER_WF_ENC_BATCH + (uint32_t)__builtin_ctzll(bad);
+    }
+    else
+    {
+        res->bytes = text;
+        res->reloc_count += nrel;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Branch relaxation
 // ---------------------------------------------------------------------------
 
 // Branches before op at.
@@ -875,7 +1402,7 @@ static __attribute__((noinline)) void wf_opt_enc_relax(WfOptEncWork* w, WfOptEnc
 }
 
 // ---------------------------------------------------------------------------
-// 4. Lanes to text
+// 5. Lanes to text
 // ---------------------------------------------------------------------------
 
 static __attribute__((noinline)) void wf_opt_enc_pack(const WfOptEncJob* job, const WfOptEncWork* w, uint32_t nbr)
@@ -965,7 +1492,7 @@ static __attribute__((noinline)) void wf_opt_enc_places(const WfOptEncJob* job, 
 }
 
 // ---------------------------------------------------------------------------
-// 5. One job
+// 6. One job
 // ---------------------------------------------------------------------------
 
 static WfOptEncResult wf_opt_enc_job(const WfOptEncJob* job, WfOptEncWork* w)
@@ -978,7 +1505,21 @@ static WfOptEncResult wf_opt_enc_job(const WfOptEncJob* job, WfOptEncWork* w)
     }
     else
     {
-        wf_opt_enc_lanes(job, w, &res);
+        if (wf_opt_enc_has_vectors(job->ops, job->op_count))
+        {
+            WfOptEncJob others = *job;
+            others.ops = w->plain;
+            wf_opt_enc_blank(job->ops, job->op_count, w->plain);
+            wf_opt_enc_lanes(&others, w, &res);
+            if (res.status == WF_ENC_OK)
+            {
+                wf_opt_enc_vectors(job, w, &res);
+            }
+        }
+        else
+        {
+            wf_opt_enc_lanes(job, w, &res);
+        }
         if (res.status == WF_ENC_OK)
         {
             const uint32_t failed = wf_opt_enc_branches(job, w);

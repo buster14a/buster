@@ -13899,6 +13899,15 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
                 wf_fail_cold(eng, "_Pragma(\"pack\") inside a declaration or expression is not supported");
             }
         }
+#if BUSTER_WF_OPT
+        else if (kw_len == 4u && memcmp(src + kw_s, "STDC", 4u) == 0)
+        {
+            // As the directive's (#6124). Elsewhere than between declarations and statements it is an error in C, and ignored here.
+            const uint32_t scode = wf_opt_pragma_stdc_code_cold(eng, k, qe);
+            const bool placed = prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE || prev_kind == WF_TOK_PRAGMA_PACK;
+            code = scode != 0u && placed ? scode : UINT32_MAX;
+        }
+#endif
         else if ((kw_len == 4u && memcmp(src + kw_s, "once", 4u) == 0) ||
                  (kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
                  (kw_len == 9u && memcmp(src + kw_s, "pop_macro", 9u) == 0))

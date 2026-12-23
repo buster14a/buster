@@ -2287,7 +2287,7 @@ static void foreign_driver_test_strings_kinds(ForeignTestTally* tally, const cha
             .merged = true,
         },
         {
-            .name = "strings_pie_unasked",
+            .name = "strings_pie_kept",
             .kind = "-pie",
             .option = "--no-merge-strings",
             .object = FOREIGN_DRIVER_TEST_STRINGS_PC,
@@ -2323,7 +2323,7 @@ static void foreign_driver_test_strings_kinds(ForeignTestTally* tally, const cha
 
 static void foreign_driver_test_strings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
-    for (uint32_t mode = 0; mode < 5; mode += 1)
+    for (uint32_t mode = 0; mode < 6; mode += 1)
     {
         char name[64];
         char* arguments[4];
@@ -2333,7 +2333,7 @@ static void foreign_driver_test_strings(ForeignTestTally* tally, const char* dir
         if (mode >= 4)
         {
             arguments[count++] = (char*)"--gc-sections";
-            arguments[count++] = (char*)"--merge-strings";
+            arguments[count++] = (char*)(mode == 4 ? "--merge-strings" : "--no-merge-strings");
         }
         else if (mode != 0)
         {
@@ -2348,7 +2348,7 @@ static void foreign_driver_test_strings(ForeignTestTally* tally, const char* dir
         uint64_t second = 0;
         const bool named = foreign_driver_test_string_values(bytes, &first, &second);
         foreign_test_expect(tally, named, "driver emits both relocated string addresses", name);
-        foreign_test_expect(tally, named && ((first == second) == (mode == 1 || mode >= 3)), "last string option controls pooling, initially disabled", name);
+        foreign_test_expect(tally, named && ((first == second) == (mode != 2 && mode != 5)), "last string option controls pooling, initially enabled", name);
     }
     // Instructions' PC-relative references, by the strings' own symbols, move with them.
     for (uint32_t merged = 0; merged < 2; merged += 1)

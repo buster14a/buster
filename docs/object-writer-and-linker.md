@@ -3623,8 +3623,9 @@ are retained in [the GC measurement directory](https://github.com/buster14a/bust
 
 #### Pooling CIEs
 
-Every object repeats the few CIEs its compiler gives its FDEs. With
-`--dedup-unwind` (`ExecutableOptions.pool_cies`) the writer leaves out all but
+Every object repeats the few CIEs its compiler gives its FDEs. By default
+(`--dedup-unwind`, `ExecutableOptions.pool_cies`;
+[#5841](https://github.com/buster14a/buster/issues/5841)) the writer leaves out all but
 the first of those that are alike, the same bytes and the same fixups, and
 points the others' FDEs to it, as lld, mold and GNU ld do
 ([#5897](https://github.com/buster14a/buster/issues/5897), from the
@@ -3650,8 +3651,8 @@ steps.
   output, when it has an absolute 64-bit field, which the loader relocates at
   the atom's address; when it has more than 8 CIEs, as `ld -r` merges them;
   and when a CIE's length isn't a multiple of 4.
-- **A scripted, a 32-bit and an `--emit-relocs` output keep every CIE**, and
-  `-r` refuses the option.
+- **A scripted, a 32-bit and an `--emit-relocs` output keep every CIE**, and so
+  does `-r`, which refuses the option.
 - **For `buster-ld`'s daemon** a captured write leaves the CIEs of each atom that
   lost one, with the places that its FDEs point to (`ExecutableCapture.cies`).
   An edit that keeps an object's CIEs is patched by the same runs (#5900).

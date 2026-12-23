@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path K-Enc: scalar x86-64 encoder and branch relaxation for WfOptPhysMop (#5829, #5520 M2).
+// Wavefront optimizing path K-Enc: x86-64 encoder and branch relaxation for WfOptPhysMop (#5829, #5520 M2).
 //
 // Producer and consumer:
 //   - Input: the machine ops of one or more functions in layout order, each of which is one instruction or none. B2
@@ -30,10 +30,15 @@
 //   - JMP and JCC: the target label in disp. JCC falls through to the next op.
 //   - Widths below 4 of MOV, ADD, SUB, AND, OR, XOR, MUL, SHL, NEG, NOT and CMOV compute in 32 bits: B2 leaves the
 //     bits above an i8's or i16's width undefined. Loads of 1 and 2 bytes zero-extend.
+//   - The ops from BUSTER_WF_VI_OP on are AVX, AVX-512 and mask instructions, whose fields c_wavefront_opt_vec.h has. Each
+//     takes the shortest of its VEX and EVEX forms that its operands and the job's isa allow. The other ops of such a job
+//     are encoded as in any job, so scalar floating point stays SSE.
 //
 // Contract: every op is either encoded exactly or refused with its index (WfOptEncStatus). An op that isn't one
 // instruction, a register of the wrong class, a missing operand, a width an op has no form for, and a two-address op
-// whose dst_reg isn't src0_reg are all refused, never encoded as something else.
+// whose dst_reg isn't src0_reg are all refused, never encoded as something else. So are vector instructions that isa lacks
+// and the forms that the processor refuses: zeroing without a mask, or where the result is a mask or in memory; a gather or
+// scatter without a mask; a gather into its own index; and one repeated element where there is none.
 //
 // Memory: ops may end at a page's end (the last batch goes through a buffer). out needs BUSTER_WF_ENC_OUT_SLACK writable
 // bytes past the function's last byte. Work buffers come from the caller's arena, 64-byte aligned.
@@ -41,6 +46,7 @@
 
 #include <buster/base.h>
 #include <buster/compiler/c_wavefront_opt_b2.h>
+#include <buster/compiler/c_wavefront_opt_vec.h>
 
 #define BUSTER_WF_ENC_OUT_SLACK 64u
 #define BUSTER_WF_ENC_BATCH 64u
@@ -117,6 +123,7 @@ struct WfOptEncJob
     uint32_t text_base;       // out's offset in its section, added to every relocation's offset
     WfOptEncReloc* relocs;
     uint32_t reloc_cap;
+    uint64_t isa;             // what vector instructions may need (BUSTER_WF_ISA_*)
 };
 
 typedef struct WfOptEncResult WfOptEncResult;
@@ -149,4 +156,5 @@ struct WfOptEncWork
     uint32_t* br_grow;  // bytes its long form adds; 0 for LEA_LABEL, which has one form
     uint32_t* br_cum;   // bytes the long branches before it add
     uint64_t* br_long;  // the long branches, one bit each
+    WfOptPhysMop* plain; // the ops of a job with vector instructions, which are NOPs here, until br_op to br_rank take its room
 };

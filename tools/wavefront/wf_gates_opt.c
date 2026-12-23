@@ -255,7 +255,7 @@ struct WfOptFallback
 };
 
 // The fixtures whose programs need calls expanded that the optimizing path doesn't expand yet (#6080).
-static const char* const wf_opt_unlinked[] = { "always_inline_c99", "always_inline_needed" };
+static const char* const wf_opt_unlinked[] = { "always_inline_c99", "always_inline_needed", "always_inline_scope" };
 
 static bool wf_opt_is_unlinked(const char* name, size_t len)
 {
@@ -288,6 +288,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "index_first", 1u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
+    { "pragma_in_body", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
@@ -295,6 +296,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vla_align", 1u, "", 0u },
+    { "vla_scope", 16u, "", 0u },
+    { "vla_types", 35u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
@@ -675,6 +679,24 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
     if (ok)
     {
         printf("  [self] functions refused in the last step leave the object as if they had never been optimized (#5829) PASS\n");
+    }
+    return ok;
+}
+
+// The pragma fixtures (#5303, #6124) with the optimizing driver: the symbols of weak.c, visibility_negative.c and body.c.
+static bool wf_opt_pragmas(const WfGateCfg* cfg)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_pragma.log", cfg->tmp_dir);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "pragma", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
+    if (ok)
+    {
+        printf("  [self] pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture pragma with buster-wf-opt -O2:\n");
+        wf_print_file_tail(log, 4096u);
     }
     return ok;
 }
@@ -1180,8 +1202,9 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
+    const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && values;
+    return verifies && records && room && diff && refusals && late && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,7 +1505,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 606u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 608u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.
@@ -1567,6 +1590,46 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
             fprintf(stderr, "[csmith] FAIL:\n");
             wf_print_file_tail(log, 8192u);
         }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Generated expressions and initializers
+// ---------------------------------------------------------------------------
+
+// buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
+// failure that is known has a line in tests/wavefront/gen/known.tsv. gcc is on the PATH, and only --only gen runs the gate.
+static bool wf_gate_gen(const WfGateCfg* cfg)
+{
+    static const char* const runs[][2] = {
+        { "init", "1..2000" },
+        { "expr", "1..6000" },
+    };
+    char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tools/wavefront/wf_gen.c", cfg->repo);
+    snprintf(bin, sizeof(bin), "%s/wf_gen", cfg->tmp_dir);
+    snprintf(known, sizeof(known), "%s/tests/wavefront/gen/known.tsv", cfg->repo);
+    snprintf(log, sizeof(log), "%s/gen.log", cfg->tmp_dir);
+    char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, "-lm", NULL };
+    char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
+    bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
+    for (uint32_t i = 0u; ok && i < sizeof(runs) / sizeof(runs[0]); i += 1u)
+    {
+        char* av[] = {
+            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--wf-cc", (char*)cfg->wf_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+        };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0;
+        if (ok)
+        {
+            wf_print_file_lines(log, "gen", "");
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[gen] FAIL:\n");
+        wf_print_file_tail(log, 8192u);
     }
     return ok;
 }

@@ -542,8 +542,8 @@ static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_obje
     }
 }
 
-// Each unit must be refused with a diagnostic that holds one of the words, and leave no object.
-static void wf_fx_refused(WfFx* fx, const char* const* units, uint32_t count, const char* const* words, uint32_t word_count)
+// Each unit must be refused with a diagnostic that holds one of the words, and leave no object. LEVEL is "" or an option more.
+static void wf_fx_refused(WfFx* fx, const char* level, const char* const* units, uint32_t count, const char* const* words, uint32_t word_count)
 {
     char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, src, "refuse.c");
@@ -554,7 +554,7 @@ static void wf_fx_refused(WfFx* fx, const char* const* units, uint32_t count, co
         const int n = snprintf(text, sizeof(text), "%s\n", units[i]);
         const bool written = n < (int)sizeof(text) && wf_write_text(src, text);
         (void)unlink(obj);
-        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", obj);
+        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", obj, level[0] != '\0' ? level : NULL);
         bool named = false;
         for (uint32_t w = 0u; w < word_count; w += 1u)
         {
@@ -580,7 +580,6 @@ static const char* const wf_fx_pragma_refused[] = {
     "int pw_h(void);\n#pragma weak pw_h",
     "int pw_z = 1;\n#pragma weak pw_alias = pw_z",
     "#pragma weak pw_s\nstatic int pw_s(void) { return 1; }\nint pw_t(void) { return pw_s(); }",
-    "int pw_b(void) {\n#pragma weak pw_q\nreturn 0; }\nint pw_q(void);",
     "int pw_e = 1 _Pragma(\"weak pw_r\") + 2;",
     "int pw_ve = 1 _Pragma(\"GCC visibility push(hidden)\") + 2;",
     "#pragma GCC visibility pop",
@@ -588,16 +587,20 @@ static const char* const wf_fx_pragma_refused[] = {
     "#pragma ms_struct on\nstruct pw_m { char c; int i : 3; };",
     "#pragma clang section bss = \"pw_bss\"\nint pw_c;",
     "#pragma clang attribute push (__attribute__((cold)), apply_to = function)\nvoid pw_f(void) {}\n#pragma clang attribute pop",
+    // Last, because the optimizer takes it: it reads a body's pragma in its place in the file (body.c, #6124).
+    "int pw_b(void) {\n#pragma weak pw_q\nreturn 0; }\nint pw_q(void);",
 };
 
 // weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected, internal,
 // default; nested) before declarations and definitions give clang's symbols (binding, visibility, defined or not), and
 // the program linked with each wavefront object prints clang's value. visibility_negative.c checks that malformed or
 // unknown visibility pragmas are ignored as clang ignores them, leaving the stack and symbols unchanged, in #pragma and
-// _Pragma forms.
-static void wf_fx_pragma(WfFx* fx)
+// _Pragma forms. With a LEVEL for the optimizer, body.c, whose pragmas are in function bodies (#6124), takes visibility.c's
+// place: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
+static void wf_fx_pragma(WfFx* fx, const char* level)
 {
-    static const char* const units[3] = { "weak", "visibility", "visibility_negative" };
+    const bool optimized = level[0] != '\0';
+    const char* const units[3] = { "weak", optimized ? "body" : "visibility", "visibility_negative" };
     wf_fx_program_control(fx);
     char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
@@ -611,7 +614,7 @@ static void wf_fx_pragma(WfFx* fx)
         snprintf(name, sizeof(name), "pragma/%s_main.c", units[i]);
         wf_fx_in(fx, main_c, name);
         if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-w", "-c", src, "-o", clang_o), units[i]) &&
-            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o), units[i]))
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o, optimized ? level : NULL), units[i]))
         {
             wf_fx_same_view(fx, units[i], clang_o, wf_o, WF_FX_SYMBOLS, "symbols");
             if (i < 2u && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "the harness"))
@@ -621,8 +624,9 @@ static void wf_fx_pragma(WfFx* fx)
         }
     }
     static const char* const words[2] = { "pragma", "_Pragma" };
-    wf_fx_refused(fx, wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), words, 2u);
-    printf("pragma fixtures: %u failures (weak.c, visibility.c and visibility_negative.c against clang, %u refused units)\n", fx->bad, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused));
+    const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused) - (optimized ? 1u : 0u);
+    wf_fx_refused(fx, level, wf_fx_pragma_refused, refused, words, 2u);
+    printf("pragma fixtures: %u failures (weak.c, %s.c and visibility_negative.c against clang, %u refused units)\n", fx->bad, units[1], refused);
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,7 +1319,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
-    wf_fx_refused(fx, wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
+    wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
 }
@@ -1338,7 +1342,7 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "sa_block", "static assertion failed: in block", "int main(void) { _Static_assert(1 == 2, \"in block\"); return 0; }" },
     { "sa_block_ok", NULL, "int main(void) { int a[7]; _Static_assert(sizeof a / sizeof *a == 7, \"in block\"); return 0; }" },
     { "sa_concat", "static assertion failed: two parts", "_Static_assert(0, \"two \" \"parts\");" },
-    { "sa_nonconst", "static assertion failed: nonconst", "int x;\n_Static_assert(x, \"nonconst\");" },
+    { "sa_nonconst", "not a constant in an integer constant expression: 'x'", "int x;\n_Static_assert(x, \"nonconst\");" },
     { "sa_nomsg_ok", NULL, "_Static_assert(1);" },
     { "undecl_var", "use of undeclared identifier 'y'", "int main(void) { y = 5; return y; }" },
     { "undecl_init", "use of undeclared identifier 'y'", "int *p = &y;" },
@@ -2086,7 +2090,7 @@ static int wf_fx_main(int argc, char** argv)
         wf_fx_out(&fx, fx.log, "log.txt");
         switch (suite)
         {
-            case 0u: wf_fx_pragma(&fx); break;
+            case 0u: wf_fx_pragma(&fx, fx.extra); break;
             case 1u: wf_fx_cond(&fx); break;
             case 2u: wf_fx_attributes(&fx); break;
             case 3u: wf_fx_diag(&fx); break;

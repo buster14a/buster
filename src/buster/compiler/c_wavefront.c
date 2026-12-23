@@ -2164,6 +2164,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->stmt_expr = NULL;
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
+    eng->cleanup_base = 0u;
+    eng->vm_eval = false;
+    eng->vm_effects = false;
+    eng->vm_params = false;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
@@ -7257,6 +7261,10 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->stmt_expr = NULL;
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
+    eng->cleanup_base = 0u;
+    eng->vm_eval = false;
+    eng->vm_effects = false;
+    eng->vm_params = false;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;

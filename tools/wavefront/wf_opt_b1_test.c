@@ -242,7 +242,7 @@ static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterp
     bool ok = pair != NULL && code.outs != NULL;
     if (ok)
     {
-        b2x_open(pair, mod, &code, UINT64_C(1000000000));
+        b2x_open(pair, mod, &code, BUSTER_WF_INTERP_VA_OBJ_BASE, UINT64_C(1000000000));
         const enum B2xVerdict v = b2x_run_program(pair, wf_opt_mod_find_sym(mod, "main", 4u), args, argc);
         ok = v == B2X_IR_STOPPED || (compiled && v == B2X_MATCH);
         if (!ok)
@@ -1384,7 +1384,22 @@ static bool b1_run_refusals(void)
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
         "int k_builtin(unsigned v) { __builtin_prefetch(&v); return __builtin_popcount(v); }\n"
         "int k_vla(int n) { int a[n]; a[0] = n; return a[0]; }\n"
+        "int k_vla_goto(int n) { int a[n]; a[0] = 0; more: a[0]++; if (a[0] < n) goto more; return a[0]; }\n"
+        "int k_vla_block(int n) { int s = 1; if (n > 3) { s++; { int a[n]; a[0] = s; s += a[0]; } } while (n--) { s++; } return s; }\n"
+        "int r_vla_do(int n) { int s = 0; do if (n > 3) { int a[n]; a[0] = s; s += a[0]; } while (n--); return s; }\n"
+        "int r_vla_while(int n) { int s = 0; while (n--) { s++; { int a[n + 1]; a[0] = s; s += a[0]; } } return s; }\n"
+        "int r_vla_else(int n) { int s = 0; for (; n--;) if (n > 3) s++; else { int a[n + 1]; a[0] = s; s += a[0]; } return s; }\n"
+        "int r_vla_clause(int n) { int s = 0; for (int a[n], i = 0; i < n; i++) { a[i] = i; s += a[i]; } return s; }\n"
+        "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
+        "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
+        "int r_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2]; }\n"
+        "int r_vla_block(int n) { int s = 0; for (int i = 0; i < n; i++) { int a[n]; a[0] = i; s += a[0]; } return s; }\n"
+        "int r_vla_goto(int n) { int i = 0; again:; int a[n]; a[0] = i; if (i++ < n) goto again; return a[0]; }\n"
+        "void *r_vla_address(int n) { int a[n]; a[0] = 1; return &a; }\n"
+        "int r_vla_typeof(int n) { int a[n]; a[0] = 1; return sizeof(__typeof__(a)); }\n"
+        "int r_vla_parameter(int n, int a[n][n]) { return a[1][0]; }\n"
+        "int r_vla_entry(int n, int a[n++]) { return n; }\n"
         "int r_vla_sizeof(int n) { int a[n]; return sizeof a; }\n"
         "int r_vla_pointer(int n, void *p) { int (*q)[n] = p; return q[1][0]; }\n"
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
@@ -1393,10 +1408,11 @@ static bool b1_run_refusals(void)
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
+                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;

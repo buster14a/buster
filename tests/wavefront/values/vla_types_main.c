@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Prints what vla_types.c computes; the values suite builds this with clang.
+#include <stdint.h>
+
+int printf(const char* format, ...);
+
+struct VtSizes
+{
+    int n;
+};
+
+long vt_typedef(int n, int m);
+int vt_effects(int n);
+unsigned vt_three(int x, int y, int z, int64_t a[x][y][z], int (*p)[y][z]);
+int vt_cast(void* v, int n);
+int vt_pairs(int n);
+double vt_elements(int n);
+int vt_volatile(int n);
+int vt_aligned(int n);
+int vt_sizes(struct VtSizes* s, int k[], int64_t n, uint8_t u, int16_t h, unsigned x, _Bool b);
+int vt_typeof(int n);
+int vt_names(int a);
+int vt_values(int n, int c);
+int vt_initializers(int n);
+int vt_declarators(int n);
+int vt_before(int n);
+double vt_middle(int n, double x);
+int vt_square(int n, int a[n][n]);
+int vt_star(int n, int a[n][n]);
+int vt_inlines(int n, double d[2][3], int a[n][n]);
+int vt_many(int a, int b, int c, int d, int e, int f, int g, int (*p)[g], float x, int q[g][a]);
+int vt_callback(int n, int (*cb)(int k, int a[k][k]), int a[n][n]);
+int vt_variadic(int n, int a[n][n], ...);
+int vt_entry_one(int i, int* a);
+int vt_entry_two(int i, int k, int a[*][*]);
+int vt_entry_inner(int i, int a[3][*]);
+int vt_entry_pointer(int i, int (*a)[*]);
+int vt_entries(void);
+int vt_old_style();
+int vt_old_effect();
+int vt_static_pointer(int n);
+int vt_static_type(int n);
+
+int vt_nested(int m, int (*v)[3]);
+int vt_once(int n, int* v);
+
+int main(void)
+{
+    int64_t a[2][3][4];
+    int b[2][3][4];
+    int z[24];
+    int s[4][4];
+    int g[3][7];
+    double d[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };
+    struct VtSizes three = { 3 };
+    for (int i = 0; i < 24; i++)
+    {
+        z[i] = i * i;
+    }
+    for (int i = 0; i < 16; i++)
+    {
+        s[i / 4][i % 4] = i * 3;
+    }
+    for (int i = 0; i < 21; i++)
+    {
+        g[i / 7][i % 7] = i;
+    }
+    printf("typedef %ld\n", vt_typedef(5, 4));
+    printf("effects %d\n", vt_effects(4));
+    printf("three %u\n", vt_three(2, 3, 4, a, b));
+    printf("cast %d\n", vt_cast(z, 4));
+    printf("elements %d %f %d %d\n", vt_pairs(5), vt_elements(6), vt_volatile(4), vt_aligned(7));
+    printf("sizes %d\n", vt_sizes(&three, (int[]){ 2, 5 }, 5, 200, 3, 7, 1));
+    printf("typeof %d %d\n", vt_typeof(5), vt_names(3));
+    printf("values %d %d %d\n", vt_values(4, 0), vt_values(4, 1), vt_initializers(4));
+    printf("declarators %d %d %f\n", vt_declarators(6), vt_before(4), vt_middle(3, 1.25));
+    printf("nested %d %d %d\n", vt_nested(5, (int (*)[3])(z + 1)), vt_nested(31, (int (*)[3])(z + 1)), vt_once(3, z + 2));
+    printf("parameters %d %d %d %d\n", vt_square(4, s), vt_star(4, s), vt_inlines(4, d, s), vt_many(4, 1, 1, 1, 1, 1, 7, g, 2.5f, s));
+    printf("functions %d %d\n", vt_callback(4, vt_square, s), vt_variadic(4, s, 42));
+    printf("entry %d %d %d %d %d\n", vt_entry_one(4, 0), vt_entry_two(4, 7, 0), vt_entry_inner(4, s), vt_entry_pointer(4, 0), vt_entries());
+    const int first = vt_static_pointer(3);
+    printf("old %d %d\n", vt_old_style(4, s, 2.5, 4, s), vt_old_effect(3, z, &three));
+    printf("static %d %d %d %d %d\n", first, vt_static_pointer(3), vt_static_type(3), vt_static_type(2), vt_static_type(4));
+    return 0;
+}

@@ -19,6 +19,10 @@ order and one ordered step per directive event, with the exact rules for macro s
 and the measurements of what can run concurrently ([#5717](https://github.com/buster14a/buster/issues/5717)). It is a
 design with a measured prototype; the engine does not use it.
 
+[C++ and Rust front ends](../cxx-rust-frontends.md) on this engine: work done on request, one reader whose typed tape the
+emitters and the constant evaluator read, the budget with its ranges, and the five measurements (X0) that come before any
+code ([#6135](https://github.com/buster14a/buster/issues/6135)). It is a design; the engine does not use it.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
@@ -68,17 +72,18 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c`, `wf_opt_cli.c`, `wf_opt_record.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([below](#the-encoder-corpus-5525)), `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations run against the IR (#5833), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations and their native code run against the IR (#5833, #6125), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test --opt1` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_test --ir` | `tools/wavefront/wf_opt_ir_test.c` | Part of `wf_opt_test.c`'s program, so that the engine is compiled once for both suites (#5966; no argument runs both). Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 74 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 27/27 op-families (`float_literals`, `static_local_initializers` and `static_tls_initializers`: what a `float` literal and every form of static-local initializer hold (#5829, #5922); the ten from `block_scope_names` on: the C semantics that `tests/wavefront/values` found B1 to miss, with clang's output (#5829); `paren_string_arrays` and `paren_string_members`: arrays initialized from string literals, bare and in parentheses, found with `-O0`'s `wf_init_str_pos` and `wf_init_whole_str_cold` (#5940); `i128_helpers_not_leaf`: i128 division/remainder and i128/fp conversions are implicit helper calls, never LEAF, #5787), the `refusals` suite (#5829: 15 constructs that B1 can't lower are refused, and seven near relatives built), the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--run-b2` also runs the op-families and c-testsuite as B2's machine operations ([below](#running-b2s-operations-5833)); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
-| `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, runs what B2 makes of generated functions with `--exec` ([below](#running-b2s-operations-5833)), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it) and K-Match's 14 floating-point conditions against `ucomisd`'s own flags, NaNs included (#5832), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
+| `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, runs what B2 makes of generated functions with `--exec`, as operations and as native code ([below](#running-b2s-operations-5833)), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it) and K-Match's 14 floating-point conditions against `ucomisd`'s own flags, NaNs included (#5832), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
-| `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
+| `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c`, `wf_opt_enc_vec_cases.c` | The optimizing path's encoder, its vector instructions and branch relaxation (#5829, #6125, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM and GNU `as` ([below](#the-encoder-wf_opt_enc_test-5829)) |
 | `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([below](#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
+| `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([below](#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([below](#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
@@ -211,7 +216,8 @@ single, multi-input and option behaviour unchanged.
 
 **Tests:** `wf_gates --fixture options BUSTER_WF_CC CLANG BUSTER_WF` and `--fixture driver`, with the same arguments, run by
 `wf_gates`' `self` gate ([suites](#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
-`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt` and `--host-tier`. `driver` checks
+`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
+prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
@@ -548,7 +554,7 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   statements and 96 tokens, `lnk.c` took 2.6% longer to compile and radbin ran no faster. 88% of the calls that radbin
   executes are to bodies of one `return`.
 - **What always stays a call:** a body with a `static` object, a label, `goto`, a `switch`, an `asm` statement, `__func__`,
-  `cleanup` or its own `va_start`; a variadic function, and one that returns an `__int128` or a `long double`; one that is
+  `cleanup` or its own `va_start`; a variadic function, one with a size in its parameter list to compute on entry, and one that returns an `__int128` or a `long double`; one that is
   being expanded already; and a call before the definition. A C17 inline definition that can't be expanded is called too,
   as another unit may have its external definition; without one, the linker names it. A function whose address is taken
   has its copy.
@@ -664,8 +670,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the twelve gates; `--only msan`, `--only tsan` (#5467) and `--only csmith`
-  ([below](#differential-runs-wf_opt_diff-5524)) run only when named and build only their own drivers (plus `buster-wf-cc`
+  The default (`all`) runs the twelve gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  ([below](#differential-runs-wf_opt_diff-5524)) and `--only gen`
+  ([below](#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under
     the frozen corpus headers and compares every arm's token count with the reviewed list under
@@ -1108,6 +1115,49 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     statement expression, the second with values live around it.
     A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
     whole body: `fn_return_jumps` makes it jump in a statement expression and in `main`, whose `return 0` follows.
+  - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
+    vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
+    evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from
+    being a constant now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
+    function's arrays and in parameters.
+  - `vla_scope.c`, `vla_types.c`, `vla_align.c` and `always_inline_scope.c`
+    ([#5560](https://github.com/buster14a/buster/issues/5560)): arrays of variable length and variably modified types.
+    - **Types.** An array type whose size is not a constant has its own `WfArrayInfo`, whose `elem_count` names the frame
+      slot with the array's bytes (`wf_count_varies`). `sizeof` loads the slot, and a subscript, a step or a difference of
+      pointers scales by it. The code that computes the slots is emitted where the program reaches the declarator: a
+      declaration, a type name in `sizeof` or a cast, and a function's entry set `vm_eval` while the declarator is read.
+      Any other reader gets `BUSTER_WF_VLA_UNKNOWN`, and a use that needs such a size fails the compile.
+    - **Storage.** `wf_declare_vla_cold` lowers the stack pointer, aligned, and keeps the array's address in a slot, from
+      which a name bound as `WF_SYM_VLA` loads it. The scope is an entry of `cleanups` without a function, so everything
+      that ends a cleanup variable's scope gives the stack pointer back. A `return` doesn't: the epilogue needs no stack
+      pointer.
+    - **Parameters.** C17 6.9.1p10 has a definition's sizes computed on entry, side effects included. The list's tokens stay
+      in the lazy token store, whose offset the function's flags carry (`BUSTER_WF_FN_VM_LIST_SHIFT`), and
+      `wf_enter_vm_params_cold` reads them again with the parameters bound.
+    - **C17** has every form, so `__STDC_NO_VLA__` (6.10.8.3) is not defined; the fixture fails to compile if it is. A
+      `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
+      diagnosed (`wf_check_jumps_into_cold`).
+    - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
+      that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
+      cleanup variables included.
+    - `buster-wf-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
+      again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
+      other function with a variably modified type takes `-O0`'s code.
+    - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
+      caller's cleanup functions early.
+  - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
+    initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
+    the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands
+    or operators waiting; an address too deep is not left to the integer evaluator, which reads a name as 0.
+  - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
+    `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
+    `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
+  - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
+    functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [below](#pragmas-in-a-captured-body).
+  - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
+    value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
+    for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
+    operands or operators waiting.
   - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
     with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
     an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
@@ -1419,7 +1469,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     lists unread, so theirs are not diagnosed.
     The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
     lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.
-    Extents that are not constant (`int (*p)[n]`) are read, but have no size
+    Extents that are not constant (`int (*p)[n]`) are read too
     ([#5560](https://github.com/buster14a/buster/issues/5560)).
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
@@ -1692,9 +1742,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
 - <a id="running-b2s-operations-5833"></a>**Running B2's operations (`src/buster/compiler/c_wavefront_opt_b2_interp.c`,
   `tools/wavefront/wf_opt_b2_exec.c`, #5833):**
   ```sh
-  ./build/wf_opt_b2_test --exec                       # generated functions, then seeded faults (1.5 s)
+  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (4 s)
   ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
-  ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function's IR and operations, and what differs
+  ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
   ./build/wf_opt_b1_test --ctest "$C/c-testsuite/tests/single-exec" --run-b2
   ```
@@ -1706,15 +1756,32 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **What the IR still tells it,** because the operation doesn't say: the types and classes of a call's arguments and of
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
-  - **`--exec`** generates about 5,000 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and `vec.bin`
-    with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21 sizes and classes of
-    aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and without, `__int128` and
-    `long double`, calls through a spilled pointer, and 200 random functions with more live values than registers and 60 with
-    more live vectors. Each runs over up to 1,000 combinations of boundary values. Every one must match, and B2's checker must
-    accept it. Seven kinds of fault are then seeded one at a time, and some input must show each.
+  - **`--exec`** generates about 5,400 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
+    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
+    `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
+    sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
+    without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
+    spilled pointer, 200 random functions with more live values than registers, 60 with more live vectors, and 102 loops
+    whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
+    of boundary values. Every one must match, and B2's checker must accept it. Seven kinds of fault are then seeded one at
+    a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
-    may match.
+    may match. Nor may two `long double`s that differ in the exponent alone, though both are 0 as a `double`.
+  - **Native code (`tools/wavefront/wf_opt_b2_native.c`, #6125):** `--exec` then puts each function through K-Emit and the
+    encoder as well, for a processor with BMI and BMI2 and for baseline x86-64, and calls it with the same inputs. It must
+    give the IR's result and output, and every bit of the globals that the IR's run defines. It must write nothing beside
+    them, and leave each register and mode that a call keeps as it was. A result narrower than 32 bits must come extended,
+    as the IR's `ret` says.
+    - Code, constants, stack and globals lie in one block of memory, and the interpreters use its addresses, so that a
+      pointer is the same number in all three runs.
+    - The code runs in a process of its own. If it ends that, the test names the function and its arguments and goes on
+      with the next one.
+    - `b2n_refusals` counts the functions that K-Emit refuses, by reason. A change of a count fails the test.
+    - Four kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+      register that doesn't come back, a store right behind a global, and one to the unreadable page behind it. So must
+      code that returns a `long double` whose exponent alone is wrong.
+    - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
+      here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
@@ -1770,7 +1837,8 @@ nothing else of the compiler, which is what the last column shows:
 
 `wf_opt_corpus_test --compare REF CAND` is the judge. It accepts any encoding of the same instruction (`imm8` for
 `imm32`, `rel8` for `rel32`, `disp8`, a shift by one, a 32-bit move of a constant to a 64-bit register, `xchg`'s
-registers in either order) and padding, and nothing that changes a value or a flag: `xor %eax, %eax` is not `mov $0,
+registers in either order, VEX for EVEX where the name says only how large a masked lane is and nothing is masked, as in
+`vpand` for `vpandd`) and padding, and nothing that changes a value or a flag: `xor %eax, %eax` is not `mov $0,
 %eax`, and `xchg %eax, %eax` is not a no-op. References compare by where they lead, a function and the ordinal of an
 instruction in it or a symbol and an offset, whether they are relocated or resolved, and count the bytes between a
 relocated field and the end of its instruction. The other loaded sections compare byte for byte, with their relocations
@@ -1899,7 +1967,7 @@ does and writes the same line for each object it writes, a batch's in order (`wf
 `wf_gates --only objcheck` compiles its `-O2` objects so, and reads the two lists of records side by side in the units' order:
 each object has its own record in both, with the same hash and count of functions, each of them checked or with a reason.
 
-## Scalar encoder (`wf_opt_enc_test`, #5829)
+## The encoder (`wf_opt_enc_test`, #5829)
 
 `src/buster/compiler/c_wavefront_opt_enc.c` turns the optimizing path's machine ops (`WfOptPhysMop`) into x86-64 code:
 64 ops at a time through byte tables, every branch short at first, then the branches that don't reach widened until
@@ -1908,6 +1976,12 @@ interface and the memory contract. Give a job several small functions, so that b
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
 without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
 ([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
+
+**Vector and mask instructions** ([#6125](https://github.com/buster14a/buster/issues/6125)) are the ops from 192 on.
+`c_wavefront_opt_vec.h` has their record and the one list of them, 248 so far; no pass makes them yet. A job without one
+runs the loop above alone. In a job with one, that loop runs with these ops blank, then a second one writes them and
+sets every offset again. An instruction takes the shorter of its VEX and EVEX forms, counting the displacement, and VEX
+when both are as long. It is refused when the job's `isa` has the features of neither, or its operands fit neither.
 
 ```sh
 clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
@@ -1923,6 +1997,15 @@ they may differ in length. No instruction may be longer than LLVM's, except `xch
 one-byte-shorter forms the encoder leaves out, and a branch that these put out of `rel8`'s reach. `--self-test` covers
 every op over its operands' edges, chains of branches around `rel8`'s limits, the refusals, page ends, and a changed byte
 the comparison must notice. `--dump` leaves out the ops of B2's stream that aren't one instruction and says how many.
+
+The names, lengths and operands of the vector instructions are listed again in `wf_opt_enc_vec_cases.c`, from the manual.
+From that list the test makes ops that LLVM must agree with, no longer than either of LLVM's forms, and ops that are wrong
+in each way an instruction can be, which must be refused. Which features a form needs is GNU `as`'s to say (`--as PATH`),
+since LLVM's assembler takes them all: under each of 25 sets of features the encoder takes what `as` takes. The exception
+is 31 instructions whose 16- and 32-byte EVEX forms `as` 2.42 to 2.47 takes without AVX512VL, against the manual. Which
+instructions read the register that they write is the processor's to say, since LLVM's text and bytes are the same for both
+kinds: the test runs each one twice, with other bits in that register alone.
+`--vectors --iters N` times a stream of vector instructions alone.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.
@@ -1945,13 +2028,16 @@ code. The driver says so only when asked:
 - **`--bisect-fn=FIRST..LAST`** optimizes only the functions with these indexes. [`wf_opt_diff`](#differential-runs-wf_opt_diff-5524)
   searches with it.
 
+Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md). Wide vectors and masks in
+registers, which it needs, have [a design](../wavefront-vectors.md). Neither is built yet.
+
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
+compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences and thread-local ones of labels, and
 `__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
 these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
@@ -2050,8 +2136,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
   clang's linker with `-no-pie` and `-pie`.
-- Two of the value fixtures are for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what they test wrong:
-  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers, and `vla_align.c` (#5560).
+- One of the value fixtures is for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what it tests wrong:
+  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
@@ -2188,6 +2274,50 @@ that function was optimized. The search has to name each one's function in time,
 **The `csmith` gate** (`wf_gates --only csmith`) runs the seeds 1 to 160 with `tests/wavefront/opt_exec/csmith_known.tsv`, about a
 minute on four CPUs. The merge queue has it in `t1`. New seeds find new faults: run other ranges after a change to B1, B2 or
 K-Emit.
+
+## Generated expressions and initializers (`wf_gen`, #5638)
+
+`tools/wavefront/wf_gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-wf-cc`, or any other
+compiler, with clang and gcc at `-O0`.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gen.c -o build/wf_gen -lm
+build/wf_gen run --mode init --cases 1..2000 --known tests/wavefront/gen/known.tsv    # build/buster-wf-cc unless --wf-cc names another
+build/wf_gen run --mode expr --cases 6001..12000                                      # new cases: every failure is shrunk
+build/wf_gen run --mode expr --cases 1..2000 --wf-cc build/buster-wf-opt --wf-arg --wf-opt --wf-arg -O2
+build/wf_gen replay init:01213007011                                                  # one program, and the verdict
+build/wf_gen self-test
+```
+
+- **`init`** draws a type (scalars, arrays, nested and anonymous structs and unions, bit-fields, `packed`) and an initializer for
+  it (inner braces left out, designators with paths, ranges, overrides, strings, address constants), for an object at file scope, a
+  static local or an automatic one, and compares the object's bytes.
+- **`expr`** draws an expression: every binary and unary operator, casts, calls, `&&`, `||`, `?:`, comma, assignments, `++` and
+  `--` over eleven types and two bit-field types, operands in seven storage forms, up to twelve pending operands, in six contexts.
+  It compares the value and that of each variable that was assigned. The generator evaluates each node as it draws it and never
+  keeps an undefined one, and clang and gcc must both give its value (`model` is the verdict when they don't).
+- **Tape.** A program follows from a list of small choices, 0 being the simplest. A case's number seeds the list, and a token holds
+  it. Shrinking edits the list and generates again, up to 200 candidates in a unit, so it takes seconds, and each candidate is a valid
+  program. Equal shrunk programs are printed once.
+- **Unspecified bytes** aren't compared: the stack holds another value before each case for each compiler, so the padding of an
+  automatic object differs between clang and gcc.
+- **A failure is judged again alone**, since one wrong case can damage its neighbours. One that is right alone is `beside`: it fails the
+  run too, and its report has the unit's `--cases` range and what was wrong there. A program under test that answers every case and
+  then doesn't end with 0 fails its last case, or, where that case fails already, the run itself, which no list can allow; a reference
+  program that does stops the run.
+- **`--known FILE`** has `MODE TAB CASE TAB RESULT TAB #ISSUE`, and `-` for the issue of each case that clang and gcc leave out (`invalid`,
+  `disagree`), so with a list a case that stops being compared fails the run. A failure that isn't listed fails it, and so does a listed one that is
+  right, fails in another way or isn't in the run. A fix removes its lines; `replay` or a run without `--known` shows a case's
+  program. A change to what the generator draws needs a new list.
+- **The last lines** count the cases that each compiler completed. Without a list, a run that compares fewer than half of its cases fails.
+
+`self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
+exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
+expressions. It runs only when named. **The nightly snapshot's run** names it on the 9700X, after the
+wavefront block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them; pull requests and the merge
+queue don't run it. The list holds for gcc 15 and later. Earlier ones zero the rest of a union, which C leaves unspecified, so with them
+the case 1451 is taken for wrong and the gate fails. Not covered: `__int128`, `long double` and
+vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
 
 ## Switch dispatch: jump tables (#5744)
 
@@ -2853,6 +2983,14 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
   `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
+- <a id="pragmas-in-a-captured-body"></a>**In a body that the optimizer captures (#6124),** each pragma takes effect at the
+  capture, where it stands in the file (`wf_opt_capture_pragmas_cold`). A `pack`, `visibility` or `weak` holds for the
+  code after the function too, as in clang. `STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`, as directives or by
+  `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
+  a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
+  B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
+  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
+  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
   unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
@@ -2941,7 +3079,8 @@ clang's object or stop the compile with a diagnostic naming them:
   for the label: a brace depth below the variable's between the goto and the label, or a label before its
   declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
   attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
-  extern, in a `for` initializer or a statement expression, more than 32 in scope at once, a computed `goto` in a
+  extern, in a `for` initializer or a statement expression, more than 512 in scope at once (arrays of variable length, whose
+  scopes end the same way, included), a computed `goto` in a
   cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
   with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
 - **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of

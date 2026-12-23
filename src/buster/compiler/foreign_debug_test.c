@@ -605,7 +605,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
 
 // -r partial linking: the dbg fixtures merged into one relocatable (sections merged, globals kept, relocations
 // rewritten sorted over the merged sections, commons none here), relinked through a final link; -r with
-// --gc-sections refused.
+// --gc-sections, or with --merge-strings or --dedup-unwind written out, refused, and without them by default (#5841).
 static void foreign_debug_test_relink(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
 {
     const uint64_t mark = arena->length;
@@ -722,11 +722,29 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         foreign_test_expect(tally, final_status == 0, "the relinked object links finally", final_errors);
     }
     {
-        char* refused[] = { "/proc/self/exe", "link-foreign", "-r", "--gc-sections", "-o", merged, 0, 0 };
-        refused[6] = foreign_test_path(directory, names[0], arena);
-        refused[7] = 0;
-        const int refused_status = test_run(refused, "/dev/null", errors);
-        foreign_test_expect(tally, refused_status != 0, "-r with --gc-sections refused", errors);
+        // Of the two of a kind, the last counts.
+        static const char* const options[][2] = {
+            { "--gc-sections" },
+            { "--no-merge-strings", "--merge-strings" },
+            { "--no-dedup-unwind", "--dedup-unwind" },
+            { "--merge-strings", "--no-merge-strings" },
+            { "--dedup-unwind", "--no-dedup-unwind" },
+        };
+        ForeignTestPath one;
+        snprintf(one, sizeof(one), "%s/relinked-one.o", directory);
+        char* line[] = { "/proc/self/exe", "link-foreign", "-r", "-o", one, foreign_test_path(directory, names[0], arena), 0, 0, 0 };
+        const bool plain = test_run(line, "/dev/null", errors) == 0;
+        const String8 reference = foreign_test_read(arena, one);
+        foreign_test_expect(tally, plain && reference.length != 0, "-r takes one object by default", errors);
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(options); i += 1)
+        {
+            const bool refused = i < 3;
+            line[6] = (char*)options[i][0];
+            line[7] = (char*)options[i][1];
+            const bool linked = test_run(line, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, linked == !refused && (refused || foreign_driver_test_same(reference, foreign_test_read(arena, one))),
+                                refused ? "-r refuses the option" : "-r merges and pools nothing by default", options[i][0]);
+        }
     }
     {
         // -r with absolute symbols (#5034): --defsym's ABS global and -b binary's _size keep one symtab

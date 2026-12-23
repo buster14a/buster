@@ -276,6 +276,16 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
+// vla_scope.c has arrays of variable length (#5560): their storage, left in every way 20,000 times, and vla_types.c variably
+// modified types: sizes at run time, steps over arrays of such sizes, typedefs, casts and parameters. vla_align.c asks for more
+// alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
+// edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
+// optimizer borrows on the back edge (#6100).
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
+// omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
+// case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
+// label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
 // stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
 // stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
@@ -286,7 +296,8 @@ struct WfVlUnit
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
-// programs link only if every call is expanded. All at every tile target.
+// programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
+// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -390,6 +401,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
     { "always_inline_needed", true },
+    { "always_inline_scope", true },
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
@@ -411,6 +423,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "call_abi", true },
     { "call_conversion", true },
     { "callee_save", true },
+    { "case_conditional", true },
     { "case_range", false },
     { "complex", true },
     { "const_fold", true },
@@ -429,6 +442,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "declarator_types", true },
     { "dense", true },
     { "digraph", true },
+    { "edge_borrow", false },
     { "elide", true },
     { "empty_asm", true },
     { "esc_range", false },
@@ -475,11 +489,14 @@ static const WfVlUnit wf_vl_units[] = {
     { "narrow_cast", true },
     { "nested_regs", true },
     { "numeric_literals", true },
+    { "offsetof_index", true },
+    { "omitted_init", true },
     { "packed_bitfield", false },
     { "paren_depth", true },
     { "paren_str", true },
     { "pointee_addr", true },
     { "pp_tmpl", true },
+    { "pragma_in_body", true },
     { "pragma_op", true },
     { "pragma_pack_body", false },
     { "predefines", false },
@@ -537,6 +554,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "vector_mul", true },
     { "wide", false },
     { "zero_fill", true },
+    { "vla_align", true },
+    { "vla_scope", true },
+    { "vla_types", true },
 };
 
 // ---------------------------------------------------------------------------
@@ -847,6 +867,93 @@ struct WfVlGroup
     uint32_t limit;
 };
 
+// Where C asks for an integer constant expression. A name in an operand that is not evaluated doesn't count.
+static const WfVlRow wf_vl_not_constant[] = {
+    { "enum { V = n };", "'n'", false },
+    { "enum { V = missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 + n * 0 };", "'n'", false },
+    { "enum { V = n ? 1 : 2 };", "'n'", false },
+    { "enum { V = 1 ? n : 2 };", "'n'", false },
+    { "enum { V = 1 && n };", "'n'", false },
+    { "enum { V = 0 ?: n };", "'n'", false },
+    { "enum { V = (0 && n) + (1 || n) + (1 ? 3 : n) + (0 ? n : 4) + (5 ?: n) + sizeof(n) };", NULL, true },
+    { "int a[n];", "'n'", false },
+    { "int a[missing];", "undeclared identifier 'missing'", false },
+    { "int a[2][n + 1];", "'n'", false },
+    { "extern int a[n];", "'n'", false },
+    { "typedef int T[n];", "'n'", false },
+    { "int (*p)[n];", "'n'", false },
+    { "int v = sizeof(int[n]);", "'n'", false },
+    { "int a[1 || n];", NULL, true },
+    { "struct S { int a[n]; } s;", "'n'", false },
+    { "struct S { int x : n + 1; } s;", "'n'", false },
+    { "int a[4] = {[n] = 1};", "'n'", false },
+    { "int a[4] = {[0 ... n] = 1};", "'n'", false },
+    { "int v = __builtin_offsetof(struct { int a[4]; }, a[n]);", "'n'", false },
+    { "_Static_assert(n == 0, \"\");", "'n'", false },
+    { "_Alignas(n + 8) int v;", "'n'", false },
+    { "int v __attribute__((aligned(n + 8)));", "'n'", false },
+    { "_Alignas(*&n) int v;", "alignment is not an integer constant", false },
+    { "int f(int i) { switch (i) { case n: return 1; } return 0; }", "'n'", false },
+    { "int f(int i) { switch (i) { case 1 ... n: return 1; } return 0; }", "'n'", false },
+    { "int f(int i) { enum { V = i }; return V; }", "'i'", false },
+    { "int f(int i) { struct { int x : i; } s; return sizeof s; }", "'i'", false },
+    { "int f(int i) { static int a[i]; return sizeof a; }", "automatic storage duration", false },
+    { "int f(int i) { int a[4] = {[i] = 1}; return a[0]; }", "'i'", false },
+    { "int f(int i) { int a[missing]; return i; }", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 || missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 0 && missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 ? 3 : missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 5 ?: missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 || (n + missing) };", "undeclared identifier 'missing'", false },
+    { "int a[1 || missing];", "undeclared identifier 'missing'", false },
+    { "struct S { int a[1 || missing]; } s;", "undeclared identifier 'missing'", false },
+    { "_Static_assert(1 || missing, \"\");", "undeclared identifier 'missing'", false },
+    { "int f(int i) { switch (i) { case 1 || missing: return 1; } return 0; }", "undeclared identifier 'missing'", false },
+    { "int f(int i) { int a[1 || missing]; return i; }", "undeclared identifier 'missing'", false },
+    { "unsigned long f(int i) { return __builtin_offsetof(struct { int a[4]; }, a[i || missing]); }", "undeclared identifier 'missing'", false },
+    { "unsigned long f(int i) { return __builtin_offsetof(struct { int a[4]; }, a[1 || missing]); }", "undeclared identifier 'missing'", false },
+    { "int f(int i) { switch (i) { case 1 || i: return 1; } return sizeof(int[1 || i]); }", NULL, true },
+    { "int f(int n, int a[n], int b[static 2], int c[*]); int g(int m, int a[m]) { return a[0]; }", NULL, true },
+};
+
+// Constants for clang, which reads an object that is const; gcc refuses them, and so does the engine.
+static const WfVlRow wf_vl_const_object[] = {
+    { "enum { V = k };", "'k'", false },
+    { "int a[k];", "'k'", false },
+    { "struct S { int a[k]; } s;", "'k'", false },
+    { "int f(int i) { switch (i) { case k: return 1; } return 0; }", "'k'", false },
+};
+
+// The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
+static const WfVlRow wf_vl_offsetof_indexes[] = {
+    { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][1]); }", NULL, true },
+    { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][n]); }", NULL, false },
+};
+
+static const WfVlRow wf_vl_deep_constant[] = {
+    { "enum { V = OR_64(OR_64(5)) };", NULL, true },
+    { "enum { V = 0 ?: OR_64(OR_64(5)) };", NULL, false },
+    { "enum { V = 1 + (OR_64(OR_64(5))) };", NULL, false },
+    { "enum { V = OR_64(0 ? 1 : OR_64(5)) };", NULL, false },
+    { "enum { V = NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, true },
+    { "enum { V = !NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
+    { "enum { V = (int)NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
+    { "int f(int i) { switch (i) { case 0 ?: OR_64(OR_64(5)): return 1; } return 0; }", NULL, false },
+};
+
+static const WfVlRow wf_vl_deep_initializer[] = {
+    { "int* p = OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a)))))));", NULL, true },
+    { "int* p = OR_64(OR_64(a));", NULL, false },
+    { "int* p = OR_64(OR_64(OR_64(OR_64(a))));", NULL, false },
+    { "long v = OR_64(OR_64((long)a));", NULL, false },
+    { "int* p = 1 ? OR_64(OR_64(a)) : 0;", NULL, false },
+    { "double p = 1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5)))))))))));", NULL, true },
+    { "double p = OR_256(OR_256(2.5));", NULL, false },
+    { "double p = 1.0 + (1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5))))))))))));", NULL, false },
+    { "int v = OR_256(OR_256(2.5));", NULL, false },
+};
+
 static const WfVlRow wf_vl_computed_goto[] = {
     { "int f(int i) { void* t[2] = {&&in, &&out}; int r = id(1) + ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, false },
     { "int f(int i) { return id(1) + ({ int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; }); b: k; }); }", NULL, false },
@@ -854,6 +961,46 @@ static const WfVlRow wf_vl_computed_goto[] = {
     { "int f(int i) { int r = id(1) + ({ goto *(i ? &&a : &&b); 3; }); a: return r; b: return 9; }", NULL, true },
     { "int f(int i) { void* t[2] = {&&in, &&out}; int r = ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, true },
     { "enum { A, B }; int f(int i) { void* p = &&out; int r = id(1) + ({ switch (i) { case 0 ? A : B: goto *p; } 3; }); return r; out: return 9; }", NULL, true },
+};
+
+// Variably modified types where C has none, and jumps into their scopes (#5560).
+static const WfVlRow wf_vl_variable_array[] = {
+    { "void f(int n) { int a[n] = {1}; }", "cannot be initialized", false },
+    { "void f(int n) { static int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { static _Thread_local int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { extern int (*p)[n]; }", "no linkage", false },
+    { "void f(int n) { goto l; int a[n]; l:; a[0] = 1; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; int (*p)[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; typedef int T[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { if (n > 3) goto l; for (int a[n], i = 0; i < 2; i++) { l: a[0] = i; } }", "a jump into the scope", false },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else l:; goto l; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0:; int a[n]; default: a[0] = 1; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; case 2: a[0] = 1; } case 1:; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) for (int a[n], i = 0; i < 2; i++) case 1: a[0] = i; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; switch (n) { case 2: a[0] = 1; default:; } } case 1:; } }", NULL, true },
+    { "int f(int n) { int a[n]; a[0] = 1; return _Generic(a[0], default: 3, long: 4) + _Generic(a, long: 1, default: 2); }", NULL, true },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else goto l; l:; }", NULL, true },
+    { "void f(int n) { l:; int a[n]; a[0] = 0; if (n--) goto l; }", NULL, true },
+    { "int a[n];", "not a constant", false },
+    { "typedef int T[n];", "not a constant", false },
+    { "void f(int n) { struct { int a[n]; } s; }", "not a constant", false },
+    { "void f(int n) { static int b = sizeof(int[n]); }", "not a constant expression", false },
+    { "void f(int n) { switch (n) { case sizeof(int[n]):; } }", "not a constant", false },
+    { "void f(int n) { enum { A = sizeof(int[n]) }; }", "not a constant", false },
+    { "void f(int n) { _Static_assert(sizeof(int[n]) == 0, \"\"); }", "not a constant", false },
+    { "void f(double n) { int a[n]; }", "not an integer", false },
+    { "void f(int n) { int a[missing]; }", "undeclared identifier 'missing'", false },
+    { "int* f(int n) { return (int[n]){1}; }", "compound literal of variable length", false },
+    { "void f(int n) { int a[n]; a[0] = 1; int (*p)[n] = &a; p++; }", NULL, true },
+    { "void f(int n, int a[n][n]); void g(int n) { void h(int k, int b[k][k]); int a[n][n]; f(n, a); h(n, a); }", NULL, true },
+};
+
+// GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
+static const WfVlRow wf_vl_variable_limit[] = {
+    { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
+    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
+    { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
+    { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_paren_str[] = {
@@ -1640,9 +1787,20 @@ static const WfVlGroup wf_vl_groups[] = {
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
+    // A name that is not a constant where C asks for one (#6109), which was read as 0.
+    { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
+    { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "not a constant in an integer constant expression", .prefix = "const int k = 3;\n" },
+    { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
+    // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
+    { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
+    // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and
+    // more. The address was a null pointer.
+    { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
     { "computed goto", BUSTER_WF_VL_ROWS(wf_vl_computed_goto), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "computed goto in a statement expression", .prefix = "int id(int);\n", .defines = "f:T" },
+    { "variable array", BUSTER_WF_VL_ROWS(wf_vl_variable_array), .prefix = "int n = 3;\n" },
+    { "variable array limit", BUSTER_WF_VL_ROWS(wf_vl_variable_limit), .clang = WF_VL_CLANG_ACCEPTS },
     // Malformed declarations in an old-style definition's list (#5859).
     { "kr_declarator", BUSTER_WF_VL_ROWS(wf_vl_old_style), .prefix = "int f(a, b) ", .suffix = " { return b; }\n", .standard = "-std=c17" },
     // Prototype parameter lists that can't be read (#5880, #5881).

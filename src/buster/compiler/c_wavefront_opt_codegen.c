@@ -734,6 +734,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 .text_base = start,
                 .relocs = relocs,
                 .reloc_cap = emit.op_count + 1u,
+                .isa = eng->opt->cfg.isa_mask,
             };
             const WfOptEncResult r = wf_opt_enc_job(&job, &cg->enc);
             if (r.status != WF_ENC_OK)

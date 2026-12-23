@@ -1,10 +1,11 @@
 # Foreign string merging
 
-`link-foreign --merge-strings` and `buster-ld --merge-strings` keep each string
-literal and each mergeable constant of the inputs once, as GNU ld, LLD, mold and
-wild do by default. The
-option is off by default; turning it on is the owner's decision in
-[#5841](https://github.com/buster14a/buster/issues/5841).
+`link-foreign` and `buster-ld` keep each string literal and each mergeable
+constant of the inputs once, as GNU ld, LLD, mold and wild do. It is on by
+default, by the owner's decision in
+[#5841](https://github.com/buster14a/buster/issues/5841): `--no-merge-strings`
+turns it off, `--merge-strings` on again, and the last one counts. A partial
+link (`-r`) merges nothing and refuses `--merge-strings`.
 `foreign_literals.c` implements it
 ([#5898](https://github.com/buster14a/buster/issues/5898); the design is on
 [#5846](https://github.com/buster14a/buster/issues/5846)), with
@@ -100,14 +101,14 @@ Each step ends with every lane at a barrier (`foreign_literals_lane`):
    its other sections are empty.
 
 The writer sees an ordinary link, and only its debug relocations know of the
-maps (`ExecutableDebugStrings.symbol`). A link without the option does none of
+maps (`ExecutableDebugStrings.symbol`). A link with `--no-merge-strings` does none of
 this. The bytes don't depend on the lanes.
 
 ## Measurements
 
 On the Ryzen 7 9700X, ms for a whole link, with 95% intervals:
 
-| Input | Lanes | Default | `--merge-strings` adds |
+| Input | Lanes | Without | Merging adds |
 | --- | --- | ---: | ---: |
 | 512 C objects, `-O2` | one | 43.5 | 2.2 [2.1, 2.3] |
 |  | default | 17.2 | 1.0 [1.0, 1.1] |
@@ -121,8 +122,8 @@ On the Ryzen 7 9700X, ms for a whole link, with 95% intervals:
 |  | default | 53.3 | 0.4 [0.2, 0.6] |
 
 The strings then take what they take in LLD's output, but for 4 bytes and 1 in
-buster's: 1,662,507 in the C programs. Default links stayed within 1% of the
-ones before the change.
+buster's: 1,662,507 in the C programs. Links without the option, the default
+then, stayed within 1% of the ones before the change.
 
 That was before constants merged. On buster's objects, the only ones of the five
 with many, their merge adds 0.38 ms [0.37, 0.39] on one lane and 0.14 ms

@@ -131,12 +131,12 @@ static uint64_t b2x_now_ns(void)
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 }
 
-// STEPS limits each run of either: a wrong branch may never end.
-static void b2x_open(B2xPair* p, const WfOptModule* mod, const B2xCode* code, uint64_t steps)
+// Both have the module's globals from address FIRST on. STEPS limits each run of either: a wrong branch may never end.
+static void b2x_open(B2xPair* p, const WfOptModule* mod, const B2xCode* code, uint64_t first, uint64_t steps)
 {
     memset(p, 0, sizeof(*p));
-    wf_interp_open(&p->ir, mod, steps, &p->ir_res);
-    wf_b2i_open(&p->machine, mod, code->outs, steps, &p->machine_res);
+    wf_interp_open(&p->ir, mod, first, steps, &p->ir_res);
+    wf_b2i_open(&p->machine, mod, code->outs, first, steps, &p->machine_res);
 }
 
 static void b2x_close(B2xPair* p)
@@ -215,16 +215,37 @@ static bool b2x_same_trace(B2xPair* p)
     return same;
 }
 
+static bool b2x_same_value(const WfOptInterpResult* a, const WfOptInterpResult* b)
+{
+    return a->exited == b->exited && a->exit_code == b->exit_code && a->ret_u64 == b->ret_u64 && a->ret_hi64 == b->ret_hi64 &&
+           memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0;
+}
+
+// A result for a message, as HIGH:LOW where it has a high word.
+static void b2x_value_text(char* text, size_t room, const WfOptInterpResult* r)
+{
+    if (r->ret_hi64 != 0u)
+    {
+        snprintf(text, room, "0x%llx:%016llx", (unsigned long long)r->ret_hi64, (unsigned long long)r->ret_u64);
+    }
+    else
+    {
+        snprintf(text, room, "0x%llx", (unsigned long long)r->ret_u64);
+    }
+}
+
 static bool b2x_same_result(B2xPair* p)
 {
     const WfOptInterpResult* const a = &p->ir_res;
     const WfOptInterpResult* const b = &p->machine_res;
-    const bool same = a->exited == b->exited && a->exit_code == b->exit_code && a->ret_u64 == b->ret_u64 && a->ret_hi64 == b->ret_hi64 &&
-                      memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0;
+    const bool same = b2x_same_value(a, b);
     if (!same)
     {
-        snprintf(p->why, sizeof(p->why), "returns 0x%llx (exit %d), the IR returns 0x%llx (exit %d)", (unsigned long long)b->ret_u64,
-                 b->exit_code, (unsigned long long)a->ret_u64, a->exit_code);
+        char returned[40];
+        char wanted[40];
+        b2x_value_text(returned, sizeof(returned), b);
+        b2x_value_text(wanted, sizeof(wanted), a);
+        snprintf(p->why, sizeof(p->why), "returns %s (exit %d), the IR returns %s (exit %d)", returned, b->exit_code, wanted, a->exit_code);
     }
     const bool same_out = a->stdout_len == b->stdout_len && a->stderr_len == b->stderr_len &&
                           memcmp(a->stdout_buf, b->stdout_buf, a->stdout_len) == 0 && memcmp(a->stderr_buf, b->stderr_buf, a->stderr_len) == 0;
@@ -330,6 +351,7 @@ struct B2xSuite
 };
 
 #define BUSTER_B2X_VALUE_CAP 48u
+#define BUSTER_B2X_ARG_CAP 10u
 #define BUSTER_B2X_RUN_CAP 1000u // a function's inputs, past which they are sampled
 #define BUSTER_B2X_RANDOM_CAP 24u
 #define BUSTER_B2X_STEPS UINT64_C(200000)
@@ -519,45 +541,73 @@ static void b2x_ready(B2xSuite* s)
     }
 }
 
+// The inputs of a case, one after the other.
+typedef struct B2xInput B2xInput;
+struct B2xInput
+{
+    uint32_t sym; // the function's symbol
+    uint32_t argc;
+    uint32_t count;
+    bool picked; // not every combination of the values, of which there are too many
+    uint8_t inputs;
+    uint64_t seed;
+    uint32_t counts[BUSTER_B2X_ARG_CAP];
+    WfInterpVal values[BUSTER_B2X_ARG_CAP][BUSTER_B2X_VALUE_CAP];
+};
+
+// Case C's inputs, CAP of them at most.
+static void b2x_input_open(B2xInput* in, const B2xSuite* s, const B2xCase* c, uint32_t cap)
+{
+    in->sym = b2x_symbol(s, c->name);
+    const WfOptFunc* const fn = &s->mod.funcs[s->mod.syms[in->sym].func_idx];
+    uint64_t all = 1u;
+    for (uint32_t k = 0u; k < fn->param_count; k += 1u)
+    {
+        in->counts[k] = b2x_values(s, k, s->mod.param_tys[fn->param_off + k], c->inputs, in->values[k]);
+        all = all * in->counts[k] < UINT32_MAX ? all * in->counts[k] : UINT32_MAX;
+    }
+    cap = c->inputs == B2X_RANDOM && cap > BUSTER_B2X_RANDOM_CAP ? BUSTER_B2X_RANDOM_CAP : cap;
+    in->argc = fn->param_count;
+    in->count = all < cap ? (uint32_t)all : cap;
+    in->picked = all > cap;
+    in->inputs = c->inputs;
+    in->seed = UINT64_C(0x9E3779B97F4A7C15);
+}
+
+// Input I, for I from 0 on. False when C doesn't define what the function does with it.
+static bool b2x_input_next(B2xInput* in, uint32_t i, WfInterpVal* args)
+{
+    uint64_t digits = i;
+    for (uint32_t k = 0u; k < in->argc; k += 1u)
+    {
+        // Every combination where they are few, else ones picked by a fixed generator.
+        if (in->picked)
+        {
+            in->seed = in->seed * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+            digits = in->seed >> 33;
+        }
+        args[k] = in->values[k][digits % in->counts[k]];
+        digits /= in->counts[k];
+    }
+    return b2x_defined(in->inputs, args, in->argc);
+}
+
 // Runs case C over its inputs, CAP of them at most, until one does not match; *RUNS counts them.
 static enum B2xVerdict b2x_run_case(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iShapes* shapes, uint64_t* runs)
 {
     B2xPair* const p = &s->pair;
-    const uint32_t sym = b2x_symbol(s, c->name);
-    const WfOptFunc* const fn = &s->mod.funcs[s->mod.syms[sym].func_idx];
-    WfInterpVal values[10][BUSTER_B2X_VALUE_CAP];
-    uint32_t counts[10];
-    uint64_t all = 1u;
-    enum B2xVerdict v = s->code.outs[s->mod.syms[sym].func_idx].pmops == NULL ? B2X_GIVEN_UP : B2X_MATCH;
+    B2xInput in;
+    b2x_input_open(&in, s, c, cap);
+    enum B2xVerdict v = s->code.outs[s->mod.syms[in.sym].func_idx].pmops == NULL ? B2X_GIVEN_UP : B2X_MATCH;
     p->why[0] = '\0';
     b2x_ready(s);
     p->machine.shapes = shapes;
-    for (uint32_t k = 0u; k < fn->param_count; k += 1u)
+    for (uint32_t i = 0u; i < in.count && v == B2X_MATCH; i += 1u)
     {
-        counts[k] = b2x_values(s, k, s->mod.param_tys[fn->param_off + k], c->inputs, values[k]);
-        all = all * counts[k] < UINT32_MAX ? all * counts[k] : UINT32_MAX;
-    }
-    cap = c->inputs == B2X_RANDOM && cap > BUSTER_B2X_RANDOM_CAP ? BUSTER_B2X_RANDOM_CAP : cap;
-    const uint32_t n = all < cap ? (uint32_t)all : cap;
-    uint64_t seed = UINT64_C(0x9E3779B97F4A7C15);
-    for (uint32_t i = 0u; i < n && v == B2X_MATCH; i += 1u)
-    {
-        WfInterpVal args[10];
-        uint64_t digits = i;
-        for (uint32_t k = 0u; k < fn->param_count; k += 1u)
+        WfInterpVal args[BUSTER_B2X_ARG_CAP];
+        if (b2x_input_next(&in, i, args))
         {
-            // Every combination where they are few, else ones picked by a fixed generator.
-            if (all > cap)
-            {
-                seed = seed * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
-                digits = seed >> 33;
-            }
-            args[k] = values[k][digits % counts[k]];
-            digits /= counts[k];
-        }
-        if (b2x_defined(c->inputs, args, fn->param_count))
-        {
-            v = b2x_run(p, sym, args, fn->param_count);
+            v = b2x_run(p, in.sym, args, in.argc);
             *runs += 1u;
             if (v == B2X_MATCH)
             {
@@ -565,7 +615,7 @@ static enum B2xVerdict b2x_run_case(B2xSuite* s, const B2xCase* c, uint32_t cap,
             }
             else
             {
-                b2x_add_args(p, args, fn->param_count);
+                b2x_add_args(p, args, in.argc);
             }
         }
     }
@@ -625,8 +675,8 @@ static B2xFinding b2x_find(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iSha
     return f;
 }
 
-// Generates the module, checks its IR and compiles it. Its memory and both states are ready then.
-static bool b2x_suite_open(B2xSuite* s)
+// Generates the module, checks its IR and compiles it. Its memory, from address FIRST on, and both states are ready then.
+static bool b2x_suite_open(B2xSuite* s, uint64_t first)
 {
     char err[256] = "out of memory";
     WfOptIrArena scratch;
@@ -657,9 +707,9 @@ static bool b2x_suite_open(B2xSuite* s)
     }
     else
     {
-        wf_interp_open(&s->fresh, &s->mod, 0u, &s->fresh_res);
+        wf_interp_open(&s->fresh, &s->mod, first, 0u, &s->fresh_res);
         s->globals = s->fresh.obj_count;
-        b2x_open(&s->pair, &s->mod, &s->code, BUSTER_B2X_STEPS);
+        b2x_open(&s->pair, &s->mod, &s->code, first, BUSTER_B2X_STEPS);
         ok = s->fresh_res.ok && s->pair.ir_res.ok && s->pair.machine_res.ok && wf_opt_ir_arena_init(&s->scratch, UINT64_C(16) << 20);
     }
     return ok;
@@ -918,7 +968,7 @@ static void b2x_print_ops(const WfOptB2FuncOut* out, const WfOptPhysMop* ops, co
 static bool b2x_show(const char* name)
 {
     B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
-    const bool ok = s != NULL && b2x_suite_open(s);
+    const bool ok = s != NULL && b2x_suite_open(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
     const B2xCase* c = NULL;
     enum B2xVerdict v = B2X_GIVEN_UP;
     for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
@@ -994,6 +1044,35 @@ enum B2xControl
 };
 
 // Plants each control in random function C, the first two in the entry block's first operation that reads a register.
+// Whether two results that are long doubles are the same exactly when their ten bytes are. A and B differ in the exponent alone,
+// and as a double both are 0. C is A with something in its padding.
+static bool b2x_control_long_double(void)
+{
+    WfInterpVal a;
+    memset(&a, 0, sizeof(a));
+    a.ty = WF_IR_TY_F80;
+    WfInterpVal b = a;
+    a.v.u128[0] = UINT64_C(0x8000000000000000);
+    a.v.u128[1] = 383u; // 2**-16000
+    b.v.u128[0] = UINT64_C(0x8000000000000000);
+    b.v.u128[1] = 382u;
+    WfInterpVal c = a;
+    c.v.u128[1] |= UINT64_C(0xA5A5A5A5A5A50000);
+    WfOptInterpResult r[3];
+    memset(r, 0, sizeof(r));
+    wf_interp_set_result(&r[0], &a);
+    wf_interp_set_result(&r[1], &b);
+    wf_interp_set_result(&r[2], &c);
+    const bool differ = !b2x_same_value(&r[0], &r[1]);
+    const bool same = b2x_same_value(&r[0], &r[2]);
+    printf("[exec]   control a long double's exponent %8u, caught %4u\n", 1u, differ && same ? 1u : 0u);
+    if (!differ || !same)
+    {
+        fprintf(stderr, "[exec] FAIL: long doubles %s\n", differ ? "with the same ten bytes differ" : "with other exponents are the same");
+    }
+    return differ && same;
+}
+
 static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uint64_t* runs)
 {
     const uint32_t fi = s->mod.syms[b2x_symbol(s, c->name)].func_idx;
@@ -1064,7 +1143,7 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         [B2X_CONTROL_OUTPUT] = { .name = "no operations" },
     };
     const uint64_t t0 = b2x_now_ns();
-    bool ok = s != NULL && shapes != NULL && b2x_suite_open(s);
+    bool ok = s != NULL && shapes != NULL && b2x_suite_open(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
     uint32_t counts[B2X_VERDICTS] = { 0u };
     uint32_t wrong = 0u;
     uint64_t runs = 0u;
@@ -1117,6 +1196,7 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         printf("[exec]   control %-25s %6u, caught %4u\n", controls[k].name, controls[k].seeded, controls[k].rejected);
         seen = seen && controls[k].seeded != 0u && controls[k].seeded == controls[k].rejected;
     }
+    seen = (!ok || !faults || b2x_control_long_double()) && seen;
     if (ok && faults)
     {
         printf("[exec] faults: %llu runs (%.0f ms)\n", (unsigned long long)f.runs, (double)(b2x_now_ns() - t1) / 1e6);
