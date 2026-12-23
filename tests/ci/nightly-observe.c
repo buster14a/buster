@@ -1253,7 +1253,7 @@ static void test_history(void)
     {
         fail("the resumed history's budget would have read all of it without sealed evidence");
     }
-    history_finish(rerunning, "rerun", 1, report);
+    history_finish(rerunning, "rerun", 0, report);
     expect_file(report, "^## 2026-11-27 — failed$", "a rerun replaces its cycle's sealed evidence");
     expect_file(report, "^46 closed cycles: 45 complete, 1 known incomplete, 0 awaiting evidence", "a rerun changes no other cycle");
     history_finish(changed, "changed", 2, report);

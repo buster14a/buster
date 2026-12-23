@@ -1,0 +1,237 @@
+# Wavefront: timing a compile
+
+How to time the compiler: `wf_bench` and its code placements, the counters by stage, the census and `wf_memtrace`. Part of
+[the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+
+## Counters by stage and the census
+
+- **Non-multiplexed per-stage hardware counters (`--perf-stages`):**
+  ```sh
+  taskset -c 2 ./build/buster-wf --perf-stages 5 /path/to/unit.c /dev/shm/out.o [flags...]
+  ```
+  Runs an uninstrumented 4-event reference pass (`cycles:u`, `instructions:u`, `branches:u`, `branch-misses:u`) followed by three separate non-multiplexed 4-event passes (`<= 4` hardware events per pass; fails if `running_pct < 99.5%` on any stage):
+  1. Core HW: `cycles:u`, `instructions:u`, `branches:u`, `branch-misses:u`
+  2. L1/TLB caches: `L1D-loads:u`, `L1D-load-misses:u`, `L1I-load-misses:u`, `dTLB-load-misses:u`
+  3. Zen 5 raw: `op_cache_hit_miss.op_cache_miss` (`0x20000048f`), `de_no_dispatch_per_slot.no_ops_from_frontend` (`0x1000001a0`), `de_no_dispatch_per_slot.backend_stalls` (`0x100001ea0`), `ex_ret_ops` (`0xc1`)
+
+- **Census and M1 trace recording (`--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`):**
+  ```sh
+  ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
+  ```
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `tests/wavefront/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 3 since #6008, which made a symbol's type extras 32 bits, every pointer level's. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-wf-cc` bit-identical.
+
+## Timing and code placement (`wf_bench`, `wf_pad.c`)
+
+- **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
+  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
+- **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
+  fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
+  - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`
+    (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
+  - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
+  - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (9 cases).
+  - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
+    (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
+    `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
+    `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
+    binaries. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
+  - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
+    through `--run-list-once`.
+  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
+    before anything is timed (#5929; earlier builds silently dropped every arm after the eighth). A fresh process runs
+    faster after a run of its own binary than after another arm's: in #5212's receipts the base by
+    0.8% to 5.5%, the candidate by 0.2% to 3.1% (#5266). So each round runs every arm twice in a row,
+    in the order given (`--repeat N`, 1 to 4, default 2; any other value exits 2): an arm's first run
+    follows another arm, its second follows itself (`--repeat 1` times the after-other state alone, at
+    half the cost, and prints GB/s beside it). After one untimed `first` run of each arm, round 0 is
+    warm-up (printed as `warmup`, not counted); `--reps N` counts the rounds after it. Every sample
+    line carries the arm that ran before it (`prev=`) and its state (`state=self` or `state=other`).
+  - The summary gives each arm's median after itself and after another arm, with quartiles and
+    counts, and each arm's ratio to the first arm's median in both states. **A gate uses the
+    after-itself ratio**, the state a build is in: it starts the same compiler again and again. The
+    after-other ratio is printed beside it. `--pair` before #5266 printed the median of per-round
+    ratios; with two arms its rounds alternated between the two states and the median landed on round
+    0, so #5212's cells read up to 3 points off its after-itself ratios. `--self-test` checks that
+    pattern.
+
+  ```sh
+  build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  ```
+- **The same bytes in another file time differently (#5789).** On the 9700X, fresh copies of one `buster-wf-cc`
+  read `sqlite3.c` up to 1.1% apart in `--pair`'s after-itself medians. Each copy's figure holds from round to round, so
+  one file per arm can put a ratio off by as much. `--pair`'s A/A control runs the first arm's file again and does not
+  see this. The cause is where the file's page-cache pages sit in physical memory: the measurements are in
+  [buster-performance `docs/measurements/wf-bench-copies-5789-2026-12-21`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wf-bench-copies-5789-2026-12-21).
+  - No copy and no much-run original holds a large folio or THP (`/proc/kpageflags`). `buster-wf-cc`'s text mapping
+    is 1.5 MiB, under the aligned 2 MiB that khugepaged needs to fold file text (`CONFIG_READ_ONLY_THP_FOR_FS`).
+  - Dropping a copy's pages (`POSIX_FADV_DONTNEED`) and reading it back moves its counts. Folding each copy's first
+    2 MiB into one huge folio (`MADV_COLLAPSE`) gives every copy the same frames modulo 2 MiB, and their counts then
+    agree (below).
+  - perf's `L1-icache-load-misses` is raw event 0x81 on Zen 5: the kernel uses its family-17h table, and Zen 5 does
+    not document 0x81. Its count is a fixed property of the frames: within 0.1% from round to round on one file,
+    293 K to 483 K across files, and 281 K to 284 K across collapsed copies. Cycles follow it: the 377 K and 483 K files
+    read 0.6% and 0.9% slow in two rounds each. The documented L1I miss event
+    (`ic_tag_hit_miss.instruction_cache_miss`) moves about 3% between files, and not with the cycles. Don't read
+    0x81 as L1I misses on this machine.
+  - Physically contiguous, 16 KiB-aligned frames coalesce in the iTLB. A copy in a huge folio takes 1 K L1 iTLB
+    misses on `sqlite3.c` where a copy in 4 KiB pages takes 35 K, and a much-run file with 19 such groups 20 K. The
+    collapsed copies averaged 0.25% fewer cycles than fresh ones over two rounds of six, within the rounds' 0.3% noise.
+- **Fresh copies (`--copies N`, `--copy-dir DIR`).** Before the first run, `--pair --copies N` (1 to 8, at most 32
+  copies in all; any other count exits 2) copies each arm's executable to N new files in `--copy-dir` (default
+  `$TMPDIR`, or `/tmp`). A name without a slash is looked up in `PATH`. The copies are made by `read` and `write`,
+  never a reflink, and every path has the same length, so argv[0] leaves every process's stack at the same offset
+  (#445). The copies are removed at the end.
+  - Every copy is a unit of its own, in the order `main` copy 0, `head` copy 0, `main` copy 1, `head` copy 1 and so on.
+    Each runs `--repeat` times in a row, so a run "after itself" follows its own file.
+  - The summary gives one line a copy, as `--pair` gives one an arm. Then a `copies |` line for each arm gives the
+    mean of its copies' medians in each state, its ratio to the first arm's mean, each copy's after-itself median
+    over the first arm's mean, and its copies' spread (largest after-itself median over the smallest). **A gate reads
+    the arm's after-itself ratio of means and the first arm's spread**, which `control |` repeats. A difference inside
+    the first arm's spread is not shown to be the code's; take more copies.
+  - A copy gets its arm's whole argument list, however long (musl's corpus passes 1,336 sources); `--self-test` sends
+    1,500 through a copy of `sh`.
+  - Raw lines append `copy=C prev_copy=C` after `rss_kb`, so `tools/ci/bench-run.c`, `wf_opt_bench --wf-bench-aa`
+    and the records' scripts read them unchanged. A copy has no sibling files: `--wf-opt`, which execs
+    `buster-wf-opt` beside the executable, fails from one.
+  - `--copies 1` gives every arm one fresh file at no extra cost. An arm that repeats the first arm's command is then
+    the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1`, its `/dev/shm` directory the
+    `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's
+    bytes. That exposes the file-placement noise; it does not average it out. Head and main are still one file each,
+    so their ratio can be off by as much as `main-again` reads, and the workflow's numbers alone cannot clear a
+    borderline 1% gate. Decide one with `--copies 4` to 8 and the base's spread.
+  - #5749's head b724cfc against main 6141fb5 on `sqlite3.c`, 31 rounds. One file an arm read head 1.0071 and 1.0050
+    of main at p0, and 1.0027 and 1.0030 at p1040, with `main-again` on main's file at 1.0000 to 1.0025. Four fresh
+    copies an arm read 1.0054 and 1.0017 at p0 (main's copies spread 0.15% and 0.13%; one head copy read 1.013 of
+    main's mean) and 1.0025 and 0.9998 at p1040 (main's copies spread 0.42% and 1.08%). So a sub-1% difference needs
+    4 to 8 copies an arm, and the spread says how far to trust the mean.
+
+  ```sh
+  build/wf_bench --reps 31 --bytes 9507037 --copies 4 --copy-dir /dev/shm --raw pair.raw --pair -- main build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  ```
+- **Code placement** (`tools/wavefront/wf_pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
+  `src/buster/compiler/c_wavefront_base.h`, #5237).
+  - Linking `wf_pad.o` (`-DWF_PAD_BYTES=N`) before the driver shifts ordinary `.text` and
+    non-page-aligned warm sections, but does not vary the low 12 address bits (`addr & 0xfff`) of
+    `.text.wf_hot_be`, `.text.wf_hot_enc` or `.text.wf_hot_fe`: the hot back-end and encoder heads
+    are `aligned(4096)` and `.text.wf_hot_fe` follows `.text.wf_hot_enc`, so `WF_PAD_BYTES` moves
+    those sections only in whole 4 KiB pages.
+  - To perturb hot sections inside their 4 KiB pages, compile the driver with the opt-in
+    `-DBUSTER_WF_HOT_PAD_BYTES=N` knob (`0` or unset keeps the default production binary
+    bit-for-bit unchanged with page-aligned heads). For positive plain integer `N`, module-level
+    inline assembly in the unity translation unit anchors `.text.wf_hot_be`, `.text.wf_hot_enc` and
+    `.text.wf_hot_fe` at 4096 bytes and emits `(N & ~63)` bytes of `0xcc` padding before any hot
+    function while dropping head alignment from 4096 to 64. When `(N & 63) != 0`, hot functions
+    take `(N & 63)` pre-entry NOP bytes (`patchable_function_entry`) so non-64-byte shifts (`16`,
+    `32`, `48`, `1040`, `2096`) vary both L1I cache sets (`addr[11:6]`) and 64-byte fetch/op-cache
+    window offsets (`addr[5:0]`) without collapsing 64-byte inter-function spacing or executing
+    extra instructions. Warm-section head alignment stays unchanged, isolating hot-section placement;
+    link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
+    non-page-aligned warm sections.
+
+  The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
+  positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
+  sections and the ordinary `.text` move together. With `head` a tree at the change and `base` one at its merge base:
+
+  ```sh
+  mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
+  pads="0 528 1056 1584 2112 2640 3168 3696"
+  for arm in base head; do
+    read -r -a compile < <(sed -n 's/^buster-wf-cc compile //p' $arm/tools/wavefront/drivers.flags)
+    read -r -a link < <(sed -n 's/^buster-wf-cc link //p' $arm/tools/wavefront/drivers.flags)
+    for n in $pads; do
+      clang "${zen5[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/tools/wavefront/wf_cc.c -o build/$arm-p$n.o
+      clang -DWF_PAD_BYTES=$n -c $arm/tools/wavefront/wf_pad.c -o build/$arm-pad$n.o
+      clang build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n "${link[@]}"
+    done
+  done
+  build/wf_bench --check-placements $(printf 'build/base-cc-p%s ' $pads) ::: $(printf 'build/head-cc-p%s ' $pads)
+  ```
+
+  A sweep that sets `BUSTER_WF_HOT_PAD_BYTES` alone, as this guide's did before #5942, now fails the check with
+  collisions for `wf_handle_directive` and `wf_warp_inactive_if`: only `wf_pad.o` moves those. Link it at the same pad.
+
+  Run the check before timing. A collision means two pads are one placement. A mismatch means the change moved that
+  function, so at that pad head and base also differ in layout: the ratio there can't be read as the code's alone, and
+  only the ratios over the whole sweep say anything. `wf_bench --pair` takes 8 arms, so time one pad an invocation (base
+  and head, with `--copies`). Pad `0` is the shipping layout. Report the ratio at each pad rather than a single mean,
+  and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
+  `--perf-stages` cycles and instructions, with an untouched stage as the control.
+
+## Data movement by stage and buffer (`wf_memtrace`, #5687)
+
+`wf_memtrace` answers how many bytes one `buster-wf-cc` compile loads and stores for each byte of source, which stage
+moves them and which buffer they move through. It counts instructions and bytes, not time, so it needs neither the
+9700X nor its lock; a cloud container gives the same numbers.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtrace
+build/wf_memtrace --pin /path/to/pinkit --lean build/buster-wf-cc --out /dev/shm/trace/sqlite3 -- \
+    -c -w -I"$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o /dev/shm/trace/sqlite3.o > sqlite3.report.tsv
+build/wf_memtrace --report /dev/shm/trace/sqlite3 --top 60 --all-rows
+build/wf_memtrace --self-test
+```
+
+Everything after `--` is the compile's own command line. The first command traces it and prints the report; `--report`
+prints the report of an existing trace again (other `--top`, `--all-rows`, `--src-bytes N`). `--work DIR` (default
+`build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default the Zen 5 version's) select the
+toolchain. An unknown option fails. `--self-test` runs the report on a made-up trace and checks its figures and its
+refusals; it needs no Pin, and CI's `Clang Static Analyzer` job runs it and compiles the stage-marked driver
+(`-fsyntax-only`), so an engine rename the tracer depends on fails there.
+
+**What it needs.** An Intel Pin kit outside the repository (`--pin` or `PIN_ROOT`: the directory that holds `pin` and
+`source/tools/Config`), `g++` and `make` for the kit's makefiles, and `gdb` and `nm` for the engine's layout. The
+record below used Pin 3.32 from Intel SDE 9.58.0 (`sde-external-9.58.0-2025-06-16-lin.tar.xz`, its `pinkit/`). The kit
+is Intel's, under its own license, and is never committed here; `tools/wavefront/wf_memtrace.cpp` is C++ because Pin's
+instrumentation API is.
+
+**How it works.**
+
+- *Stage marks.* `tools/wavefront/wf_memtrace_cc.c` is `tools/wavefront/wf_cc.c` compiled with the engine's trace hooks
+  (`BUSTER_WF_ENABLE_TRACE 1`, which `wf_cc.c` otherwise defines as 0) and a `WfPerfStages` without counters, so every
+  stage switch calls `wf_perf_switch_cold` with the new stage and the Pin tool reads it there. Its objects are the lean
+  driver's: `--lean PATH` runs a lean `buster-wf-cc` on the same arguments and fails unless `-o`'s object is
+  byte-identical. The marked driver retires about 0.1% more instructions than the lean one and makes one 24-byte
+  `read()` of `/dev/zero` a switch, which the report leaves out. The tool reads the new stage from the first argument
+  register (clang drops the constant engine argument) and checks every mark against the stage the engine then stored;
+  a trace with a misread mark, or with none, fails. `tools/wavefront/wf_memtrace_cc.c` stops compiling when
+  `WfStageId` changes; update `wfm_stage_names` with it.
+- *The trace.* The Pin tool records every user-mode load and store by 64-byte line and stage (operations, bytes, and
+  a mask of the bytes touched), the first touch of each page, every system call, calls, returns, pushes and pops, and
+  per-routine totals by address class. Masked and scattered vector operands count their live elements only.
+- *Names.* A line belongs to the most specific of: a field of the static `WfEngine` or of a `WfTile` (`gdb`'s
+  `ptype /o` of the marked driver), a static symbol of a page or more, the buffer behind an engine pointer (the tool
+  reads every data pointer of the engine and the tiles at exit; a buffer runs to the next pointer or its mapping's
+  end), a mapping.
+- *Caches.* `l1_fills`, `l2_fills` and `l3_fills` come from a modelled Zen 5 hierarchy (L1D 48 KiB 12 ways, L2 1 MiB
+  16 ways, L3 32 MiB 16 ways; LRU, no prefetcher, each level seeing the misses of the one above). They place the
+  misses; they are not hardware counts. On `sqlite3.c` the model's 1.01 M L1D fills stood against 1.12 M counted on the
+  9700X (0.42 M demand, 0.67 M prefetch).
+
+**The report** (tab-separated, on standard output): by stage; by buffer (`--top N` rows by bytes moved); stage by
+buffer (entries of at least 0.5% of all bytes moved, or every entry with `--all-rows`); what the kernel moved (pages
+given zeroed, `read()` and `write()` copies); first-touch pages by buffer; instructions and stack instructions (calls,
+returns, pushes, pops) by stage. `load_B/src` and `store_B/src` divide by the source bytes the system calls show
+(`read()` returns and source files mapped privately); `uniq_*` are distinct bytes, `rd_reuse` and `wr_reuse` bytes moved
+per distinct byte, and `wr_line_amp` is 64 bytes a dirtied line over the distinct bytes written. `START` is everything
+before the first mark. The raw files stay beside the report as `PREFIX.*`: `.lines` (binary, `WfMemtraceLine` in
+`tools/wavefront/wf_memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
+routine), `.kinds`, `.sys`, `.maps`, `.smaps`, `.slots`, and the layout it was read with (`.engine_layout`,
+`.tile_layout`, `.nm`).
+
+**A partial trace is refused.** The Pin tool checks every open, write and close, and writes `PREFIX.manifest` (each
+file with its size in bytes, then `end COUNT`) last and only when all succeeded; the harness adds the layout files it
+wrote. Every report, `--report` included, first checks each listed file's size and that the manifest lists all it
+reads, so a trace cut short by a full disk or copied in part fails instead of understating the traffic.
+
+**Limits.** One process, user mode only; the kernel's work appears as page counts and copy sizes. The ELF stage depends
+on the output file: an existing object of 64 KiB or more is reused in place (see
+[single-threaded throughput](wavefront-throughput.md#single-threaded-throughput)), so trace with the object present or absent as the compile
+you describe has it. A trace of `sqlite3.c` takes about 30 s and 2 GB.
+
+**Check.** On the pinned corpus's `sqlite3.c` with musl's headers, at `611c17495`, the tool reads 96.08 M instructions,
+18.28 M loads (186.3 MB, 19.38 bytes a source byte) and 10.11 M stores (95.9 MB, 9.98), the object's SHA-256 starting
+`a0e85be1`. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5687-data-movement-2026-12-21)
+has ten units' traces, the 9700X's counters beside them, each stage's lower bounds and the designs they point to.

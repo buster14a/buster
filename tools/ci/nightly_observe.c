@@ -521,7 +521,7 @@ static void nightly_observer_summary(const NightlyObserverInput* input, FILE* ou
             fresh += concerns && !input->attempts[i].reused;
         }
         fprintf(output, "## Latest closed cycle: %s — %s\n\n%s. Its evidence: %u attempts read by this observation, %u by an earlier one. "
-                "Other cycles' gaps and failures don't change this verdict; they still decide the observation result below.\n\n",
+                "Other cycles' gaps and failures don't change this verdict; a gap in any cycle still fails the observation, and an old failure is only listed.\n\n",
                 date, cycle.status, cycle.reason, fresh, reused);
     }
     if (input->request_limit != 0)
@@ -565,6 +565,7 @@ static int nightly_observe_report(const NightlyObserverInput* input, FILE* outpu
     uint32_t count = 0;
     uint32_t complete = 0;
     uint32_t missed = 0;
+    bool latest_done = false;
     uint32_t unavailable = 0;
     bool finished = false;
     while (valid && !finished && count < BUSTER_NIGHTLY_CYCLES)
@@ -585,6 +586,7 @@ static int nightly_observe_report(const NightlyObserverInput* input, FILE* outpu
                 complete += done;
                 unavailable += cycle.unavailable;
                 missed += !done && !cycle.unavailable;
+                latest_done = done;
                 fprintf(output, "## %s — %s\n\n%s. Reporting grace: %s. Hardware deadline: ", date, cycle.status, cycle.reason, cycle.within_grace ? "open" : "elapsed");
                 nightly_observer_time(output, cycle.deadline);
                 fputs("; reporting deadline: ", output);
@@ -632,9 +634,11 @@ static int nightly_observe_report(const NightlyObserverInput* input, FILE* outpu
         valid = next.valid && input->now < next.deadline;
     }
     const bool unknown = !valid || !nightly_observer_sources(input) || unavailable != 0 || count == 0;
-    const int status = unknown ? 2 : missed != 0 ? 1 : 0;
+    // An old cycle that is known to have failed can never complete, so it is reported and doesn't decide the result:
+    // that would fail every later observation alike, and none would tell a good night from a bad one.
+    const int status = unknown ? 2 : latest_done ? 0 : 1;
     fprintf(output, "## Observation result\n\n%u closed cycles: %u complete, %u known incomplete, %u awaiting evidence. **%s**.\n",
-            count, complete, missed, unavailable, status == 0 ? "complete" : status == 1 ? "incomplete" : "evidence-unavailable");
+            count, complete, missed, unavailable, status == 1 ? "latest-incomplete" : status == 2 ? "evidence-unavailable" : missed != 0 ? "latest-complete" : "complete");
     if (!valid)
     {
         fputs("\nThe calendar input is invalid or exceeds the 1,024-cycle bound; no omitted cycle is credited.\n", output);

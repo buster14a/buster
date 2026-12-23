@@ -10730,7 +10730,7 @@ static inline uint32_t wf_guard_skip_line(const uint8_t* src, uint32_t p, uint32
                 done = true;
                 break;
             }
-            if (np > 0u && (src[np - 1u] == '\\' || (np > 1u && src[np - 1u] == '\r' && src[np - 2u] == '\\')))
+            if (np > 0u && wf_newline_maybe_escaped(src, np + 1u) && wf_newline_escaped(src, 0u, np + 1u))
             {
                 p = np + 1u;
                 continue;
@@ -10957,7 +10957,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     {
                                         if (c0 != ' ' && c0 != '\t')
                                         {
-                                            if (c0 == ':' && src[hpos] == '%')
+                                            if (src[hpos] == '%')
                                             {
                                                 // A '%:' directive (#5303): the header is read in full, not taken for a
                                                 // guarded one.
@@ -11055,7 +11055,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
                                         continue;
                                     }
-                                    if (c == '%' && p + 1u < end && src[p + 1u] == ':')
+                                    if (c == '%' && p + 1u < end && (src[p + 1u] == ':' || src[p + 1u] == '\\'))
                                     {
                                         result = 0u;
                                         done = true;
@@ -11488,7 +11488,7 @@ static void wf_cond_hdr_build_cold(
             {
                 const uint8_t c0 = src[i];
                 const uint8_t c1 = src[i + 1u];
-                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r')) || (c0 == '/' && c1 == '*'))
+                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
                 {
                     ok = false;
                 }

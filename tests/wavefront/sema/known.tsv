@@ -645,9 +645,6 @@
 #5983	C2	init	double @ = (double){ 3 }	refused	file	static	block	thread
 #5983	C2	init	int @ = ({ 3; })	refused	block
 #5983	C2	init	int @ = (1, 2)	refused	file	static	block	thread
-#6011	C2	init	__int128 @ = (__int128)5 << 70	{ 4001000000000000 0000000000000000 }	file	static	block	thread
-#6011	C2	init	unsigned __int128 @ = ~(unsigned __int128)0 / 3	{ 0000000000000000 0000000000000000 }	file	static	block	thread
-#6011	C2	init	__int128 @ = 1e30	{ 0000000000000000 0000000000000000 }	file	static	block	thread
 #6084	C2	init	V4 @ = -(V4){ 1, 2, 3, 4 }	refused	file	static	block	thread
 #6084	C2	init	V4 @ = (V4){ 1, 2, 3, 4 } + 1	refused	file	static	block	thread
 #6097	C2	init	int *@ = _Generic(x, int: &(int){ 5 }, default: 0)	refused	file	static	thread
