@@ -447,9 +447,8 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
         }
     }
 
-    // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed!
-    // The registers that the copies have filled are taken, whether or not the successor's entry says so: a block's home writes
-    // come before its end.
+    // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed! One that goes to a slot needs a
+    // register, and that must be none that this batch fills. The mask lacks those of homes that begin here.
     uint64_t rlive = succ_live_reg_mask;
     for (uint32_t i = 0u; i < nc; i += 1u)
     {

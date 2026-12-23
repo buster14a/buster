@@ -1482,20 +1482,27 @@ static bool wf_ir_parse_call_arglist(WfIrLex* lx, WfOptFunc* fn, uint32_t* out_o
     return ok;
 }
 
+// The number of the value that the text calls RAW_ID. A home that isn't there gets the first number past all values, and so does
+// a %N that no row has if it is a home's number in memory: the verifier refuses both.
 static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, uint32_t inst_count,
                                        uint32_t home_count, uint32_t raw_id)
 {
+    const uint32_t values = inst_count + home_count;
     uint32_t out = raw_id;
     if (raw_id != BUSTER_WF_IR_VAL_NONE)
     {
         if ((raw_id & BUSTER_WF_IR_TEXT_HOME_TAG) != 0u)
         {
             const uint32_t h = raw_id & ~BUSTER_WF_IR_TEXT_HOME_TAG;
-            out = h < home_count ? (inst_count + h) : BUSTER_WF_IR_VAL_NONE;
+            out = h < home_count ? (inst_count + h) : values;
         }
         else if (raw_id < map_cap && map[raw_id] != BUSTER_WF_IR_VAL_NONE)
         {
             out = map[raw_id];
+        }
+        else if (raw_id >= inst_count && raw_id < values)
+        {
+            out = values;
         }
     }
     return out;

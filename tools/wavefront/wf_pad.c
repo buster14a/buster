@@ -5,7 +5,7 @@
 // Page-aligned hot sections (.text.wf_hot_be, .text.wf_hot_enc) and the following .text.wf_hot_fe keep their
 // low 12 address bits under WF_PAD_BYTES alone; compile the driver with -DBUSTER_WF_HOT_PAD_BYTES=N
 // (c_wavefront_base.h, #5237) to perturb hot sections within their 4 KiB pages. A sweep passes the same N to both:
-// 0 528 1056 1584 2112 2640 3168 3696 (docs/commands/wavefront.md, "Code placement").
+// 0 528 1056 1584 2112 2640 3168 3696 (docs/commands/wavefront-timing.md, "Code placement").
 #ifndef WF_PAD_BYTES
 #define WF_PAD_BYTES 0
 #endif

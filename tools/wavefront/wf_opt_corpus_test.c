@@ -8,7 +8,7 @@
 //                                       be assembly (.s), which clang assembles first
 //   --decode FILE.o                     whether the checker reads the object, down to every reference
 //   --self-test                         pairs of functions that differ in encoding alone, or in what they do
-// wf_opt_objsem.c reads the objects, and docs/commands/wavefront.md has the whole corpus.
+// wf_opt_objsem.c reads the objects, and docs/commands/wavefront-optimizer.md has the whole corpus.
 #define _GNU_SOURCE
 #include "wf_opt_objsem.c"
 

@@ -131,6 +131,133 @@ static bool wf_test_expect_interp_err(const char* label, const char* ir_text, ui
 }
 
 // ---------------------------------------------------------------------------
+// The binary IR's version: a stored dump of each (#5601)
+// ---------------------------------------------------------------------------
+
+// What `wf_opt_b1_test --file F --dump-bin D` wrote for `void f(void) {}` when the format's version was 1, before homes (#5601).
+static const char ir_dump_version_1[] =
+    "5746495242494e31010000007797774e010000000000000002000000000000000000000001000000000000000000000000000000010000000000000400000000"
+    "ffffffff00000000010000000000000000000000000000000000000066000000000000000000000000000c000000000000000000000000000000000000000000"
+    "00000100000001000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000"
+    "00000000000000000000000000004f000000ffffffffffffffffffffffff00000000000000000000000000000000";
+
+// And in version 2 for `int sum(int n) { int s = 0; while (n > 0) { s += n; n -= 1; } return s; }`. A build whose structures have changed
+// under the same number reads another function. A new version puts its own dump here.
+static const char ir_dump_version_2[] =
+    "5746495242494e3102000000691a174a010000000100000004000000000000000000000001000000000000000000000000000000030000000004000400000000"
+    "ffffffff000000000100000000000000000000000000000001000000040000000073756d00000000000400000000000000080000000000000001000000010000"
+    "000000000000000000040000000c0000000400000004000000000000000000000000000000000000000000000002000000040000000000000004000000000000"
+    "0000000000000000000000000001000000ffffffff00000000000000000000000002000000040000000300000000000000000000000200000001000000020000"
+    "00ffffffff0100000002000000000000000000000007000000040000000000000002000000010000000300000001000000ffffffff0100000002000000020000"
+    "00020000000b000000010000000000000003000000010000000400000000000000ffffffff0000000000000000000000000000000002040000ffffffffffffff"
+    "ffffffffff03040000ffffffffffffffffffffffff03040000ffffffffffffffffffffffff4b000000ffffffffffffffffffffffff03040000ffffffffffffff"
+    "ffffffffff230100000c00000004000000ffffffff4c0000000500000002000000030000000b0400000d0000000c000000ffffffff03040000ffffffffffffff"
+    "ffffffffff0c0400000c00000008000000ffffffff4b000000ffffffffffffffffffffffff4f0000000d000000ffffffffffffffff0000000000000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000"
+    "00000000000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000"
+    "00000000000000000000000000000000000000000001000000010000000000000000000000000000000000000000000000000000000000000002000000010000"
+    "00010000000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000";
+
+static size_t ir_dump_bytes(const char* hex, uint8_t* out)
+{
+    size_t n = 0u;
+    for (const char* p = hex; p[0] != '\0' && p[1] != '\0'; p += 2)
+    {
+        const char pair[3] = { p[0], p[1], '\0' };
+        out[n] = (uint8_t)strtoul(pair, NULL, 16);
+        n += 1u;
+    }
+    return n;
+}
+
+static bool test_binary_version(void)
+{
+    static const char sum[] = "fn @sum(i32) -> i32 [leaf, loop_count=1] {\n"
+                              "homes [i32, i32]\n"
+                              "bb0:\n"
+                              "  %0:i32 = param 0\n"
+                              "  %1:i32 = iconst 0x0000000000000000\n"
+                              "  %2:i32 = iconst 0x0000000000000000\n"
+                              "  home_write %h0 = %0\n"
+                              "  home_write %h1 = %1\n"
+                              "  br bb1#0\n"
+                              "bb1:\n"
+                              "  %4:i32 = iconst 0x0000000000000000\n"
+                              "  %5:i1 = icmp sgt %h0, %4\n"
+                              "  cond_br %5, bb2#0, bb3#0\n"
+                              "bb2:\n"
+                              "  %7:i32 = add %h1, %h0\n"
+                              "  %8:i32 = iconst 0x0000000000000001\n"
+                              "  %9:i32 = sub %h0, %8\n"
+                              "  home_write %h1 = %7\n"
+                              "  home_write %h0 = %9\n"
+                              "  br bb1#1\n"
+                              "bb3:\n"
+                              "  ret %h1\n"
+                              "}\n";
+    bool ok = false;
+    uint8_t* const bin = (uint8_t*)calloc(1u, 2048u);
+    uint8_t* const again = (uint8_t*)calloc(1u, 2048u);
+    char* const text = (char*)calloc(1u, 4096u);
+    WfOptModule mod;
+    WfOptIrArena vs;
+    if (bin != NULL && again != NULL && text != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
+    {
+        char why[256] = "";
+        size_t len = ir_dump_bytes(ir_dump_version_1, bin);
+        ok = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 1 of") != NULL && strstr(why, "only version 2 ") != NULL &&
+             strstr(why, "wf_opt_b1_test --dump-bin") != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [binary_version]: a dump of version 1 must be refused with both versions and the way to a new one, not with '%s'\n", why);
+        }
+
+        len = ir_dump_bytes(ir_dump_version_2, bin);
+        size_t text_len = 0u;
+        size_t again_len = 0u;
+        WfInterpVal ten;
+        memset(&ten, 0, sizeof(ten));
+        ten.ty = WF_IR_TY_I32;
+        ten.v.u64 = 10u;
+        WfOptInterpResult result;
+        memset(&result, 0, sizeof(result));
+        snprintf(why, sizeof(why), "loaded");
+        const bool same = wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && wf_opt_verify_module(&vs, &mod).ok && wf_opt_print_ir(&mod, text, 4096u, &text_len) &&
+                          strstr(text, sum) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
+                          wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u;
+        if (!same)
+        {
+            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 2 is another function now (%s):\n%s\n", why, text);
+        }
+        wf_opt_interp_result_destroy(&result);
+
+        // Each refusal has its own reason: the version is read before the checksum, which a dump that is cut short lacks too.
+        bin[len - 1u] ^= 1u;
+        const bool sum_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "checksum") != NULL;
+        bin[8] = 3u;
+        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 3 of") != NULL;
+        const bool short_seen = !wf_opt_load_bin(bin, 40u, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
+        bin[0] ^= 1u;
+        const bool other_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
+        if (!sum_seen || !later_seen || !short_seen || !other_seen)
+        {
+            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 3 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
+        }
+        ok = ok && same && sum_seen && later_seen && short_seen && other_seen;
+        if (ok)
+        {
+            printf("  [binary_version] PASS (a stored dump of version 2 loads, prints and runs as it was written, one of version 1 is refused with what to do)\n");
+        }
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(bin);
+    free(again);
+    free(text);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
 // Test 1: Canonical Textual IR Roundtrip & Neutral Binary Dump + CRC32C (#5523/#5524)
 // ---------------------------------------------------------------------------
 static bool test_ir_roundtrip_and_binary(void)
@@ -287,9 +414,9 @@ static bool test_ir_roundtrip_and_binary(void)
             {
                 fprintf(stderr, "FAIL [roundtrip]: canonical text not byte-identical after roundtrip\n");
             }
-            else if (!wf_opt_dump_bin(&m0, bin, 262144u, &blen) || !wf_opt_load_bin(bin, blen, &m2))
+            else if (!wf_opt_dump_bin(&m0, bin, 262144u, &blen) || !wf_opt_load_bin(bin, blen, &m2, perr, sizeof(perr)))
             {
-                fprintf(stderr, "FAIL [roundtrip]: neutral binary dump/load failed\n");
+                fprintf(stderr, "FAIL [roundtrip]: neutral binary dump/load failed: %s\n", perr);
             }
             else
             {
@@ -324,7 +451,7 @@ static bool test_ir_roundtrip_and_binary(void)
                 }
                 // Corrupt 1 bit in binary payload -> hardware CRC32C MUST reject!
                 bin[blen - 1u] ^= 0x01u;
-                const bool bad_crc_rejected = !wf_opt_load_bin(bin, blen, &m2);
+                const bool bad_crc_rejected = !wf_opt_load_bin(bin, blen, &m2, perr, sizeof(perr));
                 if (!v1.ok || !v2.ok || !p3 || l1 != l3 || memcmp(text1, text3, l1) != 0 || !bad_crc_rejected ||
                     !hr_home.ok || hr_home.ret_u64 != 55u || !hts_ok)
                 {
@@ -1118,7 +1245,7 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> i64 [auto] {\n"
         "bb0:\n  %0:i64 = call @g() variadic\n  ret %0\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
-    // 28-33. Homes IR verifier negative controls (#5601)
+    // 28-35. Homes IR verifier negative controls (#5601)
     ok = wf_test_expect_verify_err("home_void_type",
         "fn @f() -> void [auto] {\n"
         "homes [void]\n"
@@ -1154,10 +1281,23 @@ static bool test_verifier_negative_suite(void)
         "homes [i64]\n"
         "bb0:\n  %0:i32 = param 0\n  %1:i64 = add.wrap %h0, %0\n  ret %1\n}\n",
         WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    // The home's number in memory, which no row of the text has, and a home that isn't there.
+    ok = wf_test_expect_verify_err("home_by_number",
+        "fn @f(i64) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i64 = param 0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %3\n}\n",
+        WF_VERIFY_ERR_OPERAND_RANGE) && ok;
+    ok = wf_test_expect_verify_err("home_missing_in_void_ret",
+        "fn @f(i64) -> void [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i64 = param 0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %h1\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (77/77 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (79/79 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
     }
     return ok;
 }
@@ -3500,6 +3640,7 @@ static bool wf_opt_ir_test_run(void)
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
     bool ok = true;
     ok = test_ir_roundtrip_and_binary() && ok;
+    ok = test_binary_version() && ok;
     ok = test_opcode_row_consumers() && ok;
     ok = test_ssa_builder_2tier_and_4337_irreducible() && ok;
     ok = test_verifier_negative_suite() && ok;
@@ -3517,7 +3658,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_c_op_family_opt1_integration() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 16 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 17 TEST GROUPS PASS ===\n");
     }
     else
     {

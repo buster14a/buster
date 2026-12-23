@@ -2452,7 +2452,6 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
     switch (m.op)
     {
         case WF_MOP2_NOP:
-        case WF_MOP2_HOME_MOV:
         case WF_MOP2_MOV_UNDEF:
         case WF_MOP2_VA_END:
         case WF_MOP2_INLINE_ASM: // the empty template
@@ -2602,6 +2601,9 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             break;
         case WF_MOP2_RET:
             wf_ke_return(e, m);
+            break;
+        case WF_MOP2_HOME_MOV:
+            wf_ke_refuse(e, "a home's move that K-RA left");
             break;
         default:
             wf_ke_refuse(e, "an operation the scalar path doesn't expand");

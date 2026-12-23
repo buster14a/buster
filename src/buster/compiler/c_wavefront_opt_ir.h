@@ -4,7 +4,7 @@
 //   - PROVISIONAL in-memory 16 B + 16 B AoS row layout (until #5523 B2 settles AoS vs SoA).
 //   - Positional / inline 2-predecessor phis (PHI2) and compact CFG edge ordinals (#4409).
 //   - Persistent generation-stamped mmap arena workspace (O(1) reset, no per-fn memset/THP churn).
-//   - Neutral canonical binary dump/load (WFIRBIN1 + hardware CRC32C) and lossless canonical textual IR.
+//   - Neutral canonical binary dump/load (with a version and a hardware CRC32C) and lossless canonical textual IR.
 //   - Sound 2-tier SSA builder (#4337 dominance-frontier fix across arbitrary/irreducible CFGs).
 //   - Sound iterative Tarjan SCC acyclic detector + independent leaf detector (zero recursion).
 //   - Standalone: zero dependency on -O0 engine structs (+0 B impact in buster-wf-cc).
@@ -21,7 +21,9 @@
 
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
-#define BUSTER_WF_IR_BIN_VERSION 1u
+// Version 2 has homes (#5601). A dump holds structures as they are in memory, whose sizes c_wavefront_opt_ir.c ties to this
+// number, and wf_opt_load_bin reads no other version.
+#define BUSTER_WF_IR_BIN_VERSION 2u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -247,7 +249,7 @@ enum WfOptIrOp
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
                    WF_IR_OP_COUNT == 87,
-               "WFIRBIN1 opcode numbering is append-only; keep the 87 row values (#5679)");
+               "the binary IR's opcode numbering is append-only; keep the 87 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -919,12 +921,16 @@ struct WfOptModule
 // 5. Sound 2-Tier Iterative Homes / SSA Builder (#5601)
 // ---------------------------------------------------------------------------
 
+// The variable's own declaration defined it before anything read it, and no label stands in its scope behind that. So the
+// definition dominates every read, and if it is the only one, the variable is that value in every block.
+#define BUSTER_WF_SSA_VAR_DECLARED 4u
+
 typedef struct WfOptSsaVar WfOptSsaVar;
 struct WfOptSsaVar
 {
     uint8_t ir_ty;
     uint8_t is_stack_homed;
-    uint8_t read_flags; // bit 0 = has_cross_bb_read, bit 1 = read_before_def_bb0
+    uint8_t read_flags; // bit 0 = has_cross_bb_read, bit 1 = read_before_def_bb0, bit 2 = BUSTER_WF_SSA_VAR_DECLARED
     uint8_t def_count;  // saturated at 2 (0 = undef, 1 = single-def, 2 = multi-def)
     union
     {

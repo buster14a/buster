@@ -173,14 +173,17 @@ has to be defined, for the verifier and both interpreters.
 ## Machine records
 
 B2 keeps its two records, `WfOptMop` and `WfOptPhysMop`, and **its numbers stay below 128.** All 128 are taken, and its
-tables have 128 entries. But 100 and 101 (`AGG_LOAD`, `AGG_STORE`) are never selected:
+tables have 128 entries. But 101 (`AGG_STORE`) is never selected:
 
 | B2's number | Sources, in order | The rest |
 | --- | --- | --- |
 | 127 `VEC`, today's | One to three registers, a mask last | The operation and its immediate in `imm32` |
-| 100 `VEC_MEM`, was `AGG_LOAD` | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
+| `VEC_MEM`, without a number yet | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
 | 101 `MASK_IN`, was `AGG_STORE` | A mask, its spill slot or a constant | Writes `k7` |
 
+- **`VEC_MEM`'s number** was to be 100, which `HOME_MOV` has now ([homes](commands/wavefront-optimizer.md#homes-5601)). The stage
+  that adds `VEC_MEM` chooses another. 90 to 93 aren't free as they are: no C source makes their four rows, but B2 handles
+  them.
 - **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first. A
   fused multiply-add under a mask is followed by a blend, except for `vec.masked`. A masked load reads its base, index
   and mask, and nothing else.
@@ -224,8 +227,8 @@ bits.
 - **A wide constant** weighs what its uses weigh when K-RA picks what to evict. Today every constant weighs nothing, so
   a loop would load its table again on each turn.
 
-If [#6103](https://github.com/buster14a/buster/pull/6103) replaces phis with homes, the same holds for a home: it has
-one type, so one class, one width and one size of slot.
+The same holds for a [home](commands/wavefront-optimizer.md#homes-5601), which stands for a variable's phis: it has one type, so
+one class, one width and one size of slot.
 
 ## Borrowing and edges
 
