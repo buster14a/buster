@@ -18,8 +18,8 @@ clang	type	int @[3]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements,
 clang	type	int @[]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
 clang	type	const int @[3]	condition	int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
 clang	type	const int @[3]	condition	int @[]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	aligned	*	*	*	the largest alignment that T's declarations ask for overrides the type's; without one, the later declaration's type has it. gcc goes by the first
-clang	vector	*	repeated	*	the largest alignment that T's declarations ask for overrides the type's; gcc goes by the first
+clang	aligned	*	*	*	the largest alignment that T's own declarations ask for overrides the type's; without one, the later declaration's type has it. gcc keeps the first declaration's unless a later one asks for more
+clang	vector	*	repeated	*	the largest alignment that T's own declarations ask for overrides the type's; gcc keeps the first declaration's unless a later one asks for more
 gcc	vector	*	assigned	*	GNU C: vectors of different signedness need a cast; clang's lax conversions let them pass
 clang	varies	struct M { int a[n]; };	body	-	C17 6.7.2.1p9: no member has a variable size; gcc allows it as an extension
 //
