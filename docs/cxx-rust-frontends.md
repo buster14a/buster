@@ -1,17 +1,20 @@
 # C++ and Rust front ends
 
-This is a design. The engine compiles only C today, and the first step of code, X1, is being written. It is tracked in
+This is a design. The engine compiles only C today. It is tracked in
 [#6135](https://github.com/buster14a/buster/issues/6135), under the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961)). [The wavefront guide](commands/wavefront.md) describes the
-engine as it is.
+engine as it is, and [the C++ guide](commands/cxx.md) what there is of C++.
 
-**Status.** X0, the measuring step, is done, and [its five results](#x0-the-five-results) changed six things here. X1 (C++
-text and the index) has started. Each later step starts only when the owner says so.
+**Status.** X0, the measuring step, is done, and [its five results](#x0-the-five-results) changed six things here. X1, which
+reads C++ text and indexes a unit's declarations, [is done too](#x1-what-it-built). Each later step starts only when the
+owner says so.
 
 **What is measured and what is planned.** Counts are clang 23's, from a frozen set of sources and headers in
-[cxx-rust-x0-6135-2026-12-23](https://github.com/buster14a/buster-performance/tree/4072339cc3/docs/measurements/cxx-rust-x0-6135-2026-12-23).
-Cycle figures marked *measured* are the 9700X's, from the same record. Those for reading and copying come from X0's
-prototype, which chooses no overloads and evaluates no constants. Every other cycle figure is a guess with a range.
+[X0's record](https://github.com/buster14a/buster-performance/tree/4072339cc3/docs/measurements/cxx-rust-x0-6135-2026-12-23).
+Cycle figures marked *measured* are the 9700X's, from that record or from
+[X1's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/cxx-text-x1-6135-2026-12-23). Those for
+reading and copying come from X0's prototype, which chooses no overloads and evaluates no constants. Every other cycle
+figure is a guess with a range.
 
 ## In brief
 
@@ -65,13 +68,12 @@ object writer. C++ and Rust each keep their own types, declarations and instance
 shows that both need it. New files go in `src/buster/compiler/` as `wf_sem*.c`, `cxx_*.c` and `rs_*.c`. Separate drivers
 build `buster-wf-cxx` and `buster-wf-rs`, so C's executable doesn't grow.
 
-Proposed rows, which X1 fixes:
+The rows. X1 has built the first three, and X2 fixes the others:
 
 | Table | Row | Key |
 | --- | --- | --- |
 | Token tape | a kind byte and 4 bytes of data. A bracket's data is its partner's place | place in the unit |
-| Runs | first token, file, offset: 12 bytes | first token |
-| Index, with `--unchecked` only | name, token, scope, kind and flags: 16 bytes | place in the unit |
+| Index, with `--unchecked` only | name, first token, the name's next older row, scope, kind and flags: 16 bytes | place in the unit |
 | Names | a 64-byte bucket of eight 4-byte tags and eight chain heads, newest declaration first | scope and name |
 | Types | a class byte ([numbered as C's](c-semantics-bytes.md#the-class-byte)), two ids, size, alignment. `const` and `volatile` are the id's low bits | the row's contents |
 | Argument lists | a run of ids | its contents |
@@ -84,11 +86,11 @@ Types need ids of their own because C's 24-bit type word has room for 8,191 stru
 prototype left gaps between and inside its tables and used 4 KiB pages, and the kernel took 5.3 to 6.8 M cycles to supply
 them (*measured*). Packed into 2 MiB pages, the same data should cost 0.6 to 1.1 M. That is an estimate from timings of the
 pages alone. The lookup tables are sized from what the text stage has counted, so that their lines fill up: the prototype's
-held 1.1 to 1.3 names where five fit.
+held 1.1 to 1.3 names where five fit. X1 has the area, with the tape and the index in it.
 
 **A small unit doesn't pay for large pages.** A 2 MiB page costs the kernel about 101 K cycles to supply and take back, a
-4 KiB page 1,500 (*measured*), so it pays only where about 70 small pages, 270 KiB, would be touched. The area therefore
-starts in small pages and goes on in 2 MiB ones once a unit has grown past that.
+4 KiB page 1,500 (*measured*), so it pays only where about 70 small pages, 270 KiB, would be touched. A unit that ends with
+its first tile therefore gets small pages, and any other 2 MiB ones from the start.
 [#6142](https://github.com/buster14a/buster/issues/6142) shows the cost of doing otherwise: Lua's small units take 2.1 times
 as long at `-O2`.
 
@@ -108,15 +110,22 @@ as long at `-O2`.
 bodies through the bracket links and following reopened and inline namespaces. Angle brackets are matched only in template
 headers, with the names indexed so far, because `<` can't be matched without knowing which names are templates. The reader
 then takes only the declarations that the object needs, with 15% to 18% of their tokens. The default check reads them all,
-so a pass that only finds them would gain nothing.
+so a pass that only finds them would gain nothing. The index costs 283 cycles a declaration (*measured*), with 3
+mispredicts: C++'s order of declarations leaves little of the second pass for vectors.
+
+One kind of declaration isn't in it. `struct A { struct B *b; };` also declares `B`, beside `A`. clang finds one such name in
+each of X0's units, glibc's `__locale_data`, so the index doesn't read every body for them. A reader that misses a name looks
+for it in the bodies before it reports an error.
 
 **Two tapes, two formats.** A typed tape is concrete: every type and declaration is known. A [template tape](#templates)
 has the same entries, and marks the ones that wait for the arguments. Instantiating it gives a typed tape. Only typed tapes
-reach the emitters and the evaluator.
+reach the emitters and the evaluator. Their operations are the ones that [C's reader](wavefront-one-front-end.md#typed-operations)
+will use, because all three languages feed the same IR emitter. C++ adds calls that may throw and the places where they land.
 
-**Locations.** A run is a stretch of tokens from one place in one file. It starts at a macro expansion, a directive or a new
-file. By clang's counts of expansions and directives, that is at most 0.34 MiB of runs for the containers unit and 0.57 MiB
-for llvm's. Error text finds the exact token by lexing the run again.
+**Locations.** There is no table of them. The text stage gives the same tokens each time it reads the same text, and the text
+stays in memory until the process ends. So an error runs the stage again, up to the token that it names, and only then notes
+where tokens come from. A unit without errors pays nothing. X2 builds this with its first error. (Before X1 the plan was a
+table of 12-byte runs, at most 0.57 MiB for the llvm unit.)
 
 **The price of a separate emitter.** In C, separate passes lost to one fused loop: 73 cycles a body token against 49
 ([M1](https://github.com/buster14a/buster/issues/4961)). There, bodies are half of the compile. Here the object's bodies
@@ -268,11 +277,11 @@ A header image and a crate file are the tables, written out and mapped. Both nee
 
 | Zen 5 has | Use | Status |
 | --- | --- | --- |
-| 64-byte vectors, one-uop byte permutes, masks | lexing, bracket links and declaration starts, 64 tokens a step | *measured*: C's text stages read C++ at 30.8 cycles a token |
+| 64-byte vectors, one-uop byte permutes, masks | lexing, joining and sorting the tape's tokens, finding the declarations, 64 tokens a step | *measured*: 33.8 cycles a token for a whole process that writes the tape |
 | two loads a cycle, 64-byte lines | a table probe is one line and one compare | works in the prototype. Its tables must be fuller |
 | 6 K-op op cache, 32 KiB L1I | emission is a phase of its own. The semantic code nests, so it must fit as a whole | the main risk: in the text stages and in the reader, 27% to 38% of the dispatch slots are empty because the front end delivers nothing (*measured*) |
 | 1 MiB L2 | the tape doesn't fit (1.7 to 2.9 MiB). While declarations are read, 68% to 73% of the visits to it go to L3 | open |
-| 2 MiB pages | all tables in one packed area, from about 270 KiB on | X1 |
+| 2 MiB pages | all tables in one packed area, from about 270 KiB on | *measured*: a unit of X0 takes 213 page faults for text and tape together, where the prototype took 963 |
 
 Two ideas were measured and dropped. Prefetching the lines where the next names will be looked up gains nothing in
 declarations and costs 2% to 3% in bodies. Filtering overload candidates in vectors has too few to work on: 2.2 to 3.6 a
@@ -282,8 +291,9 @@ call, and more than eight in 2% to 12% of the calls.
 
 | Work | Cycles (range) | Basis |
 | --- | ---: | --- |
-| text to tape, a token | 30.8 (25.7 to 37.9 by unit) | *measured* on 17 C++ units |
+| text to tape, a token | 33.8 (25.3 to 45.1 by unit) | *measured* on 17 C++ units, start-up included |
 | a file | 17,600 | *measured*, all the kernel's time |
+| a declaration in the index | 283 | *measured* on 17 C++ units |
 | a declaration, a token | 66 to 71 | *measured* on the prototype |
 | a template definition with its tape, a token | 61 to 65 | *measured* on the prototype |
 | a plain body, a token | 58 to 67 | *measured* on the prototype |
@@ -299,9 +309,9 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 
 | Row | Basis | containers, default | `--unchecked` | llvm, default | `--unchecked` |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Text to tape | *measured* | 12.9 | 12.9 | 21.7 | 21.7 |
-| Files and start-up | *measured* | 4.7 | 4.7 | 6.5 | 6.5 |
-| Index | guess | 0 | 0.6 | 0 | 0.7 |
+| Text to tape | *measured* | 10.7 | 10.7 | 19.1 | 19.1 |
+| Files and start-up | *measured* | 4.2 | 4.2 | 5.9 | 5.9 |
+| Index | *measured* | 0 | 1.9 | 0 | 2.6 |
 | Declarations | *measured* | 14.5 | 2.6 | 24.1 | 3.5 |
 | Template definitions | *measured* | 8.3 | 0.7 | 9.8 | 0.2 |
 | Plain bodies | *measured* | 0.8 | 0.1 | 5.8 | 0.1 |
@@ -314,7 +324,7 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 | Constraint checks | guess | 5.1 | 1.0 | 0.7 | 0 |
 | Constants | guess | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission and object | guess | 1.9 | 1.9 | 0.5 | 0.5 |
-| **Total** | | **58.1 = 10.6 ms (8.8 to 17.7)** | **28.8 = 5.3 ms (4.1 to 7.9)** | **107.4 = 19.7 ms (16.0 to 31.1)** | **36.5 = 6.7 ms (5.3 to 8.8)** |
+| **Total** | | **55.4 = 10.1 ms (8.9 to 17.1)** | **27.3 = 5.0 ms (4.4 to 7.5)** | **104.2 = 19.1 ms (16.5 to 30.5)** | **35.2 = 6.5 ms (6.1 to 8.5)** |
 | Before X0 | | 8.5 ms | 4.4 ms | 16.0 ms | 5.9 ms |
 | With a header image | | 7.8 = 1.4 ms (1.0 to 2.7) | | 2.6 = 0.5 ms (0.3 to 0.8) | |
 
@@ -350,6 +360,41 @@ The record has the method, the checks and the scripts of each.
 5. A value can wait while its type is settled ([templates](#templates)).
 6. An evaluation is not a fact ([constant evaluation](#constant-evaluation)).
 
+## X1: what it built
+
+`buster-wf-cxx` reads a C++ unit into its tape and indexes its declarations. The [guide](commands/cxx.md) describes both. X1's
+record has the checks and timings.
+
+| Passes when | Result |
+| --- | --- |
+| Tokens equal clang's | They do in X0's 17 units, all 10.6 M of them, one by one, with their values and types |
+| Declarations equal clang's | They do in the same units: 174,284, none missing and none extra |
+| The text costs at most 38.5 cycles a token | 33.8, over eight code placements (33.7 to 34.0) |
+| C's objects are identical, its speed within 1% | The machine code of the four C programs is the same as before, byte for byte |
+| A tiny unit gets no 2 MiB page for the tables | It gets none. The engine's own set-up, made for large C files, takes six even for an empty file, which needs 0.17 ms |
+
+**Other libraries.** The same comparison ran over 268 more units. 203 of them have the headers of Boost, abseil, Eigen,
+range-v3, LLVM, clang, three versions of libstdc++ and others. Their differences were fixed as they showed. Then came 65
+packages that nothing had been tuned on. The first try got 59 of them right. The other six showed four faults, which are
+fixed, and one difference in where a declaration starts. All 268 units are equal now: 191 M tokens and 3.4 M declarations.
+
+**What it changed here:**
+
+1. There is no table of locations. An error runs the text stage again ([how a unit compiles](#how-a-c-unit-compiles)).
+2. The index costs three times its guess: 1.9 M cycles on the containers unit instead of 0.6.
+3. A reader that misses a name looks for it in the class bodies before it reports an error.
+
+**What it found in C.** Comparing with clang on so much text showed twelve bugs that C's preprocessor has too. Some compile to
+wrong values without a message. They are filed as [#6197](https://github.com/buster14a/buster/issues/6197),
+[#6198](https://github.com/buster14a/buster/issues/6198), [#6207](https://github.com/buster14a/buster/issues/6207),
+[#6208](https://github.com/buster14a/buster/issues/6208), [#6212](https://github.com/buster14a/buster/issues/6212),
+[#6213](https://github.com/buster14a/buster/issues/6213) and [#6217](https://github.com/buster14a/buster/issues/6217). The C++
+mode gets seven of them right. It shares the other five, those of #6198, and the open #5913 and #5916 with C. Some of them
+accept invalid code, so X2 needs them fixed before it can refuse what clang refuses.
+
+**What it leaves out.** libc++ is refused, because its headers use `_Pragma("push_macro")`. The guide lists the other
+differences from clang.
+
 ## Milestones
 
 Each starts only when the owner says so, keeps C's objects identical and keeps C within the 1% limit
@@ -357,7 +402,7 @@ Each starts only when the owner says so, keeps C's objects identical and keeps C
 
 | Step | Builds | Passes when |
 | --- | --- | --- |
-| X1 | shared machinery, C++ text, the index for `--unchecked` | tokens and declarations equal clang's. The text costs at most 1.25 times X0's rate, 38.5 cycles a token. A tiny unit gets no 2 MiB page for the tables |
+| X1, done | shared machinery, C++ text, the index for `--unchecked` | tokens and declarations equal clang's. The text costs at most 1.25 times X0's rate, 38.5 cycles a token. A tiny unit gets no 2 MiB page for the tables |
 | X2 | requests, C++ meaning, the constant evaluator, the default check | valid units are accepted and invalid tests rejected as clang does. Types and chosen declarations equal clang's, and no expression that waits is taken for settled. Recursive `constexpr` functions, and one function evaluated with different arguments, give clang's values. **Pauses take at most 5% of the cycles on the containers and llvm units,** measured, or the owner approves another limit with its reason. Within twice the budget above |
 | X3 | `-O0` emission, exceptions, objects | json, fmt and pugixml pass their own tests, and objects mix with clang's and g++'s. `--unchecked` gives the same bytes |
 | X4 | LLVM with clang: PIC, EH, RTTI and the LLVM dylib off | the same `check-llvm` tests pass as in a clang build with the same flags, and both clangs compile `sqlite3.c` to the same object |
