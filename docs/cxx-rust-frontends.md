@@ -277,7 +277,7 @@ A header image and a crate file are the tables, written out and mapped. Both nee
 
 | Zen 5 has | Use | Status |
 | --- | --- | --- |
-| 64-byte vectors, one-uop byte permutes, masks | lexing, joining and sorting the tape's tokens, finding the declarations, 64 tokens a step | *measured*: 33.8 cycles a token for a whole process that writes the tape |
+| 64-byte vectors, one-uop byte permutes, masks | lexing, joining and sorting the tape's tokens, finding the declarations, 64 tokens a step | *measured*: 34.1 cycles a token for a whole process that writes the tape |
 | two loads a cycle, 64-byte lines | a table probe is one line and one compare | works in the prototype. Its tables must be fuller |
 | 6 K-op op cache, 32 KiB L1I | emission is a phase of its own. The semantic code nests, so it must fit as a whole | the main risk: in the text stages and in the reader, 27% to 38% of the dispatch slots are empty because the front end delivers nothing (*measured*) |
 | 1 MiB L2 | the tape doesn't fit (1.7 to 2.9 MiB). While declarations are read, 68% to 73% of the visits to it go to L3 | open |
@@ -291,7 +291,7 @@ call, and more than eight in 2% to 12% of the calls.
 
 | Work | Cycles (range) | Basis |
 | --- | ---: | --- |
-| text to tape, a token | 33.8 (25.3 to 45.1 by unit) | *measured* on 17 C++ units, start-up included |
+| text to tape, a token | 34.1 (25.5 to 45.4 by unit) | *measured* on 17 C++ units, start-up included |
 | a file | 17,600 | *measured*, all the kernel's time |
 | a declaration in the index | 283 | *measured* on 17 C++ units |
 | a declaration, a token | 66 to 71 | *measured* on the prototype |
@@ -309,8 +309,8 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 
 | Row | Basis | containers, default | `--unchecked` | llvm, default | `--unchecked` |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Text to tape | *measured* | 10.7 | 10.7 | 19.1 | 19.1 |
-| Files and start-up | *measured* | 4.2 | 4.2 | 5.9 | 5.9 |
+| Text to tape | *measured* | 10.8 | 10.8 | 19.2 | 19.2 |
+| Files and start-up | *measured* | 4.2 | 4.2 | 5.7 | 5.7 |
 | Index | *measured* | 0 | 1.9 | 0 | 2.6 |
 | Declarations | *measured* | 14.5 | 2.6 | 24.1 | 3.5 |
 | Template definitions | *measured* | 8.3 | 0.7 | 9.8 | 0.2 |
@@ -324,7 +324,7 @@ M cycles on one 9700X core, cold process, 5.46 GHz:
 | Constraint checks | guess | 5.1 | 1.0 | 0.7 | 0 |
 | Constants | guess | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission and object | guess | 1.9 | 1.9 | 0.5 | 0.5 |
-| **Total** | | **55.4 = 10.1 ms (8.9 to 17.1)** | **27.3 = 5.0 ms (4.4 to 7.5)** | **104.2 = 19.1 ms (16.5 to 30.5)** | **35.2 = 6.5 ms (6.1 to 8.5)** |
+| **Total** | | **55.5 = 10.2 ms (8.9 to 17.2)** | **27.4 = 5.0 ms (4.5 to 7.5)** | **104.2 = 19.1 ms (16.5 to 30.5)** | **35.2 = 6.4 ms (6.1 to 8.4)** |
 | Before X0 | | 8.5 ms | 4.4 ms | 16.0 ms | 5.9 ms |
 | With a header image | | 7.8 = 1.4 ms (1.0 to 2.7) | | 2.6 = 0.5 ms (0.3 to 0.8) | |
 
@@ -369,14 +369,14 @@ record has the checks and timings.
 | --- | --- |
 | Tokens equal clang's | They do in X0's 17 units, all 10.6 M of them, one by one, with their values and types |
 | Declarations equal clang's | They do in the same units: 174,284, none missing and none extra |
-| The text costs at most 38.5 cycles a token | 33.8, over eight code placements (33.7 to 34.0) |
+| The text costs at most 38.5 cycles a token | 34.1, over eight code placements (34.0 to 34.2) |
 | C's objects are identical, its speed within 1% | The machine code of the four C programs is the same as before, byte for byte |
 | A tiny unit gets no 2 MiB page for the tables | It gets none. The engine's own set-up, made for large C files, takes six even for an empty file, which needs 0.17 ms |
 
 **Other libraries.** The same comparison ran over 268 more units. 203 of them have the headers of Boost, abseil, Eigen,
 range-v3, LLVM, clang, three versions of libstdc++ and others. Their differences were fixed as they showed. Then came 65
-packages that nothing had been tuned on. The first try got 59 of them right. The other six showed four faults, which are
-fixed, and one difference in where a declaration starts. All 268 units are equal now: 191 M tokens and 3.4 M declarations.
+packages that nothing had been tuned on. The first try got 52 of them right. The others showed five faults, which are fixed,
+and one difference in where a declaration starts. All 268 units are equal now: 191 M tokens and 3.4 M declarations.
 
 **What it changed here:**
 

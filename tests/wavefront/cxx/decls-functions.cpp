@@ -1,6 +1,7 @@
 // std: gnu++17
 // Declarators, functions and initializers, for the index of declarations.
-#include <initializer_list>
+// Its own std::initializer_list: a library's would make the frozen places depend on the host.
+namespace std { template <class E> class initializer_list { const E* first; unsigned long count; constexpr initializer_list(const E* a, unsigned long n) : first(a), count(n) { } public: constexpr initializer_list() : first(nullptr), count(0) { } }; }
 struct A { A(); A(int); explicit A(const char *) noexcept; ~A(); operator int() const; operator const char *() const; template <class T> operator T *(); A &operator=(const A &); int m, n; static int s; static const int t; struct B { B(); int k; }; int f(int) const &; int f(int) &&; };
 A::A() : m(1), n{2} { } A::A(int i) try : m(i), n(i) { } catch (int) { } catch (...) { } A::A(const char *) noexcept { } A::~A() { }
 A::operator int() const { return m; } A::operator const char *() const { return ""; } template <class T> A::operator T *() { return nullptr; } A &A::operator=(const A &) = default;
