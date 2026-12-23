@@ -2956,7 +2956,18 @@ later reader finds it so. The lexer sees one as a stray `\`. A `//` comment and 
 newline that would end them (`wf_newline_maybe_escaped`, one table load) and look further only behind a blank. Skipped
 groups and the include-guard scan read the text without writing it (`wf_newline_escaped`, `wf_after_splices`).
 
-A block comment that never closes is refused with `unterminated comment` (#6185), in a unit, a header or a directive's line.
+A block comment that never closes is refused with `unterminated comment` (#6185), in a unit, a header, a directive's line or a
+skipped group, where clang names only the missing `#endif`.
+
+**Source coordinates.** The rewrites here (`wf_spl_compact`, #5312; `wf_blank_splices_move_cold`, #5980) keep a file's length, the
+order of its newlines and tokens, and every byte outside the logical line they change. So a token starts on the physical
+line it has in the file, which is all that `__LINE__` and the diagnostics use; only a directive's `#` that a splice parts from its name
+moves down to the name's line. Its offset is not: on a line that was rewritten, a token behind a
+moved splice lies up to the moved bytes before its place in the file, and so would a column counted from it. No reader takes a
+column today. The debug information of [#6180](https://github.com/buster14a/buster/issues/6180) will, and can't take it from
+the engine's text for such a line. Both rewrites are out of line, on lines that no corpus has, so its copy of the engine can note
+the line there (`eng->src` is written nowhere else but for `%:`, whose two bytes keep their place) and count that line's columns in
+the file's own bytes.
 
 ### String literals left open (#5894)
 

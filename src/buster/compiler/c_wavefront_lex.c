@@ -142,7 +142,7 @@ static inline __attribute__((always_inline)) bool wf_newline_maybe_escaped(const
     return wf_nl_tail_lut[BUSTER_UNLIKELY(b == '\r') && line > 2u ? src[line - 3u] : b] != 0u;
 }
 
-BUSTER_WF_PRESERVE_FE_COLD static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line);
+BUSTER_WF_PRESERVE_TAIL_COLD static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line);
 
 // Starting inside a // comment, only a newline that is neither spliced
 // nor immediately followed by another // returns control to the lexer.
@@ -1730,7 +1730,7 @@ static uint64_t wf_comment_block_spliced_cold(const uint8_t* src, uint64_t pos, 
 // The splices with blanks before their newline (#5980) on the logical line from the backslash at `at`: moves the blanks to
 // the line's end in place, where they part no tokens, so that every reader finds a backslash right before its newline.
 // The line keeps its length and the order of its newlines and tokens.
-BUSTER_WF_PRESERVE_FE_COLD
+BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 {
     uint8_t* const src = eng->src;
@@ -1773,7 +1773,7 @@ static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 
 // The physical line that starts at `line`, behind a newline that may be escaped: where it starts once its splice has no
 // blanks, or 0 if the newline isn't escaped.
-BUSTER_WF_PRESERVE_FE_COLD
+BUSTER_WF_PRESERVE_TAIL_COLD
 static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line)
 {
     const uint8_t* const src = eng->src;
@@ -1813,7 +1813,7 @@ static inline __attribute__((always_inline)) uint64_t wf_escaped_mask_fast(uint6
 }
 
 // The end of the literal on a directive's line whose quote is at p, once its splices have no blanks (#5980).
-BUSTER_WF_PRESERVE_FE_COLD
+BUSTER_WF_PRESERVE_TAIL_COLD
 static uint64_t wf_directive_literal_cold(WfEngine* eng, uint64_t p, uint64_t len)
 {
     const uint8_t* const src = eng->src;
@@ -1984,40 +1984,14 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                     const uint64_t cnl = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vnl);
                     if (cnl != 0u)
                     {
-                        const uint64_t cbs = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vbs);
-                        const uint64_t ccr = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vcr);
-                        if (ccr == 0u)
+                        const uint64_t line = q + (uint64_t)__builtin_ctzll(cnl) + 1u;
+                        q = line <= len && wf_newline_maybe_escaped(src, line) ? wf_blank_splice_cold(eng, line) : 0u;
+                        if (q == 0u)
                         {
-                            const uint64_t unl = cnl & ~(cbs << 1);
-                            if (unl != 0u)
-                            {
-                                const uint64_t np = q + (uint64_t)__builtin_ctzll(unl);
-                                const uint64_t on = np < len && wf_newline_maybe_escaped(src, np + 1u) ? wf_blank_splice_cold(eng, np + 1u) : 0u;
-                                if (on != 0u)
-                                {
-                                    q = on;
-                                    continue;
-                                }
-                                result = np + 1u < len ? np + 1u : len;
-                                break;
-                            }
-                            q += 64u - (cbs >> 63);
-                            continue;
-                        }
-                        const uint64_t np = q + (uint64_t)__builtin_ctzll(cnl);
-                        if (np >= len)
-                        {
-                            result = len;
+                            result = line < len ? line : len;
                             break;
                         }
-                        const uint64_t on = wf_newline_maybe_escaped(src, np + 1u) ? wf_blank_splice_cold(eng, np + 1u) : 0u;
-                        if (on != 0u)
-                        {
-                            q = on;
-                            continue;
-                        }
-                        result = np + 1u < len ? np + 1u : len;
-                        break;
+                        continue;
                     }
                     q += 64u;
                 }
@@ -2080,10 +2054,13 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
 BUSTER_WF_WARM_FE
 static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len)
 {
-    uint64_t result = wf_warp_directive_text(eng, pos, len);
-    while (BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, result)) && (pos = wf_blank_splice_cold(eng, result)) != 0u && pos < len)
+    uint64_t result = pos;
+    bool more = true;
+    while (more)
     {
         result = wf_warp_directive_text(eng, pos, len);
+        pos = BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
+        more = pos != 0u && pos < len;
     }
     return result;
 }
@@ -2884,6 +2861,8 @@ typedef struct WfSkipLex
     uint64_t pos;
     uint64_t settled;
     bool first;
+    // The text ended inside a block comment.
+    bool open;
 } WfSkipLex;
 
 // Lexes on to `to`, comments and literals whole, and returns whether what stands there is its line's first token. A quote
@@ -2904,6 +2883,7 @@ static bool wf_skip_lex_to_cold(const uint8_t* src, uint64_t len, uint64_t to, W
             {
                 r = wf_after_splices(src, r + 1u);
             }
+            lex->open = r >= len;
             p = r < len ? wf_after_splices(src, wf_after_splices(src, r + 1u) + 1u) : len;
         }
         else if (c == '/' && src[n] == '/')
@@ -3084,6 +3064,18 @@ static uint64_t wf_skip_hash_name_cold(WfEngine* eng, const uint8_t* src, uint64
     return result;
 }
 
+// Those of the stars at `at`, each first on its physical line, whose newline may be escaped.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static uint64_t wf_skip_stars_escaped_cold(const uint8_t* src, uint64_t at, uint64_t stars)
+{
+    uint64_t result = 0u;
+    for (; stars != 0u; stars &= stars - 1u)
+    {
+        result |= wf_newline_maybe_escaped(src, at + (uint64_t)_tzcnt_u64(stars)) ? _blsi_u64(stars) : 0u;
+    }
+    return result;
+}
+
 // Whether the text between `from`, which lies outside comments, and `to`, a line's start, may leave `to` inside a block
 // comment: not without a '*' beside a slash, nor when the last such '*' closes one and opens none.
 static inline __attribute__((always_inline)) bool wf_skip_maybe_in_comment(const uint8_t* src, uint64_t from, uint64_t to)
@@ -3103,11 +3095,11 @@ static inline __attribute__((always_inline)) bool wf_skip_maybe_in_comment(const
             const __m512i next = _mm512_loadu_si512((const void*)(src + at + 1u));
             const __mmask64 slashes = _kor_mask64(_mm512_cmpeq_epi8_mask(next, vslash), _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), vslash));
             // A splice may stand between the two: a backslash behind the star, or an escaped newline before it.
-            uint64_t escaped = stars & (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), _mm512_set1_epi8('\n'));
+            const uint64_t first = stars & (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + at - 1u)), _mm512_set1_epi8('\n'));
             uint64_t delimiters = stars & (uint64_t)_kor_mask64(slashes, _mm512_cmpeq_epi8_mask(next, vbackslash));
-            for (; escaped != 0u; escaped &= escaped - 1u)
+            if (BUSTER_UNLIKELY(first != 0u))
             {
-                delimiters |= wf_newline_maybe_escaped(src, at + (uint64_t)_tzcnt_u64(escaped)) ? _blsi_u64(escaped) : 0u;
+                delimiters |= wf_skip_stars_escaped_cold(src, at, first);
             }
             if (delimiters != 0u)
             {
@@ -3118,6 +3110,15 @@ static inline __attribute__((always_inline)) bool wf_skip_maybe_in_comment(const
         }
     }
     return maybe;
+}
+
+// The file ends inside the skipped group whose text starts at `from` (#5294), or inside a comment there (#6185).
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_skip_unterminated_cold(WfEngine* eng, uint64_t from, uint64_t len)
+{
+    WfSkipLex lex = { .pos = from };
+    (void)wf_skip_lex_to_cold(eng->src, len, len, &lex);
+    wf_fail_cold(eng, lex.open ? "unterminated comment" : "unterminated conditional directive");
 }
 
 BUSTER_WF_WARM_FE
@@ -3348,8 +3349,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     }
     if (__builtin_expect(!done, 0))
     {
-        // The file ends inside the skipped group (#5294).
-        wf_fail_cold(eng, "unterminated conditional directive");
+        wf_skip_unterminated_cold(eng, start_pos, len);
     }
     const uint64_t out_pos = pos < len ? pos : len;
 #if BUSTER_WF_ENABLE_TRACE
@@ -3369,8 +3369,6 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             eng->census->skip_group_lines += nl;
         }
     }
-#else
-    BUSTER_UNUSED(start_pos);
 #endif
     return out_pos;
 }
@@ -6145,7 +6143,7 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     const uint64_t len = (uint64_t)eng->cur_src_end;
     WfTile* const tile = eng->tile;
     const uint8_t c0 = src[pos];
-    uint64_t next = pos + 1u;
+    uint64_t next;
     if (BUSTER_LIKELY(c0 == '#'))
     {
         next = wf_lex_hash_warm(eng, pos);
@@ -6879,6 +6877,14 @@ static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const u
     return joins && (uint64_t)datas[t] + (uint64_t)lens[t] == next;
 }
 
+// A block comment that its file leaves open (#6185); the lexer's position is the file's end then, where its loop stops. Its
+// convention spares wf_lex_tile_core's registers.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_lex_unclosed_comment_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "unterminated comment");
+}
+
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
@@ -7267,10 +7273,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     pos = len;
                     continue;
                 }
-                if (src[pos] == '/' && src[pos + 1u] == '/')
-                {
-                    pos = wf_warp_line(eng, pos + 2u, len);
-                }
                 bc_pos = 0u; // the comment is closed
                 if (src[pos] == '#')
                 {
@@ -7286,12 +7288,12 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 }
                 break;
             }
-            if (BUSTER_UNLIKELY(lex_done || bc_pos >= len))
+            if (BUSTER_UNLIKELY(bc_pos >= len))
             {
-                if (!lex_done)
-                {
-                    wf_fail_cold(eng, "unterminated comment");
-                }
+                wf_lex_unclosed_comment_cold(eng);
+            }
+            if (lex_done)
+            {
                 break;
             }
             continue;

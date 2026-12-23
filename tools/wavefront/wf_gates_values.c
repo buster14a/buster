@@ -2344,6 +2344,41 @@ static void wf_vl_splice_edges(WfFx* fx)
     }
 }
 
+// A block comment that its file leaves open (#6185) is refused for that, LF and CR LF, also inside a skipped group, whose missing
+// #endif would refuse the unit by itself: clang names only the #endif there, and gcc both. One that closes, and a group that
+// lacks only its #endif, keep their own answers.
+static void wf_vl_unclosed_comments(WfFx* fx)
+{
+    static const char open[] = "unterminated comment";
+    static const WfVlRow rows[] = {
+        { "int a; /* x\nint b;\n", open, false },
+        { "int a; /* *\\\n", open, false },
+        { "#if 0\n/* x\n#endif\nint a;\n", open, false },
+        { "#if 0\nint b; /* x\n", open, false },
+        { "#if 0\n#if 1\nx /\\ \n* y\n#endif\n#endif\nint a;\n", open, false },
+        { "#if 0 /* x\nint b;\n#endif\n", open, false },
+        { "#if 1\nint a;\n#else\n/* x\n#endif\nint c;\n", open, false },
+        { "#if 1\nint a;\n#else /* x\n#endif\nint c;\n", open, false },
+        { "#if 0\n#elif 1 /* x\nint c;\n#endif\n", open, false },
+        { "#if 0\n/* x */ // /* y\n\"/*\"\n", "unterminated conditional directive", false },
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(rows) * 2u; i += 1u)
+    {
+        const WfVlRow* const row = &rows[i / 2u];
+        const char* const src = wf_dr_at(fx, i % 2u == 0u ? "unclosed.c" : "unclosed_crlf.c");
+        if (i % 2u == 0u)
+        {
+            wf_dr_write(fx, "unclosed.c", row->text);
+        }
+        else
+        {
+            wf_fx_need(fx, wf_vl_write_crlf(wf_dr_at(fx, "unclosed.c"), src) ? 0 : 1, row->text);
+        }
+        wf_vl_clang(fx, row->text, src, "-std=c17", false);
+        wf_vl_refuse(fx, row->text, src, "-std=c17", NULL, row->message, NULL, 0u);
+    }
+}
+
 // A string literal its logical line leaves open (#5894), as LF and as CR LF: refused as clang refuses it, or clang's symbols, with
 // their sizes. Without the check the string ran to the next quote and the declarations between them were lost.
 static void wf_vl_open_strings(WfFx* fx)
@@ -3551,6 +3586,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_open_strings,
     wf_vl_spliced,
     wf_vl_splice_edges,
+    wf_vl_unclosed_comments,
     wf_vl_growth,
     wf_vl_depths,
     wf_vl_braces,
