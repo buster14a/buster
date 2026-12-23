@@ -545,9 +545,11 @@ static int wfs_print(const char* results, const WfsSettings* settings)
     {
         bool over = false;
         double worst = 0.0;
-        printf("`%s%s`, head `%.9s` over its base `%.9s` on the Ryzen 7 9700X (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
+        const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
+        printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
                "%d fresh copies a build, %d rounds.\n\n",
-               settings->flag[0] != '\0' ? "buster-wf-opt " : "buster-wf-cc", settings->flag, settings->head, settings->base, settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS);
+               settings->flag[0] != '\0' ? "buster-wf-opt " : "buster-wf-cc", settings->flag, settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name",
+               settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS);
         printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
@@ -584,9 +586,10 @@ static int wfs_report(const char* directory)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
     const char* results = wfb_text("%s/results", directory);
-    // tar's 1 is a file that grew while it was read. The samples of the cell being timed stay there.
-    wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && tailscale ssh %s \"cd %s && mkdir -p raw && { tar -czf - --exclude='*.part' raw run.log || [ \\$? = 1 ]; }\" > '%s.tgz' && "
-                         "tar -xzf '%s.tgz' -C '%s'",
+    // The samples are where they were made, so that machine names its CPU for the table. The cell being timed stays there,
+    // and tar's 1 is a file that grew while it was read.
+    wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && tailscale ssh %s \"cd %s && mkdir -p raw && sed -n 's/^model name[^:]*: //p;T;q' /proc/cpuinfo > machine && "
+                         "{ tar -czf - --exclude='*.part' raw run.log machine || [ \\$? = 1 ]; }\" > '%s.tgz' && tar -xzf '%s.tgz' -C '%s'",
                          results, results, wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), wfs_remote(directory, &settings), results, results, results),
                "fetching the samples");
     const int result = wfs_print(results, &settings);
