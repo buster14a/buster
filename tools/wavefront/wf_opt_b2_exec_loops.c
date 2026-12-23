@@ -430,33 +430,62 @@ static void b2x_gen_loop_ends(B2xGen* g)
 }
 
 // Phis that take homes, which they read behind the writes of each edge's block: what bb1 writes there, and what bb2 leaves.
+// What they give is used at once, or behind another block through two homes more.
 static void b2x_gen_home_phis(B2xGen* g)
 {
     static const char* const types[6] = { "i8", "i32", "i64", "f32", "f64", "ptr" };
-    for (uint32_t n = 0u; n < 2u * BUSTER_B2X_COUNT(types); n += 1u)
+    for (uint32_t n = 0u; n < 4u * BUSTER_B2X_COUNT(types); n += 1u)
     {
-        const char* const ty = types[n / 2u];
+        const char* const ty = types[n / 4u];
+        const bool through = n / 2u % 2u != 0u;
         const bool real = ty[0] == 'f';
         const bool more = n % 2u != 0u; // a third edge, so that the phi has its arguments in a list
         B2xCase* const c = &g->cases[g->count];
         g->count += 1u;
-        snprintf(c->name, sizeof(c->name), "phi_%s_homes_%s", more ? "three" : "two", ty);
+        snprintf(c->name, sizeof(c->name), "phi_%s_homes_%s%s", more ? "three" : "two", ty, through ? "_through" : "");
         c->inputs = B2X_ANY;
-        b2x_put(g, "fn @%s(i1, i64, i64) -> i64 [auto] {\n  homes [%s, %s]\nbb0:\n  %%0:i1 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty);
+        b2x_put(g, "fn @%s(i1, i64, i64) -> i64 [auto] {\n  homes [%s, %s, %s, %s]\nbb0:\n  %%0:i1 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty, ty, ty);
         const char* const make = real ? "sitofp" : strcmp(ty, "ptr") == 0 ? "inttoptr" : strcmp(ty, "i64") == 0 ? "bitcast" : "trunc";
         b2x_put(g, "  %%3:%s = %s %%1\n  %%4:%s = %s %%2\n  home_write %%h0 = %%3\n  home_write %%h1 = %%4\n  cond_br %%0, bb1, bb2\n", ty, make, ty, make);
         // Each takes the other's old value and the phis the new ones.
         b2x_put(g, "bb1:\n  home_write %%h0 = %%h1\n  home_write %%h1 = %%h0\n  br %s\nbb2:\n", more ? "bb4" : "bb3");
         b2x_put(g, more ? "  %%5:i1 = icmp slt %%1, %%2\n  cond_br %%5, bb4, bb3\nbb3:\n  home_write %%h0 = %%h1\n  home_write %%h1 = %%3\n  br bb4\nbb4:\n" : "  br bb3\nbb3:\n");
         b2x_put(g, more ? "  %%6:%s = phi %%h0, %%h0, %%h1\n  %%7:%s = phi %%h1, %%h0, %%h0\n" : "  %%6:%s = phi2 %%h0, %%h0\n  %%7:%s = phi2 %%h1, %%h1\n", ty, ty);
+        if (through)
+        {
+            b2x_put(g, "  home_write %%h2 = %%7\n  home_write %%h3 = %%6\n  br %s\n%s:\n  %%16:%s = bitcast %%h2\n  %%17:%s = bitcast %%h3\n", more ? "bb5" : "bb4", more ? "bb5" : "bb4", ty, ty);
+        }
+        const uint32_t x = through ? 16u : 6u;
         const uint32_t type = strcmp(ty, "i8") == 0 ? 0u : strcmp(ty, "i32") == 0 ? 2u : strcmp(ty, "f32") == 0 ? 4u : strcmp(ty, "f64") == 0 ? 5u : 3u;
         if (strcmp(ty, "ptr") == 0)
         {
-            b2x_put(g, "  %%8:i64 = ptrtoint %%6\n  %%9:i64 = ptrtoint %%7\n");
+            b2x_put(g, "  %%8:i64 = ptrtoint %%%u\n  %%9:i64 = ptrtoint %%%u\n", x, x + 1u);
         }
-        const uint32_t first = b2x_loop_result(g, type, strcmp(ty, "ptr") == 0 ? 8u : 6u, 100u);
-        const uint32_t second = b2x_loop_result(g, type, strcmp(ty, "ptr") == 0 ? 9u : 7u, 116u);
+        const uint32_t first = b2x_loop_result(g, type, strcmp(ty, "ptr") == 0 ? 8u : x, 100u);
+        const uint32_t second = b2x_loop_result(g, type, strcmp(ty, "ptr") == 0 ? 9u : x + 1u, 116u);
         b2x_put(g, "  %%200:i64 = iconst 31\n  %%201:i64 = mul %%%u, %%200\n  %%202:i64 = add %%201, %%%u\n  ret %%202\n}\n", first, second);
+    }
+}
+
+// Loops whose phi only a home takes, %h0. A walk from the function's end finds the phi alive when it has passed the block where
+// its next value reads %h1, so the write of %h1 is alive too, and no home is alive into the loop.
+static void b2x_gen_phi_reads(B2xGen* g)
+{
+    for (uint32_t type = B2X_LOOP_I32; type < B2X_LOOP_I128; type += 1u)
+    {
+        const char* const ty = b2x_loop_types[type].name;
+        const bool real = type >= B2X_LOOP_F32;
+        const char* const make = real ? "sitofp" : type == B2X_LOOP_I32 ? "trunc" : "bitcast";
+        const char* const add = real ? "fadd" : "add";
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "phi_reads_home_%s", ty);
+        c->inputs = B2X_ANY;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [%s, %s]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty);
+        b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n  %%7:%s = %s %%0\n  %%8:%s = %s %%1\n  br bb1\n", ty, make, ty, make);
+        b2x_put(g, "bb1:\n  %%10:i64 = phi2 %%3, %%12\n  %%11:%s = phi2 %%7, %%13\n  %%14:i1 = icmp ult %%10, %%6\n  home_write %%h0 = %%11\n  cond_br %%14, bb2, bb4\n", ty);
+        b2x_put(g, "bb2:\n  %%15:%s = %s %%8, %%7\n  home_write %%h1 = %%15\n  br bb3\nbb3:\n  %%12:i64 = add %%10, %%4\n  %%13:%s = %s %%h1, %%8\n  br bb1\nbb4:\n  %%16:%s = bitcast %%h0\n", ty, add, ty, add, ty);
+        b2x_put(g, "  ret %%%u\n}\n", b2x_loop_result(g, type, 16u, 100u));
     }
 }
 
@@ -597,6 +626,7 @@ static void b2x_gen_loops(B2xGen* g)
 {
     b2x_gen_loop_starts(g);
     b2x_gen_home_phis(g);
+    b2x_gen_phi_reads(g);
     b2x_gen_unread_homes(g);
     b2x_gen_late_homes(g);
     b2x_gen_many_variables(g);

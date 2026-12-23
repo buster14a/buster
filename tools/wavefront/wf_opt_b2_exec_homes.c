@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Twins of the generated functions that have phis (#5601). In X_homes, homes take the phis' place: each predecessor of a phi's
 // block writes the phi's argument to its home, and the rows that used the phi read the home, or a copy of it where the home
-// may have been written again. One more home is written by every block and never read. X_rebuilt is the SSA form that
+// may have been written again. Every second twin keeps about a quarter of its phis. One more home is written by every block and never read. X_rebuilt is the SSA form that
 // wf_opt_homes_to_ssa makes of X_homes for the vectorizers. Both must do what X does. They are printed and parsed with the other
 // functions, so whatever runs those runs these too.
 // wf_opt_b2_exec.c includes this file.
@@ -22,6 +22,7 @@ struct B2xTwin
     uint64_t seed;
     uint32_t homes;
     uint32_t rows;
+    bool mixed;    // some phis stay
     bool counting; // the first walk only finds the copies
 };
 
@@ -168,7 +169,8 @@ static uint32_t b2x_twin_writes(B2xTwin* t, uint32_t p, WfOptHomeWrite* to)
     return count + (unread == 0u ? 0u : 1u);
 }
 
-// Which phis get a home: those of a block that no other leads to twice, since the two edges could need two values.
+// Which phis get a home: those of a block that no other leads to twice, since the two edges could need two values. In a mixed
+// twin some don't, but the first one does.
 static void b2x_twin_homes(B2xTwin* t, uint32_t* work)
 {
     const WfOptFunc* const fn = t->fn;
@@ -184,10 +186,12 @@ static void b2x_twin_homes(B2xTwin* t, uint32_t* work)
         }
         for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1u)
         {
-            const bool phi = i < blk->inst_off + blk->phi_count;
+            const uint64_t dice = (t->seed + i) * UINT64_C(0x9E3779B97F4A7C15);
+            const bool stays = twice || (t->mixed && t->homes != 0u && (dice >> 62) == 0u);
+            const bool homed = i < blk->inst_off + blk->phi_count && !stays;
             t->block[i] = b;
-            t->home[i] = phi && !twice ? t->homes : BUSTER_B2X_NONE;
-            t->homes += phi && !twice ? 1u : 0u;
+            t->home[i] = homed ? t->homes : BUSTER_B2X_NONE;
+            t->homes += homed ? 1u : 0u;
         }
         if (blk->phi_count != 0u && !twice)
         {
@@ -197,12 +201,12 @@ static void b2x_twin_homes(B2xTwin* t, uint32_t* work)
 }
 
 // Makes TO of FN, which shares what doesn't change. False when there is no phi to replace, or no memory.
-static bool b2x_twin(const WfOptFunc* fn, uint64_t seed, WfOptIrArena* arena, WfOptFunc* to)
+static bool b2x_twin(const WfOptFunc* fn, uint64_t seed, bool mixed, WfOptIrArena* arena, WfOptFunc* to)
 {
     const uint32_t ni = fn->inst_count;
     const uint32_t nb = fn->block_count;
     bool ok = true;
-    B2xTwin t = { .fn = fn, .seed = seed, .counting = true };
+    B2xTwin t = { .fn = fn, .seed = seed, .mixed = mixed, .counting = true };
     t.block = (uint32_t*)b2x_twin_alloc(arena, ni, 4u, &ok);
     t.home = (uint32_t*)b2x_twin_alloc(arena, ni, 4u, &ok);
     t.row = (uint32_t*)b2x_twin_alloc(arena, ni, 4u, &ok);
@@ -234,10 +238,16 @@ static bool b2x_twin(const WfOptFunc* fn, uint64_t seed, WfOptIrArena* arena, Wf
             to->blocks[b] = *blk;
             to->blocks[b].inst_off = row;
             to->blocks[b].phi_count = 0u;
-            for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1u)
+            // The phis that stay, then the copies of those that don't, and the rest.
+            for (uint32_t k = 0u; k < blk->phi_count + blk->inst_count; k += 1u)
             {
                 WfOptInst scrap;
+                const uint32_t i = blk->inst_off + k - (k < blk->phi_count ? 0u : blk->phi_count);
                 const bool homed = t.home[i] != BUSTER_B2X_NONE;
+                if (homed ? k < blk->phi_count : k >= blk->phi_count && k < 2u * blk->phi_count)
+                {
+                    continue;
+                }
                 const bool written = !homed || t.copied[i] != 0u;
                 WfOptInst* const inst = pass == 2u && written ? &to->insts[row] : &scrap;
                 *inst = fn->insts[i];
@@ -328,7 +338,7 @@ static bool b2x_add_twins(B2xGen* g, WfOptModule* mod, char* err, size_t err_cap
             WfOptFunc homes = was;
             WfOptFunc rebuilt;
             wf_opt_ir_arena_reset(&arena);
-            if (has || b2x_twin(&was, (c + 1u) * UINT64_C(0xD1B54A32D192ED03), &arena, &homes))
+            if (has || b2x_twin(&was, (c + 1u) * UINT64_C(0xD1B54A32D192ED03), c % 2u != 0u, &arena, &homes))
             {
                 if (!has)
                 {
