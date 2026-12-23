@@ -2043,6 +2043,55 @@ static WfVal wf_emit_i128_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, lty, old_slot);
 }
 
+// The value of `lhs op rhs` for the compound assignment operator `kind`, computed in __int128 or, when an operand has
+// that type, in unsigned __int128. It is in a new frame slot, and no register changes.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_i128_cassign_value_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs)
+{
+    uint8_t bkind = WF_TOK_PLUS;
+    if (kind == WF_TOK_ADD_ASSIGN)
+    {
+        bkind = WF_TOK_PLUS;
+    }
+    else if (kind == WF_TOK_SUB_ASSIGN)
+    {
+        bkind = WF_TOK_MINUS;
+    }
+    else if (kind == WF_TOK_MUL_ASSIGN)
+    {
+        bkind = WF_TOK_STAR;
+    }
+    else if (kind == WF_TOK_DIV_ASSIGN)
+    {
+        bkind = WF_TOK_SLASH;
+    }
+    else if (kind == WF_TOK_MOD_ASSIGN)
+    {
+        bkind = WF_TOK_PERCENT;
+    }
+    else if (kind == WF_TOK_AND_ASSIGN)
+    {
+        bkind = WF_TOK_AMP;
+    }
+    else if (kind == WF_TOK_OR_ASSIGN)
+    {
+        bkind = WF_TOK_BITOR;
+    }
+    else if (kind == WF_TOK_XOR_ASSIGN)
+    {
+        bkind = WF_TOK_BITXOR;
+    }
+    else if (kind == WF_TOK_SHL_ASSIGN)
+    {
+        bkind = WF_TOK_SHL;
+    }
+    else if (kind == WF_TOK_SHR_ASSIGN)
+    {
+        bkind = WF_TOK_SHR;
+    }
+    return wf_emit_i128_binop_cold(eng, bkind, lhs, rhs, WF_REG_RAX);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_i128_assign_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs)
 {
@@ -2059,48 +2108,7 @@ static WfVal wf_emit_i128_assign_cold(WfEngine* eng, uint8_t kind, WfVal lhs, Wf
     }
     else
     {
-        uint8_t bkind = WF_TOK_PLUS;
-        if (kind == WF_TOK_ADD_ASSIGN)
-        {
-            bkind = WF_TOK_PLUS;
-        }
-        else if (kind == WF_TOK_SUB_ASSIGN)
-        {
-            bkind = WF_TOK_MINUS;
-        }
-        else if (kind == WF_TOK_MUL_ASSIGN)
-        {
-            bkind = WF_TOK_STAR;
-        }
-        else if (kind == WF_TOK_DIV_ASSIGN)
-        {
-            bkind = WF_TOK_SLASH;
-        }
-        else if (kind == WF_TOK_MOD_ASSIGN)
-        {
-            bkind = WF_TOK_PERCENT;
-        }
-        else if (kind == WF_TOK_AND_ASSIGN)
-        {
-            bkind = WF_TOK_AMP;
-        }
-        else if (kind == WF_TOK_OR_ASSIGN)
-        {
-            bkind = WF_TOK_BITOR;
-        }
-        else if (kind == WF_TOK_XOR_ASSIGN)
-        {
-            bkind = WF_TOK_BITXOR;
-        }
-        else if (kind == WF_TOK_SHL_ASSIGN)
-        {
-            bkind = WF_TOK_SHL;
-        }
-        else if (kind == WF_TOK_SHR_ASSIGN)
-        {
-            bkind = WF_TOK_SHR;
-        }
-        src = wf_emit_i128_binop_cold(eng, bkind, lhs, rhs, WF_REG_RAX);
+        src = wf_emit_i128_cassign_value_cold(eng, kind, lhs, rhs);
     }
     const uint8_t sbase = wf_val_is_stack(src) ? WF_REG_RBP : wf_val_reg(src);
     wf_emit_i128_copy_cold(eng, lbase, ldisp, sbase, wf_val_disp(src));

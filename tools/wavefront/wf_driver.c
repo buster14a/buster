@@ -617,6 +617,57 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// #6179: how many relocations a unit's static initializers look at to find one to replace. An array of `count` literals
+// that hold addresses, of known size or not, must look at a few a literal at most: a search of the unit's table for
+// each would look at `count` times as many. The third array is longer than a tile. Replacing an address in the same
+// object still searches, which the last case shows the counter to count.
+static bool wf_test_literal_relocs(void)
+{
+    static const char* const heads[4] = { "struct S* q[] = {", "struct S* q[2000] = {", "struct S* q[] = {", "struct S* q[] = { [1] = &g, [0] = &g, [0] = &g," };
+    static const uint32_t counts[4] = { 2000u, 2000u, 8000u, 0u };
+    bool ok = true;
+    for (uint32_t c = 0u; c < 4u && ok; c += 1u)
+    {
+        const uint32_t count = counts[c];
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+        if (ok)
+        {
+            char* const dst = (char*)eng.src_arena;
+            const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+            uint64_t pos = 0u;
+            ok = wf_test_medium_emit(dst, cap, &pos, "struct S { char* a; int* b; } g;\n%s\n", heads[c]);
+            for (uint32_t i = 0u; ok && i < count; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "&(struct S){ \"x\", &(int){ %u } },\n", i);
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n");
+            memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = pos;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+            eng.census = &census;
+            wf_init_src_frame_0(&eng, "<literal_relocs>", pos);
+            ok = ok && wf_compile_memory(&eng, false);
+            const uint32_t relocs = eng.data_reloc_count;
+            const bool right = count != 0u ? relocs == 3u * count && census.data_reloc_seen <= 4u * count : relocs == 2u && census.data_reloc_seen != 0u;
+            if (!ok || !right)
+            {
+                fprintf(stderr, "FAIL: literal relocs, case %u: %llu looked at for %u (%s)\n", c, (unsigned long long)census.data_reloc_seen,
+                        relocs, eng.fail_reason != NULL ? eng.fail_reason : "compiled");
+            }
+            ok = ok && right;
+            eng.census = NULL;
+            wf_engine_destroy(&eng);
+        }
+    }
+    return ok;
+}
+#endif
+
 // #6008: compiles count objects whose types differ in qualifiers alone, and one more of the first one's type before the
 // last. The unit has to compile and leave count entries in the table that kind of type has, or, with a reason, to fail for it.
 typedef enum
@@ -1868,6 +1919,16 @@ static int wf_run_oracle_test(void)
                                                 done = true;
                                             }
                                         }
+#if BUSTER_WF_ENABLE_TRACE
+                                        if (!done)
+                                        {
+                                            if (!wf_test_literal_relocs())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+#endif
                                         if (!done)
                                         {
                                             if (!wf_test_medium_compact_growth())
