@@ -443,7 +443,7 @@ struct VtSizes* b;
 }
 
 // Pointers with static storage duration (C17 6.7.6.2p10). The first keeps its value between calls, which all give the same n; the
-// second is set in each call, whose n gives its type.
+// second points to the call's own array, whose rows have the call's n.
 int vt_static_pointer(int n)
 {
     static int s[4][3] = { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 }, { 10, 11, 12 } };
@@ -454,9 +454,16 @@ int vt_static_pointer(int n)
 
 int vt_static_type(int n)
 {
-    static int cells[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    int cells[4][n];
     static int (*p)[n];
-    p = (int (*)[n])cells;
+    for (int i = 0; i < 4; i++)
+    {
+        for (int j = 0; j < n; j++)
+        {
+            cells[i][j] = i * 10 + j;
+        }
+    }
+    p = cells;
     p++;
-    return p[0][1] + (int)sizeof *p * 100;
+    return p[0][1] + p[2][n - 1] + (int)sizeof *p * 100;
 }
