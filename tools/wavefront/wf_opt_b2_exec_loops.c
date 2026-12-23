@@ -341,6 +341,108 @@ static void b2x_gen_loop_news(B2xGen* g)
     }
 }
 
+// Loops in which a variable's next value %62 is alive over an operation that clobbers registers: what a call does, or fixed ones.
+static void b2x_gen_loop_clobbers(B2xGen* g)
+{
+    static const char* const rows[9][2] = {
+        { "call", "  %73:i64 = call @h_ints(%71, %63, %0, %1, %2, %71, %63, %0, %1)\n" },
+        { "wide", "  %74:i128 = i128.make %71, %0\n  %75:i128 = mul %74, %74\n  %73:i64 = i128.hi %75\n" },
+        { "memcpy", "  memcpy %46, %44, %79\n  %73:i64 = load %46 align 1 alias 0\n" },
+        { "memmove", "  memmove %44, %46, %79\n  %73:i64 = load %44 align 1 alias 0\n" },
+        { "memset", "  %74:i8 = trunc %71\n  memset %46, %74, %79\n  %73:i64 = load %46 align 1 alias 0\n" },
+        { "atomic_xor", "  %73:i64 = atomic.rmw.seq_cst xor %44, %71 align 8 alias 0\n" },
+        { "atomic_cas", "  %73:i64 = atomic.cas.seq_cst %44, %0, %71 align 8 alias 0\n" },
+        { "udiv", "  %74:i64 = or %0, %41\n  %73:i64 = udiv %71, %74\n" },
+        { "urem", "  %74:i64 = or %0, %41\n  %73:i64 = urem %71, %74\n" },
+    };
+    for (uint32_t n = 0u; n < 2u * BUSTER_B2X_COUNT(rows); n += 1u)
+    {
+        const enum B2xCrowd crowd = n % 2u != 0u ? B2X_CROWD_INTS : B2X_CROWD_NONE;
+        char name[48];
+        snprintf(name, sizeof(name), "over_%s", rows[n / 2u][0]);
+        b2x_loop_open(g, name, "i64, i64, i64", "", crowd);
+        b2x_put(g, "  %%44:ptr = symaddr @big\n  %%45:i64 = iconst 256\n  %%46:ptr = ptradd %%44, %%45\n  %%47:i64 = iconst 127\n  %%79:i64 = and %%1, %%47\n");
+        b2x_loop_phis(g, crowd);
+        b2x_put(g, "  %%61:i64 = phi2 %%0, %%62\n  %%71:i64 = phi2 %%1, %%72\n  %%62:i64 = add %%61, %%71\n%s  %%72:i64 = xor %%71, %%73\n", rows[n / 2u][1]);
+        b2x_loop_step(g, crowd);
+        b2x_put(g, "  %%60:i1 = icmp ule %%64, %%43\n  cond_br %%60, bb1, bb2\nbb2:\n");
+        b2x_loop_close(g, 62u, 72u, crowd);
+    }
+}
+
+// Three loops one after the other, each of whose last branches reads the home that its block writes.
+static void b2x_gen_old_conditions(B2xGen* g)
+{
+    B2xCase* const c = &g->cases[g->count];
+    g->count += 1u;
+    snprintf(c->name, sizeof(c->name), "old_conditions");
+    c->inputs = B2X_ANY;
+    b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [i1, i64, i64]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name);
+    b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n  %%7:i1 = iconst 1\n  home_write %%h2 = %%0\n  br bb1\n");
+    for (uint32_t k = 0u; k < 3u; k += 1u)
+    {
+        const uint32_t row = 10u + 10u * k;
+        b2x_put(g, "bb%u:\n  home_write %%h0 = %%7\n  home_write %%h1 = %%3\n  br bb%u\nbb%u:\n", 1u + 2u * k, 2u + 2u * k, 2u + 2u * k);
+        b2x_put(g, "  %%%u:i64 = %s %%h2, %%1\n  %%%u:i64 = add %%h1, %%4\n  %%%u:i1 = icmp ult %%h1, %%6\n", row, k == 0u ? "add" : k == 1u ? "xor" : "mul", row + 1u, row + 2u);
+        b2x_put(g, "  home_write %%h0 = %%%u\n  home_write %%h1 = %%%u\n  home_write %%h2 = %%%u\n  cond_br %%h0, bb%u, bb%u\n", row + 2u, row + 1u, row, 2u + 2u * k, 3u + 2u * k);
+    }
+    b2x_put(g, "bb7:\n  %%8:i64 = not %%h2\n  ret %%8\n}\n");
+}
+
+// A loop over 24 variables whose eight ifs choose between two of them: each side block has nothing but one move.
+static void b2x_gen_choices(B2xGen* g)
+{
+    enum
+    {
+        VARIABLES = 24,
+        CHOICES = 8,
+    };
+    static const char* const types[3] = { "i64", "f64", "i32" };
+    for (uint32_t n = 0u; n < BUSTER_B2X_COUNT(types); n += 1u)
+    {
+        const char* const ty = types[n];
+        const bool real = n == 1u;
+        const uint32_t type = n == 0u ? B2X_LOOP_I32 + 1u : n == 1u ? B2X_LOOP_F32 + 1u : B2X_LOOP_I32;
+        const char* const make = real ? "sitofp" : n == 0u ? "bitcast" : "trunc";
+        const char* const add = real ? "fadd" : "add";
+        const char* const mix = real ? "fsub" : "xor";
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "loop_choices_%s", ty);
+        c->inputs = B2X_LOOP;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n", c->name);
+        b2x_put(g, "  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n  %%7:%s = %s %%0\n  %%8:%s = %s %%1\n", ty, make, ty, make);
+        for (uint32_t k = 0u; k < VARIABLES; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = %s %%%u, %%%u\n", 100u + k, ty, k % 2u != 0u ? add : mix, k < 2u ? 7u : 98u + k, k < 2u ? 8u - k : 99u + k);
+        }
+        b2x_put(g, "  br bb1\nbb1:\n  %%10:i64 = phi2 %%3, %%11\n");
+        for (uint32_t k = 0u; k < VARIABLES; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = phi2 %%%u, %%%u\n", 200u + k, ty, 100u + k, 400u + k);
+        }
+        for (uint32_t k = 0u; k < CHOICES; k += 1u)
+        {
+            const uint32_t bb = 2u + 3u * k;
+            const uint32_t row = 500u + 4u * k;
+            b2x_put(g, "  %%%u:i64 = iconst %u\n  %%%u:i64 = lshr %%%u, %%10\n  %%%u:i64 = and %%%u, %%%u\n", row, 1u << k, row + 1u, k % 2u, row + 2u, row, row + 1u);
+            b2x_put(g, "  %%%u:i1 = icmp ne %%%u, %%3\n  cond_br %%%u, bb%u, bb%u\n", row + 3u, row + 2u, row + 3u, bb, bb + 1u);
+            b2x_put(g, "bb%u:\n  br bb%u\nbb%u:\n  br bb%u\nbb%u:\n  %%%u:%s = phi2 %%%u, %%%u\n", bb, bb + 2u, bb + 1u, bb + 2u, bb + 2u, 300u + k, ty, 200u + 3u * k, 200u + (3u * k + 11u) % VARIABLES);
+        }
+        for (uint32_t k = 0u; k < VARIABLES; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = %s %%%u, %%%u\n", 400u + k, ty, k % 2u != 0u ? add : mix, 200u + k, k < CHOICES ? 300u + k : 200u + (k + 5u) % VARIABLES);
+        }
+        const uint32_t end = 2u + 3u * CHOICES;
+        b2x_put(g, "  %%11:i64 = add %%10, %%4\n  %%12:i1 = icmp ult %%10, %%6\n  cond_br %%12, bb1, bb%u\nbb%u:\n", end, end);
+        for (uint32_t k = 1u; k < VARIABLES; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = %s %%%u, %%%u\n", 600u + k, ty, k % 3u != 0u ? add : mix, k == 1u ? 400u : 599u + k, 400u + k);
+        }
+        b2x_put(g, "  ret %%%u\n}\n", b2x_loop_result(g, type, 599u + VARIABLES, 700u));
+    }
+}
+
 // Loops whose last branch reads the old value of what the block changes.
 static void b2x_gen_loop_ends(B2xGen* g)
 {
@@ -657,5 +759,8 @@ static void b2x_gen_loops(B2xGen* g)
     b2x_gen_loop_loads(g);
     b2x_gen_loop_stores(g);
     b2x_gen_loop_news(g);
+    b2x_gen_loop_clobbers(g);
+    b2x_gen_old_conditions(g);
+    b2x_gen_choices(g);
     b2x_gen_loop_ends(g);
 }
