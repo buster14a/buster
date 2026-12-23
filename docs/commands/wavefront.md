@@ -20,8 +20,8 @@ and the measurements of what can run concurrently ([#5717](https://github.com/bu
 design with a measured prototype; the engine does not use it.
 
 [C++ and Rust front ends](../cxx-rust-frontends.md) on this engine: work done on request, one reader whose typed tape the
-emitters and the constant evaluator read, the budget with its ranges, and the five measurements (X0) that come before any
-code ([#6135](https://github.com/buster14a/buster/issues/6135)). It is a design; the engine does not use it.
+emitters and the constant evaluator read, and a budget that rests mostly on measured rates (X0,
+[#6135](https://github.com/buster14a/buster/issues/6135)). Its first step, C++ text, is being built; the engine compiles only C.
 
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
