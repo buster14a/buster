@@ -136,6 +136,13 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
     wf_b2_emit_pmop(buf, pm, pc);
 }
 
+// The bytes to save of a register that a move borrows: all that a value in it may have, whatever the move's width. A vector
+// register may hold a vector, a long double or an __int128 (#6100).
+static inline uint8_t wf_b2_borrowed_width(uint8_t rclass)
+{
+    return rclass == WF_B2_RC_XMM ? 16u : 8u;
+}
+
 // Outlined cold slot-to-slot edge move (only reached from cold parallel-edge resolution; keeps hot single-move path tiny!).
 static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(WfB2MopBuf* buf, uint32_t dst_loc,
                                                                               uint32_t src_loc, uint8_t width,
@@ -174,7 +181,7 @@ static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(Wf
         WfOptPhysMop sp;
         memset(&sp, 0, sizeof(sp));
         sp.op = WF_MOP2_SPILL_STORE;
-        sp.width = width < 8u ? 8u : width;
+        sp.width = wf_b2_borrowed_width(rclass);
         sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
                              BUSTER_WF_PMOP_F_EDGE_MOVE);
         sp.dst_reg = BUSTER_WF_B2_REG_NONE;
@@ -216,7 +223,7 @@ static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(Wf
         WfOptPhysMop rp;
         memset(&rp, 0, sizeof(rp));
         rp.op = WF_MOP2_RELOAD_LOAD;
-        rp.width = width < 8u ? 8u : width;
+        rp.width = wf_b2_borrowed_width(rclass);
         rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
                              BUSTER_WF_PMOP_F_EDGE_MOVE);
         rp.dst_reg = tmp_r;
@@ -487,7 +494,7 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
                 WfOptPhysMop sp;
                 memset(&sp, 0, sizeof(sp));
                 sp.op = WF_MOP2_SPILL_STORE;
-                sp.width = remats[i].width < 8u ? 8u : remats[i].width;
+                sp.width = wf_b2_borrowed_width(rc);
                 sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
                                      BUSTER_WF_PMOP_F_SPILL_STORE | BUSTER_WF_PMOP_F_EDGE_MOVE);
                 sp.dst_reg = BUSTER_WF_B2_REG_NONE;
@@ -505,7 +512,7 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
                 WfOptPhysMop rp;
                 memset(&rp, 0, sizeof(rp));
                 rp.op = WF_MOP2_RELOAD_LOAD;
-                rp.width = remats[i].width < 8u ? 8u : remats[i].width;
+                rp.width = wf_b2_borrowed_width(rc);
                 rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
                                      BUSTER_WF_PMOP_F_RELOAD_LOAD | BUSTER_WF_PMOP_F_EDGE_MOVE);
                 rp.dst_reg = tmp_r;
