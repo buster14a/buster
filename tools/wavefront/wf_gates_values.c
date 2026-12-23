@@ -24,7 +24,7 @@ struct WfVlUnit
 // Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 // with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
 // unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c, hash_line.c
-// and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+// splice_comment.c and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
 // target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
 // be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
 // within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
@@ -195,6 +195,8 @@ struct WfVlUnit
 // with a splice that has blanks before its newline; at every tile target too. The open_string rows below must be refused
 // with clang's diagnostic or compile to clang's symbols, LF and CRLF, and a sweep moves an open string's quote and
 // newline over a 64-byte block edge.
+// splice_comment.c (LF and CRLF, #5968, #5969, #5970) puts splices in comment ends and openers, before a #define's name and
+// in pragmas; at every tile target too. A sweep moves them over the edges of a 64-byte block.
 // The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 // exit status and global symbols with clang's and gcc's, LF and CRLF.
 // lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -217,6 +219,13 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
+// open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
+// lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
+// open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
+// with sizes, which are read once, and both units' objects must be the same from a batch.
+// open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
+// accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
+// values are the fixture's, and no evidence of conformance.
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -309,6 +318,8 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
+// operands waiting to their left (#5852); at every tile target too.
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -390,6 +401,9 @@ struct WfVlUnit
 // the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 // batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 // definition fails like clang.
+// always_linkage_a/b.c and always_linkage.h are the same with always_inline (#6080): every direct call has the body of its
+// own unit, an address is the external definition's, a declaration behind the calls makes one, and a function that nobody
+// defines needs none. Objects of clang, buster-wf-cc and buster-wf-opt -O2 are linked in every pairing.
 // attr_cleanup.c (#5572) runs cleanup(fn) on every way out of a scope (closing brace, return of each value class,
 // break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
 // section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
@@ -430,6 +444,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "complex", true },
     { "const_fold", true },
+    { "const_ptr", true },
+    { "const_ptr_addr", true },
     { "char_const", true },
     { "char_const_crlf", true },
     { "char_residual", true },
@@ -444,6 +460,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "def_burst_crlf", true },
     { "declarator_types", true },
     { "declared_scope", false },
+    { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
     { "edge_borrow", false },
@@ -515,8 +532,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "spell_batch", true },
     { "splice_skip", true },
     { "splice_skip_crlf", true },
+    { "open_array", true },
+    { "open_array_types", true },
     { "open_string", true },
     { "open_string_crlf", true },
+    { "splice_comment", true },
+    { "splice_comment_crlf", true },
     { "splice_escape", true },
     { "splice_escape_crlf", true },
     { "splice_stringize", true },
@@ -1169,6 +1190,15 @@ static const char* const wf_vl_splices[] = {
     "const char s[] = \"p\\\\\n\\\"q\"; const char t[] = \"x\";\nint after = 2;\n",
     "const int s[] = L\"p\\\\\n\\\"q\";\nint after = 2;\n",
     "const char s[] = \"p\\\\\nq;\nconst char t[] = \"x\";\n",
+    "#define \\\nM 5\n#ifdef M\nint good;\n#endif\n",
+    "#define\\\n M 5\n#ifdef M\nint good;\n#endif\n",
+    "int a; /* x *\\\n/ int b;\n/* y */ int c;",
+    "int a; /* x *\\\n/ int b;",
+    "int a; /* x *\\\n\\\n/ int b;",
+    "#define M 1 /* x *\\\n/ + 2\nint a[M];\nint b;",
+    "#define M 1 /\\\n/ x /* y\nint a[M];\nint b;",
+    "#define M 1 /\\\n* x\n y */ + 2\nint a[M];\nint b;",
+    "#if 0 /* x *\\\n/\nint bad;\n#else /* x *\\\n/\nint good;\n#endif /* x *\\\n/",
 };
 
 static const WfVlRow wf_vl_open_string[] = {
@@ -2136,6 +2166,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
 }
 
@@ -2191,6 +2222,52 @@ static void wf_vl_spliced(WfFx* fx)
         for (uint32_t c = 0u; c < 3u; c += 1u)
         {
             wf_fx_free(&symbols[c]);
+        }
+    }
+}
+
+// Splices in a comment's end, before a #define's name and in pragmas (#5968, #5969, #5970) behind 0 to 139 bytes, so that
+// each stands in every place of a 64-byte block and of the two blocks after the one that opens the comment, LF and CR LF:
+// clang's symbols, with their sizes. One unit holds every place of a form, since a lost comment end hides what follows it.
+static void wf_vl_splice_edges(WfFx* fx)
+{
+    // Each has the width of its blanks once, then the record's number.
+    static const char* const forms[] = {
+        "int a%2$u; /*%1$*3$s*\\\n/ char b%2$u;\n/* y */ short c%2$u;\n",
+        "int a%2$u; /*%1$*3$s*\\\n\\\n/ char b%2$u; /* y */ short c%2$u;\n",
+        "#define M%2$u 1 /*%1$*3$s*\\\n/ + 2\nchar a%2$u[M%2$u];\n",
+        "#define %1$*3$s\\\nM%2$u 3\n#ifdef M%2$u\nchar a%2$u[M%2$u];\n#endif\n",
+        "#define\\\n %1$*3$sM%2$u 3\n#ifdef M%2$u\nchar a%2$u[M%2$u];\n#endif\n",
+        "#if 0\n/*%1$*3$s*\\\n/\n#else\nint a%2$u;\n#endif /* y */\n",
+        "#pragma %1$*3$spa\\\nck(1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+        "#pragma pack(%1$*3$s\\\n1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+        "_Pragma(\"%1$*3$spa\\\nck(1)\")\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms) * 2u; i += 1u)
+    {
+        const char* const src = wf_dr_at(fx, i % 2u == 0u ? "edge.c" : "edge_crlf.c");
+        char label[64];
+        snprintf(label, sizeof(label), "splice edges, form %u%s", i / 2u + 1u, i % 2u == 0u ? "" : " (CR LF)");
+        if (i % 2u == 0u)
+        {
+            FILE* const fp = fopen(src, "wb");
+            if (wf_fx_need(fx, fp != NULL ? 0 : 1, label))
+            {
+                for (uint32_t pad = 0u; pad < 140u; pad += 1u)
+                {
+                    fprintf(fp, forms[i / 2u], "", pad, (int)pad);
+                }
+                wf_fx_need(fx, fclose(fp), label);
+            }
+        }
+        else
+        {
+            wf_fx_need(fx, wf_vl_write_crlf(wf_dr_at(fx, "edge.c"), src) ? 0 : 1, label);
+        }
+        wf_vl_clang(fx, label, src, "-std=c17", true);
+        if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-c", src, "-o", wf_dr_at(fx, "edge.o")), label))
+        {
+            wf_fx_same_view(fx, label, wf_dr_at(fx, "clang.o"), wf_dr_at(fx, "edge.o"), WF_FX_SIZES, "symbols and sizes");
         }
     }
 }
@@ -2660,6 +2737,27 @@ static void wf_vl_always_inline(WfFx* fx)
                        "ai_external:T ai_extern_inline:T");
 }
 
+// Reading an initializer twice leaves what reading it once does, and nothing for the next unit of a batch (#5851).
+static void wf_vl_open_array(WfFx* fx)
+{
+    static const char* const names[] = { "open_array", "open_array_types", "static_lit" };
+    const char* const sized = wf_dr_at(fx, "sized.o");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", "-DOA_SIZED", BUSTER_WF_VL_SOURCE(fx, "open_array_types.c"), "-o", sized), "open_array_types.c with sizes"))
+    {
+        wf_vl_same_object(fx, "open_array_types.c with sizes", BUSTER_WF_VL_SHARED("open_array_types-wf.o"), sized);
+    }
+    for (uint32_t reverse = 0u; reverse < 2u; reverse += 1u)
+    {
+        if (wf_vl_batch(fx, "open arrays in a batch", "batch", "", BUSTER_WF_VL_SOURCE(fx, "."), names, 3u, reverse != 0u))
+        {
+            for (uint32_t i = 0u; i < 3u; i += 1u)
+            {
+                wf_vl_same_object(fx, names[i], BUSTER_WF_VL_SHARED("%s-wf.o", names[i]), wf_dr_at(fx, "batch/%s.o", names[i]));
+            }
+        }
+    }
+}
+
 static void wf_vl_static_linkage(WfFx* fx)
 {
     static const char locals[] = "sl_plain:t sl_void:t sl_ext_def:t sl_ext_proto:t sl_called_early:t sl_fp_sig:t sl_kr:t sl_empty_proto:t sl_block_ext:t sl_block_shadow:t "
@@ -2780,6 +2878,45 @@ static void wf_vl_inline_linkage(WfFx* fx)
             {
                 wf_vl_tile(fx, names[i], BUSTER_WF_VL_SOURCE(fx, "%s.c", names[i]), "-std=c99", BUSTER_WF_VL_FIRST_TILE + t, wf_dr_at(fx, "cold/%s.o", names[i]));
             }
+        }
+    }
+}
+
+// The same with always_inline, where a direct call never needs an external definition (#6080).
+static void wf_vl_always_linkage(WfFx* fx)
+{
+    static const char* const units[2] = { "always_linkage_a", "always_linkage_b" };
+    static const char* const kinds[3] = { "clang", "cold", "opt" };
+    static const char* const options[3] = { "-std=gnu17", "-std=gnu17", "--wf-opt -O2 -std=gnu17" };
+    static const char* const symbols[2] = {
+        "al_calls_a:T al_pointer_a:T al_before:T al_after:T al_later:T al_address:U al_only:- al_declared:- al_unused:-",
+        "al_calls_b:T al_pointer_b:T al_address:T al_later:U al_only:- al_declared:- al_unused:-",
+    };
+    char where[BUSTER_WF_FX_PATH];
+    snprintf(where, sizeof(where), "%s", BUSTER_WF_VL_SOURCE(fx, "."));
+    bool ok = wf_dr_need(fx, "always_linkage_main.c", fx->clang, "", "-w -c '%s/always_linkage_main.c' -o main.o", where);
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const uint32_t k = i / 2u;
+        const char* const unit = units[i % 2u];
+        wf_dr_mkdir(fx, kinds[k]);
+        ok = wf_dr_need(fx, unit, k == 0u ? fx->clang : fx->cc, "", "%s -w -c '%s/%s.c' -o %s/%s.o", options[k], where, unit, kinds[k], unit) && ok;
+        wf_vl_need_symbols(fx, unit, wf_dr_at(fx, "%s/%s.o", kinds[k], unit), symbols[i % 2u]);
+    }
+    for (uint32_t pairing = 0u; pairing < 9u && ok; pairing += 1u)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "always_linkage_%s_%s", kinds[pairing / 3u], kinds[pairing % 3u]);
+        if (wf_dr_need(fx, name, fx->clang, "", "main.o %s/always_linkage_a.o %s/always_linkage_b.o -o %s", kinds[pairing / 3u], kinds[pairing % 3u], name) && pairing > 0u)
+        {
+            wf_vl_same_programs(fx, name, wf_dr_at(fx, "always_linkage_clang_clang"), wf_dr_at(fx, "%s", name), NULL, NULL);
+        }
+    }
+    for (uint32_t t = 0u; t < BUSTER_WF_VL_TILES && ok; t += 1u)
+    {
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_tile(fx, units[i], BUSTER_WF_VL_SOURCE(fx, "%s.c", units[i]), "-std=gnu17", BUSTER_WF_VL_FIRST_TILE + t, wf_dr_at(fx, "cold/%s.o", units[i]));
         }
     }
 }
@@ -3331,6 +3468,7 @@ typedef void WfVlCheck(WfFx* fx);
 // The longest first, so that no process ends with one of them.
 static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_inline_linkage,
+    wf_vl_always_linkage,
     wf_vl_old_declarators,
     wf_vl_narrow_calls,
     wf_vl_variadic_long_double,
@@ -3340,6 +3478,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,
+    wf_vl_splice_edges,
     wf_vl_growth,
     wf_vl_depths,
     wf_vl_braces,
@@ -3348,6 +3487,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_open_array,
     wf_vl_always_inline,
     wf_vl_long_double_header,
     wf_vl_hashes,

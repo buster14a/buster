@@ -2232,7 +2232,10 @@ struct WfStreamInit
     uint32_t data_off;
     uint32_t written;
     uint32_t min_sz;
+    uint32_t first_reloc; // data_reloc_count at the initializer's start
+    uint32_t home; // where the object belongs when it is built apart
     uint32_t sp;
+    bool apart; // built at data_off in .data's free bytes, away from the literals it names (wf_stream_init_part_cold)
     WfInitFrame st[16];
 };
 
@@ -2287,9 +2290,19 @@ struct WfGInitLevel
     uint32_t ty;
     uint32_t sp;
     uint32_t written;
+    // Where the level started, so that wf_ginit_restart_cold can read it again: its first token and what the sections
+    // and tables held. reserved_end is where the bytes set aside for the object end, and the literals it names start.
+    uint32_t start_p;
+    uint32_t reserved_end;
+    uint32_t start_rodata;
+    uint32_t start_relocs;
+    uint32_t start_reloc_max;
+    uint32_t start_labels;
     uint8_t state;
     uint8_t trailing_rparen;
     bool root_unbounded;
+    bool started; // the start above is recorded: not a stream's frames, nor a scalar's
+    bool restarted;
 };
 
 // Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
@@ -2925,6 +2938,8 @@ struct WfEngine
     bool use_dense_huge;
     // Active local tag bindings on tag_undo; sits in use_dense_huge's padding next to ctrl[0].
     uint16_t tag_undo_count;
+    // Entries at the end of expr_sc_meta: the addresses that wait in the frame (#5852).
+    uint16_t expr_waits;
 
     // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
     // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100

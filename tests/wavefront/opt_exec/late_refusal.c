@@ -5,6 +5,8 @@
 // All of that must be taken back. wf_gates compares each object with one where the function was never optimized (--bisect-fn),
 // and runs both. REFUSED_LAST puts them after the functions that are optimized instead of before.
 //
+// They call always_inline functions, which -O0's code expands or, with a loop, calls (#6080).
+//
 // .tdata holds 256 KiB (WfEngine.tdata_cap). The path keeps the last 64 bytes free and -O0's lowering doesn't, so the first
 // function's object, which ends in them, and the second's, which comes after it, fit for -O0 alone.
 
@@ -19,6 +21,14 @@ struct Row { const char* name; double weight; const struct Row* next; long pad[1
 
 int shared[4] = { 1, 2, 3, 4 };
 
+#define AI static inline __attribute__((always_inline))
+AI int scaled(int x);
+AI int summed(int n);
+
+#define EXPANDED                                                                                                             \
+    AI int scaled(int x) { return x * 3 - 2; }                                                                               \
+    AI int summed(int n) { int r = 0; for (int i = 0; i < n; i += 1) { r += scaled(i); } return r; }
+
 #define REFUSED(f, text, number, size)                                                                                       \
     int f(int k)                                                                                                             \
     {                                                                                                                        \
@@ -30,7 +40,7 @@ int shared[4] = { 1, 2, 3, 4 };
         __int128 wide = ((__int128)k << 70) / (k + 3);                                                                       \
         calls += 1;                                                                                                          \
         printf("%s %s %.2f %.3f %d\n", copy.name, names[k & 1], copy.weight * number, sqrt(number + k), (int)(wide >> 64)); \
-        counter[k & 3] += shared[k & 3] + calls + (int)copy.pad[0];                                                          \
+        counter[k & 3] += shared[k & 3] + scaled(calls) + summed(k & 3) + (int)copy.pad[0];                                  \
         return counter[0] * 10 + counter[k & 3];                                                                             \
     }
 
@@ -65,8 +75,9 @@ int shared[4] = { 1, 2, 3, 4 };
 int refused_a(int);
 int refused_b(int);
 
-// The refused functions are the first two, or the last two of five: --bisect-fn takes the indexes of the others.
+// The refused functions are the first two, or the last two of seven: --bisect-fn takes the indexes of the others.
 #ifdef REFUSED_LAST
+EXPANDED
 OPTIMIZED
 MAIN
 REFUSED(refused_a, "first", 1.25, FIRST_SIZE)
@@ -76,4 +87,5 @@ REFUSED(refused_a, "first", 1.25, FIRST_SIZE)
 REFUSED(refused_b, "second", 7.75, SECOND_SIZE)
 OPTIMIZED
 MAIN
+EXPANDED
 #endif

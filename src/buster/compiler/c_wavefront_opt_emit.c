@@ -2386,9 +2386,10 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
         uint64_t covered = 0u;
         for (uint32_t k = 0u; k < n; k += 1u)
         {
-            covered += (uint64_t)(r[k].hi - r[k].lo) + 1u;
+            covered += (uint64_t)r[k].hi - (uint64_t)r[k].lo + 1u;
         }
-        const uint64_t span = n != 0u ? (uint64_t)(r[n - 1u].hi - r[0].lo) + 1u : 0u;
+        // From INT64_MIN to INT64_MAX this is 0. Such cases don't fit 32 bits, which is asked first.
+        const uint64_t span = n != 0u ? (uint64_t)r[n - 1u].hi - (uint64_t)r[0].lo + 1u : 0u;
         const WfEmitIndex x = { .width = width, .reg = m.src0_reg, .spare = m.dst_reg, .slot = m.disp - e->bias };
         if (in_i32 && m.src0_reg != BUSTER_WF_EMIT_NONE && count >= BUSTER_WF_EMIT_TABLE_CASES && span <= BUSTER_WF_EMIT_TABLE_SPARSE * covered &&
                  span <= BUSTER_WF_EMIT_TABLE_MOST && m.dst_reg != BUSTER_WF_EMIT_NONE)
