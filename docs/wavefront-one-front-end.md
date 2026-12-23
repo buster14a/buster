@@ -434,7 +434,7 @@ The design fails if
 - names as of the definition cost more than 1% on `sqlite3.c` or on the RAD Debugger.
 
 **B1's code has to move between placements.** It comes after the page-aligned hot sections, so [a pad object alone
-doesn't move it](commands/wavefront.md#timing-and-code-placement-wf_bench-wf_padc) within its page. Three placements
+doesn't move it](commands/wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc) within its page. Three placements
 have to put it at three places in its cache line.
 
 ## Slices

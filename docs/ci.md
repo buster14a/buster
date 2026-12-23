@@ -1985,8 +1985,11 @@ unread or malformed day hides every cycle through the next date, the latest one
 a run created that day can belong to; a ledger or closing-listing failure hides
 all of them. Cycles outside every gap keep their verdicts. The report opens
 with the latest closed cycle's verdict, what collection spent and each gap, and
-the job's annotation names that verdict. Any gap or incomplete cycle still
-fails the observation: exit 2 for unavailable evidence, else 1.
+the job's annotation names that verdict. The
+observation fails with exit 2 when any cycle's evidence is unavailable, else
+with exit 1 when the latest closed cycle is not complete. An older cycle whose
+failure is established can never complete, so the report lists and counts it
+(`latest-complete`) without failing every later observation.
 
 Settled runs are not read again. An observation seals each run whose every
 attempt and record it read without a gap, and the workflow retains them as
@@ -2208,7 +2211,7 @@ build-override proof. Do not retain borrowed input pointers after the callback
 returns.
 
 The Wavefront C17 engine has its own single-translation-unit libFuzzer target,
-`tools/wavefront/wf_fuzz.c` ([the Wavefront guide](commands/wavefront.md)): it is
+`tools/wavefront/wf_fuzz.c` ([the checks guide](commands/wavefront-checks.md#c17-fuzzer-toolswavefrontwf_fuzzc)): it is
 built with clang alone at `-O0 -g` for the explicit vector target,
 `-fsanitize=fuzzer,address,undefined`, `-DBUSTER_WF_CHECK_LABELS=1` and the host
 flags `./build.sh print-host-flags` prints, then fuzzes with `-max_len=8192
@@ -2257,7 +2260,7 @@ and the full scope), `drawn.yml`'s `configurations` input switches the `wavefron
 with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan,csmith`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-wf-cc`; and [Csmith's programs for fixed
-seeds](commands/wavefront.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
+seeds](commands/wavefront-optimizer.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
 before the queue's last job on 22 December 2026). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
 (24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
 `tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
@@ -2333,7 +2336,7 @@ multiple commands is not accepted.
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
 | `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. Each arm runs from a fresh copy of its executable (`--copies 1`, #5789) and is built with its own tree's `tools/wavefront/drivers.flags`; the row says when a tree has none and got the fixed copy (#5964). The harness is the controller's `wf_bench`, whatever the head's is (#5992). |
-| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. Their base control (`main-again`) runs from a copy of its own, so it also measures how far the same bytes in another file read ([`wf_bench`](commands/wavefront.md#timing-and-code-placement-wf_bench-wf_padc)). One copy an arm exposes that noise without averaging it out, so these numbers alone do not clear a borderline 1% difference. |
+| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. Their base control (`main-again`) runs from a copy of its own, so it also measures how far the same bytes in another file read ([`wf_bench`](commands/wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)). One copy an arm exposes that noise without averaging it out, so these numbers alone do not clear a borderline 1% difference. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 
 ### Permission and code review

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The record of one check of one object (#5837): what wf_objcheck and buster-wf-opt --opt-verify=FILE (#6014) hand to
 // #5630's report and to the linker's checks. It is one line of JSON, joined to other records on object_sha256;
-// docs/commands/wavefront.md has the fields. A record says what its tool checked and nothing about whether the program runs correctly.
+// docs/commands/wavefront-checks.md has the fields. A record says what its tool checked and nothing about whether the program runs correctly.
 #pragma once
 
 #include <stdbool.h>
