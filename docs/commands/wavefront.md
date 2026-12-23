@@ -848,6 +848,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
     static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
     structs right before a `PROT_NONE` page.
+  - `record_layout.c` ([#6117](https://github.com/buster14a/buster/issues/6117),
+    [#6118](https://github.com/buster14a/buster/issues/6118), [#6119](https://github.com/buster14a/buster/issues/6119)):
+    structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`
+    ([below](#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized objects and functions
+    that take and return the types; clang builds the harness from the same header, so each type crosses compilers. At every
+    tile target too.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -3103,6 +3109,23 @@ clang's object or stop the compile with a diagnostic naming them:
   and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
   and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
+
+## Record layout (#6117, #6118, #6119)
+
+`wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):
+
+- **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
+  typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
+  scalars, for a struct or union defined inside the record and for an anonymous one.
+- **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
+  `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
+  doesn't align the record. A union grows by the bytes that the bits need, not by the unit.
+- **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
+- **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
+  kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
+- **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
+  member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
+  declarator declares a type and no member.
 
 ## Fixture suites (#5992)
 
