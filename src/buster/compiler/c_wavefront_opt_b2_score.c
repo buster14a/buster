@@ -27,14 +27,14 @@ static uint32_t wf_b2_fanout_share(uint32_t rel, uint32_t succ_count)
 }
 
 static void wf_b2_fanout_rel(const WfOptFunc* fn, const uint32_t* rpo_order, const uint32_t* rpo_num,
-                             uint32_t rpo_count, uint32_t* rel)
+                             uint32_t rpo_count, const uint32_t* idom, uint32_t* rel)
 {
     const uint32_t nb = fn->block_count;
     for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
     {
         const uint32_t b = rpo_order[ri];
         const WfOptBlock* const blk = &fn->blocks[b];
-        const uint32_t d = blk->dom_parent;
+        const uint32_t d = idom != NULL ? idom[b] : blk->dom_parent;
         uint32_t r = BUSTER_WF_B2_REL_ONE;
         if (ri != 0u && d < nb && d != b && rpo_num[d] < ri)
         {
@@ -66,11 +66,18 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
     uint32_t* const depth = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb * sizeof(uint32_t), 64u);
     const uint32_t nb_nz = nb == 0u ? 1u : nb;
     uint32_t* const rel = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb_nz * sizeof(uint32_t), 64u);
-    if (depth != NULL && rel != NULL &&
+    const bool need_idom = (out->rpo_count > 1u && fn->blocks[out->rpo_order[1]].dom_parent == UINT32_MAX);
+    uint32_t* const idom =
+        need_idom ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb_nz * sizeof(uint32_t), 64u) : NULL;
+    if (depth != NULL && rel != NULL && (!need_idom || idom != NULL) &&
         wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL))
     {
+        if (idom != NULL)
+        {
+            wf_b2_compute_idom(fn, out->rpo_order, out->rpo_num, out->rpo_count, idom);
+        }
         memset(rel, 0, (size_t)nb * sizeof(uint32_t));
-        wf_b2_fanout_rel(fn, out->rpo_order, out->rpo_num, out->rpo_count, rel);
+        wf_b2_fanout_rel(fn, out->rpo_order, out->rpo_num, out->rpo_count, idom, rel);
         st->funcs += 1u;
         st->ir_insts += fn->inst_count;
         st->ir_live_insts += out->live_inst_count;
@@ -109,6 +116,12 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                     st->pmops += 1u;
                     st->weighted_mops += w;
                     st->fo_weighted_mops += fw;
+                    if ((pm->flags & BUSTER_WF_PMOP_F_EDGE_MOVE) != 0u)
+                    {
+                        st->edge_mops += 1u;
+                        st->weighted_edge_moves += w;
+                        st->fo_weighted_edge_moves += fw;
+                    }
                     if ((pm->flags & BUSTER_WF_PMOP_F_SPILL_STORE) != 0u)
                     {
                         st->spill_stores += 1u;

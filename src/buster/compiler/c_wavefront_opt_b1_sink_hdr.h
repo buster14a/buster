@@ -7,6 +7,18 @@
 #include <buster/compiler/c_wavefront_base.h>
 #include <buster/compiler/c_wavefront_opt_ir.h>
 
+#ifndef BUSTER_WF_B1_LOC_HAS_MFL
+#define BUSTER_WF_B1_LOC_VLA 1u
+#define BUSTER_WF_B1_LOC_STATIC 2u
+#define BUSTER_WF_B1_LOC_DIRTY 4u
+#define BUSTER_WF_B1_LOC_TYPEDEF 8u
+#define BUSTER_WF_B1_LOC_HAS_MFL 16u
+#define BUSTER_WF_B1_LOC_HAS_VAR 32u
+#define BUSTER_WF_B1_LOC_HAS_SYM 64u
+#define BUSTER_WF_B1_LOC_BIND_MASK (BUSTER_WF_B1_LOC_HAS_VAR | BUSTER_WF_B1_LOC_HAS_SYM)
+#define BUSTER_WF_B1_LOC_ANY_MASK (BUSTER_WF_B1_LOC_HAS_VAR | BUSTER_WF_B1_LOC_HAS_SYM | BUSTER_WF_B1_LOC_TYPEDEF)
+#endif
+
 #ifndef BUSTER_WF_B1_VAL_DEFINED
 #define BUSTER_WF_B1_VAL_DEFINED
 enum WfB1ValKind
@@ -96,6 +108,26 @@ struct WfB1SinkCaseNode
     uint32_t next;
 };
 
+typedef struct WfB1LiveFrame WfB1LiveFrame;
+struct WfB1LiveFrame
+{
+    WfB1LiveFrame* prev;
+    WfB1Val* vals;
+    const uint32_t* count_ptr;
+    uint32_t fixed_count;
+    uint32_t* raw_ids;
+};
+
+typedef struct WfB1LocFast WfB1LocFast;
+struct WfB1LocFast
+{
+    uint32_t var_id;     // local var_id (if HAS_VAR) or local sym_id (if HAS_SYM)
+    uint32_t wf_ty;
+    uint32_t meta_fast;  // (opt_ty << 8) | WF_B1_V_VAR when HAS_VAR && !HAS_MFL, else 0
+    uint32_t aux;        // bits [0:7] = BUSTER_WF_B1_LOC_* flags, bits [8:31] = opt_ty
+};
+_Static_assert(sizeof(WfB1LocFast) == 16u, "WfB1LocFast must be 16 bytes for single-cache-line local lookup");
+
 typedef struct WfB1SinkCtx WfB1SinkCtx;
 struct WfB1SinkCtx
 {
@@ -104,24 +136,25 @@ struct WfB1SinkCtx
     WfOptSsaBuilder* ssa;
     const uint8_t* refused_ptr;
     const bool* cur_term_ptr;
-    const uint32_t* loc_var;
-    const uint32_t* loc_wf_ty;
-    const uint32_t* loc_opt_ty;
-    const uint32_t* loc_sym;
-    const uint8_t* loc_flags;
+    const WfB1LocFast* loc_fast;
     uint32_t ident_cap;
     uint32_t body_limit;
     uint32_t stmt_ctrl_base;
     uint32_t expr_depth;
+    uint32_t live_depth;
     uint32_t stmt_depth;
     uint32_t sw_count;
     uint32_t case_used;
+    uint32_t expr_next_p;
     bool structured;
     bool failed;
+    WfB1LiveFrame* live_head;
 
-    WfB1Val expr_ret;
+    WfB1Val pre_vtop;
     WfB1Val stmt_last_val;
     WfB1Val vstk[BUSTER_WF_EXPR_STACK_CAP];
+    uint16_t vstk_sb[128];
+    uint16_t vstk_vsp[128];
     uint32_t cast_wty[BUSTER_WF_SINK_MAX_CAST];
     uint32_t cast_oty[BUSTER_WF_SINK_MAX_CAST];
     uint32_t cast_top;
@@ -135,23 +168,25 @@ struct WfB1SinkCtx
 // Forward declarations of Arm 2 sink callbacks (defined in c_wavefront_opt_b1_sink.c).
 static void wf_sink_ensure_open_bb(WfB1SinkCtx* sink);
 static void wf_sink_refuse_cap(WfB1SinkCtx* sink, const char* msg);
-static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id);
+static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_st);
 static bool wf_sink_is_decl_ident(WfB1SinkCtx* sink, uint32_t id);
-static bool wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end);
+static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end);
 static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool for_init);
 static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool is_while, uint32_t ctrl_st, uint32_t* out_ctrl_st);
 static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st, uint8_t closed_d);
 static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st);
 static uint32_t wf_sink_handle_return(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end);
 static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st);
-static void wf_sink_push_block_ctrl(WfB1SinkCtx* sink, uint32_t csp);
+static void wf_sink_push_block_ctrl(WfB1SinkCtx* sink, uint32_t csp, uint8_t nbd);
 
 static WfB1Val wf_sink_eval_ident(WfB1SinkCtx* sink, uint32_t id, uint32_t p);
 static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io);
 static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io);
 static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* d_osp_io, uint32_t* otop_io,
                                          uint32_t sb, WfB1Val* out_val);
-static WfB1Val wf_sink_eval_member(WfB1SinkCtx* sink, WfB1Val base, uint32_t field_id, bool is_arrow);
+typedef struct WfB1FnCtx WfB1FnCtx;
+static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id);
+static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32_t* p_io);
 static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1Val lv, WfB1Val rv);
 static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t coty);

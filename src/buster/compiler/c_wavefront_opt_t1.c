@@ -1353,7 +1353,7 @@ static void wf_t1_scan_innermost(WfT1Ctx* cx, WfT1Census* cen, uint32_t loop)
 // Scans one function. scratch is reset to its entry mark on return.
 static void wf_t1_scan_func(WfOptIrArena* scratch, const WfOptModule* mod, uint32_t fi, WfT1Census* cen)
 {
-    const WfOptFunc* const fn = &mod->funcs[fi];
+    const WfOptFunc* fn = &mod->funcs[fi];
     const size_t mark = scratch->used;
     WfT1Ctx cx;
     memset(&cx, 0, sizeof(cx));
@@ -1361,7 +1361,7 @@ static void wf_t1_scan_func(WfOptIrArena* scratch, const WfOptModule* mod, uint3
     cx.fn = fn;
     cen->funcs += 1u;
     const uint32_t nb = fn->block_count;
-    const uint32_t ni = fn->inst_count;
+    uint32_t ni = fn->inst_count;
     // Only a function with a floating add can hold a sum: one pass over the opcode column skips the rest (sqlite3.c's
     // 2,544 functions cost 5.7 ms with dominators and loops for all of them, in the container).
     uint32_t fp_links = 0u;
@@ -1373,14 +1373,27 @@ static void wf_t1_scan_func(WfOptIrArena* scratch, const WfOptModule* mod, uint3
     if (nb != 0u && fp_links != 0u)
     {
         cen->fp_funcs += 1u;
+        WfOptFunc ssa_fn;
+        bool ssa_ok = true;
+        if (fn->home_count > 0u)
+        {
+            ssa_ok = wf_opt_homes_to_ssa(scratch, fn, &ssa_fn);
+            if (ssa_ok)
+            {
+                fn = &ssa_fn;
+                cx.fn = fn;
+                ni = fn->inst_count;
+            }
+        }
         cx.words = (nb + 63u) / 64u;
-        cx.inst_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)ni * sizeof(uint32_t), 64u);
-        cx.loops = (WfT1Loop*)wf_opt_ir_arena_alloc(scratch, (size_t)BUSTER_WF_T1_MAX_LOOPS * sizeof(WfT1Loop), 64u);
-        cx.loop_of_header = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb * sizeof(uint32_t), 64u);
-        cx.stack = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)(nb + 1u) * sizeof(uint32_t), 64u);
-        cx.in_loop_uses = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)ni * sizeof(uint32_t), 64u);
-        cx.deriv = (WfT1Deriv*)wf_opt_ir_arena_alloc(scratch, (size_t)ni * sizeof(WfT1Deriv), 64u);
-        cx.deriv_gen = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)ni * sizeof(uint32_t), 64u);
+        cx.inst_bb = ssa_ok ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)ni * sizeof(uint32_t), 64u) : NULL;
+        cx.loops = ssa_ok ? (WfT1Loop*)wf_opt_ir_arena_alloc(scratch, (size_t)BUSTER_WF_T1_MAX_LOOPS * sizeof(WfT1Loop), 64u)
+                          : NULL;
+        cx.loop_of_header = ssa_ok ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb * sizeof(uint32_t), 64u) : NULL;
+        cx.stack = ssa_ok ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)(nb + 1u) * sizeof(uint32_t), 64u) : NULL;
+        cx.in_loop_uses = ssa_ok ? (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)ni * sizeof(uint32_t), 64u) : NULL;
+        cx.deriv = ssa_ok ? (WfT1Deriv*)wf_opt_ir_arena_alloc(scratch, (size_t)ni * sizeof(WfT1Deriv), 64u) : NULL;
+        cx.deriv_gen = ssa_ok ? (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)ni * sizeof(uint32_t), 64u) : NULL;
         const bool alloc_ok = cx.inst_bb != NULL && cx.loops != NULL && cx.loop_of_header != NULL && cx.stack != NULL &&
                               cx.in_loop_uses != NULL && cx.deriv != NULL && cx.deriv_gen != NULL;
         // Loop bodies are allocated after the loops are counted would need two passes; bound them instead.

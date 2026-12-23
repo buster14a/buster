@@ -205,6 +205,32 @@ static bool test_ir_roundtrip_and_binary(void)
         "  %17:i1 = fcmp uno %3, %16\n"
         "  %18:f64 = select %17, %16, %2\n"
         "  ret %18\n"
+        "}\n"
+        "\n"
+        "fn @homes_loop(i64) -> i64 [auto] {\n"
+        "  homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = iconst 0\n"
+        "  %2:i64 = iconst 1\n"
+        "  home_write %h0 = %0\n"
+        "  home_write %h1 = %1\n"
+        "  home_write %h2 = %2\n"
+        "  br bb1\n"
+        "bb1:\n"
+        "  %3:i64 = iconst 0\n"
+        "  %4:i1 = icmp sgt %h0, %3\n"
+        "  cond_br %4, bb2, bb3\n"
+        "bb2:\n"
+        "  %5:i64 = iconst 1\n"
+        "  %6:i64 = sub.wrap %h0, %5\n"
+        "  %7:i64 = add.wrap %h1, %h2\n"
+        "  home_write %h0 = %6\n"
+        "  home_write %h1 = %h2\n"
+        "  home_write %h2 = %7\n"
+        "  br bb1\n"
+        "bb3:\n"
+        "  ret %h1\n"
         "}\n";
 
     WfOptModule m0;
@@ -253,6 +279,10 @@ static bool test_ir_roundtrip_and_binary(void)
             {
                 fprintf(stderr, "FAIL [roundtrip]: thread-local symbols lost their mark\n");
             }
+            else if (strstr(text1, "homes [i64, i64, i64]\n") == NULL || strstr(text1, "  home_write %h1 = %h2\n") == NULL)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: homes or home_write lost in canonical text\n");
+            }
             else if (l1 != l2 || memcmp(text1, text2, l1) != 0)
             {
                 fprintf(stderr, "FAIL [roundtrip]: canonical text not byte-identical after roundtrip\n");
@@ -266,20 +296,50 @@ static bool test_ir_roundtrip_and_binary(void)
                 const WfOptVerifyResult v1 = wf_opt_verify_module(&vs, &m1);
                 const WfOptVerifyResult v2 = wf_opt_verify_module(&vs, &m2);
                 const bool p3 = wf_opt_print_ir(&m2, text3, 65536u, &l3);
+                // Interpret Homes IR (fib(10) = 55) directly and after wf_opt_homes_to_ssa materialization.
+                WfInterpVal ha;
+                memset(&ha, 0, sizeof(ha));
+                ha.ty = WF_IR_TY_I64;
+                ha.v.u64 = 10u;
+                WfOptInterpResult hr_home;
+                WfOptInterpResult hr_ssa;
+                memset(&hr_home, 0, sizeof(hr_home));
+                memset(&hr_ssa, 0, sizeof(hr_ssa));
+                (void)wf_opt_interp_run(&m2, "homes_loop", &ha, 1u, 100000u, &hr_home);
+                bool hts_ok = false;
+                if (m2.func_count > 0u)
+                {
+                    const uint32_t hfi = m2.func_count - 1u;
+                    const WfOptFunc saved_fn = m2.funcs[hfi];
+                    WfOptFunc ssa_fn;
+                    if (wf_opt_homes_to_ssa(&m2.arena, &saved_fn, &ssa_fn))
+                    {
+                        m2.funcs[hfi] = ssa_fn;
+                        const WfOptVerifyResult v_ssa = wf_opt_verify_func(&vs, &m2, hfi);
+                        (void)wf_opt_interp_run(&m2, "homes_loop", &ha, 1u, 100000u, &hr_ssa);
+                        hts_ok = v_ssa.ok && ssa_fn.home_count == 0u && ssa_fn.home_write_count == 0u &&
+                                 hr_ssa.ok && hr_ssa.ret_u64 == 55u;
+                        m2.funcs[hfi] = saved_fn;
+                    }
+                }
                 // Corrupt 1 bit in binary payload -> hardware CRC32C MUST reject!
                 bin[blen - 1u] ^= 0x01u;
                 const bool bad_crc_rejected = !wf_opt_load_bin(bin, blen, &m2);
-                if (!v1.ok || !v2.ok || !p3 || l1 != l3 || memcmp(text1, text3, l1) != 0 || !bad_crc_rejected)
+                if (!v1.ok || !v2.ok || !p3 || l1 != l3 || memcmp(text1, text3, l1) != 0 || !bad_crc_rejected ||
+                    !hr_home.ok || hr_home.ret_u64 != 55u || !hts_ok)
                 {
-                    fprintf(stderr, "FAIL [roundtrip]: binary verify/text/crc check failed (v1=%d v2=%d crc=%d)\n",
-                            v1.ok ? 1 : 0, v2.ok ? 1 : 0, bad_crc_rejected ? 1 : 0);
+                    fprintf(stderr, "FAIL [roundtrip]: binary/homes check failed (v1=%d v2=%d crc=%d home=%llu hts=%d ssa=%llu)\n",
+                            v1.ok ? 1 : 0, v2.ok ? 1 : 0, bad_crc_rejected ? 1 : 0,
+                            (unsigned long long)hr_home.ret_u64, hts_ok ? 1 : 0, (unsigned long long)hr_ssa.ret_u64);
                 }
                 else
                 {
-                    printf("  [opt2_1_roundtrip_and_binary] PASS (text=%zu B, bin=%zu B, CRC32C tamper caught)\n",
+                    printf("  [opt2_1_roundtrip_and_binary] PASS (text=%zu B, bin=%zu B, CRC32C tamper caught, homes+SSA fib(10)=55)\n",
                            l1, blen);
                     ok = true;
                 }
+                wf_opt_interp_result_destroy(&hr_home);
+                wf_opt_interp_result_destroy(&hr_ssa);
             }
         }
         else
@@ -689,6 +749,7 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
                 {
                     total_phis += mod.funcs[dfi].blocks[b].phi_count;
                 }
+                const uint32_t home_cnt = mod.funcs[dfi].home_count;
                 WfInterpVal da;
                 memset(&da, 0, sizeof(da));
                 da.ty = WF_IR_TY_I64;
@@ -698,14 +759,45 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
                 (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &dr1);
                 da.v.u64 = 0u;
                 (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &dr0);
-                if (!vr.ok || total_phis != 1024u || !dr1.ok || dr1.ret_u64 != 1024u || !dr0.ok || dr0.ret_u64 != 0u)
+                // Also materialize classic SSA via wf_opt_homes_to_ssa and check 1024 PHIs + identical results.
+                uint32_t ssa_phis = 0u;
+                bool ssa_vr_ok = false;
+                WfOptInterpResult sr1;
+                WfOptInterpResult sr0;
+                memset(&sr1, 0, sizeof(sr1));
+                memset(&sr0, 0, sizeof(sr0));
+                const WfOptFunc saved_df = mod.funcs[dfi];
+                WfOptFunc ssa_df;
+                if (wf_opt_homes_to_ssa(&mod.arena, &saved_df, &ssa_df))
                 {
-                    fprintf(stderr, "FAIL [ssa_dense_32x32]: vr=%d phis=%u r1=%llu r0=%llu\n",
-                            vr.ok ? 1 : 0, total_phis, (unsigned long long)dr1.ret_u64, (unsigned long long)dr0.ret_u64);
+                    mod.funcs[dfi] = ssa_df;
+                    const WfOptVerifyResult svr = wf_opt_verify_func(&vs, &mod, dfi);
+                    ssa_vr_ok = svr.ok && ssa_df.home_count == 0u;
+                    for (uint32_t b = 0u; b < ssa_df.block_count; b += 1u)
+                    {
+                        ssa_phis += ssa_df.blocks[b].phi_count;
+                    }
+                    da.v.u64 = 1u;
+                    (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &sr1);
+                    da.v.u64 = 0u;
+                    (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &sr0);
+                    mod.funcs[dfi] = saved_df;
+                }
+                if (!vr.ok || home_cnt != 32u || total_phis != 0u || !dr1.ok || dr1.ret_u64 != 1024u || !dr0.ok ||
+                    dr0.ret_u64 != 0u || !ssa_vr_ok || ssa_phis != 1024u || !sr1.ok || sr1.ret_u64 != 1024u ||
+                    !sr0.ok || sr0.ret_u64 != 0u)
+                {
+                    fprintf(stderr,
+                            "FAIL [ssa_dense_32x32]: vr=%d homes=%u phis=%u r1=%llu r0=%llu ssa_vr=%d ssa_phis=%u sr1=%llu sr0=%llu\n",
+                            vr.ok ? 1 : 0, home_cnt, total_phis, (unsigned long long)dr1.ret_u64,
+                            (unsigned long long)dr0.ret_u64, ssa_vr_ok ? 1 : 0, ssa_phis,
+                            (unsigned long long)sr1.ret_u64, (unsigned long long)sr0.ret_u64);
                     ok = false;
                 }
                 wf_opt_interp_result_destroy(&dr1);
                 wf_opt_interp_result_destroy(&dr0);
+                wf_opt_interp_result_destroy(&sr1);
+                wf_opt_interp_result_destroy(&sr0);
             }
         }
     }
@@ -716,7 +808,7 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
     }
     if (ok)
     {
-        printf("  [opt2_1_ssa_2tier_4337_and_fastpath] PASS (irreducible 2-entry SSA + 32x32 1024-phi web + 6 leaf/acyclic contracts)\n");
+        printf("  [opt2_1_ssa_2tier_4337_and_fastpath] PASS (irreducible 2-entry Homes + 32x32 32-home/1024-phi web + 6 leaf/acyclic contracts)\n");
     }
     return ok;
 }
@@ -1026,10 +1118,46 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> i64 [auto] {\n"
         "bb0:\n  %0:i64 = call @g() variadic\n  ret %0\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 28-33. Homes IR verifier negative controls (#5601)
+    ok = wf_test_expect_verify_err("home_void_type",
+        "fn @f() -> void [auto] {\n"
+        "homes [void]\n"
+        "bb0:\n  ret\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("home_write_bad_rhs_home",
+        "fn @f() -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  home_write %h0 = %h1\n  ret %h0\n}\n",
+        WF_VERIFY_ERR_OPERAND_RANGE) && ok;
+    ok = wf_test_expect_verify_err("home_write_type_mismatch",
+        "fn @f(i32) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i32 = param 0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %h0\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("home_write_non_dom",
+        "fn @f(i1) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1, bb2\n"
+        "bb1:\n  %1:i64 = iconst 1\n  br bb2\n"
+        "bb2:\n  home_write %h0 = %1\n  br bb3\n"
+        "bb3:\n  ret %h0\n}\n",
+        WF_VERIFY_ERR_DOMINANCE) && ok;
+    ok = wf_test_expect_verify_err("home_write_duplicate",
+        "fn @f(i64) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i64 = param 0\n  home_write %h0 = %0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %h0\n}\n",
+        WF_VERIFY_ERR_OPERAND_RANGE) && ok;
+    ok = wf_test_expect_verify_err("home_operand_type_mismatch",
+        "fn @f(i32) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i32 = param 0\n  %1:i64 = add.wrap %h0, %0\n  ret %1\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (71/71 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (77/77 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
     }
     return ok;
 }
@@ -1316,18 +1444,47 @@ static bool wf_run_stress_scale(uint32_t n, WfStressSample* out)
 
         if (step_ok)
         {
+            const size_t homes_ir_delta = mod.arena.used - mod_base_used;
             const WfOptVerifyResult vr = wf_opt_verify_module(&vs, &mod);
-            const uint64_t t1 = wf_test_thread_cpu_ns();
-            if (vr.ok)
+            if (!vr.ok)
             {
-                out->cpu_ns = t1 - t0;
-                out->ir_delta_bytes = mod.arena.used - mod_base_used;
-                out->metrics = wf_opt_test_metrics;
-                ok = true;
+                fprintf(stderr, "FAIL [stress N=%u]: verify failed: %s\n", n, vr.msg);
             }
             else
             {
-                fprintf(stderr, "FAIL [stress N=%u]: verify failed: %s\n", n, vr.msg);
+                WfOptIrArena hts_arena;
+                bool hts_ok = wf_opt_ir_arena_init(&hts_arena, UINT64_C(32) << 20);
+                for (uint32_t fi = 0u; fi < mod.func_count && hts_ok; fi += 1u)
+                {
+                    wf_opt_ir_arena_reset(&hts_arena);
+                    const WfOptFunc saved_fn = mod.funcs[fi];
+                    WfOptFunc ssa_fn;
+                    if (!wf_opt_homes_to_ssa(&hts_arena, &saved_fn, &ssa_fn))
+                    {
+                        fprintf(stderr, "FAIL [stress N=%u]: homes_to_ssa failed on fn %u\n", n, fi);
+                        hts_ok = false;
+                    }
+                    else
+                    {
+                        mod.funcs[fi] = ssa_fn;
+                        const WfOptVerifyResult svr = wf_opt_verify_func(&vs, &mod, fi);
+                        mod.funcs[fi] = saved_fn;
+                        if (!svr.ok)
+                        {
+                            fprintf(stderr, "FAIL [stress N=%u]: SSA verify failed on fn %u: %s\n", n, fi, svr.msg);
+                            hts_ok = false;
+                        }
+                    }
+                }
+                wf_opt_ir_arena_destroy(&hts_arena);
+                if (hts_ok)
+                {
+                    const uint64_t t1 = wf_test_thread_cpu_ns();
+                    out->cpu_ns = t1 - t0;
+                    out->ir_delta_bytes = homes_ir_delta;
+                    out->metrics = wf_opt_test_metrics;
+                    ok = true;
+                }
             }
         }
         wf_opt_ir_arena_destroy(&vs);
@@ -1413,7 +1570,8 @@ static uint64_t wf_stress_total_work(const WfOptWorkMetrics* m)
 {
     return m->cfg_edges_walked + m->dom_pred_scans + m->dom_intersect_steps + m->df_walk_steps +
            m->idf_worklist_pops + m->idf_df_edges_scanned + m->rename_blocks + m->rename_phi_fills +
-           m->tarjan_steps + m->verify_insts_checked + m->verify_edges_checked + m->verify_phi_args_checked;
+           m->tarjan_steps + m->verify_insts_checked + m->verify_edges_checked + m->verify_phi_args_checked +
+           m->home_writes_emitted + m->verify_home_writes_checked;
 }
 
 static bool test_linear_complexity_guards(void)
@@ -1433,6 +1591,9 @@ static bool test_linear_complexity_guards(void)
         checks = wf_test_check_linear_ratio("ssa_scratch_peak", ir_s.metrics.ssa_scratch_peak_bytes, ir_l.metrics.ssa_scratch_peak_bytes, max_4x) && checks;
         checks = wf_test_check_linear_ratio("verify_scratch_peak", ir_s.metrics.verify_scratch_peak_bytes, ir_l.metrics.verify_scratch_peak_bytes, max_4x) && checks;
         checks = wf_test_check_linear_ratio("cfg_edges_walked", ir_s.metrics.cfg_edges_walked, ir_l.metrics.cfg_edges_walked, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("home_count", ir_s.metrics.home_count, ir_l.metrics.home_count, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("home_writes_emitted", ir_s.metrics.home_writes_emitted, ir_l.metrics.home_writes_emitted, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("verify_home_writes_checked", ir_s.metrics.verify_home_writes_checked, ir_l.metrics.verify_home_writes_checked, max_4x) && checks;
         checks = wf_test_check_linear_ratio("dom_fixpoint_iters", ir_s.metrics.dom_fixpoint_iters, ir_l.metrics.dom_fixpoint_iters, 1.01) && checks;
         checks = wf_test_check_linear_ratio("dom_pred_scans", ir_s.metrics.dom_pred_scans, ir_l.metrics.dom_pred_scans, max_4x) && checks;
         checks = wf_test_check_linear_ratio("dom_intersect_steps", ir_s.metrics.dom_intersect_steps, ir_l.metrics.dom_intersect_steps, max_4x) && checks;
