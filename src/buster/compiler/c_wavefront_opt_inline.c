@@ -589,7 +589,9 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
             }
             else if (i < last)
             {
-                map[i] = wf_inl_copy_row(fc, g, i, k);
+                // What comes to one of its operands may be a variable's value here, which another block can use after the variable changes.
+                const uint32_t copy = wf_inl_copy_row(fc, g, i, k);
+                map[i] = one ? copy : wf_opt_ssa_freeze_read(ssa, copy);
                 if (folds < BUSTER_WF_INL_FOLDS && wf_b1_is_iconst(ssa, map[i]))
                 {
                     wf_inl_mark_users(g, i, todo);

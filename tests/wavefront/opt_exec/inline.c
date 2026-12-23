@@ -186,6 +186,20 @@ int waits(int n)
     return r + v + w;
 }
 
+// With the constants 0 and 1 a value comes to the variable itself, which its block changes before a later one uses the value.
+AI int old_values(int n, int zero, int one)
+{
+    int sum = 0;
+    for (int x = n; x > 0;)
+    {
+        const int a = x + zero, b = x * one, c = a | zero;
+        x -= 1;
+        if (x & 1) sum += a + b * 3 + c * 5;
+    }
+    return sum;
+}
+int olds(int x) { return old_values(x, 0, 1) + old_values(x, 1, 2) * 7; }
+
 // Stack objects of a body in the first block, behind a branch and in a loop.
 AI int through_memory(int n) { int a[4] = { n, n + 1, n + 2, n + 3 }; int* const p = a + (n & 3); *p += 10; return a[0] + a[1] * 2 + a[2] * 3 + a[3] * 4; }
 AI int address(int n) { int v = n; int* const p = &v; *p += step(1, 2); return v; }
@@ -392,7 +406,7 @@ int main(void)
     for (int x = -1; x < 14; x += 3)
     {
         printf("%d %d %d %u %d %d %u ", tail1(x), tail2(x), tail3(x), tail4(x), tail5(x), endings(x), places(x + 1));
-        printf("%d %d %d %u %u %d\n", scopes(x), deep(x), pools(x), longer(x), homes(x), atomics(x));
+        printf("%d %d %d %u %u %d %d\n", scopes(x), deep(x), pools(x), longer(x), homes(x), atomics(x), olds(x));
     }
     return 0;
 }
