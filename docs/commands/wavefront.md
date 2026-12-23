@@ -1369,6 +1369,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
     comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
     80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
+  - `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
+    `#` in active and skipped groups, and in macro bodies and `#` operands.
+  - Copies named `_blank` ([#5980](https://github.com/buster14a/buster/issues/5980)): the suite writes the `splice_*`, `hash_line` and
+    `open_string` units with blanks behind each splice's backslash and runs them with the same harnesses.
   - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
     backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
     bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
@@ -2944,8 +2948,8 @@ A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite
 a token moves to that token's end, and one between a directive's `#` and the end of its name moves in front of the
 `#`. The line keeps its length and every newline, so later lines keep their numbers, a token after the joined one
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
-source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303, #5937)
-and #5293's continuation lines in skipped groups are not covered.
+source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. #5293's continuation lines in
+skipped groups are not covered. A splice in a digraph joins it like any other punctuator (#5937).
 
 **A comment's end (#5969).** A splice that cuts `*/` leaves the slash first on its physical line. A newline and a star differ
 in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
@@ -2979,9 +2983,25 @@ two tokens without a known place always have one, since they can't touch. A `#de
 splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
 the source, where `#` tells `{` from the digraph `<%`.
 
-clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
-way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
-drops them. Outside a string, a directive's line still ends at such a newline.
+clang and gcc also take a backslash, blanks (space, tab, vertical tab, form feed) and a newline for a splice, and so does
+the engine (#5980). A reader that meets one moves its blanks to the end of the logical line in place
+(`wf_blank_splices_move_cold`), where they part no tokens, and goes on from the backslash, now an ordinary splice; every
+later reader finds it so. The lexer sees one as a stray `\`. A `//` comment and a directive's line test the byte before the
+newline that would end them (`wf_newline_maybe_escaped`, one table load) and look further only behind a blank. Skipped
+groups and the include-guard scan read the text without writing it (`wf_newline_escaped`, `wf_after_splices`).
+
+A block comment that never closes is refused with `unterminated comment` (#6185), in a unit, a header, a directive's line or a
+skipped group, where clang names only the missing `#endif`.
+
+**Source coordinates.** The rewrites here (`wf_spl_compact`, #5312; `wf_blank_splices_move_cold`, #5980) keep a file's length, the
+order of its newlines and tokens, and every byte outside the logical line they change. So a token starts on the physical
+line it has in the file, which is all that `__LINE__` and the diagnostics use; only a directive's `#` that a splice parts from its name
+moves down to the name's line. Its offset is not: on a line that was rewritten, a token behind a
+moved splice lies up to the moved bytes before its place in the file, and so would a column counted from it. No reader takes a
+column today. The debug information of [#6180](https://github.com/buster14a/buster/issues/6180) will, and can't take it from
+the engine's text for such a line. Both rewrites are out of line, on lines that no corpus has, so its copy of the engine can note
+the line there (`eng->src` is written nowhere else but for `%:`, whose two bytes keep their place) and count that line's columns in
+the file's own bytes.
 
 ### String literals left open (#5894)
 
