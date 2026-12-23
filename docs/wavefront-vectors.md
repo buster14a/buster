@@ -1,9 +1,10 @@
 # Vectors and masks in `buster-wf-opt`
 
-**Status: a design. Nothing here is built yet.** It says how the optimizing path keeps 32- and 64-byte vectors and masks
-in registers: the IR's rows, the machine records, the registers, the spill slots, the calls and the encoding. Part of
-[#5520](https://github.com/buster14a/buster/issues/5520). Measurements are from the Ryzen 7 9700X. Those without a link
-are in [this design's
+**Status: a design.** Built so far: the encoder's vector and mask instructions
+([#6125](https://github.com/buster14a/buster/issues/6125)). It says how the optimizing path keeps 32- and 64-byte
+vectors and masks in registers: the IR's rows, the machine records, the registers, the spill slots, the calls and the
+encoding. Part of [#5520](https://github.com/buster14a/buster/issues/5520). Measurements are from the Ryzen 7 9700X.
+Those without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
 
 Three things need it: [SPMD code](spmd.md), whose S1 builds it; the loop vectorizer of
@@ -345,8 +346,8 @@ of an array of 4, in a branch that never runs. The checker and the interpreter w
 EVEX's four prefix bytes fit bytes 0 to 3 of an instruction's 16-byte lane, so branch relaxation and packing don't
 change.
 
-- **No second scalar encoder.** A batch of 64 records asks once whether it has a vector or mask record. If so, a
-  separate function fills the lanes of those records alone. Other functions run today's code.
+- **No second scalar encoder.** A job asks once whether it has a vector or mask record. If so, today's loop runs with
+  those records blank, and a separate function then fills their lanes alone. Other jobs run today's code.
 - **The lane's last eight bytes** are a copy of `disp` and `imm32` (`wf_opt_enc_lanes`). That function has to rewrite
   them: a one-byte displacement counts in units of the operand's size, and an immediate byte isn't where `imm32` starts.
 - **A memory operand relative to `rip` has no immediate byte beside it.** `wf_opt_enc_places` takes the displacement as

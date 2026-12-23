@@ -79,7 +79,7 @@ such a call is an lvalue through the address that the callee returns in `rax`, a
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, checks each kernel's output with `--verify` ([below](#b2s-checker-5834); `record_certs=false` vs `true` bit-identity) and that checker with `--faults`, runs what B2 makes of generated functions with `--exec` ([below](#running-b2s-operations-5833)), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it) and K-Match's 14 floating-point conditions against `ucomisd`'s own flags, NaNs included (#5832), exports its physical ops as deterministic `WFMOP1` dumps, and with `--dump-enc` writes them as final code for #5525 (`Opt-10` / B4, [below](#the-encoder-corpus-5525)) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_opt_corpus_test` | `tools/wavefront/wf_opt_corpus_test.c`, `tools/wavefront/wf_opt_objsem.c` | Whether an encoder is right (#5525 Opt-10.1): compares two objects' code however it is encoded, through `llvm-objdump` and `llvm-readobj`, and assembles and checks the optimized streams ([below](#the-encoder-corpus-5525)) |
-| `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c` | The optimizing path's scalar encoder and branch relaxation (#5829, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM ([below](#scalar-encoder-wf_opt_enc_test-5829)) |
+| `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c`, `wf_opt_enc_vec_cases.c` | The optimizing path's encoder, its vector instructions and branch relaxation (#5829, #6125, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM and GNU `as` ([below](#the-encoder-wf_opt_enc_test-5829)) |
 | `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([below](#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([below](#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
@@ -1794,7 +1794,8 @@ nothing else of the compiler, which is what the last column shows:
 
 `wf_opt_corpus_test --compare REF CAND` is the judge. It accepts any encoding of the same instruction (`imm8` for
 `imm32`, `rel8` for `rel32`, `disp8`, a shift by one, a 32-bit move of a constant to a 64-bit register, `xchg`'s
-registers in either order) and padding, and nothing that changes a value or a flag: `xor %eax, %eax` is not `mov $0,
+registers in either order, VEX for EVEX where the name says only how large a masked lane is and nothing is masked, as in
+`vpand` for `vpandd`) and padding, and nothing that changes a value or a flag: `xor %eax, %eax` is not `mov $0,
 %eax`, and `xchg %eax, %eax` is not a no-op. References compare by where they lead, a function and the ordinal of an
 instruction in it or a symbol and an offset, whether they are relocated or resolved, and count the bytes between a
 relocated field and the end of its instruction. The other loaded sections compare byte for byte, with their relocations
@@ -1923,7 +1924,7 @@ does and writes the same line for each object it writes, a batch's in order (`wf
 `wf_gates --only objcheck` compiles its `-O2` objects so, and reads the two lists of records side by side in the units' order:
 each object has its own record in both, with the same hash and count of functions, each of them checked or with a reason.
 
-## Scalar encoder (`wf_opt_enc_test`, #5829)
+## The encoder (`wf_opt_enc_test`, #5829)
 
 `src/buster/compiler/c_wavefront_opt_enc.c` turns the optimizing path's machine ops (`WfOptPhysMop`) into x86-64 code:
 64 ops at a time through byte tables, every branch short at first, then the branches that don't reach widened until
@@ -1932,6 +1933,12 @@ interface and the memory contract. Give a job several small functions, so that b
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
 without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
 ([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
+
+**Vector and mask instructions** ([#6125](https://github.com/buster14a/buster/issues/6125)) are the ops from 192 on.
+`c_wavefront_opt_vec.h` has their record and the one list of them, 248 so far; no pass makes them yet. A job without one
+runs the loop above alone. In a job with one, that loop runs with these ops blank, then a second one writes them and
+sets every offset again. An instruction takes the shorter of its VEX and EVEX forms, counting the displacement, and VEX
+when both are as long. It is refused when the job's `isa` has the features of neither, or its operands fit neither.
 
 ```sh
 clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
@@ -1947,6 +1954,15 @@ they may differ in length. No instruction may be longer than LLVM's, except `xch
 one-byte-shorter forms the encoder leaves out, and a branch that these put out of `rel8`'s reach. `--self-test` covers
 every op over its operands' edges, chains of branches around `rel8`'s limits, the refusals, page ends, and a changed byte
 the comparison must notice. `--dump` leaves out the ops of B2's stream that aren't one instruction and says how many.
+
+The names, lengths and operands of the vector instructions are listed again in `wf_opt_enc_vec_cases.c`, from the manual.
+From that list the test makes ops that LLVM must agree with, no longer than either of LLVM's forms, and ops that are wrong
+in each way an instruction can be, which must be refused. Which features a form needs is GNU `as`'s to say (`--as PATH`),
+since LLVM's assembler takes them all: under each of 25 sets of features the encoder takes what `as` takes. The exception
+is 31 instructions whose 16- and 32-byte EVEX forms `as` 2.42 to 2.47 takes without AVX512VL, against the manual. Which
+instructions read the register that they write is the processor's to say, since LLVM's text and bytes are the same for both
+kinds: the test runs each one twice, with other bits in that register alone.
+`--vectors --iters N` times a stream of vector instructions alone.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.

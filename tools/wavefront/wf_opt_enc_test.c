@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path K-Enc test: the scalar encoder of c_wavefront_opt_enc.c against LLVM (#5829).
+// Wavefront optimizing path K-Enc test: the encoder of c_wavefront_opt_enc.c against LLVM (#5829).
 //
 // The oracle is LLVM MC. enc_print writes each machine op as AT&T assembly from the operand rules in
 // c_wavefront_opt_enc.h, without the encoder's tables, and clang assembles that. wf_opt_objsem.c, which judges the arms
 // of bake-off B4, compares the two objects: the instructions, and where every branch and PC-relative operand leads, so
 // neither object has to have the other's lengths. No instruction may be longer than LLVM's.
 //
+// A vector instruction (#6125, wf_opt_enc_vec_cases.c) may also not be longer than LLVM's in its EVEX form, and which features
+// it needs is GNU as's to say: LLVM's assembler takes all of them.
+//
 //   wf_opt_enc_test --self-test            every op over its operands' edges, random ops, branch chains around
 //                                          rel8's limits, refusals, guard pages and a control the check must reject
 //   wf_opt_enc_test --dump F.wfir [--iters N] [--check]
 //                                          the encodable ops of B2's stream for a WFIRBIN1 dump: time them, or check
 //                                          them against LLVM
+//   wf_opt_enc_test --vectors [--iters N] [--check]
+//                                          the same for a stream of vector instructions alone
 #define _GNU_SOURCE
 
 #include <limits.h>
+#include <stddef.h>
 #include <time.h>
 
 #include <buster/compiler/c_wavefront_opt_enc.c>
@@ -25,6 +31,11 @@
 #define BUSTER_WF_ENC_TEST_PLAIN_SYMS 4u // the others are thread-local
 #define BUSTER_WF_ENC_TEST_SYMS 6u
 #define BUSTER_WF_ENC_TEST_NONE BUSTER_WF_B2_REG_NONE
+
+// Every feature that a vector instruction may need.
+#define BUSTER_WF_ENC_ISA_ALL \
+    (BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512DQ | \
+     BUSTER_WF_ISA_AVX512VL | BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_AVX512VBMI2)
 
 static const char* const enc_sym_names[BUSTER_WF_ENC_TEST_SYMS] = {
     "sym_a",
@@ -347,12 +358,15 @@ static EncText enc_print_raw(const WfOptPhysMop* m)
     return t;
 }
 
-// One op as one instruction, or an empty text for an op without code. Labels are printed as .L<chunk>_<label>.
-static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk)
+static EncText enc_vec_print(const WfOptPhysMop* m, bool evex);
+
+// One op as one instruction, or an empty text for an op without code. Labels are printed as .L<chunk>_<label>. A vector
+// instruction is in its EVEX form if EVEX says so, else in the VEX one if there is one for its operands.
+static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk, bool evex)
 {
     const uint32_t sw = m->cc_scale & 15u;
     const uint32_t w48 = m->width == 8u ? 8u : 4u;
-    EncText t = enc_fmt("%s", "");
+    EncText t = m->op >= BUSTER_WF_VI_OP ? enc_vec_print(m, evex) : enc_fmt("%s", "");
     switch ((uint32_t)m->op)
     {
         case WF_MOP2_MOV_RR:
@@ -629,7 +643,7 @@ static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk)
     return t;
 }
 
-static bool enc_write_asm(const char* path, const EncStream* s)
+static bool enc_write_asm(const char* path, const EncStream* s, bool evex)
 {
     FILE* const f = fopen(path, "w");
     // The labels before each op of a chunk, as lists: the first by op, the next by label.
@@ -658,7 +672,7 @@ static bool enc_write_asm(const char* path, const EncStream* s)
                 }
                 if (i < ch->op_count)
                 {
-                    const EncText t = enc_print(&s->ops[ch->op_first + i], c);
+                    const EncText t = enc_print(&s->ops[ch->op_first + i], c, evex);
                     if (t.s[0] != '\0')
                     {
                         fprintf(f, "\t%s\n", t.s);
@@ -721,6 +735,7 @@ static bool enc_encode_stream(const EncStream* s, WfOptEncWork* work, EncOutput*
             .text_base = o->text_used,
             .relocs = o->relocs + o->reloc_count,
             .reloc_cap = o->reloc_cap - o->reloc_count,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
         };
         const WfOptEncResult r = wf_opt_enc_job(&job, work);
         ok = r.status == WF_ENC_OK;
@@ -738,7 +753,7 @@ static bool enc_encode_stream(const EncStream* s, WfOptEncWork* work, EncOutput*
             const WfOptPhysMop* const m = &job.ops[r.fail_op];
             fprintf(stderr, "encode: chunk %u op %u: status %u: op=%u w=%u cs=%u fl=%u regs=%u,%u,%u,%u disp=%d imm=%d (%s)\n",
                     c, r.fail_op, r.status, m->op, m->width, m->cc_scale, m->flags, m->dst_reg, m->src0_reg, m->src1_reg,
-                    m->idx_reg, m->disp, m->imm32, enc_print(m, c).s);
+                    m->idx_reg, m->disp, m->imm32, enc_print(m, c, false).s);
         }
     }
     o->chunk_off[s->chunk_count] = o->text_used;
@@ -774,6 +789,7 @@ typedef struct EncTools EncTools;
 struct EncTools
 {
     const char* clang;
+    const char* as;
     const char* objdump;
     const char* readobj;
     char dir[64];
@@ -862,6 +878,41 @@ static bool enc_no_longer(const WfObj* ours, const WfObj* llvm)
     return ok;
 }
 
+static bool enc_has_vectors(const EncStream* s)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < s->op_count && !found; i += 1u)
+    {
+        found = s->ops[i].op >= BUSTER_WF_VI_OP;
+    }
+    return found;
+}
+
+// Whether no instruction of OURS is longer than LLVM's when every vector instruction with two forms is in the EVEX one, whose
+// displacement may be the shorter by more than its prefix is longer.
+static bool enc_no_longer_than_evex(const EncTools* tools, const EncStream* s, const WfObj* ours, const char* name)
+{
+    char asm_path[128];
+    char evex_path[128];
+    snprintf(asm_path, sizeof(asm_path), "%s/%s.evex.s", tools->dir, name);
+    snprintf(evex_path, sizeof(evex_path), "%s/%s.evex.o", tools->dir, name);
+    char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", evex_path, NULL };
+    char* const said = enc_write_asm(asm_path, s, true) ? wf_obj_run(argv, NULL, 0u) : NULL;
+    WfObj evex;
+    memset(&evex, 0, sizeof(evex));
+    const bool read = said != NULL && wf_obj_load(&evex, evex_path, tools->objdump, tools->readobj);
+    if (!read)
+    {
+        fprintf(stderr, "%s: the EVEX forms: %s\n", name, said != NULL ? evex.error : "clang did not assemble them");
+    }
+    const bool ok = read && enc_no_longer(ours, &evex);
+    free(said);
+    wf_obj_free(&evex);
+    (void)unlink(asm_path);
+    (void)unlink(evex_path);
+    return ok;
+}
+
 // Encodes the stream, has clang assemble its text and compares the two objects. As a control, one byte of ours is then
 // changed, and the comparison must fail.
 static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEncWork* work, const char* name, bool quiet)
@@ -877,7 +928,7 @@ static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEnc
     if (ok)
     {
         char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", llvm_path, NULL };
-        char* const said = enc_write_object(ours_path, s, &o) && enc_write_asm(asm_path, s) ? wf_obj_run(argv, NULL, 0u) : NULL;
+        char* const said = enc_write_object(ours_path, s, &o) && enc_write_asm(asm_path, s, false) ? wf_obj_run(argv, NULL, 0u) : NULL;
         WfObj ours;
         WfObj llvm;
         char why[1024] = "clang did not assemble it";
@@ -895,7 +946,7 @@ static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEnc
         {
             fprintf(stderr, "%s: %s\n", name, why);
         }
-        ok = ok && enc_no_longer(&ours, &llvm);
+        ok = ok && enc_no_longer(&ours, &llvm) && (!enc_has_vectors(s) || enc_no_longer_than_evex(tools, s, &ours, name));
         if (ok && !quiet)
         {
             printf("  %-10s %7u ops, %7u instructions, %8u bytes (LLVM %lu), %u relocations, %u branches, %u long, %u rounds\n",
@@ -1344,6 +1395,8 @@ static WfOptPhysMop enc_make(EncRandom* r, const EncRule* rule)
     return m;
 }
 
+#include "wf_opt_enc_vec_cases.c"
+
 // Every rule, with enough draws to meet each register, width, scale and displacement class many times.
 static void enc_build_ops(EncStream* s, uint32_t draws)
 {
@@ -1397,11 +1450,11 @@ static void enc_build_ops(EncStream* s, uint32_t draws)
 }
 
 // Chunks of branches with fillers of 1 to 11 bytes between them, their targets mostly near rel8's limits, so that
-// widening one branch pushes others out of reach.
-static void enc_build_branches(EncStream* s, uint32_t chunks)
+// widening one branch pushes others out of reach. With VECTORS, one filler in so many is a vector instruction.
+static void enc_build_branches(EncStream* s, uint32_t chunks, uint32_t vectors)
 {
     EncRandom r = {
-        .state = UINT64_C(5525),
+        .state = UINT64_C(5525) + vectors,
     };
     static const uint32_t sizes[] = { 0u, 1u, 2u, 15u, 63u, 64u, 65u, 127u, 128u, 129u, 200u, 400u, 1000u };
     for (uint32_t c = 0u; c < chunks; c += 1u)
@@ -1430,6 +1483,10 @@ static void enc_build_branches(EncStream* s, uint32_t chunks)
                 m.src1_reg = BUSTER_WF_ENC_TEST_NONE;
                 m.idx_reg = BUSTER_WF_ENC_TEST_NONE;
                 m.disp = (int32_t)((uint32_t)clamped / 2u);
+            }
+            else if (vectors != 0u && enc_random(&r, vectors) == 0u)
+            {
+                m = enc_vec_make(&r, enc_random(&r, WF_VI_COUNT), 0u);
             }
             else
             {
@@ -1553,8 +1610,9 @@ static bool enc_test_refusals(WfOptEncWork* work, bool quiet)
     return ok;
 }
 
-// Jobs of 0 to 140 ops whose input ends at an unmapped page and whose output has exactly the slack it asks for.
-static bool enc_test_pages(WfOptEncWork* work, bool quiet)
+// Jobs of 0 to 140 ops whose input ends at an unmapped page and whose output has exactly the slack it asks for. With VECTORS,
+// every other op is a vector instruction.
+static bool enc_test_pages(WfOptEncWork* work, bool vectors, bool quiet)
 {
     const size_t page = 4096u;
     uint8_t* const in = (uint8_t*)mmap(NULL, 3u * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1567,7 +1625,8 @@ static bool enc_test_pages(WfOptEncWork* work, bool quiet)
     };
     for (uint32_t i = 0u; i < 140u; i += 1u)
     {
-        enc_push(&s, enc_make(&r, &enc_rules[enc_random(&r, BUSTER_WF_ENC_RULE_COUNT)]));
+        enc_push(&s, vectors && i % 2u == 0u ? enc_vec_make(&r, enc_random(&r, WF_VI_COUNT), 0u)
+                                             : enc_make(&r, &enc_rules[enc_random(&r, BUSTER_WF_ENC_RULE_COUNT)]));
     }
     WfOptEncReloc relocs[70];
     WfOptEncReloc wide_relocs[70];
@@ -1583,6 +1642,7 @@ static bool enc_test_pages(WfOptEncWork* work, bool quiet)
             .out_cap = sizeof(wide),
             .relocs = wide_relocs,
             .reloc_cap = 140u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
         };
         const WfOptEncResult want = wf_opt_enc_job(&job, work);
         const uint32_t need = want.bytes + BUSTER_WF_ENC_OUT_SLACK;
@@ -1611,7 +1671,7 @@ static bool enc_test_pages(WfOptEncWork* work, bool quiet)
     }
     if (ok && !quiet)
     {
-        printf("  pages      0 to 140 ops at a page's end, output with exactly its slack\n");
+        printf("  pages      0 to 140 ops%s at a page's end, output with exactly its slack\n", vectors ? ", half of them vector instructions," : "");
     }
     enc_free(&s);
     (void)munmap(in, 3u * page);
@@ -1843,20 +1903,34 @@ static bool enc_self_test(const EncTools* tools, bool quiet)
 {
     EncStream ops;
     EncStream branches;
+    EncStream vectors;
+    EncStream mixed;
     memset(&ops, 0, sizeof(ops));
     memset(&branches, 0, sizeof(branches));
+    memset(&vectors, 0, sizeof(vectors));
+    memset(&mixed, 0, sizeof(mixed));
     enc_build_ops(&ops, 400u);
-    enc_build_branches(&branches, 280u);
+    enc_build_branches(&branches, 280u, 0u);
+    enc_vec_build(&vectors, 240u, UINT64_C(61250));
+    enc_build_branches(&mixed, 280u, 2u);
     WfOptIrArena arena;
     WfOptEncWork work;
-    bool ok = enc_work(&arena, &work, ops.op_count + 64u);
-    ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_pages(&work, quiet);
+    bool ok = enc_work(&arena, &work, (ops.op_count > vectors.op_count ? ops.op_count : vectors.op_count) + 64u);
+    ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_pages(&work, false, quiet);
     ok = ok && enc_check_stream(tools, &ops, &work, "ops", quiet);
     ok = ok && enc_check_stream(tools, &branches, &work, "branches", quiet);
+    ok = ok && enc_vec_test_shapes(quiet) && enc_vec_test_reads(&work, quiet);
+    ok = ok && enc_vec_test_refusals(&work, quiet) && enc_vec_test_illegal(&work, quiet) && enc_test_pages(&work, true, quiet);
+    ok = ok && enc_vec_test_coverage(&vectors, quiet);
+    ok = ok && enc_check_stream(tools, &vectors, &work, "vectors", quiet);
+    ok = ok && enc_check_stream(tools, &mixed, &work, "mixed", quiet);
+    ok = ok && enc_vec_test_features(tools, &work, quiet);
     wf_opt_ir_arena_destroy(&arena);
     enc_free(&ops);
     enc_free(&branches);
-    printf("[SELF-TEST K-Enc] %s\n", ok ? "PASS: scalar encoder and relaxation against LLVM MC and llvm-objdump" : "FAIL");
+    enc_free(&vectors);
+    enc_free(&mixed);
+    printf("[SELF-TEST K-Enc] %s\n", ok ? "PASS: encoder and relaxation against LLVM MC and llvm-objdump, vector features against GNU as" : "FAIL");
     return ok;
 }
 
@@ -1867,11 +1941,13 @@ int main(int argc, char** argv)
     bool check = false;
     bool quiet = false;
     bool usage = false;
+    bool vectors = false;
     const char* dump = NULL;
     uint32_t iters = 0u;
     EncTools tools;
     memset(&tools, 0, sizeof(tools));
     tools.clang = "clang";
+    tools.as = "as";
     tools.objdump = "llvm-objdump";
     tools.readobj = "llvm-readobj";
     for (int i = 1; i < argc; i += 1)
@@ -1888,6 +1964,10 @@ int main(int argc, char** argv)
         {
             quiet = true;
         }
+        else if (strcmp(argv[i], "--vectors") == 0)
+        {
+            vectors = true;
+        }
         else if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc)
         {
             i += 1;
@@ -1902,6 +1982,11 @@ int main(int argc, char** argv)
         {
             i += 1;
             tools.clang = argv[i];
+        }
+        else if (strcmp(argv[i], "--as") == 0 && i + 1 < argc)
+        {
+            i += 1;
+            tools.as = argv[i];
         }
         else if (strcmp(argv[i], "--llvm-objdump") == 0 && i + 1 < argc)
         {
@@ -1919,10 +2004,10 @@ int main(int argc, char** argv)
         }
     }
     snprintf(tools.dir, sizeof(tools.dir), "/tmp/wf_opt_enc_XXXXXX");
-    if (usage || self_test == (dump != NULL))
+    if (usage || (self_test ? 1u : 0u) + (dump != NULL ? 1u : 0u) + (vectors ? 1u : 0u) != 1u)
     {
-        fprintf(stderr, "usage: wf_opt_enc_test --self-test | --dump F.wfir [--iters N] [--check]\n"
-                        "       [--clang PATH] [--llvm-objdump PATH] [--llvm-readobj PATH] [--quiet]\n");
+        fprintf(stderr, "usage: wf_opt_enc_test --self-test | --dump F.wfir [--iters N] [--check] | --vectors [--iters N] [--check]\n"
+                        "       [--clang PATH] [--as PATH] [--llvm-objdump PATH] [--llvm-readobj PATH] [--quiet]\n");
     }
     else if (mkdtemp(tools.dir) == NULL)
     {
@@ -1940,12 +2025,20 @@ int main(int argc, char** argv)
         WfOptIrArena arena;
         WfOptEncWork work;
         uint32_t dropped = 0u;
-        bool ok = enc_work(&arena, &work, 1u << 20) && enc_load_b2(dump, &s, &work, &dropped);
+        bool ok = enc_work(&arena, &work, 1u << 20);
+        if (vectors)
+        {
+            enc_vec_build(&s, 240u, UINT64_C(61251));
+        }
+        else
+        {
+            ok = ok && enc_load_b2(dump, &s, &work, &dropped);
+        }
         if (ok && !quiet)
         {
-            printf("[b2] %u ops in %u jobs; %u ops aren't one instruction and are left out\n", s.op_count, s.chunk_count, dropped);
+            printf("[%s] %u ops in %u jobs; %u ops aren't one instruction and are left out\n", vectors ? "vectors" : "b2", s.op_count, s.chunk_count, dropped);
         }
-        ok = ok && (!check || enc_check_stream(&tools, &s, &work, "b2", quiet));
+        ok = ok && (!check || enc_check_stream(&tools, &s, &work, vectors ? "vectors" : "b2", quiet));
         ok = ok && (iters == 0u || enc_bench(&s, &work, iters));
         rc = ok ? 0 : 1;
         enc_free(&s);

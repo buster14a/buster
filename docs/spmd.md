@@ -379,7 +379,7 @@ record](https://github.com/buster14a/buster-performance/tree/main/docs/measureme
 gather, a scatter or a division counts by its µops there, because it costs as much on an empty mask.
 
 **The ISPC front end** reuses the lexer and the preprocessor, which are vectorized, with ispc's words. Copying a
-template's tokens is data- parallel. Declarations with their scopes and the choice of an overload have an order in the
+template's tokens is data-parallel. Declarations with their scopes and the choice of an overload have an order in the
 language. I1 has to measure what stays scalar.
 
 ### Vector rows in the IR
@@ -429,7 +429,7 @@ places in the code that it touches. In short:
 | Question | Decision |
 | --- | --- |
 | Numbers | B2's stay below 128: today's vector operation, and two that were never used, for memory and for the move into `k7`. K-Emit turns them into the encoder's 192 to 255 |
-| Encoding | EVEX's four prefix bytes fit bytes 0 to 3 of the encoder's 16-byte lane, so branch relaxation and packing don't change. A batch with a vector record gets a second step. Every other one runs today's code |
+| Encoding | EVEX's four prefix bytes fit bytes 0 to 3 of the encoder's 16-byte lane, so branch relaxation and packing don't change. A function with a vector record gets a second step. Every other one runs today's code |
 | At most three sources | For every record, the mask included. A masked store whose address has an index gets an `lea` first. A fused multiply-add and a permute of two tables take a memory operand only without an index |
 | Gather and scatter | Both clear their mask, so a record of its own moves it to `k7` right before. `k7` never holds a value otherwise, and the allocator has `k1` to `k6`. The result of a gather is cleared first, and is never the index's register |
 | Registers | `zmm16` to `zmm31` first for wide values, in functions with AVX-512. Masks need eviction, expiry and saves of 8 bytes. #5994's 64-byte builtins count as calls |
