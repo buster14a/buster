@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Harness for init_walk.c (#6114): prints the bytes of each case's two objects, then the sizes.
+
+#include <stdint.h>
+#include <stdio.h>
+
+uint32_t iw_count(void);
+uint32_t iw_bytes(uint32_t index, uint8_t* out);
+uint32_t iw_sizes(uint64_t* out);
+
+int main(void)
+{
+    uint8_t bytes[256];
+    uint64_t sizes[16];
+    for (uint32_t i = 0u; i < iw_count(); i += 1u)
+    {
+        const uint32_t size = iw_bytes(i, bytes);
+        printf("case %u:", i + 1u);
+        for (uint32_t b = 0u; b < 2u * size; b += 1u)
+        {
+            printf("%s%02x", b == size ? " | " : " ", bytes[b]);
+        }
+        printf("\n");
+    }
+    const uint32_t count = iw_sizes(sizes);
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        printf("size %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    return 0;
+}

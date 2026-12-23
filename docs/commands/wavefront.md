@@ -995,6 +995,23 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     the current object's own maximum. A compound literal starts with none, and the object that names it gets its own
     back when the literal ends. Before, nearly every address in an array of literals searched the unit's whole table;
     `wf_driver --test` counts what is looked at (`wf_test_literal_relocs`).
+  - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
+    [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
+    [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
+    72 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+    - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
+      initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
+      evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
+      Nested ranges multiply; more than three that can't be merged are refused.
+    - **A later value** for the same subobject takes the earlier one back whole (C17 6.7.9p19). A frame knows which bytes
+      had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
+    - **A union** has the value of one member, so naming another one, or a part of it, clears it
+      (`wf_init_union_switch_cold`). `init_notes`, a ring of 256, has the members that designators named. An initializer
+      that comes back to a union after naming 256 more members in structs with overlapping fields takes its first member
+      for the one it had.
+    - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
+      also when it starts with a bit-field or holds an anonymous struct.
+    - `buster-wf-opt` refuses a function where a designator changes a union's member, so it gets `-O0`'s code.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).
