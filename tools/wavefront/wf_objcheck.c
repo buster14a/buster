@@ -23,7 +23,7 @@
 //
 // It can't see a wrong value, or a wrong register that is well formed. It assumes that a store through a pointer it
 // doesn't know stays in its object, and that an indexed one does. A function whose flow it can't follow is a fallback,
-// counted with its reason, and still passes every other rule. docs/commands/wavefront.md has the record.
+// counted with its reason, and still passes every other rule. docs/commands/wavefront-checks.md has the record.
 #define _GNU_SOURCE
 #include "wf_opt_objsem.c"
 #include "wf_objrecord.h"

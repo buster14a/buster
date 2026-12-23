@@ -268,7 +268,7 @@ linker's closure and table checks are the same idea at link time.
 
 ### Layer 2: the object validator
 
-*Built* in [#5837](https://github.com/buster14a/buster/issues/5837); [the guide](commands/wavefront.md#the-object-checker-wf_objcheck-5837)
+*Built* in [#5837](https://github.com/buster14a/buster/issues/5837); [the guide](commands/wavefront-checks.md#the-object-checker-wf_objcheck-5837)
 has its rules, its record and its limits. One tool, `wf_objcheck` (a C file in `tools/wavefront/`), reads any object the
 compiler wrote and nothing else:
 
