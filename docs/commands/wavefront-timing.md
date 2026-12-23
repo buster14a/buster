@@ -22,6 +22,34 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
+- **The 1% gate: `wf_bench --sweep`** (`tools/wavefront/wf_bench_sweep.c`) times a committed change against its merge base with
+  `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them to the
+  machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull request.
+
+  ```sh
+  clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+  build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
+  build/wf_bench --sweep send build/sweep-6211 claude-6211 "Wavefront: packed bit-fields (#6211)" https://github.com/buster14a/buster/pull/6211
+  build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
+  ```
+
+  - **Order.** Each of 25 rounds runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
+    the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
+    (#6214).
+  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again with eight copies a build, and
+    that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
+    `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
+    `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
+    `-O2` the default two take 26 s a pad, so three holds.
+  - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
+    and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
+    count only with every run of every round once, in order. Each hold first pins itself to CPU 2 and checks the files there
+    against the manifest, in under 0.2 s, or times nothing; its last line in `run.log` says what its time went on. Put the
+    manifest in the record beside `raw/`.
+  - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
+    holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
+    its directory there goes on.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
   the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
@@ -31,12 +59,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (9 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
     `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
-    binaries. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-wf-opt` does. Where none does, the last line
+    says that B1's code is unchecked, and a `--sweep` of `buster-wf-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
@@ -137,9 +166,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   In `buster-wf-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
-  `c1bdd07`. `--check-placements` doesn't look at it: compare the address of `wf_opt_ssa_finalize` in `nm`.
+  `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
 
-  With `head` a tree at the change and `base` one at its merge base:
+  `--sweep build` makes all these drivers. By hand, with `head` a tree at the change and `base` one at its merge base:
 
   ```sh
   mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
