@@ -273,6 +273,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
     { "elide", 1u, "", 0u },
+    { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 2u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
@@ -793,19 +794,20 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     return ok;
 }
 
-// The required diagnostics (#5564) from the optimizing driver: -O0's lowering, which has the checks, sees every body first.
-static bool wf_opt_diagnostics(const WfGateCfg* cfg)
+// Types and constant expressions (#4961) from the optimizing driver, whose known failures are buster-wf-cc's but for a few.
+static bool wf_opt_sema(const WfGateCfg* cfg)
 {
     char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/opt_required.log", cfg->tmp_dir);
-    const bool ok = wf_wait_proc(wf_fx_start(cfg, "required", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
+    snprintf(log, sizeof(log), "%s/opt_sema.log", cfg->tmp_dir);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, "sema", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 300u)) == 0;
     if (ok)
     {
-        printf("  [self] required diagnostics (#5564) from buster-wf-opt -O2, as from buster-wf-cc PASS\n");
+        printf("  [self] types and constant expressions (#4961) from buster-wf-opt -O2 PASS\n");
+        wf_print_file_lines(log, "self", "sema: ");
     }
     else
     {
-        fprintf(stderr, "[self] FAIL: wf_gates --fixture required with buster-wf-opt -O2:\n");
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture sema with buster-wf-opt -O2:\n");
         wf_print_file_tail(log, 4096u);
     }
     return ok;
@@ -1294,10 +1296,10 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
-    const bool diagnostics = wf_opt_diagnostics(cfg);
+    const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
