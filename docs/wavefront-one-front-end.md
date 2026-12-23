@@ -72,7 +72,7 @@ and `c ? s : t` of two `short`s stays a `short`.
 | Part | Designed in |
 | --- | --- |
 | Reading expressions and statements, the typed operations, names as of the definition, errors and refusals, references, conversions at run time, the end of the first lowering | here |
-| Types with `_Atomic`, their rules as functions, constants, declarators, initializers, redeclarations. The optimizer moves onto them last, in slices O1 and O2 | the design for C's types and constants, in progress |
+| Types with `_Atomic`, their rules as functions, constants, declarators, initializers, redeclarations. The optimizer moves onto them last, in slices O1 and O2 | [C types and constant expressions](c-types-and-constants.md) |
 | Which calls are inlined, and how | [#6090](https://github.com/buster14a/buster/issues/6090) |
 | Vectors and masks after B1 | [vectors and masks](wavefront-vectors.md) |
 
@@ -221,6 +221,9 @@ file, and #6103 sizes its memory from the stored bodies.
 | whether a struct is complete | only its final state. A body that is stored and not parsed yet (`has_lazy`) counts as complete | the mark at which its body was stored or parsed |
 | a held-back function's own mark | taken before its name is bound, so a recursive one would miss itself | taken after |
 | the log itself | holds 524,288 entries and then drops new ones silently (`wf_opt_bind_log_record`). The RAD Debugger needs 39,570 | a full log is an error |
+
+The types design keeps [its own tables by the same marks](c-types-and-constants.md#what-a-late-reading-sees). It adds two
+things to this list: whether an enum is complete, and completions inside a block.
 
 **Completion isn't a name.** A body can use a struct without naming it, as in `p->a`:
 
