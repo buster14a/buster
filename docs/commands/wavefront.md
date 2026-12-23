@@ -1187,6 +1187,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     index goes through the addition `i + p` instead (`wf_emit_index_complex`). An index or base that a call left in
     `rax`, and the operands waiting to the left of the subscript, are kept across a call between the brackets. The
     expression typer finds the type of `E2` when `E1` is no pointer.
+  - `const_ptr.c` ([#5590](https://github.com/buster14a/buster/issues/5590)): `->`, `[]`, `*` and `&` on constant
+    pointers. One that fits a signed 32-bit immediate has no register: `wf_expr_postfix_rare_cold` and
+    `wf_emit_index_complex` load it before they add an offset. Reads, writes, compound assignments, nested members,
+    member arrays and bit-fields go to pages mapped at a 32-bit address, one with bit 31 set and a 64-bit one; from 0,
+    negative and other constants the unit only computes addresses, as a hand-written `offsetof` does.
   - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
     `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
     in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0
