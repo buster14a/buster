@@ -4454,14 +4454,14 @@ int main(int argc, char** argv)
                                                 }
                                                 else
                                                 {
-                                                    // 1 warmup pass to fault huge pages.
-                                                    (void)wf_run_frontend_only(&eng, false);
+                                                    // 1 warmup pass to fault huge pages. A pass that fails has no time to report.
+                                                    bool ok = wf_run_frontend_only(&eng, false);
                                                     WfTimings sum = { 0 };
                                                     const uint64_t t0 = wf_now_ns();
-                                                    for (uint32_t r = 0u; r < reps; r += 1u)
+                                                    for (uint32_t r = 0u; ok && r < reps; r += 1u)
                                                     {
                                                         wf_engine_reset_warm(&eng);
-                                                        (void)wf_run_frontend_only(&eng, true);
+                                                        ok = wf_run_frontend_only(&eng, true);
                                                         sum.lex_ns += eng.stats.lex_ns;
                                                         sum.intern_ns += eng.stats.intern_ns;
                                                         sum.pp_ns += eng.stats.pp_ns;
@@ -4472,9 +4472,16 @@ int main(int argc, char** argv)
                                                         sum.l1_hits += eng.stats.l1_hits;
                                                     }
                                                     const uint64_t t1 = wf_now_ns();
-                                                    wf_print_stage_report("bench-front (Stages 1-3 warm)", eng.src_len, &sum, t1 - t0, reps);
+                                                    if (ok)
+                                                    {
+                                                        wf_print_stage_report("bench-front (Stages 1-3 warm)", eng.src_len, &sum, t1 - t0, reps);
+                                                    }
+                                                    else
+                                                    {
+                                                        fprintf(stderr, "bench-front failed on %s: %s\n", in_path, eng.fail_reason != NULL ? eng.fail_reason : "?");
+                                                    }
                                                     fflush(stdout);
-                                                    _exit(0);
+                                                    _exit(ok ? 0 : 1);
                                                 }
                                             }
                                         }
