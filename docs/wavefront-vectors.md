@@ -8,8 +8,8 @@ record](https://github.com/buster14a/buster-performance/tree/main/docs/measureme
 
 Three things need it: [SPMD code](spmd.md), whose S1 builds it; the loop vectorizer of
 [#6091](https://github.com/buster14a/buster/issues/6091); and C's own `__m256i`, `__m512i` and vector types. Today a
-16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory, and
-a mask is an integer.
+16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory,
+and a mask is an integer.
 
 **Wide** means 32 or 64 bytes here. B1 turns C into the IR, K-Match selects machine records, K-RA allocates registers,
 K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-RA with their checker.
@@ -40,17 +40,26 @@ Being passed in a register and being kept in one are two questions:
 
 An operation can need more, such as VBMI. The table below says so.
 
-**A function carries two sets of features:**
+**A function has two sets of features:**
 
-- **What its target allows,** by `-march`, `-m...` and `__attribute__((target))`. Any pass may use these anywhere.
-- **What its builtins name.** RAD calls AVX-512 builtins behind a CPUID check in code for baseline x86-64.
+- **What its target allows,** by `-march`, `-m...` and `__attribute__((target))`. These hold on every path.
+- **What its builtins name.** RAD calls AVX-512 builtins behind a CPUID check in code for baseline x86-64. These hold
+  only where the program put the builtin, and the check can be in the same function.
 
-The verifier accepts a row that the union covers. **A row that only the second set covers stays where the program put
-it,** because the check can be in the same function:
+**Wide values and masks are kept in registers only if the first set allows it.** Allocation adds instructions that the
+program didn't write: it saves borrowed registers whole, reloads slots, moves values on edges, loads constants, and
+clears upper halves. Those run on paths that no check guards. With this rule all of them follow from the first set.
 
+**A builtin that only the second set covers stays isolated,** as it is today:
+
+- A 64-byte one has its operands in memory and counts as a call (`x86.sys`, `wf_ke_x86_wide`). All its instructions are
+  in the builtin's own block.
+- A 16-byte one, such as `pshufb` or `sha1msg1`, is one instruction on values that baseline instructions move.
 - No pass creates such a row, moves it to another block or runs it speculatively.
-- Its constants are loaded in the block that uses them, not in the entry block.
-- K-Emit uses `vzeroupper` and VEX forms only if the first set has AVX.
+
+The IR's verifier checks an operation against both sets, and a value's type against the first alone. B2's checker allows
+an instruction outside the first set only for the builtin that names it. Keeping such a builtin's values in registers
+would need the IR to say which blocks a check guards. That is [left open](#left-open).
 
 `WfOptFunc` has no such field today, and the binary dump doesn't store one. Both sets go into the dump's next version.
 An older dump reads as baseline.
@@ -87,7 +96,7 @@ change. `load.aligned_page` and the three others without a C producer stay as th
 - **"Has an operand list" and "is a call" are two questions.** Every pass that asks by opcode today has to ask the right
   one. When the experiment's checker asked only one, it checked a scatter by the rules for calls.
 - **An unmasked load or store** is the ordinary `load` or `store` at the type's width.
-- **A constant** is one row in the entry block, where nothing above forbids it. A splat is stored once in `.rodata` and
+- **A constant** is one row in the entry block. A splat is stored once in `.rodata` and
   broadcast. 23% of the intrinsics in Buster's own source make a constant, and clang rematerializes them freely
   ([#1344](https://github.com/buster14a/buster/issues/1344), [#2781](https://github.com/buster14a/buster/issues/2781)).
 
@@ -104,6 +113,14 @@ off: a program that reads the flags then is undefined (C17 7.6.1). Where it is o
 - **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
   give a mask included. So `_mm256_add_ps` is fine there, and a row that a pass widened isn't.
 - **A pass that widens** looks at the bit before it starts. K-Gang makes `FENV_ACCESS ON` at a region an error already.
+- **A masked operation that the program wrote keeps its mask.** `_mm512_mask_fmadd_ps` raises nothing for a lane that
+  isn't there, but an unmasked operation and a blend do: infinity times zero in such a lane raises "invalid". The mark
+  doesn't show the difference, since the program did ask for the operation. So in such a function B1 makes one row,
+  `vec.masked`, whose list has the sources, the value for the other lanes and the mask. [Its mask goes through
+  `k7`](#machine-records). Stage 3 adds the row. Until then B1 refuses a masked intrinsic there.
+
+**B1 knows a masked intrinsic by its function,** not by its code: clang's header writes it as an unmasked operation and
+a select, just as a program can write a full addition and then a blend, which has to raise every lane's flags.
 
 A pragma inside a body is lost today and breaks the layout of structures after it
 ([#6124](https://github.com/buster14a/buster/issues/6124)). The first rule needs that fixed.
@@ -163,9 +180,12 @@ tables have 128 entries. But 100 and 101 (`AGG_LOAD`, `AGG_STORE`) are never sel
 | 100 `VEC_MEM`, was `AGG_LOAD` | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
 | 101 `MASK_IN`, was `AGG_STORE` | A mask, its spill slot or a constant | Writes `k7` |
 
-- **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first, and a
-  fused multiply-add under a mask is followed by a blend. A masked load reads its base, index and mask, and nothing
-  else.
+- **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first. A
+  fused multiply-add under a mask is followed by a blend, except for `vec.masked`. A masked load reads its base, index
+  and mask, and nothing else.
+- **`vec.masked` takes its mask from `k7`:** a `MASK_IN` right before it, then a `VEC` with up to three other sources
+  and a bit in `imm32`'s third byte that says so. The other lanes keep `v_src0` or become 0. The checker treats `k7` as
+  it does for a scatter.
 - **A result that overwrites a source overwrites `v_src0`.** K-Match chooses the form that makes this so: `vfmadd213` or
   `231`, `vpermt2` or `vpermi2`. K-RA then needs no table for it. If the value lives on, K-RA copies it first, as today.
 - **A memory operand of `VEC`** replaces its last source before the mask. It is a spill slot, an address with room for
@@ -254,8 +274,8 @@ to `zmm18` and `k1`. It **counts as a call** for K-RA today, and that stays: not
 across it.
 
 **A function is dirty** if it wrote more than 16 bytes to one of `zmm0` to `zmm15`. That includes its parameters, the
-results of its calls, borrowed registers and moves on edges. So it is known only once the edges are resolved. Two things
-depend on it, and on AVX in the first set of features:
+results of its calls, borrowed registers and moves on edges. So it is known only once the edges are resolved. Only a
+function whose target has AVX can be dirty. Two things depend on it:
 
 **1. `vzeroupper`** clears the upper halves for code that follows. Leaving it out is never wrong. Putting it in is wrong
 where a wide argument or result is in a register:
@@ -437,18 +457,38 @@ them, though the upper half is free.
 are the ones that K-RA would lose if the builtin weren't a call.
 
 **11. `FENV_ACCESS ON` in one block of a function.** `_mm256_div_ps` in another block compiles. The same row without its
-mark, as a pass would make it, is refused, and so is a comparison that gives a mask.
+mark, as a pass would make it, is refused, and so is a comparison that gives a mask. With `_mm512_mask_fmadd_ps` (stage
+3), the program clears the flags, runs it with infinity times zero in one lane, and reads them:
 
-**12. A builtin behind a check, in code for baseline x86-64:**
+| Mask | "Invalid" | Result |
+| --- | --- | --- |
+| Every lane but that one | Not raised | The first source in that lane |
+| That lane alone | Raised | NaN there, the first source elsewhere |
+| Empty | Not raised, and no other flag | The first source |
+| A full operation, then a blend that drops the lane | Raised | As in the first row |
+
+The processor's own masked instruction is the oracle. Clang 23.1.8 raises the flag in every row, at `-O0` too, and gcc
+in the second alone.
+
+**12. Builtins behind checks, in a function for baseline x86-64:**
 
 ```c
+for (...) { ... }                             // more than 16 doubles, a 16-byte vector and an __int128 stay alive
+if (has_avx2) { ... }                         // a 32-byte builtin, and new values for some of them
+for (...) { ... }
 if (has_avx512)
 {
     _mm512_storeu_si512(out, _mm512_permutex2var_epi8(a, table, b));
 }
+for (...) { ... }                             // the values from both sides are joined here
 ```
 
-No wide instruction, no `vzeroupper` and no load of `table` runs when `has_avx512` is 0.
+The scalar loops borrow registers, spill, and move values on every edge. **Outside the two builtins' blocks, the
+disassembly has no instruction beyond baseline.** The function gives clang's results with both checks on, with each one
+alone and with none. An emulated CPU without AVX runs it with none, so that a wide save on that path would fault.
+
+The same function for `x86-64-v3` keeps its 32-byte values in registers and saves those whole. The AVX-512 builtin alone
+stays isolated, and no instruction outside its block goes beyond v3.
 
 ## What stage 1 runs into
 
@@ -475,7 +515,7 @@ Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`
 | **1a** | Registers, both sizes of slots, saves at whole width, eviction of masks, the checker's rules, a fixture for values across `wf_ke_x86_wide`. No new operations | S1 | The objects of SQLite, Lua and RAD byte for byte the same. Compile time within 1% |
 | **1b** | The table, the features, masks, K-Emit, K-Enc, both interpreters, `vzeroupper` and VEX forms | S1 | S1's gate in [the SPMD contract](spmd.md#milestones), and the cases above |
 | **2** | Loops: K-Gang ([#6082](https://github.com/buster14a/buster/issues/6082)) and the loop vectorizer ([#6091](https://github.com/buster14a/buster/issues/6091)) | Their own plans | Theirs |
-| **3** | C's `__m256i`, `__m512i`, vector types and builtins in registers, on [#5849](https://github.com/buster14a/buster/issues/5849)'s convention. After inlining ([#6090](https://github.com/buster14a/buster/issues/6090)), since each `_mm512_add_epi32` is a call until then | Unclaimed | #5994's 32-byte loop at most 1.25 times clang's cycles at the same `-march`. It is 7.7 times today, both for baseline |
+| **3** | C's `__m256i`, `__m512i`, vector types and builtins in registers, on [#5849](https://github.com/buster14a/buster/issues/5849)'s convention, and `vec.masked`. After inlining ([#6090](https://github.com/buster14a/buster/issues/6090)), since each `_mm512_add_epi32` is a call until then | Unclaimed | #5994's 32-byte loop at most 1.25 times clang's cycles at the same `-march`. It is 7.7 times today, both for baseline |
 | **4** | More blends folded into their operations. Three-operand forms for scalars with AVX | Unclaimed | Runtime on the 9700X |
 
 Every stage keeps 1a's gate for code without wide values. Stage 1a has no other effect to measure than its compile time.
@@ -491,11 +531,14 @@ Every stage keeps 1a's gate for code without wide values. Stage 1a has no other 
 | Slots from `rbp` for the hottest values | `wf_b2_soa_color_spills`, [#3826](https://github.com/buster14a/buster/issues/3826) |
 
 **What it doesn't show.** The copy was tested on nine functions built for it, and its code was printed by a harness, not
-by K-Emit. No compile time was measured. The kernels for the timings are small, and how often real code puts wide and
-scalar work side by side isn't known.
+by K-Emit. `vec.masked` wasn't in it. No compile time was measured. The kernels for the timings are small, and how often
+real code puts wide and scalar work side by side isn't known.
 
 ## Left open
 
-- **Which blends to fold.** A merge under a mask needs a fourth source in most operations.
+- **Builtins behind a check, with their values in registers.** The IR would need the blocks that a check guards, and
+  every move that allocation adds would have to respect them. RAD's builtins stay isolated until then.
+- **Which blends to fold.** A merge under a mask needs a fourth source in most operations. `k7` could hold it, but the
+  move there costs as much as the blend.
 - **Scalars and 16-byte values in `zmm16` to `zmm31`.** They need EVEX forms, one or two bytes longer.
 - **Two sizes of wide slots in one function.** 32-byte values take 64 bytes in a function that also has 64-byte ones.
