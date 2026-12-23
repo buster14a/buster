@@ -3,5 +3,3 @@
 # line here that does not happen. The first failure of an object hides the ones after it.
 O0	musl/__unmapself.o	fallback	__unmapself	CRTJMP: inline assembly that loads the stack pointer and jumps through a register
 O2	musl/__unmapself.o	fallback	__unmapself	the same function, which takes -O0's code
-O2	values/call_abi.o	callee-saved	wf_make_bfpack5	#6006: a packed bit-field store goes 1 byte over the saved rbp
-O2	values/lazy_member.o	callee-saved	lm_check_packed	#6006: the same

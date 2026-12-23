@@ -853,6 +853,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
     static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
     structs right before a `PROT_NONE` page.
+  - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs whose bits
+    lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
+    field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+    compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+    before a `PROT_NONE` page too. At every tile target.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
