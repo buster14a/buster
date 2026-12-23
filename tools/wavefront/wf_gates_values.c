@@ -276,6 +276,7 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -479,6 +480,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "narrow_cast", true },
     { "nested_regs", true },
     { "numeric_literals", true },
+    { "offsetof_index", true },
     { "omitted_init", true },
     { "packed_bitfield", false },
     { "paren_depth", true },
@@ -850,6 +852,51 @@ struct WfVlGroup
     const char* defines;
     // In seconds, or 0 for BUSTER_WF_FX_TIMEOUT.
     uint32_t limit;
+};
+
+// Where C asks for an integer constant expression. A name in an operand that is not evaluated doesn't count.
+static const WfVlRow wf_vl_not_constant[] = {
+    { "enum { V = n };", "'n'", false },
+    { "enum { V = missing };", "undeclared identifier 'missing'", false },
+    { "enum { V = 1 + n * 0 };", "'n'", false },
+    { "enum { V = n ? 1 : 2 };", "'n'", false },
+    { "enum { V = 1 ? n : 2 };", "'n'", false },
+    { "enum { V = 1 && n };", "'n'", false },
+    { "enum { V = 0 ?: n };", "'n'", false },
+    { "enum { V = (0 && n) + (1 || n) + (1 ? 3 : n) + (0 ? n : 4) + (5 ?: n) + sizeof(n) };", NULL, true },
+    { "int a[n];", "'n'", false },
+    { "int a[missing];", "undeclared identifier 'missing'", false },
+    { "int a[2][n + 1];", "'n'", false },
+    { "extern int a[n];", "'n'", false },
+    { "typedef int T[n];", "'n'", false },
+    { "int (*p)[n];", "'n'", false },
+    { "int v = sizeof(int[n]);", "'n'", false },
+    { "int a[1 || n];", NULL, true },
+    { "struct S { int a[n]; } s;", "'n'", false },
+    { "struct S { int x : n + 1; } s;", "'n'", false },
+    { "int a[4] = {[n] = 1};", "'n'", false },
+    { "int a[4] = {[0 ... n] = 1};", "'n'", false },
+    { "int v = __builtin_offsetof(struct { int a[4]; }, a[n]);", "'n'", false },
+    { "_Static_assert(n == 0, \"\");", "'n'", false },
+    { "_Alignas(n + 8) int v;", "'n'", false },
+    { "int v __attribute__((aligned(n + 8)));", "'n'", false },
+    { "_Alignas(*&n) int v;", "alignment is not an integer constant", false },
+    { "int f(int i) { switch (i) { case n: return 1; } return 0; }", "'n'", false },
+    { "int f(int i) { switch (i) { case 1 ... n: return 1; } return 0; }", "'n'", false },
+    { "int f(int i) { enum { V = i }; return V; }", "'i'", false },
+    { "int f(int i) { struct { int x : i; } s; return sizeof s; }", "'i'", false },
+    { "int f(int i) { static int a[i]; return sizeof a; }", "'i'", false },
+    { "int f(int i) { int a[4] = {[i] = 1}; return a[0]; }", "'i'", false },
+    { "int f(int i) { int a[missing]; return i; }", "undeclared identifier 'missing'", false },
+    { "int f(int n, int a[n], int b[static 2], int c[*]); int g(int m, int a[m]) { return a[0]; }", NULL, true },
+};
+
+// Constants for clang, which reads an object that is const; gcc refuses them, and so does the engine.
+static const WfVlRow wf_vl_const_object[] = {
+    { "enum { V = k };", "'k'", false },
+    { "int a[k];", "'k'", false },
+    { "struct S { int a[k]; } s;", "'k'", false },
+    { "int f(int i) { switch (i) { case k: return 1; } return 0; }", "'k'", false },
 };
 
 static const WfVlRow wf_vl_deep_constant[] = {
@@ -1668,6 +1715,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
+    // A name that is not a constant where C asks for one (#6109), which was read as 0.
+    { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
+    { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "not a constant in an integer constant expression", .prefix = "const int k = 3;\n" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
     // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and

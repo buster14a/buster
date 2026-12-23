@@ -2291,6 +2291,7 @@ BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_const_pick_cold(WfEngine* en
 static void wf_generic_convert(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
 BUSTER_WF_PRESERVE_COLD static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst, uint32_t outer_live, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes, WfTyEx* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
@@ -2944,20 +2945,25 @@ static uint32_t wf_const_push_value_cold(WfEngine* eng, int64_t* vstack, uint8_t
 
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 // out_cls, when non-NULL, receives the result's type class (int, unsigned int, long, unsigned long) as
-// wf_const_class() encodes it, or BUSTER_WF_CONST_CLS_NONE.
+// wf_const_class() encodes it, or BUSTER_WF_CONST_CLS_NONE. out_name receives the first name that keeps the value from being
+// a constant, whose own value is read as 0, or 0. The operator that it is an operand of may leave it unevaluated, as in
+// `1 || n`; then the value is a constant (#6109).
 BUSTER_WF_COLD
-static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls)
+static int64_t wf_eval_const_expr_named_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls, uint32_t* out_name)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     int64_t vstack[BUSTER_WF_CONST_STACK];
     uint8_t tstack[BUSTER_WF_CONST_STACK];
+    uint32_t nstack[BUSTER_WF_CONST_STACK]; // each value's vname
     uint32_t ostack[BUSTER_WF_CONST_STACK];
     uint32_t vsp = 0u;
     uint32_t osp = 0u;
     uint32_t depth = 0u;
     int64_t vtop = 0;
     uint32_t vty = 0u;
+    uint32_t vname = 0u; // the name that keeps the value from being a constant, or 0
     long double vflt = 0.0L;
     __float128 vqflt = 0;
     uint8_t vflt_kind = 0u;
@@ -2971,6 +2977,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
     {
         // `2["abc"]` leaves its value for the operators that follow it.
         bool got_atom = have_value;
+        vname = have_value ? vname : 0u;
         have_value = false;
         vflt_kind = 0u;
         while (!got_atom && p < limit)
@@ -3078,6 +3085,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     vtop = 0;
                     vty = 0u;
+                    vname = id;
                 }
                 got_atom = true;
                 break;
@@ -3345,7 +3353,9 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     const int64_t tval = vstack[--vsp];
                     const uint32_t tty = tstack[vsp];
+                    const uint32_t tname = nstack[vsp];
                     const int64_t cval = vstack[--vsp];
+                    vname = nstack[vsp] != 0u ? nstack[vsp] : (cval != 0 ? tname : vname);
                     const uint32_t cty = wf_const_common(tty, vty);
                     vtop = wf_const_norm(cval != 0 ? tval : vtop, cty);
                     vty = cty;
@@ -3357,6 +3367,8 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 const int64_t lv = vstack[--vsp];
                 const uint8_t bk = (uint8_t)((op >> 9) & 0x3fu);
                 const uint32_t lty = tstack[vsp];
+                const bool decided = nstack[vsp] == 0u && ((bk == WF_TOK_LAND && lv == 0) || (bk == WF_TOK_LOR && lv != 0));
+                vname = nstack[vsp] != 0u ? nstack[vsp] : (decided ? 0u : vname);
                 vflt_kind = 0u;
                 if (BUSTER_UNLIKELY((lty | vty) != 0u))
                 {
@@ -3453,6 +3465,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
         }
         if (is_tern_colon)
         {
+            nstack[vsp & (BUSTER_WF_CONST_STACK - 1u)] = vname;
             vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
             if (osp > 0u)
             {
@@ -3460,9 +3473,11 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             continue;
         }
+        nstack[vsp & (BUSTER_WF_CONST_STACK - 1u)] = vname;
         vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
         if (is_elvis)
         {
+            nstack[vsp & (BUSTER_WF_CONST_STACK - 1u)] = vname;
             vsp = wf_const_push_value_cold(eng, vstack, tstack, vsp, vtop, vty);
         }
         osp = wf_const_push_op_cold(eng, ostack, osp, push_op & ~UINT32_C(0x8000));
@@ -3473,6 +3488,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
         p = generic_s;
         complete = false;
     }
+    *out_name = vname;
 
     if (out_next != NULL)
     {
@@ -3485,10 +3501,50 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
     return vtop;
 }
 
+// The name NAME stands where only a constant may (C17 6.6), or isn't declared.
+BUSTER_WF_COLD
+static void wf_fail_not_constant_cold(WfEngine* eng, uint32_t name)
+{
+    wf_fail_undeclared_cold(
+        eng, name, eng->binds[name] == 0u ? "use of undeclared identifier" : "not a constant in an integer constant expression:");
+}
+
+BUSTER_WF_COLD
+static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls)
+{
+    uint32_t name = 0u;
+    uint8_t cls = 0u;
+    const int64_t value = wf_eval_const_expr_named_cold(eng, p, limit, out_next, &cls, &name);
+    if (name != 0u)
+    {
+        wf_fail_not_constant_cold(eng, name);
+        cls = BUSTER_WF_CONST_CLS_NONE;
+    }
+    *out_cls = cls;
+    return value;
+}
+
 BUSTER_WF_COLD
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
 {
-    return wf_eval_const_expr_typed_cold(eng, p, limit, out_next, NULL);
+    uint8_t cls = 0u;
+    return wf_eval_const_expr_typed_cold(eng, p, limit, out_next, &cls);
+}
+
+// The number of elements in an array declarator's brackets. MAY_VARY where C17 6.7.6.2p2 has arrays of variable length: in a
+// function's block and in a parameter. buster-wf-opt lowers the plain ones; here such an array still has no elements (#5560).
+// Only a parameter's bound may have a name that isn't declared: the parameters before it are not bound yet.
+BUSTER_WF_COLD
+static int64_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool may_vary)
+{
+    uint32_t name = 0u;
+    uint8_t cls = 0u;
+    const int64_t value = wf_eval_const_expr_named_cold(eng, p, limit, out_next, &cls, &name);
+    if (name != 0u && (!may_vary || (eng->binds[name] == 0u && eng->local_scope_depth != 0u)))
+    {
+        wf_fail_not_constant_cold(eng, name);
+    }
+    return value;
 }
 
 // Whether the lowerer diagnoses a constraint it checks itself (#5564): always, but while the B1 IR sink re-walks a
@@ -13013,8 +13069,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     }
     else if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
     {
-        const int64_t off = wf_eval_offsetof_cold(eng, p, end, &np);
-        res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)off);
+        res = wf_lower_offsetof_cold(eng, p, end, sreg_v, outer_live, &np);
     }
     else if (k == WF_TOK_KW_GENERIC)
     {
@@ -16897,7 +16952,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 while (dp < end && kinds[dp] == WF_TOK_LBRACKET && nd < 8u)
                 {
                     const uint32_t close = wf_group_end(kinds, dp, end);
-                    const int64_t dv = close > dp + 2u ? wf_eval_const_expr_cold(eng, dp + 1u, close - 1u, NULL) : 0;
+                    const int64_t dv = close > dp + 2u ? wf_eval_array_bound_cold(eng, dp + 1u, close - 1u, NULL, true) : 0;
                     dims[nd] = dv > 0 ? wf_array_dim(eng, dv) : (close > dp + 2u ? 1u : 0u);
                     nd += 1u;
                     dp = close;
@@ -27832,7 +27887,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         uint32_t d = 1u;
                         if (p < stmt_semi && kinds[p] != WF_TOK_RBRACKET)
                         {
-                            const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
+                            const int64_t dv = wf_eval_array_bound_cold(eng, p, stmt_semi, &p, !is_static);
                             if (dv > 0)
                             {
                                 d = wf_array_dim(eng, dv);
@@ -28019,7 +28074,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         }
                         else if (p < stmt_semi)
                         {
-                            const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
+                            const int64_t dv = wf_eval_array_bound_cold(eng, p, stmt_semi, &p, !is_static);
                             if (dv > 0)
                             {
                                 d = wf_array_dim(eng, dv);
@@ -28477,7 +28532,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
                         uint32_t d = 0u;
                         if (p < stmt_semi && kinds[p] != WF_TOK_RBRACKET)
                         {
-                            const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
+                            const int64_t dv = wf_eval_array_bound_cold(eng, p, stmt_semi, &p, !is_static);
                             if (dv > 0)
                             {
                                 d = wf_array_dim(eng, dv);
@@ -31802,12 +31857,13 @@ static uint32_t wf_parse_decl_item_cold(
                     {
                         if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                         {
-                            const int64_t dv = wf_eval_const_expr_cold(eng, p, limit, &p);
+                            const int64_t dv = wf_eval_array_bound_cold(eng, p, limit, &p, eng->local_scope_depth != 0u);
                             if (dv > 0)
                             {
                                 d = wf_array_dim(eng, dv);
                             }
                         }
+                        wf_expect(eng, p >= limit || kinds[p] == WF_TOK_RBRACKET || eng->local_scope_depth != 0u, p);
                         if (p < limit && kinds[p] == WF_TOK_RBRACKET)
                         {
                             p += 1u;
@@ -32668,7 +32724,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                     uint32_t d = 1u;
                     if (p < count && kinds[p] != WF_TOK_RBRACKET)
                     {
-                        const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
+                        const int64_t dv = wf_eval_array_bound_cold(eng, p, count, &p, eng->local_scope_depth != 0u);
                         if (dv > 0)
                         {
                             d = wf_array_dim(eng, dv);
@@ -32709,7 +32765,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                 uint32_t d = 0u;
                 if (p < count && kinds[p] != WF_TOK_RBRACKET)
                 {
-                    const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
+                    const int64_t dv = wf_eval_array_bound_cold(eng, p, count, &p, eng->local_scope_depth != 0u);
                     if (dv > 0)
                     {
                         d = wf_array_dim(eng, dv);
@@ -34001,7 +34057,7 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     }
     else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN && kinds[p] != WF_TOK_COMMA)
     {
-        dv = wf_eval_const_expr_cold(eng, p, count, &p);
+        dv = wf_eval_array_bound_cold(eng, p, count, &p, true);
     }
     bool closed = (p < count && kinds[p] == WF_TOK_RBRACKET);
     if (closed)

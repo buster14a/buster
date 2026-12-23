@@ -1983,6 +1983,16 @@ struct WfStmtExprScope
     const WfStmtExprScope* outer;
 };
 
+// A subscript of a __builtin_offsetof that is not constant: its tokens and its element's size.
+typedef struct WfOffsetofIndex WfOffsetofIndex;
+struct WfOffsetofIndex
+{
+    uint32_t s;
+    uint32_t e;
+    uint32_t size;
+};
+#define BUSTER_WF_OFFSETOF_INDEXES 8u
+
 typedef struct WfGotoLabel WfGotoLabel;
 struct WfGotoLabel
 {

@@ -3302,6 +3302,21 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     return result;
 }
 
+// The alignment that the expression at p asks for, whose `)` is at or before end (#5571), and the token after it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_req_align_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_next)
+{
+    uint8_t cls = 0u;
+    uint32_t next = p;
+    const int64_t av = wf_eval_const_expr_typed_cold(eng, p, end, &next, &cls);
+    if (cls == BUSTER_WF_CONST_CLS_NONE || (next < end && eng->tile->kind[next] != WF_TOK_RPAREN))
+    {
+        wf_fail_cold(eng, "requested alignment is not an integer constant");
+    }
+    *out_next = next;
+    return wf_req_align_check_cold(eng, av);
+}
+
 // `aligned` or `aligned(N)` at the attribute name token q, inside an attribute list ending at limit: records the
 // request for the declaration and for the caller's member or struct (#5571). A bare `aligned` asks for 16, the
 // largest alignment any x86-64 type needs, as gcc and clang read it. Returns the last token it read.
@@ -3314,8 +3329,7 @@ static uint32_t wf_attr_aligned_cold(WfEngine* eng, uint32_t q, uint32_t limit, 
     if (q + 2u < limit && kinds[q + 1u] == WF_TOK_LPAREN)
     {
         uint32_t ap = q + 2u;
-        const int64_t av = wf_eval_const_expr_cold(eng, ap, limit, &ap);
-        want = wf_req_align_check_cold(eng, av);
+        want = wf_req_align_expr_cold(eng, ap, limit, &ap);
         next = ap;
         if (want != 0u)
         {
@@ -3775,8 +3789,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                     }
                     else
                     {
-                        const int64_t av = wf_eval_const_expr_cold(eng, inner_s, p, &ap);
-                        want = wf_req_align_check_cold(eng, av);
+                        want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
                     }
                     eng->spec_td_align = saved_td;
                     if (want > eng->decl_req_align)
@@ -4429,8 +4442,28 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
     return result;
 }
 
+// Whether [s, e) is an integer constant expression, and its value. Nothing in it fails the unit.
 BUSTER_WF_PRESERVE_COLD
-static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
+{
+    const bool was_failed = eng->failed;
+    const char* const was_reason = eng->fail_reason;
+    uint32_t next = s;
+    uint32_t name = 0u;
+    uint8_t cls = 0u;
+    const int64_t value = wf_eval_const_expr_named_cold(eng, s, e, &next, &cls, &name);
+    const bool result = eng->failed == was_failed && name == 0u && cls != BUSTER_WF_CONST_CLS_NONE && next == e;
+    eng->failed = was_failed;
+    eng->fail_reason = was_reason;
+    *out_value = result ? value : 0;
+    return result;
+}
+
+// The offset that __builtin_offsetof at p names, without the subscripts that are not constant: those go to indexes (#6109),
+// or fail the unit where that is NULL.
+BUSTER_WF_PRESERVE_COLD
+static int64_t wf_offsetof_walk_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, WfOffsetofIndex* indexes, uint32_t* count)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -4467,14 +4500,35 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
             }
             if (kinds[p] == WF_TOK_LBRACKET)
             {
-                p += 1u;
-                const int64_t idx = wf_eval_const_expr_cold(eng, p, end_p, &p);
-                if (p < end_p && kinds[p] == WF_TOK_RBRACKET)
-                {
-                    p += 1u;
-                }
+                const uint32_t s = p + 1u;
+                const uint32_t after = wf_group_end(kinds, p, end_p);
+                const uint32_t e = after - 1u;
                 const uint32_t elem_ty = wf_ty_deref_ext(eng, cur_ty);
-                total_off += idx * (int64_t)wf_type_byte_size(eng, elem_ty);
+                const uint32_t size = wf_type_byte_size(eng, elem_ty);
+                int64_t idx = 0;
+                if (indexes == NULL)
+                {
+                    idx = wf_eval_const_expr_cold(eng, s, end_p, &p);
+                    wf_expect(eng, p == e, p);
+                }
+                else if (!wf_try_const_expr_cold(eng, s, e, &idx))
+                {
+                    if (*count < BUSTER_WF_OFFSETOF_INDEXES)
+                    {
+                        indexes[*count] = (WfOffsetofIndex){
+                            .s = s,
+                            .e = e,
+                            .size = size,
+                        };
+                        *count += 1u;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "an offsetof with more than eight subscripts that are not constant is not supported");
+                    }
+                }
+                p = after;
+                total_off += idx * (int64_t)size;
                 cur_ty = elem_ty;
                 continue;
             }
@@ -4488,6 +4542,52 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
         *out_next = p;
     }
     return total_off;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+{
+    uint32_t count = 0u;
+    return wf_offsetof_walk_cold(eng, p, limit, out_next, NULL, &count);
+}
+
+// __builtin_offsetof in an expression that is evaluated: clang and gcc take a subscript that is not constant there, as the RAD
+// Debugger's `offsetof(struct user, u_debugreg[n])` has it.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst, uint32_t outer_live, uint32_t* out_next)
+{
+    WfOffsetofIndex indexes[BUSTER_WF_OFFSETOF_INDEXES];
+    uint32_t count = 0u;
+    const uint32_t size_ty = wf_ty_scalar(3u, true);
+    const int64_t off = wf_offsetof_walk_cold(eng, p, end, out_next, indexes, &count);
+    WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, size_ty, (int32_t)off);
+    if (count != 0u)
+    {
+        // The sum is in the frame while the next subscript is evaluated.
+        eng->fn_next_slot -= 8;
+        const int32_t slot = eng->fn_next_slot;
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            const WfVal index = wf_lower_expr_slice_ex(eng, indexes[i].s, indexes[i].e, dst, outer_live);
+            wf_emit_load_lval(eng, wf_emit_cast_cold(eng, index, size_ty, dst), dst);
+            wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), dst, dst, (int32_t)indexes[i].size);
+            if (i != 0u)
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, slot);
+                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, WF_REG_R11);
+            }
+            if (i + 1u < count)
+            {
+                wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), dst, WF_REG_RBP, slot);
+            }
+        }
+        if (off != 0)
+        {
+            wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), dst, 0u, (int32_t)off);
+        }
+        result = wf_val_pack(dst, 0u, size_ty, 0);
+    }
+    return result;
 }
 
 // Whether two pointers to functions, with as many pointers to them (the word's low two bits, #6042), have the same return

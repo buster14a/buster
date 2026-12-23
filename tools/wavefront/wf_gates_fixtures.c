@@ -1338,7 +1338,7 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "sa_block", "static assertion failed: in block", "int main(void) { _Static_assert(1 == 2, \"in block\"); return 0; }" },
     { "sa_block_ok", NULL, "int main(void) { int a[7]; _Static_assert(sizeof a / sizeof *a == 7, \"in block\"); return 0; }" },
     { "sa_concat", "static assertion failed: two parts", "_Static_assert(0, \"two \" \"parts\");" },
-    { "sa_nonconst", "static assertion failed: nonconst", "int x;\n_Static_assert(x, \"nonconst\");" },
+    { "sa_nonconst", "not a constant in an integer constant expression: 'x'", "int x;\n_Static_assert(x, \"nonconst\");" },
     { "sa_nomsg_ok", NULL, "_Static_assert(1);" },
     { "undecl_var", "use of undeclared identifier 'y'", "int main(void) { y = 5; return y; }" },
     { "undecl_init", "use of undeclared identifier 'y'", "int *p = &y;" },
