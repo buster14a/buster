@@ -4823,6 +4823,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "splice_token",
                                 "static_linkage",
                                 "str_subscript",
+                                "stream_self",
                                 "t1l_pp",
                                 "tiles",
                                 "two_phase",

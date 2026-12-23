@@ -27,6 +27,11 @@ emitters and the constant evaluator read, and a budget that rests mostly on meas
 for every sub-expression, variables and unwinding that are right at every instruction, and a budget against its limit of 8%
 of a compile ([#6180](https://github.com/buster14a/buster/issues/6180)). It is a design; `buster-wf-cc` ignores `-g`.
 
+[One reader for `-O0` and `buster-wf-opt`](../wavefront-one-front-end.md): the walks over expressions and statements
+become one text with two emitters, so the lowering that only finds errors goes; a function sees the names as they were at
+its definition; and a refusal never hides an error ([#6089](https://github.com/buster14a/buster/issues/6089)). It is a
+design; the engine does not use it.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
@@ -857,6 +862,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
     static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
     structs right before a `PROT_NONE` page.
+  - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs whose bits
+    lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
+    field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+    compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+    before a `PROT_NONE` page too. At every tile target.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -986,6 +996,15 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     literals with a flexible array member, compared with gcc's build, since clang refuses them. The block-scope `static`
     objects in it name compound literals, which C17 6.7.9p4 forbids and gcc and clang refuse: that is wavefront's own
     extension, checked against values written in the fixture, and no conformance result.
+  - `stream_self.c` ([#6178](https://github.com/buster14a/buster/issues/6178)): initializers longer than a tile that
+    name their own object, which `wf_try_begin_stream_init_cold` now binds first, as `wf_lower_global_decl_slow` does
+    (`wf_bind_before_init_cold`). Both also complete an earlier `extern T a[];` there: `sizeof a` in the initializer of
+    `T a[8]` read 0.
+    They name it by its symbol, since where it lies isn't known until it ends. `ss_replaced` replaces elements that
+    hold addresses: `wf_add_data_reloc_cold` looks for an earlier relocation up to `data_reloc_max_off`, which since [#6179](https://github.com/buster14a/buster/issues/6179) is
+    the current object's own maximum. A compound literal starts with none, and the object that names it gets its own
+    back when the literal ends. Before, nearly every address in an array of literals searched the unit's whole table;
+    `wf_driver --test` counts what is looked at (`wf_test_literal_relocs`).
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).
@@ -1225,6 +1244,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     of a step and the load of a bit-field write no general register but their destination, and the conversions of an
     `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
     the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+  - `compound_wide.c` ([#6060](https://github.com/buster14a/buster/issues/6060)): `a op= b` with `b` wider than `a`. The
+    operation has the common type of both (C17 6.5.16.2p3), but its result's low bits are all an integer object keeps, and
+    `+`, `-`, `*`, `&`, `|` and `^` take those from the operands' low bits, so they stay at the object's width. `/=` and `%=`
+    don't: by an `__int128` they are done in 128 bits (`wf_cassign_needs_i128`). A `_Bool` object keeps whether the whole
+    result is nonzero, so its operation is as wide as `b`.
   - `deep_operand.c` ([#5852](https://github.com/buster14a/buster/issues/5852)): the same operands, and shifts, divisions,
     subscripts, structs, vectors and `__int128` values, with 0 to 12 others waiting to their left. The rule: a register that
     holds a live operand, or the address of a pending assignment target, is written only by its owner, and no value waits in
@@ -1232,6 +1256,16 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
     struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
     `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
+  - `static_int128.c` ([#6011](https://github.com/buster14a/buster/issues/6011)): a static initializer with an `__int128`
+    operand or object. Both evaluators of initializers, `wf_ac_*` for integers and addresses and `wf_float_val_*` for
+    expressions with a floating operand, hold a 128-bit integer and have the classes `WF_CONST_I128` and
+    `WF_CONST_U128` (`wf_const_binop_wide_cold`). A narrower class keeps its value in 64 bits, as
+    `wf_const_binop_typed_cold` does. Integer constant expressions elsewhere, such as an array bound, are still
+    folded in 64 bits ([#6218](https://github.com/buster14a/buster/issues/6218)).
+  - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
+    another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
+    is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
+    and with an `unsigned __int128` arm it is unsigned.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
