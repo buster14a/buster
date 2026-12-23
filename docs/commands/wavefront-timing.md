@@ -40,11 +40,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     that ratio decides. The report gives both, and the second one's own control and copy spread.
   - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
     `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
-    `BUSTER_SWEEP_BASE` names another base.
+    `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
+    `-O2` the default two take 26 s a pad, so three holds.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every arm, copy and round. Each hold first checks the files there against the manifest and pins itself to
-    CPU 2, or times nothing. Put the manifest in the record beside `raw/`.
+    count only with every run of every round once, in order. Each hold first pins itself to CPU 2 and checks the files there
+    against the manifest, in under 0.2 s, or times nothing; its last line in `run.log` says what its time went on. Put the
+    manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.

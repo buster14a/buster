@@ -17,8 +17,9 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
 ```
 
 - **Correctness first.** Run `wf_gates` before you spend the machine's time.
-- **Which corpora:** `sqlite3,shell` by default. Set `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` when the
-  change is in the lexer or preprocessor or is large, and add `raddbg,radbin,lnk` for big units.
+- **Which corpora:** `sqlite3,shell` by default, 42 s of the machine. Set
+  `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` when the change is in the lexer or preprocessor or is large, and
+  add `raddbg,radbin,lnk` for big units. All eight take six minutes, in four holds.
 - **Both drivers:** if the change is in code that `buster-wf-opt` also compiles, sweep again in another directory with
   `BUSTER_SWEEP_DRIVER=buster-wf-opt`.
 - **`report` exits 3 while it waits** for the lock or runs. Check back in a few minutes; don't poll in a loop.
