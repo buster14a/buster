@@ -97,6 +97,42 @@ void field_xor(struct Fields* f, u64 r, long* out);
 int constants(int i, long l);
 int any_bit(const u64* v, int n, u64 mask);
 
+// Quotients and remainders of unsigned objects with the top bit set, which the common type keeps positive: by small signed
+// operands of both signs, by unsigned ones, and by wide ones.
+static const u64 large_objects[] = { ~0ul, 1ul << 63, (1ul << 63) + 12345, 0xfedcba9876543210 };
+static const S divisors[] = { 3, -3, 1, -1, 1000003, -1000003, (S)1 << 63, -((S)1 << 63), ((S)1 << 64) - 1, (S)1 << 64 };
+
+#define LARGE(NAME, T, R) \
+    do \
+    { \
+        T t = (T)(sizeof(T) == 8 ? large_objects[i] : large_objects[i] | 0x80000000u); \
+        T pair[2] = { t, (T)(t - 1) }; \
+        const T start = t; \
+        const R r = (R)divisors[j]; \
+        const u64 pointer = NAME##_pointer(&t, r); \
+        printf(#NAME " large %d %d: %lx %lx %lx", i, j, pointer, NAME##_parameter(start, r), NAME##_local(start, &r)); \
+        printf(" %lx", NAME##_operand(pair, r, 12, 34)); \
+        printf(" %lx %lx\n", (u64)pair[0], (u64)pair[1]); \
+    } while (0)
+
+static void run_large(void)
+{
+    for (int i = 0; i < 4; i += 1)
+    {
+        for (int j = 0; j < 10; j += 1)
+        {
+            LARGE(s_u64_div, u64, S);
+            LARGE(s_u64_mod, u64, S);
+            LARGE(u_u64_div, u64, U);
+            LARGE(u_u64_mod, u64, U);
+            LARGE(s_u32_div, u32, S);
+            LARGE(s_u32_mod, u32, S);
+            LARGE(u_u32_div, u32, U);
+            LARGE(u_u32_mod, u32, U);
+        }
+    }
+}
+
 #define FIELD(NAME, VALUE) \
     do \
     { \
@@ -113,6 +149,7 @@ int main(void)
     run_u();
     run_l_b1();
     run_ul_b1();
+    run_large();
     for (int i = 0; i < 5; i += 1)
     {
         FIELD(field_div, wide_values[i]);
