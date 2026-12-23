@@ -4317,6 +4317,11 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
         {
             res = wf_b1_vec_cast(fc, src, dst_wty, dst_opt_ty);
         }
+        else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty) && !wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_bitfield(src.wf_ty)))
+        {
+            // GNU C's cast to a union, or a mistake. The value has no address, which an aggregate stands for here.
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a cast of a scalar to a struct or union");
+        }
         else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty))
         {
             res = src;
@@ -4406,31 +4411,32 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
     WfB1Val res = wf_b1_v_none();
+    uint32_t bty = wf_ty_strip_bitfield(base.wf_ty);
+    if (BUSTER_UNLIKELY(is_arrow && (bty & BUSTER_WF_TY_ARRAY) != 0u))
+    {
+        bty = wf_ty_decay_array(fc->eng, bty);
+    }
+    const uint32_t sid = (bty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    const bool has_members = sid != 0u && sid <= fc->eng->struct_count && (is_arrow || (bty & BUSTER_WF_TY_PTR_MASK) == 0u);
+    if (BUSTER_UNLIKELY(!has_members && wf_b1_ok(fc)))
+    {
+        // -O0's lowering compiles it (#5564). A scalar in a register has no address that a member could be at.
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a member of what is no struct or union");
+    }
     if (BUSTER_LIKELY(wf_b1_ok(fc)))
     {
-        uint32_t bty = wf_ty_strip_bitfield(base.wf_ty);
-        if (BUSTER_UNLIKELY(is_arrow && (bty & BUSTER_WF_TY_ARRAY) != 0u))
-        {
-            bty = wf_ty_decay_array(fc->eng, bty);
-        }
-        const uint32_t sid = (bty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        uint32_t byte_off = 0u;
-        uint32_t fty = wf_ty_scalar(2u, false);
+        const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
+        const WfMemberCache* const mc1 =
+            fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+        const WfVal mf =
+            BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
+        const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
+        const uint32_t fty = wf_val_type(mf);
         uint32_t f_opt_ty = 0u;
-        if (BUSTER_LIKELY(sid != 0u && sid <= fc->eng->struct_count))
+        if (BUSTER_UNLIKELY(fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap &&
+                            fc->mc->struct_has_opt_meta[sid] != 0u))
         {
-            const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-            const WfMemberCache* const mc1 =
-                fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
-            const WfVal mf =
-                BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
-            byte_off = (uint32_t)wf_val_disp(mf);
-            fty = wf_val_type(mf);
-            if (BUSTER_UNLIKELY(fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap &&
-                                fc->mc->struct_has_opt_meta[sid] != 0u))
-            {
-                f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
-            }
+            f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
         }
 
         uint16_t f_mfl = BUSTER_UNLIKELY(f_opt_ty != 0u) ? wf_b1_opt_mfl_fast(fc->opt, f_opt_ty) : 0u;
@@ -4548,7 +4554,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
                     fast_ok = true;
                 }
             }
-            else if (bk != WF_B1_V_SSA)
+            else if (bk != WF_B1_V_SSA && (bty & BUSTER_WF_TY_PTR_MASK) == 0u)
             {
                 const uint16_t f_mfl = (uint16_t)(wf_b1_v_mfl(base) & BUSTER_WF_IR_F_VOLATILE);
                 const int32_t bdisp = wf_b1_v_disp(base);
