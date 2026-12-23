@@ -242,7 +242,7 @@ static bool b1_run_both(const WfOptModule* mod, const char* name, const WfInterp
     bool ok = pair != NULL && code.outs != NULL;
     if (ok)
     {
-        b2x_open(pair, mod, &code, UINT64_C(1000000000));
+        b2x_open(pair, mod, &code, BUSTER_WF_INTERP_VA_OBJ_BASE, UINT64_C(1000000000));
         const enum B2xVerdict v = b2x_run_program(pair, wf_opt_mod_find_sym(mod, "main", 4u), args, argc);
         ok = v == B2X_IR_STOPPED || (compiled && v == B2X_MATCH);
         if (!ok)
