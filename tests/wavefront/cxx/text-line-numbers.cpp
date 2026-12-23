@@ -91,3 +91,18 @@ int j1 = EMPTY LINE EMPTY + EMPTY ID(EMPTY
 int k1 = ID(
     __LINE__ + LINE3(
     )), k2 = LINE;
+#line 100 "conditions.cpp"
+#if __LINE__ == 100 && \
+    __LINE__ == 101 && LINE == 101
+int l1;
+#endif
+#if LINE3( \
+    ) == 105
+int l2;
+#endif
+#if 1 \
+    && LINE3() == 109
+int l3;
+#elif 1
+int l4;
+#endif

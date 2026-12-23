@@ -384,13 +384,14 @@ fixed, and one difference in where a declaration starts. All 268 units are equal
 2. The index costs three times its guess: 1.9 M cycles on the containers unit instead of 0.6.
 3. A reader that misses a name looks for it in the class bodies before it reports an error.
 
-**What it found in C.** Comparing with clang on so much text showed twelve bugs that C's preprocessor has too. Some compile to
-wrong values without a message. They are filed as [#6197](https://github.com/buster14a/buster/issues/6197),
+**What it found in C.** Comparing with clang on so much text showed thirteen bugs that C's preprocessor has too. Some compile
+to wrong values without a message. They are filed as [#6197](https://github.com/buster14a/buster/issues/6197),
 [#6198](https://github.com/buster14a/buster/issues/6198), [#6207](https://github.com/buster14a/buster/issues/6207),
 [#6208](https://github.com/buster14a/buster/issues/6208), [#6212](https://github.com/buster14a/buster/issues/6212),
-[#6213](https://github.com/buster14a/buster/issues/6213) and [#6217](https://github.com/buster14a/buster/issues/6217). The C++
-mode gets seven of them right. It shares the other five, those of #6198, and the open #5913 and #5916 with C. Some of them
-accept invalid code, so X2 needs them fixed before it can refuse what clang refuses.
+[#6213](https://github.com/buster14a/buster/issues/6213), [#6217](https://github.com/buster14a/buster/issues/6217) and
+[#6237](https://github.com/buster14a/buster/issues/6237). The C++ mode gets eight of them right. It shares the other five, those
+of #6198, and the open #5913 and #5916 with C. Some of them accept invalid code, so X2 needs them fixed before it can refuse
+what clang refuses.
 
 **What it leaves out.** libc++ is refused, because its headers use `_Pragma("push_macro")`. The guide lists the other
 differences from clang.

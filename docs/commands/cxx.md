@@ -54,6 +54,8 @@ C's lexer, interner and preprocessor do the work. The C++ mode adds:
   place of the original, and its line ends become splices, so every line keeps its number.
 - **Feature queries** (`__has_builtin`, `__has_cpp_attribute`, `__is_identifier` and others) answer as clang does.
 - **`#if`** knows `true`, `false`, `and` and the other operator words, `defined` from a macro, and `__has_include(MACRO)`.
+- **`__LINE__`** is clang's. One that stands in the source has its own line, and one out of a macro's body the line where the
+  macro call ends. For the second gcc has the line where the call starts, and so has C's mode.
 - **Larger limits:** 256 macro parameters, 4,096 headers, 524,288 identifiers, and room for the macros of Boost.Spirit and
   PCL.
 - **A directory with a header's name** is passed over: Qt's `<QtCore>` is the file `qt6/QtCore/QtCore`, and the directory
@@ -61,7 +63,8 @@ C's lexer, interner and preprocessor do the work. The C++ mode adds:
 
 C's mode still has some of this wrong: `defined` from a macro ([#6197](https://github.com/buster14a/buster/issues/6197)),
 `__has_include(MACRO)` ([#6208](https://github.com/buster14a/buster/issues/6208)), the directories
-([#6217](https://github.com/buster14a/buster/issues/6217)), and expansions that only the C++ mode gets right
+([#6217](https://github.com/buster14a/buster/issues/6217)), a `__LINE__` on a later line of a macro call
+([#6237](https://github.com/buster14a/buster/issues/6237)), and expansions that only the C++ mode gets right
 ([#6207](https://github.com/buster14a/buster/issues/6207), [#6212](https://github.com/buster14a/buster/issues/6212),
 [#6213](https://github.com/buster14a/buster/issues/6213)). Once C has the fixes, the C++ mode's own code for them can go.
 
@@ -71,7 +74,7 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
   [#5916](https://github.com/buster14a/buster/issues/5916) (a malformed `#if` is accepted) and
   [#6198](https://github.com/buster14a/buster/issues/6198) (a `$` in a macro's body, `case 1 ...5`, the blanks that `#`
   writes, `<<==`, and a wrong number of macro arguments). X2 needs them fixed, because it has to refuse what clang refuses.
-- `__LINE__` in a macro call over several lines is the call's first line, as gcc's is. clang gives its last.
+- A `__LINE__` that touches the line splice in front of it has the line behind the splice. clang has the one before.
 - `_Pragma("push_macro(...)")` is refused, and with it libc++, whose headers all use it.
 - A paste that makes `::`, `.*`, `->*` or `<=>` is refused.
 - A line splice inside a raw string's prefix, or directly beside a digit separator, isn't seen.
@@ -110,15 +113,16 @@ clang -std=gnu17 -O2 -Isrc tools/wavefront/wf_cxx_check.c -o build/wf_cxx_check
 build/wf_cxx_check --self-test
 build/wf_cxx_check --facts build/buster-wf-cxx clang        # keywords, predefined macros and queries in 12 dialects
 build/wf_cxx_check --places build/buster-wf-cxx clang       # 217 spellings in every place a macro can put them, and #if
-build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed
+build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed, with macro calls over lines
 build/wf_cxx_check --fixtures build/buster-wf-cxx clang tests/wavefront/cxx
 build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
 ```
 
-- **Tokens** are compared with clang's own, one by one, with their values, types and spellings.
-- **Declarations** are compared with the frozen lists `tests/wavefront/cxx/*.decls`, which come from clang's syntax tree. Only
-  `decls-circles.decls` is the index's own: that program isn't valid, and the test is that the index gets through it. The
-  plugin that prints the lists, and the scripts that ran it over whole libraries, are in the
+- **Tokens** are compared with clang's own, one by one, with their values, types and spellings. No difference is accepted.
+- **Declarations** of the fixtures named `decls-*` are compared with the frozen lists beside them, which come from clang's
+  syntax tree. A fixture whose list is missing, empty or cut short fails. Only `decls-circles.decls` is the index's own: that
+  program isn't valid, and the test is that the index gets through it. The plugin that prints the lists, and the scripts that
+  ran it over whole libraries, are in the
   [X1 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/cxx-text-x1-6135-2026-12-23).
 - **A new fixture** names its dialects in its first line (`// std: c++17 gnu++20`). One whose name starts with `refused-` must
   be refused by both compilers.
