@@ -5,7 +5,7 @@
 //   - Iterative Tarjan SCC acyclic fast-path detector + independent leaf detector.
 //   - Iterative Cooper-Harvey-Kennedy dominators + iterative O(1) Euler tour.
 //   - Sound 2-tier iterative SSA builder (#4337 dominance-frontier fix across irreducible CFGs).
-//   - Neutral canonical binary dump/load (WFIRBIN1 + hardware CRC32C) for B1 -> B2 handoff.
+//   - Neutral canonical binary dump/load (with a version and a hardware CRC32C) for B1 -> B2 handoff.
 // Zero recursion, single return per function, zero goto, zero extra glibc calls.
 #pragma once
 
@@ -6250,7 +6250,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
 }
 
 // ---------------------------------------------------------------------------
-// 8. Neutral Canonical Binary Dump & Load (WFIRBIN1 + Hardware CRC32C)
+// 8. Neutral Canonical Binary Dump & Load (Version + Hardware CRC32C)
 // ---------------------------------------------------------------------------
 
 typedef struct WfOptBinHdr WfOptBinHdr;
@@ -6295,6 +6295,12 @@ struct WfOptBinFuncHdr
     uint32_t home_count;
     uint32_t home_write_count;
 };
+
+// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it.
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 2u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 80u && sizeof(WfOptSymbol) == 44u &&
+                   sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
+                   sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
+               "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
 
 static uint32_t wf_opt_crc32c(const uint8_t* data, size_t len)
 {
@@ -6427,19 +6433,32 @@ static bool wf_opt_dump_bin(const WfOptModule* mod, uint8_t* out_buf, size_t out
     return ok;
 }
 
-static bool wf_opt_load_bin(const uint8_t* buf, size_t len, WfOptModule* mod)
+// Reads a dump into MOD, or says in ERR why it can't.
+static bool wf_opt_load_bin(const uint8_t* buf, size_t len, WfOptModule* mod, char* err, size_t err_cap)
 {
     bool ok = false;
     size_t pos = 0u;
     WfOptBinHdr hdr;
-    if (wf_opt_bin_read(buf, len, &pos, &hdr, sizeof(hdr)) &&
-        hdr.magic0 == BUSTER_WF_IR_BIN_MAGIC0 && hdr.magic1 == BUSTER_WF_IR_BIN_MAGIC1 &&
-        hdr.version == BUSTER_WF_IR_BIN_VERSION &&
-        hdr.crc32c == wf_opt_crc32c(buf + sizeof(hdr), len - sizeof(hdr)) &&
-        wf_opt_mod_reset(mod) &&
-        hdr.sym_count <= mod->sym_cap && hdr.param_used <= mod->param_cap &&
-        hdr.str_used <= mod->str_cap && hdr.data_used <= mod->data_cap &&
-        hdr.reloc_count <= mod->reloc_cap && hdr.func_count <= mod->func_cap)
+    if (!wf_opt_bin_read(buf, len, &pos, &hdr, sizeof(hdr)) || hdr.magic0 != BUSTER_WF_IR_BIN_MAGIC0 || hdr.magic1 != BUSTER_WF_IR_BIN_MAGIC1)
+    {
+        snprintf(err, err_cap, "it is no dump of the binary IR");
+    }
+    // Before anything else: another version may have its checksum over another place.
+    else if (hdr.version != BUSTER_WF_IR_BIN_VERSION)
+    {
+        snprintf(err, err_cap, "it has version %u of the binary IR, and only version %u can be read: make the dump again (wf_opt_b1_test --dump-bin)",
+                 hdr.version, BUSTER_WF_IR_BIN_VERSION);
+    }
+    else if (hdr.crc32c != wf_opt_crc32c(buf + sizeof(hdr), len - sizeof(hdr)))
+    {
+        snprintf(err, err_cap, "its checksum is wrong");
+    }
+    else if (!wf_opt_mod_reset(mod) || hdr.sym_count > mod->sym_cap || hdr.param_used > mod->param_cap || hdr.str_used > mod->str_cap ||
+             hdr.data_used > mod->data_cap || hdr.reloc_count > mod->reloc_cap || hdr.func_count > mod->func_cap)
+    {
+        snprintf(err, err_cap, "the module has no room for it");
+    }
+    else
     {
         mod->sym_count = hdr.sym_count;
         mod->param_used = hdr.param_used;
@@ -6543,6 +6562,10 @@ static bool wf_opt_load_bin(const uint8_t* buf, size_t len, WfOptModule* mod)
             }
         }
         ok = ok && (pos == len);
+        if (!ok)
+        {
+            snprintf(err, err_cap, "its functions don't fit the module's memory or the dump's length");
+        }
     }
     return ok;
 }

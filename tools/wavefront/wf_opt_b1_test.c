@@ -5,7 +5,7 @@
 //             + standalone op-family tests (atomics, jump tables, by-value aggregates, volatile, computed goto, string escapes).
 //   - Part 2: Corpus IR construction, verification & coverage census on sqlite3.c (>=90% + sqlite3VdbeExec + yy_reduce),
 //             Lua 5.4.8 (lua33 + luaV_execute), RAD Debugger (raddbg_main.c), and musl 1.2.5.
-//   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
+//   - Also dumps canonical textual IR (--dump-fn) and neutral dumps of the binary IR (--dump-bin) for B1 equivalence & B2.
 //   - Loop transform T1's report-only recognizer (#4967 T1.1, c_wavefront_opt_t1.c): --t1-self-test runs its shape
 //     fixtures; --t1-report (with --t1-list for one line a sum) counts strict floating sums in nests over --file/--batch.
 //   - --run-b2: --ctest's and --op-families' programs also run as B2's machine operations, which must do what the IR does
@@ -1487,9 +1487,10 @@ static bool b1_run_tls_symbols(void)
     {
         WfB1Stats st;
         size_t len = 0u;
+        char why[160];
         memset(&st, 0, sizeof(st));
         ok = b1_compile_and_build_mem("tls_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
-             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read);
+             wf_opt_dump_bin(&mod, bin, cap, &len) && wf_opt_load_bin(bin, len, &read, why, sizeof(why));
         // The two locals have names of B1's own, in the order of their declarations.
         const WfOptModule* const mods[2] = { &mod, &read };
         for (uint32_t m = 0u; m < 2u && ok; m += 1u)
@@ -2318,7 +2319,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
                     }
                     else
                     {
-                        printf("  dumped WFIRBIN1 -> %s (%zu B)\n", dump_bin_path, blen);
+                        printf("  dumped binary IR version %u -> %s (%zu B)\n", BUSTER_WF_IR_BIN_VERSION, dump_bin_path, blen);
                     }
                 }
                 free(bin);
