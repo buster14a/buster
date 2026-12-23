@@ -7,21 +7,31 @@
 //   wf_bench --sweep send DIR OWNER TITLE LINK   copies DIR to the 9700X, checks it and starts the timing there
 //   wf_bench --sweep report DIR                  fetches the samples and prints the table: 0 within 1%, 1 over it, 3 unfinished
 //
+// It times one cell after another, a corpus at a pad: `--corpora` in the order main, head, head, main with two fresh copies
+// an arm, four a build, because an arm's place in the round alone moved c-testsuite by 0.7% (#6214). A corpus over 1% at a
+// pad is then timed again there with twice the copies, and that ratio decides.
+//
 // `send` starts `--sweep run DIR` there, detached. It takes the lock for one `--sweep hold DIR` after another, with a pause
-// between them. A hold times whole pads until the next might pass 100 s, so that none is held for much over a minute and a
-// hold that is cut short costs one pad. A pad runs `--corpora` in the order main, head, head, main with two fresh copies an arm, four
-// a build: an arm's place in the round alone moved c-testsuite by 0.7% (#6214). A corpus over 1% at a pad is then timed
-// again there with twice the copies, and that ratio decides.
+// between them. A hold starts no cell that might end after 100 s, by its longest so far; one that is cut short costs a cell.
+//
+// DIR/manifest has the settings and the hashes of wf_bench, the drivers and the inputs. Its own hash is the sweep's
+// identity: it names the directory on the 9700X, every hold checks the files there against the manifest, and a cell's
+// samples end in a receipt with it. A cell counts only with its receipt and every arm, copy and round. Otherwise it is timed
+// again there, and `report` calls the sweep unfinished.
 //
 // BUSTER_SWEEP_CORPORA names the corpora (sqlite3,shell; wf_bench_corpora.c has the others), BUSTER_SWEEP_DRIVER the driver
 // (buster-wf-cc, or buster-wf-opt, at -O2) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause in a trial elsewhere.
-// Layout: wfs_shell, wfs_plain, wfs_read (a corpus's ratio from its samples), wfs_next (what is left to time), then the steps.
+// Layout: wfs_shell, wfs_plain, wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
+// left to time), then the steps and the self-test.
 
 #define BUSTER_WFS_PADS 8u
 #define BUSTER_WFS_ARMS 4u
 #define BUSTER_WFS_CORPORA 8u
 #define BUSTER_WFS_LIMIT 1.01
+#define BUSTER_WFS_COPIES 2
+#define BUSTER_WFS_COPIES_AGAIN 4
+#define BUSTER_WFS_ROUNDS 25
 #define BUSTER_WFS_HOLD_NS UINT64_C(100000000000)
 
 static const char* const wfs_pads[BUSTER_WFS_PADS] = { "0", "528", "1056", "1584", "2112", "2640", "3168", "3696" };
@@ -36,13 +46,27 @@ struct WfsRatio
     bool read;
 };
 
-// What is left to time: a pad, or with `corpus` that corpus again.
+// A corpus at a pad, the first time or again; `left` where wfs_next has one to time.
 typedef struct WfsCell WfsCell;
 struct WfsCell
 {
-    const char* pad;
-    const char* corpus;
+    uint32_t pad;
+    uint32_t corpus;
+    bool again;
     bool left;
+};
+
+// The manifest's first line: the corpora, the driver's flag (or "-") and the two revisions.
+typedef struct WfsSettings WfsSettings;
+struct WfsSettings
+{
+    char* corpora[BUSTER_WFS_CORPORA];
+    uint32_t corpus_count;
+    char* only;
+    char* flag;
+    char* base;
+    char* head;
+    char* identity; // of the whole manifest: 16 digits of its hash
 };
 
 __attribute__((format(printf, 1, 2))) static int wfs_shell(const char* format, ...)
@@ -79,41 +103,101 @@ static void wfs_expect(int status, const char* what)
     }
 }
 
-static WfsRatio wfs_read(FILE* file)
+static WfsSettings wfs_settings(const char* directory)
+{
+    FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
+    char only[512] = "";
+    char flag[64] = "";
+    char base[64] = "";
+    char head[64] = "";
+    char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
+    if (file == NULL || fscanf(file, "%511s %63s %63s %63s", only, flag, base, head) != 4 || strlen(identity) != 16u)
+    {
+        wfb_corpora_die("%s has no manifest: run --sweep build first", directory);
+    }
+    fclose(file);
+    WfsSettings settings = {
+        .only = wfb_text("%s", only),
+        .flag = wfb_text("%s", strcmp(flag, "-") == 0 ? "" : flag),
+        .base = wfb_text("%s", base),
+        .head = wfb_text("%s", head),
+        .identity = identity,
+    };
+    char* rest = NULL;
+    for (char* corpus = strtok_r(only, ",", &rest); corpus != NULL && settings.corpus_count < BUSTER_WFS_CORPORA; corpus = strtok_r(NULL, ",", &rest))
+    {
+        settings.corpora[settings.corpus_count] = wfb_text("%s", corpus);
+        settings.corpus_count += 1u;
+    }
+    return settings;
+}
+
+static int wfs_copies(WfsCell cell)
+{
+    return cell.again ? BUSTER_WFS_COPIES_AGAIN : BUSTER_WFS_COPIES;
+}
+
+static const char* wfs_name(const WfsSettings* settings, WfsCell cell)
+{
+    return wfb_text("p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : "");
+}
+
+// The last line of a cell's samples, written once its run has ended well.
+static const char* wfs_receipt(const WfsSettings* settings, WfsCell cell)
+{
+    return wfb_text("complete sweep=%s cell=%s copies=%d rounds=%d", settings->identity, wfs_name(settings, cell), wfs_copies(cell), BUSTER_WFS_ROUNDS);
+}
+
+// The ratio of samples that are whole: their receipt last, `rounds` runs of each arm's each copy after itself and as many
+// after another, no other copy and no line that can't be read.
+static WfsRatio wfs_read(FILE* file, const char* receipt, int copies, int rounds)
 {
     static uint64_t samples[BUSTER_WFS_ARMS][BUSTER_WFB_MAX_COPIES][BUSTER_WFB_MAX_STATE_SAMPLES];
-    int counts[BUSTER_WFS_ARMS][BUSTER_WFB_MAX_COPIES] = { 0 };
-    int copies = 0;
+    int counts[BUSTER_WFS_ARMS][BUSTER_WFB_MAX_COPIES][2] = { 0 };
+    bool readable = file != NULL && copies > 0 && copies <= BUSTER_WFB_MAX_COPIES && rounds > 0 && rounds <= BUSTER_WFB_MAX_STATE_SAMPLES;
+    bool complete = false;
     char line[512];
-    while (file != NULL && fgets(line, sizeof(line), file) != NULL)
+    while (readable && fgets(line, sizeof(line), file) != NULL)
     {
-        char label[64];
-        char state[16];
-        unsigned long long wall_ns = 0u;
-        int copy = -1;
-        const int matched = sscanf(line, "sample round=%*u slot=%*u label=%63s prev=%*s state=%15s wall_ns=%llu faults=%*d rss_kb=%*d copy=%d", label, state, &wall_ns, &copy);
-        for (uint32_t arm = 0u; matched == 4 && strcmp(state, "self") == 0 && copy >= 0 && copy < BUSTER_WFB_MAX_COPIES && arm < BUSTER_WFS_ARMS; arm += 1u)
+        line[strcspn(line, "\n")] = '\0';
+        complete = strcmp(line, receipt) == 0;
+        if (strncmp(line, "sample ", 7u) == 0)
         {
-            if (strcmp(label, wfs_labels[arm]) == 0 && counts[arm][copy] < BUSTER_WFB_MAX_STATE_SAMPLES)
+            char label[64];
+            char state[16];
+            unsigned long long wall_ns = 0u;
+            int copy = -1;
+            const int matched = sscanf(line, "sample round=%*u slot=%*u label=%63s prev=%*s state=%15s wall_ns=%llu faults=%*d rss_kb=%*d copy=%d", label, state, &wall_ns, &copy);
+            uint32_t arm = 0u;
+            while (matched == 4 && arm < BUSTER_WFS_ARMS && strcmp(label, wfs_labels[arm]) != 0)
             {
-                samples[arm][copy][counts[arm][copy]] = wall_ns;
-                counts[arm][copy] += 1;
-                copies = copy + 1 > copies ? copy + 1 : copies;
+                arm += 1u;
+            }
+            const bool self = matched == 4 && strcmp(state, "self") == 0;
+            const bool other = matched == 4 && strcmp(state, "other") == 0;
+            readable = (self || other) && arm < BUSTER_WFS_ARMS && copy >= 0 && copy < copies && wall_ns != 0u && counts[arm][copy][self] < rounds;
+            if (readable)
+            {
+                if (self)
+                {
+                    samples[arm][copy][counts[arm][copy][1]] = wall_ns;
+                }
+                counts[arm][copy][self] += 1;
             }
         }
     }
+    complete = complete && readable;
     double sums[BUSTER_WFS_ARMS] = { 0 };
     double slowest = 0.0;
     double fastest = 0.0;
-    bool complete = copies != 0;
     for (uint32_t arm = 0u; arm < BUSTER_WFS_ARMS; arm += 1u)
     {
         for (int copy = 0; complete && copy < copies; copy += 1)
         {
-            complete = counts[arm][copy] != 0;
+            complete = counts[arm][copy][0] == rounds && counts[arm][copy][1] == rounds;
             if (complete)
             {
-                const double median = wfb_median_u64(samples[arm][copy], counts[arm][copy]);
+                const double median = wfb_median_u64(samples[arm][copy], rounds);
                 const bool main_arm = arm == 0u || arm == 3u;
                 sums[arm] += median;
                 slowest = main_arm && median > slowest ? median : slowest;
@@ -129,10 +213,10 @@ static WfsRatio wfs_read(FILE* file)
     };
 }
 
-static WfsRatio wfs_read_path(const char* path)
+static WfsRatio wfs_ratio(const char* directory, const WfsSettings* settings, WfsCell cell)
 {
-    FILE* file = fopen(path, "r");
-    const WfsRatio ratio = wfs_read(file);
+    FILE* file = fopen(wfb_text("%s/raw/%s.raw", directory, wfs_name(settings, cell)), "r");
+    const WfsRatio ratio = wfs_read(file, wfs_receipt(settings, cell), wfs_copies(cell), BUSTER_WFS_ROUNDS);
     if (file != NULL)
     {
         fclose(file);
@@ -140,65 +224,22 @@ static WfsRatio wfs_read_path(const char* path)
     return ratio;
 }
 
-static bool wfs_exists(const char* path)
-{
-    struct stat status;
-    return stat(path, &status) == 0;
-}
-
-// The settings that `build` writes: a line each for the corpora, the driver's flag (or "-"), the two revisions.
-typedef struct WfsSettings WfsSettings;
-struct WfsSettings
-{
-    char* corpora[BUSTER_WFS_CORPORA];
-    uint32_t corpus_count;
-    char* only;
-    char* flag;
-    char* base;
-    char* head;
-};
-
-static WfsSettings wfs_settings(const char* directory)
-{
-    FILE* file = fopen(wfb_text("%s/settings", directory), "r");
-    char only[512] = "";
-    char flag[64] = "";
-    char base[64] = "";
-    char head[64] = "";
-    if (file == NULL || fscanf(file, "%511s %63s %63s %63s", only, flag, base, head) != 4)
-    {
-        wfb_corpora_die("%s has no settings: run --sweep build first", directory);
-    }
-    fclose(file);
-    WfsSettings settings = { .only = wfb_text("%s", only), .flag = wfb_text("%s", strcmp(flag, "-") == 0 ? "" : flag), .base = wfb_text("%s", base), .head = wfb_text("%s", head) };
-    char* rest = NULL;
-    for (char* corpus = strtok_r(only, ",", &rest); corpus != NULL && settings.corpus_count < BUSTER_WFS_CORPORA; corpus = strtok_r(NULL, ",", &rest))
-    {
-        settings.corpora[settings.corpus_count] = wfb_text("%s", corpus);
-        settings.corpus_count += 1u;
-    }
-    return settings;
-}
-
-// The next pad without samples; then the next corpus over the limit at a pad where it wasn't timed again.
+// The next cell without whole samples: every corpus at every pad once, then those over the limit again.
 static WfsCell wfs_next(const char* directory, const WfsSettings* settings)
 {
-    WfsCell cell = { 0 };
-    for (uint32_t pad = 0u; !cell.left && pad < BUSTER_WFS_PADS; pad += 1u)
+    WfsCell next = { 0 };
+    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
     {
-        cell = (WfsCell){ .pad = wfs_pads[pad], .left = !wfs_exists(wfb_text("%s/raw/p%s", directory, wfs_pads[pad])) };
-    }
-    for (uint32_t pad = 0u; !cell.left && pad < BUSTER_WFS_PADS; pad += 1u)
-    {
-        for (uint32_t corpus = 0u; !cell.left && corpus < settings->corpus_count; corpus += 1u)
+        for (uint32_t i = 0u; !next.left && i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
         {
-            const char* name = settings->corpora[corpus];
-            const WfsRatio first = wfs_read_path(wfb_text("%s/raw/p%s/%s.raw", directory, wfs_pads[pad], name));
-            const bool over = first.read && first.ratio > BUSTER_WFS_LIMIT;
-            cell = (WfsCell){ .pad = wfs_pads[pad], .corpus = name, .left = over && !wfs_exists(wfb_text("%s/raw/p%s-%s-again", directory, wfs_pads[pad], name)) };
+            WfsCell cell = { .pad = i / settings->corpus_count, .corpus = i % settings->corpus_count };
+            const bool wanted = pass == 0u || wfs_ratio(directory, settings, cell).ratio > BUSTER_WFS_LIMIT;
+            cell.again = pass == 1u;
+            cell.left = wanted && !wfs_ratio(directory, settings, cell).read;
+            next = cell.left ? cell : next;
         }
     }
-    return cell;
+    return next;
 }
 
 // Ends the build on a name that --corpora doesn't know, before anything is built or timed.
@@ -228,6 +269,19 @@ static const char* wfs_corpora(const char* names)
     return names;
 }
 
+static bool wfs_needs_rad(const char* only)
+{
+    return strstr(only, "rad") != NULL || strstr(only, "lnk") != NULL;
+}
+
+// The command that prints the manifest's hashes in a sweep's directory: wf_bench, the drivers, and all the inputs as one.
+static const char* wfs_hashes(const char* only)
+{
+    return wfb_text("export LC_ALL=C && sha256sum wf_bench base/*/buster-wf-cc head/*/buster-wf-cc && "
+                    "find -L wavefront-inputs -name .git -prune -o %s -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | sed 's/-$/wavefront-inputs/'",
+                    wfs_needs_rad(only) ? "" : "-path 'wavefront-inputs/raddebugger/*' -prune -o");
+}
+
 static int wfs_build(const char* directory, const char* inputs, const char* revision)
 {
     const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", "sqlite3,shell"));
@@ -245,7 +299,11 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     }
     wfs_plain(directory);
     wfs_plain(inputs);
-    wfs_expect(wfs_shell("test -d '%s/raddebugger' && mkdir -p '%s' && ln -sfn \"$(realpath '%s')\" '%s/wavefront-inputs'", inputs, directory, inputs, directory), "finding the inputs");
+    // DIR is new, empty or an earlier sweep's: what an earlier one left is deleted.
+    wfs_expect(wfs_shell("[ ! -e '%s' ] || [ -L '%s/wavefront-inputs' ] || [ -z \"$(ls -A '%s')\" ]", directory, directory, directory), "finding only a sweep in the directory");
+    wfs_expect(wfs_shell("test -d '%s/raddebugger' && mkdir -p '%s' && ln -sfn \"$(realpath '%s')\" '%s/wavefront-inputs' && cd '%s' && rm -rf base head raw results results.tgz run.log owner manifest",
+                         inputs, directory, inputs, directory, directory),
+               "finding the inputs");
     static const char* const arms[2] = { "base", "head" };
     for (uint32_t arm = 0u; arm < 2u; arm += 1u)
     {
@@ -267,7 +325,8 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         {
             const char* arm = arms[job % 2u];
             const char* pad = wfs_pads[job / 2u];
-            // buster-wf-opt keeps its own flags (#5819). Either driver has the name that --corpora looks for.
+            // buster-wf-opt keeps its own flags (#5819), here as wf_gates.c has them. Either driver has the name that
+            // --corpora looks for.
             char* command = wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                                      "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/driver.o && "
                                      "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/pad.o && "
@@ -308,10 +367,8 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     {
         printf("sweep: the change moved the functions above, so the arms differ in layout at those pads; read the whole sweep, not one pad\n");
     }
-    FILE* file = fopen(wfb_text("%s/settings", directory), "w");
-    const bool written = file != NULL && fprintf(file, "%s %s %s %s\n", corpora, optimizing ? "-O2" : "-", base, head) > 0;
-    wfs_expect(file != NULL && fclose(file) == 0 && written ? 0 : 1, "writing the settings");
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
+    wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, optimizing ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);
     return 0;
 }
@@ -326,7 +383,7 @@ static const char* wfs_remote(const char* directory, const WfsSettings* settings
         wfb_corpora_die("%s wasn't sent", directory);
     }
     fclose(file);
-    return wfb_text("buster-fast-bench/%s-sweep-%.9s", wfs_plain(owner), settings->head);
+    return wfb_text("buster-fast-bench/%s-sweep-%s", wfs_plain(owner), settings->identity);
 }
 
 static int wfs_send(const char* directory, const char* owner, const char* title, const char* link)
@@ -335,16 +392,17 @@ static int wfs_send(const char* directory, const char* owner, const char* title,
     FILE* file = fopen(wfb_text("%s/owner", directory), "w");
     const bool written = file != NULL && fprintf(file, "%s\n%.*s\n%.*s\n", wfs_plain(owner), (int)strcspn(title, "\n"), title, (int)strcspn(link, "\n"), link) > 0;
     wfs_expect(file != NULL && fclose(file) == 0 && written ? 0 : 1, "writing the owner");
-    const bool rad = strstr(settings.only, "rad") != NULL || strstr(settings.only, "lnk") != NULL;
-    wfs_expect(wfs_shell("cd '%s' && tar -chzf sweep.tgz --exclude=.git %s wf_bench settings owner base head wavefront-inputs", directory, rad ? "" : "--exclude='raddebugger/*'"), "packing");
+    wfs_expect(wfs_shell("cd '%s' && tar -chzf sweep.tgz --exclude=.git %s wf_bench manifest owner base head wavefront-inputs", directory,
+                         wfs_needs_rad(settings.only) ? "" : "--exclude='raddebugger/*'"),
+               "packing");
     const char* sum = wfb_corpora_ask(wfb_text("sha256sum < '%s/sweep.tgz' | cut -c1-64", directory));
     const char* remote = wfs_remote(directory, &settings);
     int status = 1;
     // An upload through ssh has arrived empty, so its hash is checked there before anything runs.
     for (int attempt = 0; attempt < 3 && status != 0 && status != 9; attempt += 1)
     {
-        status = wfs_shell("tailscale ssh %s \"mkdir -p %s && cd %s && if [ -e run.log ]; then echo 'sweep: %s was sent before' >&2; exit 9; fi && cat > sweep.tgz && "
-                           "echo '%s  sweep.tgz' | sha256sum -c --quiet && tar -xzf sweep.tgz && rm sweep.tgz && "
+        status = wfs_shell("tailscale ssh %s \"mkdir -p %s && cd %s && if [ -e run.log ] || [ -e raw ]; then echo 'sweep: %s was sent before' >&2; exit 9; fi && "
+                           "cat > sweep.tgz && echo '%s  sweep.tgz' | sha256sum -c --quiet && tar -xzf sweep.tgz && rm sweep.tgz && "
                            "{ setsid nohup ./wf_bench --sweep run . > run.log 2>&1 < /dev/null & } && echo 'sweep: started in %s'\" < '%s/sweep.tgz'",
                            wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), remote, remote, remote, sum, remote, directory);
     }
@@ -352,29 +410,35 @@ static int wfs_send(const char* directory, const char* owner, const char* title,
     return 0;
 }
 
-// Times `cell` into raw/, whose entry appears once it is complete.
-static int wfs_time(const char* directory, const WfsSettings* settings, const WfsCell* cell, const char* self)
+// Times `cell`. Its samples appear in raw/ once the run has ended well, with their receipt; samples that still aren't whole
+// are a failure, or the sweep would time them for ever.
+static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell cell, const char* self)
 {
     const char* here = wfb_corpora_ask(wfb_text("cd '%s' && pwd -P", directory));
-    const char* name = cell->corpus == NULL ? wfb_text("p%s", cell->pad) : wfb_text("p%s-%s-again", cell->pad, cell->corpus);
+    const char* corpus = settings->corpora[cell.corpus];
+    const char* name = wfs_name(settings, cell);
     const char* part = wfb_text("%s/raw/%s.part", here, name);
-    const bool wide = settings->corpus_count > 2u && cell->corpus == NULL;
     setenv("BUSTER_CAMPAIGN_DIRECTORY", here, 1);
-    setenv("BENCH_BASE_BINARY", wfb_text("%s/base/p%s/x", here, cell->pad), 1);
-    setenv("BENCH_HEAD_BINARY", wfb_text("%s/head/p%s/x", here, cell->pad), 1);
+    setenv("BENCH_BASE_BINARY", wfb_text("%s/base/p%s/x", here, wfs_pads[cell.pad]), 1);
+    setenv("BENCH_HEAD_BINARY", wfb_text("%s/head/p%s/x", here, wfs_pads[cell.pad]), 1);
     setenv("BENCH_WAVEFRONT_MODE", "balanced", 1);
-    setenv("BENCH_WAVEFRONT_COPIES", cell->corpus == NULL ? "2" : "4", 1);
-    setenv("BENCH_WAVEFRONT_REPS", wide ? "11" : "25", 1);
-    setenv("BENCH_WAVEFRONT_ONLY", cell->corpus == NULL ? settings->only : cell->corpus, 1);
+    setenv("BENCH_WAVEFRONT_COPIES", wfb_text("%d", wfs_copies(cell)), 1);
+    setenv("BENCH_WAVEFRONT_REPS", wfb_text("%d", BUSTER_WFS_ROUNDS), 1);
+    setenv("BENCH_WAVEFRONT_ONLY", corpus, 1);
     setenv("BENCH_WAVEFRONT_FLAGS", settings->flag, 1);
     setenv("BENCH_WAVEFRONT_RAW", part, 1);
     printf("sweep: %s\n", name);
-    int status = wfs_shell("rm -rf '%s' && mkdir -p '%s'", part, part);
+    int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --corpora", part, part, self);
     if (status == 0)
     {
-        status = wfs_shell("'%s' --corpora", self);
+        status = wfs_shell("echo '%s' >> '%s/%s.raw' && mv '%s/%s.raw' '%s/raw/%s.raw' && rmdir '%s'", wfs_receipt(settings, cell), part, corpus, part, corpus, here, name, part);
     }
-    return status == 0 && rename(part, wfb_text("%s/raw/%s", here, name)) != 0 ? 1 : status;
+    if (status == 0 && !wfs_ratio(directory, settings, cell).read)
+    {
+        fprintf(stderr, "sweep: the samples of %s aren't whole\n", name);
+        status = 1;
+    }
+    return status;
 }
 
 static int wfs_hold(const char* directory, const char* self)
@@ -383,15 +447,25 @@ static int wfs_hold(const char* directory, const char* self)
     cpu_set_t cpus;
     CPU_ZERO(&cpus);
     CPU_SET(2, &cpus);
-    (void)sched_setaffinity(0, sizeof(cpus), &cpus);
+    int status = 0;
+    if (sched_setaffinity(0, sizeof(cpus), &cpus) != 0)
+    {
+        // --corpora times on the first CPU it may use, which would be another one.
+        fputs("sweep: can't pin to CPU 2\n", stderr);
+        status = 1;
+    }
+    else if (wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", directory, wfs_hashes(settings.only)) != 0)
+    {
+        fputs("sweep: the files here aren't the manifest's\n", stderr);
+        status = 1;
+    }
     const uint64_t start = wfb_now_ns();
     uint64_t longest = 0u;
-    int status = 0;
     WfsCell cell = wfs_next(directory, &settings);
     while (status == 0 && cell.left && wfb_now_ns() - start + longest < BUSTER_WFS_HOLD_NS)
     {
         const uint64_t before = wfb_now_ns();
-        status = wfs_time(directory, &settings, &cell, self);
+        status = wfs_time(directory, &settings, cell, self);
         const uint64_t took = wfb_now_ns() - before;
         longest = took > longest ? took : longest;
         cell = wfs_next(directory, &settings);
@@ -456,34 +530,49 @@ static void wfs_print_row(const char* corpus, const WfsRatio* first, const WfsRa
     *worst = slowest > *worst ? slowest : *worst;
 }
 
-static int wfs_print(const char* directory)
+// The table of `results`' samples, read as the sweep of `settings`.
+static int wfs_print(const char* results, const WfsSettings* settings)
 {
-    const WfsSettings settings = wfs_settings(directory);
-    const WfsCell cell = wfs_next(directory, &settings);
+    const WfsCell next = wfs_next(results, settings);
     int result = 3;
-    if (cell.left)
+    if (next.left)
     {
-        printf("sweep: not finished; next is p%s%s%s\n", cell.pad, cell.corpus != NULL ? ", again for " : "", cell.corpus != NULL ? cell.corpus : "");
+        const char* name = wfs_name(settings, next);
+        const bool there = access(wfb_text("%s/raw/%s.raw", results, name), F_OK) == 0;
+        printf("sweep: not finished; next is %s%s\n", name, there ? ", whose samples aren't whole or are another sweep's" : "");
     }
     else
     {
         bool over = false;
         double worst = 0.0;
-        printf("`%s%s%s`, head `%.9s` over its base `%.9s` on the Ryzen 7 9700X (`wf_bench --sweep`): after-itself medians in the order main, head, head, main, four fresh copies a build.\n\n",
-               "buster-wf-", settings.flag[0] != '\0' ? "opt " : "cc", settings.flag, settings.head, settings.base);
+        printf("`%s%s`, head `%.9s` over its base `%.9s` on the Ryzen 7 9700X (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
+               "%d fresh copies a build, %d rounds.\n\n",
+               settings->flag[0] != '\0' ? "buster-wf-opt " : "buster-wf-cc", settings->flag, settings->head, settings->base, settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS);
         printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
-        for (uint32_t corpus = 0u; corpus < settings.corpus_count; corpus += 1u)
+        WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
+        for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
         {
             WfsRatio first[BUSTER_WFS_PADS];
-            WfsRatio again[BUSTER_WFS_PADS];
             for (uint32_t pad = 0u; pad < BUSTER_WFS_PADS; pad += 1u)
             {
-                first[pad] = wfs_read_path(wfb_text("%s/raw/p%s/%s.raw", directory, wfs_pads[pad], settings.corpora[corpus]));
-                again[pad] = wfs_read_path(wfb_text("%s/raw/p%s-%s-again/%s.raw", directory, wfs_pads[pad], settings.corpora[corpus], settings.corpora[corpus]));
-                wfs_expect(first[pad].read ? 0 : 1, wfb_text("reading %s at p%s", settings.corpora[corpus], wfs_pads[pad]));
+                first[pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
+                if (first[pad].ratio > BUSTER_WFS_LIMIT)
+                {
+                    again[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus, .again = true });
+                }
             }
-            wfs_print_row(settings.corpora[corpus], first, again, &over, &worst);
+            wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
+        }
+        const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
+        for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
+        {
+            const WfsRatio* cell = &again[i / BUSTER_WFS_PADS][i % BUSTER_WFS_PADS];
+            if (cell->read)
+            {
+                printf("%s| %s at p%s | %.4f | %.4f | %.2f%% |\n", before, settings->corpora[i / BUSTER_WFS_PADS], wfs_pads[i % BUSTER_WFS_PADS], cell->ratio, cell->control, 100.0 * cell->spread);
+                before = "";
+            }
         }
         printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
         result = over ? 1 : 0;
@@ -494,62 +583,154 @@ static int wfs_print(const char* directory)
 static int wfs_report(const char* directory)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
-    wfs_expect(wfs_shell("tailscale ssh %s 'cd %s && mkdir -p raw && tar -czf - raw run.log' > '%s/results.tgz' && tar -xzf '%s/results.tgz' -C '%s'",
-                         wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), wfs_remote(directory, &settings), directory, directory, directory),
+    const char* results = wfb_text("%s/results", directory);
+    // tar's 1 is a file that grew while it was read. The samples of the cell being timed stay there.
+    wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && tailscale ssh %s \"cd %s && mkdir -p raw && { tar -czf - --exclude='*.part' raw run.log || [ \\$? = 1 ]; }\" > '%s.tgz' && "
+                         "tar -xzf '%s.tgz' -C '%s'",
+                         results, results, wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), wfs_remote(directory, &settings), results, results, results),
                "fetching the samples");
-    const int result = wfs_print(directory);
+    const int result = wfs_print(results, &settings);
     if (result == 3)
     {
-        (void)wfs_shell("tail -n 3 '%s/run.log'", directory);
+        (void)wfs_shell("tail -n 3 '%s/run.log'", results);
     }
     return result;
 }
 
-// Samples whose every run is 1 ns slower than the run before it in the round: the arm order alone, which the balanced order
-// cancels and main, head doesn't; then a slower head, a copy without samples, and lines that don't count.
+// Writes the samples of `copies` copies and `rounds` rounds whose every arm is 4 ns slower than the arm before it in the
+// round: the arms' order alone, which the balanced order cancels. The heads are `head` ns slower than that. `missing`
+// names an arm without its last copy, and `cut` leaves out that many of the last samples. `first` comes before them and
+// `last` after them.
+static bool wfs_test_samples(const char* path, int copies, int rounds, unsigned head, const char* missing, int cut, const char* first, const char* last)
+{
+    FILE* file = fopen(path, "w");
+    const int lines = 2 * rounds * copies * (int)BUSTER_WFS_ARMS;
+    int line = 0;
+    if (file != NULL)
+    {
+        fprintf(file, "first label=main wall_ns=1 faults=0 copy=0\nwarmup round=0 slot=0 label=main prev=- state=other wall_ns=1 faults=0 rss_kb=0 copy=0 prev_copy=-\n%s", first);
+    }
+    for (int round = 1; file != NULL && round <= rounds; round += 1)
+    {
+        for (int copy = 0; copy < copies; copy += 1)
+        {
+            for (uint32_t arm = 0u; arm < BUSTER_WFS_ARMS; arm += 1u)
+            {
+                for (int self = 0; self < 2; self += 1)
+                {
+                    const unsigned wall_ns = 1000u + 4u * (unsigned)copy + 4u * arm + (arm == 1u || arm == 2u ? head : 0u) + (self == 0 ? 500u : 0u);
+                    line += 1;
+                    if (line <= lines - cut && (copy + 1 < copies || strcmp(wfs_labels[arm], missing) != 0))
+                    {
+                        fprintf(file, "sample round=%d slot=%d label=%s prev=x state=%s wall_ns=%u faults=0 rss_kb=0 copy=%d prev_copy=0\n", round, line, wfs_labels[arm],
+                                self != 0 ? "self" : "other", wall_ns, copy);
+                    }
+                }
+            }
+        }
+    }
+    const bool written = file != NULL && fprintf(file, "%s\n", last) > 0;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+static bool wfs_test_file(const char* path, const char* text)
+{
+    FILE* file = fopen(path, "w");
+    const bool written = file != NULL && fputs(text, file) >= 0;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+// Whether the next cell to time in `work` is this one.
+static bool wfs_test_next(const char* work, const WfsSettings* settings, WfsCell wanted)
+{
+    const WfsCell next = wfs_next(work, settings);
+    return next.left && next.pad == wanted.pad && next.corpus == wanted.corpus && next.again == wanted.again;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
     {
-        double head;
+        const char* what;
+        int copies;
+        int rounds;
+        unsigned head;
         const char* missing;
-        double ratio;
-        bool read;
-        bool over;
+        int cut;
+        const char* first;
+        const char* last;
+        double ratio; // 0 where the samples aren't whole
     } cases[] = {
-        { 0.0, "", 1.0, true, false },
-        { 9.0, "", 1017.0 / 1008.0, true, false },
-        { 11.0, "", 1019.0 / 1008.0, true, true },
-        { 0.0, "head-again", 0.0, false, false },
+        { "the arms' order alone", 2, 25, 0u, "", 0, "", "done", 1.0 },
+        { "0.9%", 2, 25, 9u, "", 0, "", "done", 1017.0 / 1008.0 },
+        { "1.1%", 2, 25, 11u, "", 0, "", "done", 1019.0 / 1008.0 },
+        { "a copy missing in one arm", 2, 25, 0u, "head-again", 0, "", "done", 0.0 },
+        { "the last run missing", 2, 25, 0u, "", 1, "", "done", 0.0 },
+        { "a round too few", 2, 24, 0u, "", 0, "", "done", 0.0 },
+        { "a round too many", 2, 26, 0u, "", 0, "", "done", 0.0 },
+        { "a copy too few", 1, 25, 0u, "", 0, "", "done", 0.0 },
+        { "copies nobody asked for", 4, 25, 0u, "", 0, "", "done", 0.0 },
+        { "a sample that can't be read", 2, 25, 0u, "", 0, "sample round=1 slot=0 label=main prev=x state=self wall_ns=\n", "done", 0.0 },
+        { "no receipt", 2, 25, 0u, "", 0, "", "", 0.0 },
+        { "another cell's receipt", 2, 25, 0u, "", 0, "", "done again", 0.0 },
+        { "a line after the receipt", 2, 25, 0u, "", 0, "", "done\nsweep", 0.0 },
     };
-    bool ok = true;
+    char work[] = "/tmp/wf-bench-sweep.XXXXXX";
+    bool ok = mkdtemp(work) != NULL && wfs_shell("mkdir '%s/raw'", work) == 0;
+    const char* path = wfb_text("%s/samples", work);
     for (size_t i = 0u; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
     {
-        FILE* file = tmpfile();
-        for (uint32_t copy = 0u; file != NULL && copy < 2u; copy += 1u)
-        {
-            for (uint32_t arm = 0u; arm < BUSTER_WFS_ARMS; arm += 1u)
-            {
-                const unsigned long long wall_ns = 1000u + 4u * copy + 4u * arm + (unsigned)(arm == 1u || arm == 2u ? cases[i].head : 0.0);
-                const char* state = strcmp(wfs_labels[arm], cases[i].missing) == 0 ? "other" : "self";
-                fprintf(file, "warmup round=0 slot=0 label=%s prev=- state=self wall_ns=1 faults=0 rss_kb=0 copy=%u prev_copy=-\n", wfs_labels[arm], copy);
-                fprintf(file, "sample round=1 slot=0 label=%s prev=x state=other wall_ns=1 faults=0 rss_kb=0 copy=%u prev_copy=0\n", wfs_labels[arm], copy);
-                fprintf(file, "sample round=1 slot=1 label=%s prev=x state=%s wall_ns=%llu faults=0 rss_kb=0 copy=%u prev_copy=0\n", wfs_labels[arm], state, wall_ns, copy);
-            }
-        }
-        const bool rewound = file != NULL && fseek(file, 0, SEEK_SET) == 0;
-        const WfsRatio got = wfs_read(rewound ? file : NULL);
-        ok = rewound && got.read == cases[i].read && fabs(got.ratio - cases[i].ratio) < 0.0001 && (got.ratio > BUSTER_WFS_LIMIT) == cases[i].over;
+        ok = wfs_test_samples(path, cases[i].copies, cases[i].rounds, cases[i].head, cases[i].missing, cases[i].cut, cases[i].first, cases[i].last);
+        FILE* file = ok ? fopen(path, "r") : NULL;
+        const WfsRatio got = wfs_read(file, "done", BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS);
+        ok = file != NULL && got.read == (cases[i].ratio != 0.0) && fabs(got.ratio - cases[i].ratio) < 0.0001;
         if (file != NULL)
         {
             fclose(file);
         }
         if (!ok)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: --sweep case %zu reads %.4f\n", i, got.ratio);
+            fprintf(stderr, "wf_bench --self-test FAIL: --sweep with %s reads %.4f\n", cases[i].what, got.ratio);
         }
     }
-    printf("wf_bench --self-test: --sweep %s (the arms' order cancels, 0.9%% passes, 1.1%% doesn't, an arm without samples isn't read)\n", ok ? "4/4 PASS" : "FAIL");
+    // The order of work with two corpora: each cell stays the next one until its samples are whole, then lnk at p2640, which is
+    // over 1%, comes again until twice the copies are.
+    const bool written = ok && wfs_test_file(wfb_text("%s/manifest", work), "shell,lnk - base head\n") && wfs_test_file(wfb_text("%s/owner", work), "me\n");
+    const WfsSettings settings = written ? wfs_settings(work) : (WfsSettings){ 0 };
+    bool ordered = written;
+    for (uint32_t i = 0u; ordered && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        const char* samples = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, cell));
+        const char* receipt = wfs_receipt(&settings, cell);
+        const unsigned head = i == 11u ? 11u : 0u;
+        ordered = wfs_test_next(work, &settings, cell) && wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, head, "", 3, "", receipt) && wfs_test_next(work, &settings, cell) &&
+                  wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, head, "", 0, "", receipt);
+    }
+    const WfsCell over = { .pad = 5u, .corpus = 1u, .again = true };
+    const char* retest = ordered ? wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, over)) : "";
+    const char* receipt = ordered ? wfs_receipt(&settings, over) : "";
+    ordered = ordered && wfs_test_next(work, &settings, over);
+    ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, "", 0, "", receipt) && wfs_test_next(work, &settings, over);
+    ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 0u, "", 1, "", receipt) && wfs_test_next(work, &settings, over);
+    ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 0u, "", 0, "", receipt) && !wfs_next(work, &settings).left;
+    if (ok && !ordered)
+    {
+        fputs("wf_bench --self-test FAIL: --sweep's order of work\n", stderr);
+    }
+    // The same head and owner with another base: another directory on the 9700X, where none of these samples count.
+    bool apart = ordered && wfs_test_file(wfb_text("%s/manifest", work), "shell,lnk - other head\n");
+    const WfsSettings other = apart ? wfs_settings(work) : (WfsSettings){ 0 };
+    apart = apart && strcmp(wfs_remote(work, &settings), wfs_remote(work, &other)) != 0 && wfs_test_next(work, &other, (WfsCell){ 0 });
+    if (ordered && !apart)
+    {
+        fputs("wf_bench --self-test FAIL: --sweep takes another sweep's samples\n", stderr);
+    }
+    ok = ok && ordered && apart;
+    (void)wfs_shell("rm -rf '%s'", work);
+    printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
+           "with a retest cut short; two bases of one head stay apart)\n",
+           ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]));
     return ok ? 0 : 1;
 }
 
