@@ -1108,6 +1108,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     statement expression, the second with values live around it.
     A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
     whole body: `fn_return_jumps` makes it jump in a statement expression and in `main`, whose `return 0` follows.
+  - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
+    vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
+    evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from
+    being a constant now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
+    function's arrays and in parameters: `buster-wf-cc` still gives a variable length array no elements
+    ([#5560](https://github.com/buster14a/buster/issues/5560)).
   - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
     initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
     the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands

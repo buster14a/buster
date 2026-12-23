@@ -789,6 +789,30 @@ static WfB1Val wf_sink_eval_generic_cold(WfB1SinkCtx* sink, uint32_t* p_io)
     return out;
 }
 
+// __builtin_offsetof, whose subscripts may vary (wf_lower_offsetof_cold).
+BUSTER_WF_COLD
+static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t limit)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfOffsetofIndex indexes[BUSTER_WF_OFFSETOF_INDEXES];
+    uint32_t count = 0u;
+    const uint32_t size_ty = wf_ty_scalar(3u, true);
+    const int64_t off = wf_b1d_eval_offsetof(
+        fc, fc->eng->tok_kind, fc->eng->tok_data, p_io, limit, &sink->structured, indexes, &count);
+    WfB1Val result = wf_b1_make_imm_i(off, size_ty);
+    const uint32_t body_limit = sink->body_limit;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        uint32_t next = indexes[i].s;
+        sink->body_limit = indexes[i].e;
+        const WfB1Val index = wf_b1_emit_cast(fc, wf_sink_eval_expr_val(sink, indexes[i].s, 0u, &next), size_ty, 0u);
+        const WfB1Val scaled = wf_b1_emit_binop(fc, WF_TOK_STAR, index, wf_b1_make_imm_i((int64_t)indexes[i].size, size_ty));
+        result = wf_b1_emit_binop(fc, WF_TOK_PLUS, scaled, result);
+    }
+    sink->body_limit = body_limit;
+    return result;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
 {
@@ -899,8 +923,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     }
     else if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
     {
-        const int64_t off = wf_b1d_eval_offsetof(fc, kinds, datas, &p, limit, &sink->structured);
-        out = wf_b1_make_imm_i(off, wf_ty_scalar(3u, true));
+        out = wf_sink_offsetof_cold(sink, &p, limit);
     }
     else if (k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_NANF)
     {
