@@ -34,8 +34,7 @@ int pb_fenv(void)
     return SIZE(A);
 }
 
-// The structure's bytes, read by code that knows its layout from file scope.
-PAIR(Outside);
+// The structure's bytes, which pragma_in_body_main.c reads at the offset that the layout should have.
 double pb_read(const void* p);
 double pb_bytes(void)
 {

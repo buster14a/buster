@@ -2882,6 +2882,8 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
   a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
   B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
+  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
+  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
   unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
