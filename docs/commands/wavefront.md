@@ -1844,7 +1844,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **What the IR still tells it,** because the operation doesn't say: the types and classes of a call's arguments and of
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
-  - **`--exec`** generates about 6,600 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
+  - **`--exec`** generates about 6,700 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
     pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
     `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
     sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
@@ -1853,13 +1853,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
     of boundary values. Every one must match, and B2's checker must accept it. Eight kinds of fault are then seeded one at
     a time, and some input must show each.
-  - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** 1,294 of these functions are loops of one block that update
-    a variable with every operation, type and order of operands, or whose last branch reads what the block changes: a
-    condition, a pointer or index that a load goes through, a switch's index. Each runs alone and among 20 other variables,
-    half of which start from one constant in pairs.
+  - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
+    that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
+    ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
+    Each runs alone and among 20 other variables, half of which start from one constant in pairs.
   - **Twins with homes (`tools/wavefront/wf_opt_b2_exec_homes.c`, #5601):** each function with phis has a twin, `X_homes`, in
-    which [homes](#homes-5601) take their place, and another, `X_rebuilt`, that `wf_opt_homes_to_ssa` makes of that one. Both
-    must do what the function does, about 3,200 of them.
+    which [homes](#homes-5601) take their place and one more is written and never read. `wf_opt_homes_to_ssa` makes another,
+    `X_rebuilt`, of that one. Both must do what the function does, about 3,300 of them.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match. Nor may two `long double`s that differ in the exponent alone, though both are 0 as a `double`.
   - **Native code (`tools/wavefront/wf_opt_b2_native.c`, #6125):** `--exec` then puts each function through K-Emit and the

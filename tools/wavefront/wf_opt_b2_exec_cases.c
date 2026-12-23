@@ -37,7 +37,7 @@ struct B2xCase
     uint8_t inputs;
 };
 
-#define BUSTER_B2X_TEXT_CAP (UINT32_C(16) << 20)
+#define BUSTER_B2X_TEXT_CAP (UINT32_C(32) << 20)
 #define BUSTER_B2X_CASE_CAP 12288u
 
 typedef struct B2xGen B2xGen;

@@ -65,6 +65,25 @@ unsigned long hs_constant_switch(unsigned long p, unsigned long q, long n)
     return SUM;
 }
 
+// A variable that each turn leaves for the next one: it is read above its only write, and has no value before.
+unsigned long hs_last(const int* p, long n)
+{
+    unsigned last;
+    unsigned long total = 0;
+    for (long i = 0; i < n; i += 1)
+    {
+        const unsigned a = (unsigned)p[i & 3], b = a * 3 + 1, c = a ^ b, d = b * c, e = d - a, f = c + e;
+        const unsigned g = f ^ d, h = g * 5, j = h - e, k = j ^ f;
+        if (i != 0)
+        {
+            total = total * 7 + last;
+        }
+        total += (unsigned long)(a ^ k) + b * j + c * h + d * g + e + f;
+        last = k + b;
+    }
+    return total;
+}
+
 // One branch copies some variables and points another into the frame.
 long hs_frame_branch(int n, const int* a)
 {

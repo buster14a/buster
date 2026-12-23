@@ -285,6 +285,62 @@ static void b2x_gen_loop_loads(B2xGen* g)
     }
 }
 
+// Loops that compute the next value of a variable, a pointer and an index and then store with the old ones: the variable where
+// the pointer points, and the counter at the index.
+static void b2x_gen_loop_stores(B2xGen* g)
+{
+    for (uint32_t n = 0u; n < BUSTER_B2X_COUNT(b2x_loop_types) * 2u; n += 1u)
+    {
+        const uint32_t type = n / 2u;
+        const B2xLoopType* const t = &b2x_loop_types[type];
+        const enum B2xCrowd crowd = n % 2u != 0u ? t->crowd : B2X_CROWD_NONE;
+        const bool real = type >= B2X_LOOP_F32 && type != B2X_LOOP_I128;
+        char name[48];
+        snprintf(name, sizeof(name), "store_old_%s", t->name);
+        b2x_loop_open(g, name, t->params, t->rows, crowd);
+        b2x_put(g, "  %%44:ptr = symaddr @big\n  %%45:i64 = iconst 256\n  %%46:ptr = ptradd %%44, %%45\n  %%47:i64 = iconst 16\n");
+        b2x_loop_phis(g, crowd);
+        b2x_put(g, "  %%61:%s = phi2 %%%u, %%62\n  %%71:ptr = phi2 %%44, %%72\n  %%81:i64 = phi2 %%41, %%82\n", t->name, t->a);
+        if (type == B2X_LOOP_V128)
+        {
+            b2x_put(g, "  %%62:v128 = vec.bin paddb %%61, %%%u imm 0\n", t->b);
+        }
+        else
+        {
+            b2x_put(g, "  %%62:%s = %s %%61, %%%u\n", t->name, real ? "fadd" : "add", t->b);
+        }
+        b2x_put(g, "  %%72:ptr = ptradd %%71, %%47\n  %%82:i64 = add %%81, %%42\n  store %%71, %%61 align 1 alias 0\n");
+        b2x_put(g, "  %%83:i64 = shl %%81, %%42\n  %%84:ptr = ptradd %%46, %%83\n  store %%84, %%63 align 1 alias 0\n");
+        b2x_loop_step(g, crowd);
+        b2x_put(g, "  %%60:i1 = icmp ule %%64, %%43\n  cond_br %%60, bb1, bb2\nbb2:\n");
+        b2x_loop_close(g, b2x_loop_result(g, type, 61u, 100u), 81u, crowd);
+    }
+}
+
+// Loops that read a variable's next value again in the block that computes it: on the left, on the right and in a store.
+static void b2x_gen_loop_news(B2xGen* g)
+{
+    for (uint32_t n = 0u; n < B2X_LOOP_I128 * 2u; n += 1u)
+    {
+        const uint32_t type = n / 2u;
+        const B2xLoopType* const t = &b2x_loop_types[type];
+        const enum B2xCrowd crowd = n % 2u != 0u ? t->crowd : B2X_CROWD_NONE;
+        const char* const add = type >= B2X_LOOP_F32 ? "fadd" : "add";
+        const char* const mix = type >= B2X_LOOP_F32 ? "fsub" : "xor";
+        char name[48];
+        snprintf(name, sizeof(name), "read_new_%s", t->name);
+        b2x_loop_open(g, name, t->params, t->rows, crowd);
+        b2x_put(g, "  %%44:ptr = symaddr @big\n  %%45:i64 = iconst 16\n");
+        b2x_loop_phis(g, crowd);
+        b2x_put(g, "  %%61:%s = phi2 %%%u, %%62\n  %%71:%s = phi2 %%%u, %%72\n  %%81:ptr = phi2 %%44, %%82\n", t->name, t->a, t->name, t->b);
+        b2x_put(g, "  %%62:%s = %s %%61, %%%u\n  %%73:%s = %s %%71, %%62\n  %%74:%s = %s %%62, %%73\n  %%72:%s = %s %%73, %%74\n", t->name, add, t->b, t->name, mix, t->name, add, t->name, mix);
+        b2x_put(g, "  %%82:ptr = ptradd %%81, %%45\n  store %%81, %%62 align 1 alias 0\n  store %%82, %%74 align 1 alias 0\n");
+        b2x_loop_step(g, crowd);
+        b2x_put(g, "  %%60:i1 = icmp ule %%64, %%43\n  cond_br %%60, bb1, bb2\nbb2:\n");
+        b2x_loop_close(g, b2x_loop_result(g, type, 61u, 100u), b2x_loop_result(g, type, 71u, 116u), crowd);
+    }
+}
+
 // Loops whose last branch reads the old value of what the block changes.
 static void b2x_gen_loop_ends(B2xGen* g)
 {
@@ -329,19 +385,34 @@ static void b2x_gen_loop_ends(B2xGen* g)
                     b2x_loop_close(g, b2x_loop_result(g, t, 61u, 100u), 1u, crowd);
                 }
             }
-            // Bits in common, of a value that moves down and one that fills up.
-            if (t >= 2u)
+            // Bits in common, of a value that moves down and one that fills up, compared with 0 from either side.
+            for (uint32_t side = 0u; side < 2u && t >= 2u; side += 1u)
             {
-                snprintf(name, sizeof(name), "old_bits_%s", ty);
+                snprintf(name, sizeof(name), "old_bits_%s%s", ty, side != 0u ? "_right" : "");
                 b2x_loop_open(g, name, b2x_loop_types[t].params, "", crowd);
                 b2x_put(g, "  %%45:%s = iconst 1\n  %%46:%s = iconst 0\n", ty, ty);
                 b2x_loop_phis(g, crowd);
                 b2x_put(g, "  %%61:%s = phi2 %%0, %%62\n  %%71:%s = phi2 %%1, %%72\n  %%62:%s = lshr %%61, %%45\n  %%72:%s = or %%71, %%45\n", ty, ty, ty, ty);
                 b2x_loop_step(g, crowd);
-                b2x_put(g, "  %%65:%s = and %%61, %%71\n  %%60:i1 = icmp ne %%65, %%46\n  cond_br %%60, bb1, bb2\nbb2:\n", ty);
+                b2x_put(g, "  %%65:%s = and %%61, %%71\n  %%60:i1 = icmp ne %%%u, %%%u\n  cond_br %%60, bb1, bb2\nbb2:\n", ty, side == 0u ? 65u : 46u, side == 0u ? 46u : 65u);
                 const uint32_t first = b2x_loop_result(g, t, 61u, 100u);
                 b2x_loop_close(g, first, b2x_loop_result(g, t, 71u, 116u), crowd);
             }
+        }
+        // A floating comparison, with the old value on either side.
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            const char* const ty = k < 2u ? "f32" : "f64";
+            const bool right = k % 2u != 0u;
+            char name[48];
+            snprintf(name, sizeof(name), "old_%s_%s", right ? "greater" : "less", ty);
+            b2x_loop_open(g, name, "i64, i64, i64", "", crowd != B2X_CROWD_NONE ? B2X_CROWD_REALS : B2X_CROWD_NONE);
+            b2x_put(g, "  %%44:%s = sitofp %%43\n  %%45:%s = sitofp %%41\n  %%46:%s = sitofp %%40\n", ty, ty, ty);
+            b2x_loop_phis(g, crowd != B2X_CROWD_NONE ? B2X_CROWD_REALS : B2X_CROWD_NONE);
+            b2x_put(g, "  %%61:%s = phi2 %%46, %%62\n  %%62:%s = fadd %%61, %%45\n", ty, ty);
+            b2x_loop_step(g, crowd != B2X_CROWD_NONE ? B2X_CROWD_REALS : B2X_CROWD_NONE);
+            b2x_put(g, "  %%60:i1 = fcmp %s %%%u, %%%u\n  cond_br %%60, bb1, bb2\nbb2:\n", right ? "ogt" : "olt", right ? 44u : 61u, right ? 61u : 44u);
+            b2x_loop_close(g, b2x_loop_result(g, k < 2u ? B2X_LOOP_F32 : B2X_LOOP_F32 + 1u, 61u, 100u), 1u, crowd != B2X_CROWD_NONE ? B2X_CROWD_REALS : B2X_CROWD_NONE);
         }
         // Behind the loop a jump on a constant, for which the crowd leaves no register.
         for (uint32_t k = 0u; k < 2u; k += 1u)
@@ -389,6 +460,107 @@ static void b2x_gen_home_phis(B2xGen* g)
     }
 }
 
+// Homes that no result depends on: %h0 only goes round the loop into itself, and %h2 is written behind its last read.
+static void b2x_gen_unread_homes(B2xGen* g)
+{
+    static const char* const types[6] = { "i8", "i16", "i32", "i64", "f32", "f64" };
+    for (uint32_t type = 0u; type < BUSTER_B2X_COUNT(types); type += 1u)
+    {
+        const char* const ty = types[type];
+        const bool real = type >= 4u;
+        const char* const make = real ? "sitofp" : type == 3u ? "bitcast" : "trunc";
+        const char* const add = real ? "fadd" : "add";
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "unread_home_%s", ty);
+        c->inputs = B2X_ANY;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [%s, %s, %s, i64]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty, ty);
+        b2x_put(g, "  %%3:i64 = iconst 3\n  %%4:i64 = iconst 1\n  %%5:i64 = and %%2, %%3\n  %%6:%s = %s %%0\n  %%7:%s = %s %%1\n  %%8:%s = %s %%6, %%7\n", ty, make, ty, make, ty, add);
+        b2x_put(g, "  home_write %%h0 = %%8\n  home_write %%h1 = %%6\n  home_write %%h2 = %%7\n  home_write %%h3 = %%5\n  br bb1\nbb1:\n");
+        b2x_put(g, "  %%9:%s = %s %%h0, %%h1\n  %%10:%s = %s %%h1, %%h2\n  %%11:i64 = sub %%h3, %%4\n  %%12:i1 = icmp sgt %%h3, %%4\n", ty, add, ty, add);
+        b2x_put(g, "  home_write %%h0 = %%9\n  home_write %%h1 = %%10\n  home_write %%h3 = %%11\n  cond_br %%12, bb1, bb2\nbb2:\n  %%13:%s = bitcast %%h1\n  home_write %%h2 = %%13\n", ty);
+        b2x_put(g, "  ret %%%u\n}\n", b2x_loop_result(g, type, 13u, 100u));
+    }
+}
+
+// Homes that a loop reads above their only write, in each turn but the first: %h0 is alive into blocks in front of that write,
+// where one to ten other values are too: they may take its register if its interval starts too late.
+static void b2x_gen_late_homes(B2xGen* g)
+{
+    enum
+    {
+        MOST = 10,
+    };
+    for (uint32_t n = 0u; n < (B2X_LOOP_I128 - B2X_LOOP_I32) * MOST; n += 1u)
+    {
+        const uint32_t type = B2X_LOOP_I32 + n / MOST;
+        const uint32_t others = n % MOST + 1u;
+        const char* const ty = b2x_loop_types[type].name;
+        const bool real = type >= B2X_LOOP_F32;
+        const char* const make = real ? "sitofp" : type == B2X_LOOP_I32 ? "trunc" : "bitcast";
+        const char* const add = real ? "fadd" : "add";
+        const char* const mix = real ? "fsub" : "xor";
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "late_home_%s_%u", ty, others);
+        c->inputs = B2X_ANY;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [%s, i64, %s]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty);
+        b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n  %%7:%s = %s %%0\n  %%8:%s = %s %%1\n", ty, make, ty, make);
+        b2x_put(g, "  home_write %%h1 = %%3\n  home_write %%h2 = %%7\n  br bb1\nbb1:\n  %%19:%s = %s %%h2, %%7\n  %%20:%s = %s %%h2, %%8\n", ty, add, ty, mix);
+        for (uint32_t k = 1u; k < others; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = %s %%%u, %%%u\n", 20u + k, ty, k % 2u != 0u ? add : mix, 19u + k, 18u + k);
+        }
+        b2x_put(g, "  %%9:i1 = icmp ne %%h1, %%3\n  cond_br %%9, bb2, bb3\nbb2:\n  %%10:%s = %s %%h2, %%h0\n  home_write %%h2 = %%10\n  br bb3\nbb3:\n  %%40:%s = %s %%h2, %%20\n", ty, mix, ty, add);
+        for (uint32_t k = 1u; k < others; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = %s %%%u, %%%u\n", 40u + k, ty, k % 2u != 0u ? mix : add, 39u + k, 20u + k);
+        }
+        b2x_put(g, "  %%11:i64 = add %%h1, %%4\n  %%12:i1 = icmp ult %%h1, %%6\n  home_write %%h0 = %%20\n  home_write %%h1 = %%11\n  home_write %%h2 = %%%u\n  cond_br %%12, bb1, bb4\nbb4:\n  %%13:%s = bitcast %%h2\n",
+                39u + others, ty);
+        b2x_put(g, "  ret %%%u\n}\n", b2x_loop_result(g, type, 13u, 100u));
+    }
+}
+
+// Loops over 70 and 150 variables, more than a word of a set has bits, with a call in one block or with none.
+static void b2x_gen_many_variables(B2xGen* g)
+{
+    for (uint32_t n = 0u; n < 4u; n += 1u)
+    {
+        const uint32_t count = n < 2u ? 70u : 150u;
+        const bool calls = n % 2u != 0u;
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "loop_many_%u%s", count, calls ? "_call" : "");
+        c->inputs = B2X_LOOP;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name);
+        b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n");
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            b2x_put(g, k % 2u != 0u ? "  %%%u:i64 = iconst %u\n" : "  %%%u:i64 = add %%%u, %%%u\n", 1000u + k, k % 2u != 0u ? 1000u * k : k < 4u ? k / 2u : 998u + k, 1u);
+        }
+        b2x_put(g, "  br bb1\nbb1:\n  %%7:i64 = phi2 %%3, %%8\n");
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 1200u + k, 1000u + k, 1600u + k);
+        }
+        b2x_put(g, "  %%9:i64 = and %%7, %%4\n  %%10:i1 = icmp ne %%9, %%3\n  cond_br %%10, bb2, bb3\nbb2:\n");
+        b2x_put(g, calls ? "  %%11:i64 = call @h_ints(%%7, %%1200, %%1269, %%0, %%1264, %%1, %%1201, %%2, %%1210)\n" : "  %%11:i64 = sub %%1264, %%1269\n");
+        b2x_put(g, "  br bb4\nbb3:\n  %%12:i64 = xor %%1265, %%0\n  br bb4\nbb4:\n  %%13:i64 = phi2 %%11, %%12\n");
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = add %%%u, %%%u\n", 1400u + k, 1200u + k, 1200u + (k + 7u) % count);
+            b2x_put(g, "  %%%u:i64 = xor %%%u, %%%u\n", 1600u + k, 1400u + k, k == 9u ? 13u : 1200u + (k + 3u) % count);
+        }
+        b2x_put(g, "  %%8:i64 = add %%7, %%4\n  %%14:i1 = icmp ult %%7, %%6\n  cond_br %%14, bb1, bb5\nbb5:\n  %%15:i64 = iconst 31\n  %%1800:i64 = not %%13\n");
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = mul %%%u, %%15\n  %%%u:i64 = add %%%u, %%%u\n", 2000u + k, 1800u + k, 1801u + k, 2000u + k, 1600u + k);
+        }
+        b2x_put(g, "  ret %%%u\n}\n", 1800u + count);
+    }
+}
+
 // Loops with variables that all start from the same parameter, beside the crowd that starts from constants. So one block fills
 // registers with copies and spill slots with constants, which need a register of their own.
 static void b2x_gen_loop_starts(B2xGen* g)
@@ -425,7 +597,12 @@ static void b2x_gen_loops(B2xGen* g)
 {
     b2x_gen_loop_starts(g);
     b2x_gen_home_phis(g);
+    b2x_gen_unread_homes(g);
+    b2x_gen_late_homes(g);
+    b2x_gen_many_variables(g);
     b2x_gen_loop_updates(g);
     b2x_gen_loop_loads(g);
+    b2x_gen_loop_stores(g);
+    b2x_gen_loop_news(g);
     b2x_gen_loop_ends(g);
 }

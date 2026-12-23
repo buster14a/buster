@@ -2,8 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Twins of the generated functions that have phis (#5601). In X_homes, homes take the phis' place: each predecessor of a phi's
 // block writes the phi's argument to its home, and the rows that used the phi read the home, or a copy of it where the home
-// may have been written again. X_rebuilt is the SSA form that wf_opt_homes_to_ssa makes of X_homes for the vectorizers. Both
-// must do what X does. They are printed and parsed with the other functions, so whatever runs those runs these too.
+// may have been written again. One more home is written by every block and never read. X_rebuilt is the SSA form that
+// wf_opt_homes_to_ssa makes of X_homes for the vectorizers. Both must do what X does. They are printed and parsed with the other
+// functions, so whatever runs those runs these too.
 // wf_opt_b2_exec.c includes this file.
 #pragma once
 
@@ -138,11 +139,14 @@ static uint32_t b2x_twin_phi_arg(const WfOptFunc* fn, uint32_t i, uint32_t k)
     return fn->insts[i].op == WF_IR_OP_PHI ? fn->phi_args[wf_ir_aux_lo(fn->aux[i].imm_u64) + k] : k == 0u ? fn->insts[i].op0 : fn->insts[i].op1;
 }
 
-// Block P's writes, from TO on: to each home of each block that P leads to, its phi's argument. Returns how many.
+// Block P's writes, from TO on: to each home of each block that P leads to, its phi's argument, and to the last home, which
+// nothing reads, what the first one gets or has. That write comes first or last. Returns how many.
 static uint32_t b2x_twin_writes(B2xTwin* t, uint32_t p, WfOptHomeWrite* to)
 {
     const WfOptFunc* const fn = t->fn;
-    uint32_t count = 0u;
+    const uint32_t unread = (p & 1u) != 0u ? 0u : UINT32_MAX;
+    uint32_t first = t->rows;
+    uint32_t count = unread == 0u ? 1u : 0u;
     for (uint32_t s = 0u; s < fn->blocks[p].succ_count; s += 1u)
     {
         const WfOptBlock* const b = &fn->blocks[fn->succs[fn->blocks[p].succ_off + s]];
@@ -154,12 +158,14 @@ static uint32_t b2x_twin_writes(B2xTwin* t, uint32_t p, WfOptHomeWrite* to)
                 {
                     to[count].home = t->home[i];
                     to[count].val = b2x_twin_value(t, b2x_twin_phi_arg(fn, i, k), p, i * 4u + k);
+                    first = t->home[i] == 0u ? to[count].val : first;
                     count += 1u;
                 }
             }
         }
     }
-    return count;
+    to[unread == 0u ? 0u : count] = (WfOptHomeWrite){ t->homes, first };
+    return count + (unread == 0u ? 0u : 1u);
 }
 
 // Which phis get a home: those of a block that no other leads to twice, since the two edges could need two values.
@@ -214,9 +220,9 @@ static bool b2x_twin(const WfOptFunc* fn, uint64_t seed, WfOptIrArena* arena, Wf
         b2x_twin_homes(&t, work);
         ok = t.homes != 0u;
     }
-    to->home_count = t.homes;
+    to->home_count = t.homes + 1u;
     to->home_tys = (uint8_t*)b2x_twin_alloc(arena, t.homes, 1u, &ok);
-    to->home_writes = (WfOptHomeWrite*)b2x_twin_alloc(arena, (size_t)t.homes * (fn->pred_count + 1u), sizeof(WfOptHomeWrite), &ok);
+    to->home_writes = (WfOptHomeWrite*)b2x_twin_alloc(arena, (size_t)t.homes * (fn->pred_count + 1u) + nb, sizeof(WfOptHomeWrite), &ok);
     // The first walk finds the copies, the second numbers the rows, and the third writes them.
     for (uint32_t pass = 0u; pass < 3u && ok; pass += 1u)
     {
@@ -238,6 +244,7 @@ static bool b2x_twin(const WfOptFunc* fn, uint64_t seed, WfOptIrArena* arena, Wf
                 if (homed)
                 {
                     to->home_tys[t.home[i]] = fn->insts[i].ty;
+                    to->home_tys[t.homes] = to->home_tys[0];
                     inst->op = WF_IR_OP_BITCAST;
                     inst->op0 = t.rows + t.home[i];
                     inst->op1 = BUSTER_WF_IR_VAL_NONE;
