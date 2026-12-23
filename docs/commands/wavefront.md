@@ -1746,6 +1746,40 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   keyword) and skips a function whose keyword count differs (loops made by `goto`). The census and histograms for
   `sqlite3.c`, Lua, musl, RAD, the compiler's `main.c`, speedtest1 and Lua's scripts are in [the T3.1
   record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-t3-census-4969-2026-12-21).
+- <a id="homes-5601"></a>**Homes: the variables that several blocks use (`src/buster/compiler/c_wavefront_opt_ir.{h,c}`, #5601).** B1
+  makes no phis for them. Such a variable has one *home* for its whole life, and each block writes its homes at its end:
+  ```text
+  fn @sum(i32) -> i32 [leaf, loop_count=1] {
+  homes [i32, i32]
+  bb0:
+    %0:i32 = param 0
+    %1:i32 = iconst 0x0000000000000000
+    home_write %h0 = %0
+    home_write %h1 = %1
+    br bb1#0
+  bb1:
+    %4:i32 = iconst 0x0000000000000000
+    %5:i1 = icmp sgt %h0, %4
+    cond_br %5, bb2#0, bb3#0
+  ```
+  - **Numbers.** `%hN` is the value `inst_count + N`. `home_tys` has its type, and each block a range of `home_writes`, pairs
+    of a home and the value it gets.
+  - **Meaning.** All writes of a block happen together, at its exit: `home_write %h0 = %h1` with `home_write %h1 = %h0`
+    exchanges the two. The block's rows, its terminator too, read what the homes held before. A phi of the next block
+    reads what they hold after. A home that nothing has written yet is undefined.
+  - **Which variables have none** (`wf_opt_ssa_var_is_value`). One that is written once, in the entry block or by its own
+    declaration, is that value in every block. It isn't if a `case` or `goto` label stands in its scope behind the
+    declaration, since control can then get there without it.
+  - **In B2** a home has one register or spill slot. K-Match lets the operation that computes a value write it into the home at
+    once, if nothing reads the old value after that and no call follows. The other writes become a batch of `HOME_MOV`s in
+    front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
+    block changes the value gets a copy of the old one.
+  - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
+    first to its last place, and a variable's has stretches in between in which nobody needs it.
+  - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 2, the
+    first with homes, and refuses any other by its number. A stored structure that changes needs the next version. A static
+    assertion has the structures' sizes, and `wf_opt_test --ir` a stored dump, which must stay the same function.
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `src/buster/compiler/c_wavefront_opt_b2_verify.c`, #5834):**
   ```sh
   clang -std=c17 -O3 -march=native -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
@@ -1788,7 +1822,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     each.
   - **Borrowed registers (#5946).** An operation that needs more registers than are free saves one below the spill slots
     and gives it back after; a switch or a computed `goto`, after which nothing can, reads its operand from the slot
-    instead.
+    instead. A constant has none and is put into the second scratch slot for that.
   - **Narrow integers (#5947).** The bits of a register above an 8- or 16-bit value are undefined, and an `i1` is a byte
     that is 0 or 1. So the IR verifier refuses division, variable right shifts and conversions to floating point of fewer
     than 32 bits, a sign extension of an `i1`, arithmetic on one, and an address index of 32 bits. C's promotions never
@@ -1796,7 +1830,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
 - <a id="running-b2s-operations-5833"></a>**Running B2's operations (`src/buster/compiler/c_wavefront_opt_b2_interp.c`,
   `tools/wavefront/wf_opt_b2_exec.c`, #5833):**
   ```sh
-  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (4 s)
+  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (10 s)
   ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
   ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
@@ -1810,15 +1844,22 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **What the IR still tells it,** because the operation doesn't say: the types and classes of a call's arguments and of
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
-  - **`--exec`** generates about 5,400 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
+  - **`--exec`** generates about 6,600 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
     pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
     `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
     sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
     spilled pointer, 200 random functions with more live values than registers, 60 with more live vectors, and 102 loops
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
-    of boundary values. Every one must match, and B2's checker must accept it. Seven kinds of fault are then seeded one at
+    of boundary values. Every one must match, and B2's checker must accept it. Eight kinds of fault are then seeded one at
     a time, and some input must show each.
+  - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** 1,294 of these functions are loops of one block that update
+    a variable with every operation, type and order of operands, or whose last branch reads what the block changes: a
+    condition, a pointer or index that a load goes through, a switch's index. Each runs alone and among 20 other variables,
+    half of which start from one constant in pairs.
+  - **Twins with homes (`tools/wavefront/wf_opt_b2_exec_homes.c`, #5601):** each function with phis has a twin, `X_homes`, in
+    which [homes](#homes-5601) take their place, and another, `X_rebuilt`, that `wf_opt_homes_to_ssa` makes of that one. Both
+    must do what the function does, about 3,200 of them.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match. Nor may two `long double`s that differ in the exponent alone, though both are 0 as a `double`.
   - **Native code (`tools/wavefront/wf_opt_b2_native.c`, #6125):** `--exec` then puts each function through K-Emit and the
