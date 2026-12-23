@@ -277,6 +277,9 @@ struct WfVlUnit
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
 // offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
+// vla_scope.c has arrays of variable length (#5560): their storage, left in every way 20,000 times, and vla_types.c variably
+// modified types: sizes at run time, steps over arrays of such sizes, typedefs, casts and parameters. vla_align.c asks for more
+// alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
 // edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
 // optimizer borrows on the back edge (#6100).
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
@@ -292,7 +295,8 @@ struct WfVlUnit
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
-// programs link only if every call is expanded. All at every tile target.
+// programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
+// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -396,6 +400,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
     { "always_inline_needed", true },
+    { "always_inline_scope", true },
     { "addr_const", false },
     { "agg_copy", true },
     { "anon_member", false },
@@ -547,6 +552,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "vector_mul", true },
     { "wide", false },
     { "zero_fill", true },
+    { "vla_align", true },
+    { "vla_scope", true },
+    { "vla_types", true },
 };
 
 // ---------------------------------------------------------------------------
@@ -888,7 +896,7 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "int f(int i) { switch (i) { case 1 ... n: return 1; } return 0; }", "'n'", false },
     { "int f(int i) { enum { V = i }; return V; }", "'i'", false },
     { "int f(int i) { struct { int x : i; } s; return sizeof s; }", "'i'", false },
-    { "int f(int i) { static int a[i]; return sizeof a; }", "'i'", false },
+    { "int f(int i) { static int a[i]; return sizeof a; }", "automatic storage duration", false },
     { "int f(int i) { int a[4] = {[i] = 1}; return a[0]; }", "'i'", false },
     { "int f(int i) { int a[missing]; return i; }", "undeclared identifier 'missing'", false },
     { "enum { V = 1 || missing };", "undeclared identifier 'missing'", false },
@@ -951,6 +959,46 @@ static const WfVlRow wf_vl_computed_goto[] = {
     { "int f(int i) { int r = id(1) + ({ goto *(i ? &&a : &&b); 3; }); a: return r; b: return 9; }", NULL, true },
     { "int f(int i) { void* t[2] = {&&in, &&out}; int r = ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, true },
     { "enum { A, B }; int f(int i) { void* p = &&out; int r = id(1) + ({ switch (i) { case 0 ? A : B: goto *p; } 3; }); return r; out: return 9; }", NULL, true },
+};
+
+// Variably modified types where C has none, and jumps into their scopes (#5560).
+static const WfVlRow wf_vl_variable_array[] = {
+    { "void f(int n) { int a[n] = {1}; }", "cannot be initialized", false },
+    { "void f(int n) { static int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { static _Thread_local int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { extern int (*p)[n]; }", "no linkage", false },
+    { "void f(int n) { goto l; int a[n]; l:; a[0] = 1; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; int (*p)[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; typedef int T[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { if (n > 3) goto l; for (int a[n], i = 0; i < 2; i++) { l: a[0] = i; } }", "a jump into the scope", false },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else l:; goto l; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0:; int a[n]; default: a[0] = 1; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; case 2: a[0] = 1; } case 1:; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) for (int a[n], i = 0; i < 2; i++) case 1: a[0] = i; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; switch (n) { case 2: a[0] = 1; default:; } } case 1:; } }", NULL, true },
+    { "int f(int n) { int a[n]; a[0] = 1; return _Generic(a[0], default: 3, long: 4) + _Generic(a, long: 1, default: 2); }", NULL, true },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else goto l; l:; }", NULL, true },
+    { "void f(int n) { l:; int a[n]; a[0] = 0; if (n--) goto l; }", NULL, true },
+    { "int a[n];", "not a constant", false },
+    { "typedef int T[n];", "not a constant", false },
+    { "void f(int n) { struct { int a[n]; } s; }", "not a constant", false },
+    { "void f(int n) { static int b = sizeof(int[n]); }", "not a constant expression", false },
+    { "void f(int n) { switch (n) { case sizeof(int[n]):; } }", "not a constant", false },
+    { "void f(int n) { enum { A = sizeof(int[n]) }; }", "not a constant", false },
+    { "void f(int n) { _Static_assert(sizeof(int[n]) == 0, \"\"); }", "not a constant", false },
+    { "void f(double n) { int a[n]; }", "not an integer", false },
+    { "void f(int n) { int a[missing]; }", "undeclared identifier 'missing'", false },
+    { "int* f(int n) { return (int[n]){1}; }", "compound literal of variable length", false },
+    { "void f(int n) { int a[n]; a[0] = 1; int (*p)[n] = &a; p++; }", NULL, true },
+    { "void f(int n, int a[n][n]); void g(int n) { void h(int k, int b[k][k]); int a[n][n]; f(n, a); h(n, a); }", NULL, true },
+};
+
+// GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
+static const WfVlRow wf_vl_variable_limit[] = {
+    { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
+    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
+    { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
+    { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_paren_str[] = {
@@ -1749,6 +1797,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
     { "computed goto", BUSTER_WF_VL_ROWS(wf_vl_computed_goto), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "computed goto in a statement expression", .prefix = "int id(int);\n", .defines = "f:T" },
+    { "variable array", BUSTER_WF_VL_ROWS(wf_vl_variable_array), .prefix = "int n = 3;\n" },
+    { "variable array limit", BUSTER_WF_VL_ROWS(wf_vl_variable_limit), .clang = WF_VL_CLANG_ACCEPTS },
     // Malformed declarations in an old-style definition's list (#5859).
     { "kr_declarator", BUSTER_WF_VL_ROWS(wf_vl_old_style), .prefix = "int f(a, b) ", .suffix = " { return b; }\n", .standard = "-std=c17" },
     // Prototype parameter lists that can't be read (#5880, #5881).

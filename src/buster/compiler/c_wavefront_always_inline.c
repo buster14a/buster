@@ -360,6 +360,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
     const bool scalar_or_struct = !wf_ty_is_i128(ret) && !wf_ty_is_ldouble(ret) && !wf_ty_is_float128(ret);
     uint32_t flags = WF_AI_REFUSE;
     if (scalar_or_struct && (needed || d->tok_count <= BUSTER_WF_AI_MAX_TOKENS) && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_FLOAT)) == 0u && !eng->failed &&
+        d->fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT == 0u &&
         wf_ai_room(eng, d->tok_count + list + 128u) && st->param_used + BUSTER_WF_MAX_PARAMS + 16u <= BUSTER_WF_AI_MAX_PARAMS)
     {
         const uint32_t body = wf_ai_place_body(eng, d);
@@ -380,11 +381,14 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
             };
+            eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
             eng->tile = saved_tile;
             eng->last_ty_extra = saved_ex;
             f->nparams = (uint16_t)pr.nparams;
-            flags |= pr.is_variadic || eng->failed ? WF_AI_REFUSE : 0u;
+            // The sizes in its parameter list are computed at a call's entry (#5560).
+            flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
+            eng->vm_params = false;
         }
         else if ((flags & WF_AI_REFUSE) == 0u)
         {
@@ -720,7 +724,6 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     const uint32_t saved_label = eng->fn_epilogue_label;
     const int32_t saved_sret = eng->fn_sret_slot;
     const bool saved_jumps = eng->fn_return_jumps;
-    const uint32_t saved_cleanups = eng->cleanup_count;
     const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
     const uint32_t cls = is_struct ? wf_sysv_struct_class(eng, ty) : 0u;
     const uint32_t size = is_struct ? wf_type_byte_size(eng, ty) : 0u;
@@ -741,8 +744,12 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     eng->fn_ret_type = ty;
     eng->fn_epilogue_label = label;
     eng->fn_return_jumps = false;
-    eng->cleanup_count = 0u;
     wf_ai_statements(eng, base + 1u, end);
+    if (BUSTER_UNLIKELY(eng->cleanup_count > eng->cleanup_base))
+    {
+        // The body's end, which a return passes by, releases its arrays of variable length as each return did.
+        (void)wf_release_vlas_cold(eng, eng->cleanup_base, wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0));
+    }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)label));
     eng->push_bytes = saved_push_bytes;
     eng->stmt_expr = saved_stmt_expr;
@@ -750,7 +757,6 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     eng->fn_epilogue_label = saved_label;
     eng->fn_sret_slot = saved_sret;
     eng->fn_return_jumps = saved_jumps;
-    eng->cleanup_count = saved_cleanups;
     WfVal result;
     if (is_struct && cls == WF_SYSV_MEMORY)
     {
@@ -802,6 +808,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_req = eng->decl_req_align;
     const uint32_t saved_td = eng->spec_td_align;
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
+    const uint32_t saved_scopes = eng->cleanup_base;
+    const uint32_t saved_count = eng->cleanup_count;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
@@ -831,6 +839,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->fn_body_end = end;
     eng->pragma_pack = d->pack;
     eng->decl_cleanup_fn = 0u;
+    eng->cleanup_base = eng->cleanup_count;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
     eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
@@ -861,6 +870,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         result = wf_val_pack(call_dst, (uint32_t)result & 0xf0u, wf_val_type(result), wf_val_disp(result));
     }
 
+    if (BUSTER_UNLIKELY(eng->cleanup_count > saved_count))
+    {
+        result = wf_release_vlas_cold(eng, saved_count, result);
+    }
+
     st->depth -= 1u;
     while (eng->undo_count > saved_undo)
     {
@@ -880,6 +894,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->decl_req_align = saved_req;
     eng->spec_td_align = saved_td;
     eng->decl_cleanup_fn = saved_cleanup;
+    eng->cleanup_base = saved_scopes;
     eng->pragma_pack = saved_pack;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;

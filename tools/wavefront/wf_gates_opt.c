@@ -255,7 +255,7 @@ struct WfOptFallback
 };
 
 // The fixtures whose programs need calls expanded that the optimizing path doesn't expand yet (#6080).
-static const char* const wf_opt_unlinked[] = { "always_inline_c99", "always_inline_needed" };
+static const char* const wf_opt_unlinked[] = { "always_inline_c99", "always_inline_needed", "always_inline_scope" };
 
 static bool wf_opt_is_unlinked(const char* name, size_t len)
 {
@@ -295,6 +295,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
     { "vector_cast", 3u, "", 0u },
+    { "vla_align", 1u, "", 0u },
+    { "vla_scope", 16u, "", 0u },
+    { "vla_types", 35u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
@@ -1482,7 +1485,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 606u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 608u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.

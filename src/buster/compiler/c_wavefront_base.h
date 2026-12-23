@@ -1355,6 +1355,7 @@ enum WfSymKind
     WF_SYM_TYPEDEF = 7,
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
+    WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
 };
 
 typedef uint64_t WfBind;
@@ -2066,7 +2067,7 @@ struct WfSymAlias
 #define BUSTER_WF_IDENT_WEAK_BIT 0x8000u
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
-#define BUSTER_WF_MAX_CLEANUPS 32u
+#define BUSTER_WF_MAX_CLEANUPS 512u // C17 5.2.4.1 has 511 identifiers in one block
 // Declarations of one unit that gave a function `aligned` or raised its value (#5861).
 #define BUSTER_WF_MAX_FN_ALIGNS 1024u
 
@@ -2097,6 +2098,7 @@ struct WfCleanup
     uint32_t fn_id;
     uint32_t bdepth;
     uint32_t pos;
+    uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -2135,9 +2137,35 @@ struct WfArrayInfo
     uint32_t total_bytes;
     uint32_t elem_stride; // array stride or function-type signature index
     uint32_t elem_type;   // array element type or function-type return type
-    uint32_t elem_count;  // array element count or BUSTER_WF_FN_TYPE_MARK
+    uint32_t elem_count;  // array element count, BUSTER_WF_FN_TYPE_MARK or a variable length (wf_count_varies)
 };
 #define BUSTER_WF_FN_TYPE_MARK UINT32_C(0x80000000)
+
+// The element count of an array type whose size is known only at run time (#5560). The rest of the bits are the distance
+// below rbp of the frame slot that holds the array's size in bytes, or 1 while no code computes it: in a prototype, in an
+// operand that is not evaluated and in a parameter list that waits for its function's entry. total_bytes is 0, and so is
+// the elem_stride of an array of such arrays. As one of a declarator's dimensions, the slot holds the number of elements.
+#define BUSTER_WF_VLA_UNKNOWN (BUSTER_WF_FN_TYPE_MARK | 1u)
+
+static inline bool wf_count_varies(uint32_t count)
+{
+    return count > BUSTER_WF_FN_TYPE_MARK;
+}
+
+static inline uint32_t wf_count_of_slot(int32_t slot)
+{
+    return BUSTER_WF_FN_TYPE_MARK | (0u - (uint32_t)slot);
+}
+
+// The slot of a variable count, or 0 for BUSTER_WF_VLA_UNKNOWN.
+static inline int32_t wf_count_slot(uint32_t count)
+{
+    return count == BUSTER_WF_VLA_UNKNOWN ? 0 : (int32_t)(0u - (count & ~BUSTER_WF_FN_TYPE_MARK));
+}
+
+// Bits [12:31] of a function's flags are one more than the offset in the lazy token store of its parameter list and the
+// `)` behind it, if the function's entry has sizes in it to compute (C17 6.9.1p10).
+#define BUSTER_WF_FN_VM_LIST_SHIFT 12u
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
@@ -3082,15 +3110,24 @@ struct WfEngine
     uint32_t sec_obj_count;
     WfInitFn init_fns[BUSTER_WF_MAX_INIT_FNS];
     WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
-    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the end of the
-    // function's body (for the labels of gotos), and the frame slot that keeps a return value across the calls.
+    // Per function: variables with the cleanup attribute and arrays of variable length whose scope is open, innermost last
+    // (#5572, #5560), the first of them in the function whose body is being lowered (an always_inline one's follow its
+    // caller's), and the frame slot that keeps a return value across the calls.
     uint32_t cleanup_count;
-    uint32_t cleanup_body_e;
+    uint32_t cleanup_base;
     // For the jumps out of a statement expression (#6051): 0 and NULL between functions, so only a unit's start sets them.
     uint32_t push_bytes; // what wf_call_save_regs_cold has pushed and not popped yet
     const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
+    // Arrays of variable length (#5560). While vm_eval is set, reading a declarator emits the code that computes its
+    // variable sizes, which keeps the registers of vm_live.
+    bool vm_eval;
+    bool vm_effects; // a parameter's size that is not constant has a side effect
+    bool vm_params;  // a parameter list has a size that its function's entry computes
+    bool vm_types;   // a type of variable size was made: buster-wf-opt leaves its function to -O0
+    uint32_t vm_live;
+    uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
     // largest entry of a name is its alignment and dropping a unit's entries restores the preamble's (the count is in

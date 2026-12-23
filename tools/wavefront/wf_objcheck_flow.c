@@ -508,15 +508,17 @@ static void oc_store(Oc* c, OcFlow* w, OcState* s, const WfObjInsn* in, OcVal at
     {
         const bool saved = v.kind == OC_VAL_ENTRY && v.id < 16u && ((BUSTER_OC_CALLEE_SAVED >> v.id) & 1u) != 0u && v.off == 0;
         const bool stack = oc_is_stack(v) && (oc_same(v, s->reg[BUSTER_OC_RSP]) || oc_same(v, s->reg[BUSTER_OC_RBP]));
+        // A stack pointer below an array of variable length, of which only the remainder is known.
+        const bool below = v.kind == OC_VAL_ANY && v.mod < 16u && oc_same(v, s->reg[BUSTER_OC_RSP]);
         oc_kill_slots(s, at, (int64_t)bytes);
-        if (bytes == 8u && (saved || stack || v.kind == OC_VAL_RET))
+        if (bytes == 8u && (saved || stack || below || v.kind == OC_VAL_RET))
         {
             if (s->slots < BUSTER_OC_SLOTS)
             {
                 s->slot[s->slots] = (OcSlot){ .at = at, .val = v };
                 s->slots += 1u;
             }
-            else
+            else if (!below)
             {
                 oc_flow_fallback(w, "it saves too many stack pointers and registers");
             }

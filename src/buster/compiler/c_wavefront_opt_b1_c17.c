@@ -936,9 +936,9 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
             else
             {
                 const bool is_rt = wf_b1d_extent_is_runtime(fc, kinds, datas, es, ee);
-                if (is_rt && nd != 0u)
+                if (d.is_vla || (is_rt && nd != 0u))
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an array whose inner extent is not constant");
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an array of variable length with more than one extent");
                 }
                 if (is_rt && nd == 0u)
                 {
