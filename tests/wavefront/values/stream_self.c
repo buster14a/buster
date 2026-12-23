@@ -3,7 +3,8 @@
 // File-scope objects that their own initializers name, longer than a tile (#6178): of unknown and known size, with and
 // without external linkage, a struct, and a list whose elements also name compound literals. ss_replaced's later
 // elements replace addresses in the object and in its literals, whose relocations are looked up in their own object
-// alone (#6179).
+// alone (#6179); ss_long_replaced does the same past a tile. The ss_size_* objects were declared without a size before, so
+// `sizeof` in the initializer needs the type that the definition completes.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -68,10 +69,43 @@ SsPair* ss_replaced[] = {
     [1] = 0,
 };
 
+#define OA_ELEMENT(i) &(SsPair){ &ss_x, &(int32_t){ i }, .a = &ss_y }
+SsPair* ss_long_replaced[] = {
+#include "open_array_rows.h"
+    [1] = &(SsPair){ .b = &ss_x, .b = &(int32_t){ 7 }, .a = &ss_x, .a = 0 },
+    [2] = 0,
+    [8191] = &(SsPair){ &ss_y, &ss_x },
+};
+#undef OA_ELEMENT
+
+typedef uint64_t SsOpen[];
+extern uint64_t ss_size_short[];
+extern uint64_t ss_size_rows[][3];
+extern SsOpen ss_size_typedef;
+extern _Thread_local uint64_t ss_size_thread[];
+extern uint64_t ss_size_long[];
+extern void* ss_size_pointers[];
+uint64_t ss_size_short[8] = { sizeof ss_size_short, sizeof ss_size_short / sizeof *ss_size_short };
+uint64_t ss_size_rows[2][3] = { { sizeof ss_size_rows }, { sizeof ss_size_rows[0], sizeof ss_size_rows } };
+uint64_t ss_size_typedef[5] = { 1, sizeof ss_size_typedef };
+_Thread_local uint64_t ss_size_thread[4] = { sizeof ss_size_thread };
+#define OA_ELEMENT(i) sizeof ss_size_long + (i)
+uint64_t ss_size_long[8193] = {
+#include "open_array_rows.h"
+    sizeof ss_size_long / sizeof ss_size_long[0]
+};
+#undef OA_ELEMENT
+#define OA_ELEMENT(i) &ss_size_pointers[i]
+void* ss_size_pointers[8200] = {
+#include "open_array_rows.h"
+    (void*)sizeof ss_size_pointers
+};
+#undef OA_ELEMENT
+
 // How many elements of the long objects are wrong, then ss_replaced's values.
 uint32_t ss_values(int64_t* out)
 {
-    int64_t wrong[4] = { 0 };
+    int64_t wrong[7] = { 0 };
     uint32_t count = 0u;
     for (int32_t i = 0; i < 8192; i += 1)
     {
@@ -79,8 +113,14 @@ uint32_t ss_values(int64_t* out)
         wrong[1] += ss_sized[i] != &ss_sized[8191 - i];
         wrong[2] += ss_list[i].next != &ss_list[i + 1] || *ss_list[i].value != i || ss_list[i].size != sizeof(SsNode);
         wrong[3] += ss_struct.items[i] != &ss_struct.items[i];
+        if (i > 2 && i < 8191)
+        {
+            wrong[4] += ss_long_replaced[i]->a != &ss_y || *ss_long_replaced[i]->b != i;
+        }
+        wrong[5] += ss_size_long[i] != sizeof(ss_size_long) + (uint32_t)i;
+        wrong[6] += ss_size_pointers[i] != &ss_size_pointers[i];
     }
-    for (; count < 4u; count += 1u)
+    for (; count < 7u; count += 1u)
     {
         out[count] = wrong[count];
     }
@@ -93,5 +133,17 @@ uint32_t ss_values(int64_t* out)
     out[count++] = ss_replaced[1] == NULL;
     out[count++] = ss_replaced[2]->a == NULL;
     out[count++] = *ss_replaced[2]->b;
+    out[count++] = ss_long_replaced[1]->a == NULL && *ss_long_replaced[1]->b == 7;
+    out[count++] = ss_long_replaced[2] == NULL;
+    out[count++] = ss_long_replaced[8191]->a == &ss_y && ss_long_replaced[8191]->b == &ss_x;
+    out[count++] = (int64_t)ss_size_short[0];
+    out[count++] = (int64_t)ss_size_short[1];
+    out[count++] = (int64_t)ss_size_rows[0][0];
+    out[count++] = (int64_t)ss_size_rows[1][0];
+    out[count++] = (int64_t)ss_size_rows[1][1];
+    out[count++] = (int64_t)ss_size_typedef[1];
+    out[count++] = (int64_t)ss_size_thread[0];
+    out[count++] = (int64_t)ss_size_long[8192];
+    out[count++] = (int64_t)(uintptr_t)ss_size_pointers[8192];
     return count;
 }

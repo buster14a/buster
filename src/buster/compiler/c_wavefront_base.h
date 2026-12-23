@@ -5736,6 +5736,7 @@ struct WfCensus
     uint32_t seed_skip;
     uint8_t seeded_kind;
 
+    uint64_t data_reloc_seen; // the relocations looked at for an earlier one at an offset (#6179)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

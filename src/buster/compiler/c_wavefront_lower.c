@@ -32705,6 +32705,23 @@ static uint32_t wf_parse_decl_item_cold(
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* item, uint32_t flags);
 
+// Binds a file-scope object with an initializer before the initializer is read, where the object is in scope (C17
+// 6.2.1p7). An earlier declaration's binding stays, unless it is of an array of unknown size that this one completes:
+// `extern int a[]; int a[4] = { sizeof a };` (6.2.7p4).
+BUSTER_WF_COLD
+static void wf_bind_before_init_cold(WfEngine* eng, uint32_t name_id, uint8_t kind, uint32_t ty)
+{
+    const WfBind before = eng->binds[name_id];
+    const uint32_t before_ty = wf_val_type(before);
+    const bool open = (before_ty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(before_ty) != 0u &&
+                      eng->arr_info[wf_ty_arr_id(before_ty)].elem_count == 0u;
+    const bool complete = (ty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, ty) != 0u;
+    if (before == 0u || (open && complete))
+    {
+        wf_set_bind(eng, name_id, wf_bind_sym(kind, ty));
+    }
+}
+
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, uint32_t name_id, uint32_t first_ty, uint32_t spec_ty, uint32_t flags)
@@ -32847,11 +32864,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             uint32_t sym_off = 0u;
             uint32_t written = 0u;
             const uint8_t stype = is_tls ? STT_TLS : STT_OBJECT;
-            if (eng->binds[cur_name] == 0u)
-            {
-                // A static initializer may take the address (and members) of the object being defined.
-                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
-            }
+            wf_bind_before_init_cold(eng, cur_name, is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty);
             if (is_tls)
             {
                 const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, gty, obj_req, &eng->tdata_align);
@@ -34848,11 +34861,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
-                        if (eng->binds[cur_name] == 0u)
-                        {
-                            // As in wf_lower_global_decl_slow: the object is in scope in its own initializer.
-                            wf_set_bind(eng, cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
-                        }
+                        wf_bind_before_init_cold(eng, cur_name, WF_SYM_GLOBAL_DATA, gty);
                         eng->stream_init_lead = 0u;
                         result = wf_stream_init_continue_cold(eng, p, false);
                     }

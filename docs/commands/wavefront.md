@@ -987,11 +987,14 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     objects in it name compound literals, which C17 6.7.9p4 forbids and gcc and clang refuse: that is wavefront's own
     extension, checked against values written in the fixture, and no conformance result.
   - `stream_self.c` ([#6178](https://github.com/buster14a/buster/issues/6178)): initializers longer than a tile that
-    name their own object, which `wf_try_begin_stream_init_cold` now binds first, as `wf_lower_global_decl_slow` does.
+    name their own object, which `wf_try_begin_stream_init_cold` now binds first, as `wf_lower_global_decl_slow` does
+    (`wf_bind_before_init_cold`). Both also complete an earlier `extern T a[];` there: `sizeof a` in the initializer of
+    `T a[8]` read 0.
     They name it by its symbol, since where it lies isn't known until it ends. `ss_replaced` replaces elements that
     hold addresses: `wf_add_data_reloc_cold` looks for an earlier relocation up to `data_reloc_max_off`, which since [#6179](https://github.com/buster14a/buster/issues/6179) is
     the current object's own maximum. A compound literal starts with none, and the object that names it gets its own
-    back when the literal ends. Before, nearly every address in an array of literals searched the unit's whole table.
+    back when the literal ends. Before, nearly every address in an array of literals searched the unit's whole table;
+    `wf_driver --test` counts what is looked at (`wf_test_literal_relocs`).
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).
