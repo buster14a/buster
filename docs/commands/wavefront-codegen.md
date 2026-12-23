@@ -1,0 +1,218 @@
+# Wavefront: `-O0`'s generated code
+
+Unwinding, alignment, `always_inline`, switches, inline assembly and vectors in the code of `buster-wf-cc`. Part of
+[the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+
+## Unwinding and alignment
+
+Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
+clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
+`.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
+pushes; `sub rsp`) and epilogue (`leave; ret`), so each FDE moves CFA from `rsp+8` to `rbp+16` across `push rbp; mov
+rbp,rsp` and records the pushed registers after the push run. The FDE describes **call-site unwinding**: its body CFI
+row stays in effect through `leave; ret`, so it is not an asynchronous unwind description for arbitrary instruction
+addresses (for example, a sampling profiler in the epilogue). A C++ exception can then unwind through
+wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `unwind.c` with `unwind_main.cpp` covers
+the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
+callback (call-site unwinding, not asynchronous).
+
+**Requested alignment** (#5571): `_Alignas` and `aligned` (bare `aligned` asks for 16) raise a member's offset, not
+only its struct's alignment, also on a nested struct member and inside the specifiers; `#pragma pack` caps an
+explicit member alignment as clang does. An `aligned` typedef keeps its alignment in its binding's upper half
+(`wf_bind_typedef_cold`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
+Globals, static and thread-local objects go to `max(16, type alignment, request)` and raise their section's
+`sh_addralign` (`wf_obj_offset`). A local's slot is moved to its alignment; a function with a local aligned above 16
+realigns its frame when it ends (`wf_realign_frame_cold`): the prologue's 7-byte `sub rsp, imm32` becomes `jmp` to a
+stub after `leave; ret` and a 2-byte nop. The stub builds a second frame record at an aligned address below the
+callee-saved pushes (saved rbp and a copy of the return address), copies the stack-argument qwords beside it, moves
+rbp there and jumps back, using only r10 and r11. The epilogue starts with `mov rbp, [rbp]`. Both jumps are patched
+into the text after a flush at the function's end, so a long function whose prologue was already flushed gets the
+same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
+`DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
+a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
+variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+`tests/wavefront/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
+`uw_aligned` throws and walks through a realigned frame.
+
+**Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
+area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
+(`wf_call_align_stack_cold`), and loads the slot after the call; other calls keep their `sub` and `add`. `va_arg` rounds
+the overflow area's pointer to the type's alignment. In the callee the arguments start 16 bytes above rbp, so rbp is 16
+below a multiple of the largest parameter alignment, and `wf_local_align_slot_cold` places over-aligned locals from
+there. Only a local that needs more than the parameters do realigns the frame, whose record then goes 16 below such a
+multiple too, so that the copied arguments keep their alignment.
+
+**Results aligned above 16** (#6043): the caller's temporary for a result in memory is in its frame, at a multiple of 16. For
+a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rounds the address in `rdi` up at the call. The
+frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
+such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
+
+## Calls of `always_inline` functions are expanded where they stand (#5830)
+
+clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17
+`inline` definition without `extern` (6.7.4p7) has no other body to call: GCC's torture test `stdarg-4` doesn't link
+without the expansion. `c_wavefront_always_inline.c` has all of it.
+
+- **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
+  kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
+  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
+  attribute keeps its external definition.
+- **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
+  of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
+  the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
+  `return` is converted to the function's type. A struct or vector that is in the frame stays there, and one behind an
+  address is copied into it, since another operand's call may change the object before the value is used.
+- **An argument that is the parameter:** when the body assigns nothing and takes no address, a variable of the
+  parameter's type is bound as it is, if nothing in the caller takes its address. A vector's elements can be addressed
+  without a mark, so a vector is bound so only for a body that can reach no memory: no pointer parameter, no global and
+  no call but builtins and other such functions.
+- **What is expanded:** a body of at most one statement and 32 tokens, and any body of a C17 inline definition, which has
+  nothing to call. The compiler lowers a body again at each call, which is nearly all that an expansion costs it: with
+  statements and 96 tokens, `lnk.c` took 2.6% longer to compile and radbin ran no faster. 88% of the calls that radbin
+  executes are to bodies of one `return`.
+- **What always stays a call:** a body with a `static` object, a label, `goto`, a `switch`, an `asm` statement, `__func__`,
+  `cleanup` or its own `va_start`; a variadic function, one with a size in its parameter list to compute on entry, and one that returns an `__int128` or a `long double`; one that is
+  being expanded already; and a call before the definition. A C17 inline definition that can't be expanded is called too,
+  as another unit may have its external definition; without one, the linker names it. A function whose address is taken
+  has its copy.
+- **Limits:** eight levels, 256 body tokens for one outermost call, nested ones included (BLAKE3's portable rounds would hold
+  56 copies of one function; 16,384 where nothing can be called), 65,536 for one function, and 512 expansions in a unit of
+  bodies that define a type, since each makes a new one. Past a limit the call is a call. All of this depends on the
+  function and the definitions before it, so objects are the same at every tile target.
+- **Reading a function** happens once a unit, at its first call: first its tokens' kinds, which decide most, then its
+  parameters and names. The intrinsics' headers define 4,104 of these functions and radbin calls 64 of them, so a
+  definition costs one flag, and the first call lists their names for a look through 16 at a time.
+- **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
+- **Above `-O0`** ([#6080](https://github.com/buster14a/buster/issues/6080)) the expansion serves the functions that take
+  `-O0`'s code there. The bodies come from the optimizer's store, where all of a unit's are by the time the first function is
+  lowered, so one behind its caller is expanded too, as clang does. The optimizing path itself has no inliner yet
+  ([#6090](https://github.com/buster14a/buster/issues/6090)) and calls these functions. Where that leaves a call with nothing
+  to call, of a C17 inline definition whose body can be expanded, the calling function takes `-O0`'s code. The pass that
+  checks each function first finds these calls (`wf_ai_note_needed`), those in code that never runs included. It expands
+  nothing itself: each called body is checked once, on its own.
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values` ([the code fixtures](wavefront-fixtures-code.md)).
+
+## Instructions outside baseline x86-64 (#5981)
+
+`buster-wf-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
+that only where the source asks for one, by inline assembly or a `__builtin_ia32_*` intrinsic. One exception is left: a
+16-byte `__atomic_compare_exchange_n` is `cmpxchg16b` without `-mcx16`
+([#6000](https://github.com/buster14a/buster/issues/6000)). What the baseline has no instruction for is a sequence of the
+ones it has (`c_wavefront_c17_cold.c`):
+
+| Operation | Instead of | Sequence |
+| --- | --- | --- |
+| 32-bit lane `*` | `pmulld` (SSE4.1) | two `pmuludq`, for even and odd lanes, and their low halves |
+| 64-bit lane `==`, `!=` | `pcmpeqq` (SSE4.1) | `pcmpeqd` of both halves |
+| 64-bit lane `<`, `<=`, `>`, `>=` | `pcmpgtq` (SSE4.2) | `pcmpgtd` of the high halves, or the borrow of `psubq` where they are equal |
+| `__builtin_popcount`, `l`, `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
+| `__builtin_floor`, `__builtin_ceil` | `roundsd` (SSE4.1) | truncation through a 64-bit integer below 2^52, corrected by 1, with `x`'s sign; a signaling NaN becomes quiet and raises `FE_INVALID` |
+
+- The population count saves its scratch register: an assignment's or a shift's value can be live in `r11`.
+- With `buster-wf-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
+  operations have one sequence for every target.
+- The value fixture `baseline_isa.c` compares all of them with clang.
+
+## Casts and wide lanes of GNU C vectors (#6038)
+
+A vector is an object in memory in `-O0`'s code, so a cast between a vector and an integer of its size moves bits between a
+register and a frame slot (`wf_emit_vec_cast_cold`); an operand already in memory, `__int128` included, only changes its type.
+A cast to or from anything else (another size, a pointer, a floating type, `_Bool`, a structure) is refused, as gcc does; clang
+accepts only `_Bool` from a one-byte vector. A static object takes the integer's value in the same way, also where the vector is an array's
+element or a member without braces; values that need more than 64 bits wait for
+[#6011](https://github.com/buster14a/buster/issues/6011). There `wf_vec_static_check_cold` refuses the same casts, and also
+arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant evaluator would carry from lane to lane.
+
+`++` and `--` on a vector add or take one in every lane, as gcc does; clang refuses them in C. Lanes of 16 bytes (`__int128`,
+`long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane
+(`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
+`tests/wavefront/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
+
+## Switch dispatch: jump tables (#5744)
+
+`wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`) emits a `switch` with at least 48 cases whose values span at
+most 10 times the values its cases cover (a `case a ... b` range covers its span), and at most 4,096 values, as a bounds
+check and a jump through a table of 32-bit entries in `.text` right after the `jmp *%rax`. Every other switch keeps the
+linear `cmp`/`je` chain. Each entry is a raw 4-byte mop flagged as a branch, so the tile's label resolution writes it
+as the case label minus the entry's own end: no relocation, no `.rodata`. The dispatch is `sub $lo` (`movabs` through
+`r11` when a 64-bit `lo` needs it), `cmp $(n-1)`, `ja default`, `lea table+4(%rip),%r11`, `lea (%r11,%rax,4),%r11`,
+`movslq -4(%r11),%rax`, `add %r11,%rax`, `jmp *%rax`. A value two cases hold goes to the first, as in the chain. The
+value fixture `switch_table.c` covers each edge of the rule and every selector width. The census reads each entry as
+an edge to its label, as it read the chain's `je`.
+
+The 48-case floor is measured on the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/switch-jump-tables-2026-12-21)):
+with the issue's floor of 4, speedtest1 gained as much but radbin lost 1.5% of its cycles to 12% more mispredicts, in
+the loops after RAD's ~40-value DWARF form switch. The likely reason: a chain's taken `je` tells the branch history
+which value matched, the table's one `jmp` only which label, and that switch's values share labels.
+
+## Inline assembly templates (#5574)
+
+`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (the empty one
+(below), `pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87
+`fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
+assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
+`wf_fail_file_scope_asm_cold`; neither writes an object.
+
+Each template is matched whole (after collapsing whitespace), never by prefix or substring, and only with the
+operand count, constraint strings and operand types its bytes were written for (`wf_asm_shape_cold`,
+`wf_asm_op_class_cold`): the atomics take 32- or 64-bit integers or pointers of one size, `lock ; incl`/`decl`
+32-bit and `incq`/`decq` 64-bit, `bsr` and `mov %%fs:0` 64-bit, the SSE forms floats or doubles as their mnemonic
+says. `syscall` takes at most one `"=a"` output and the inputs `"a"`, `"D"`, `"S"`, `"d"`, then `"r"` register
+variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `"+a"`, `"=b"` (or `"=r"` in clang's
+`<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
+input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
+refused, and so are `asm goto` and a statement whose operand lists don't parse. Until this matching, musl's
+`a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
+left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
+`pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
+every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
+paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
+`cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
+spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
+`long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
+an operand).
+
+**The empty template** (#5856) has no instruction, so its statement does what its operands ask for
+(`wf_lower_empty_asm_cold`): it evaluates the outputs' objects, then the inputs, each once and in the order written,
+and then stores the tied values, so crossed ties read every input first. A `"+"` operand is tied to itself, a memory
+operand stays in place with its address evaluated, and clobbers do nothing more at `-O0`. A plain
+variable in a register of its own, or a local that isn't `volatile`, and a constant need no code when they aren't
+tied, so musl's barriers keep their bytes; a file-scope or static variable in a register operand is read, since its
+name doesn't record `volatile` (#5862).
+
+- **Constraints:** `r`, `q`, `Q`, `R`; `a`, `b`, `c`, `d`, `S`, `D`; `x`, `v`; `t`; `m`, `o`; `i`, `n` (inputs);
+  `g`, `X`; any mix of them, `&`, and alternatives (`"+r,m"`) on operands that aren't tied. An input is tied by the
+  output's number or `[name]`, or by naming the same single register (`"=a"(x) : "a"(y)`).
+- **Tied values:** an integer or pointer is truncated or **zero-extended** to its output's width whatever its sign, as
+  gcc and clang do at `-O0` (gcc leaves the upper bits of a narrow *rvalue* unspecified; the engine follows clang). A
+  `_Bool` output takes the low byte. A floating, `__int128`, struct, union or vector value needs an output of its own
+  type (`__int128` also truncates to an integer). A bit-field output keeps its width's low bits.
+- **An output with no tied input** has an unspecified value in C: its object is evaluated and keeps its old value.
+- **Refused:** the forms where gcc and clang differ or one refuses (a floating value tied to another type, a
+  `__int128` output of a narrower input, a signed bit-field or a register variable as a tied input, `"=m"` tied to
+  another object, alternatives with a tie), an output that reads a register (`"=a"(x)` alone, `"=r"` of a register
+  variable), a value its constraint can't hold, and every other constraint letter. A register variable is known by the
+  local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
+  refused in those forms too.
+
+`tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
+bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
+`gcc -O0`; the `values` suite compares it with clang and checks the refusals.
+
+## Aggregate zeroing through xmm15, copies through r11 (#5287)
+
+Zeroing of 16 to 504 bytes (`wf_emit_zero_slot_cold`) is `xorps xmm15, xmm15` and one SSE2 `movups` store per 16
+bytes, the last ending at the slot's end; 512 bytes and more keep `rep stosq`. `movups` is baseline x86-64 (no ISA
+flag); `xmm15` is caller-saved and the engine's floating-point code uses `xmm0`..`xmm7` only. The store is
+`WF_MOP_MOVUPS_STORE` in the encoder's `0F_DS` format (`REX 0F 11 ModRM disp`, with its disp8 and disp0 narrowing and
+the SIB fallback). Copies of 9 to 64 bytes (`wf_emit_rep_movsb_cold`) are 8-byte moves through `r11`, a 4-byte
+remainder moved alone and any other as an 8-byte move ending at the size; an `[rsp+disp]` operand (stack arguments)
+is raw bytes. A copy whose destination starts inside its source on the same base, or with an overlapping remainder
+ends inside it, and copies past 64 bytes keep `rep movsb`.
+
+Copies stay out of `xmm15`: the engine writes most aggregates field by field with 8-byte stores, and on Zen 5 a
+16-byte load spanning two of them doesn't forward. `radbin --rdi raddbg` (one thread, radbin built by the engine) ran
+16.4% slower with `movups` copies of 16 to 64 bytes, with `ls_bad_status2.stli_other` up from 53 M to 137 M; with these
+8-byte copies and `movups` zeroing it ran 3.8% to 4.9% faster than before (9700X, buster-performance
+`wavefront-5287-zero-copy-2026-12-21`).

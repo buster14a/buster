@@ -181,7 +181,7 @@ tables have 128 entries. But 101 (`AGG_STORE`) is never selected:
 | `VEC_MEM`, without a number yet | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
 | 101 `MASK_IN`, was `AGG_STORE` | A mask, its spill slot or a constant | Writes `k7` |
 
-- **`VEC_MEM`'s number** was to be 100, which `HOME_MOV` has now ([homes](commands/wavefront.md#homes-5601)). The stage
+- **`VEC_MEM`'s number** was to be 100, which `HOME_MOV` has now ([homes](commands/wavefront-optimizer.md#homes-5601)). The stage
   that adds `VEC_MEM` chooses another. 90 to 93 aren't free as they are: no C source makes their four rows, but B2 handles
   them.
 - **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first. A
@@ -227,7 +227,7 @@ bits.
 - **A wide constant** weighs what its uses weigh when K-RA picks what to evict. Today every constant weighs nothing, so
   a loop would load its table again on each turn.
 
-The same holds for a [home](commands/wavefront.md#homes-5601), which stands for a variable's phis: it has one type, so
+The same holds for a [home](commands/wavefront-optimizer.md#homes-5601), which stands for a variable's phis: it has one type, so
 one class, one width and one size of slot.
 
 ## Borrowing and edges
