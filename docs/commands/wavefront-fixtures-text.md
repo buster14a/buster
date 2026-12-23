@@ -163,6 +163,10 @@ Part of [the wavefront guide](wavefront.md).
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
   comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
   80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
+- `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
+  `#` in active and skipped groups, and in macro bodies and `#` operands.
+- Copies named `_blank` ([#5980](https://github.com/buster14a/buster/issues/5980)): the suite writes the `splice_*`, `hash_line` and
+  `open_string` units with blanks behind each splice's backslash and runs them with the same harnesses.
 - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
   backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
   bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
