@@ -9439,6 +9439,17 @@ static void wf_emit_wide_addr_cold(WfEngine* eng, uint8_t dst, uint8_t base, uin
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, dst, base != dst ? base : tmp, 0u, 0u, 0));
 }
 
+// Whether `lhs op= rhs` with an __int128 rhs needs the whole of it: a quotient and a remainder do, and a _Bool object of
+// type lty, which keeps whether the result is nonzero. Other integers keep low bits, which +, -, *, &, | and ^ take
+// from the operands' low bits. A shift's count is in them too, and pointers and floating objects have their own code.
+static inline bool wf_cassign_needs_i128(uint8_t kind, uint32_t lty)
+{
+    const bool divides = kind == WF_TOK_DIV_ASSIGN || kind == WF_TOK_MOD_ASSIGN;
+    const bool shifts = kind == WF_TOK_SHL_ASSIGN || kind == WF_TOK_SHR_ASSIGN;
+    return (lty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_float(lty) &&
+           (divides || (wf_ty_is_bool(lty) && kind != WF_TOK_ASSIGN && !shifts));
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -9477,8 +9488,18 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     }
     else
     {
+        if (BUSTER_UNLIKELY(wf_ty_is_i128(wf_val_type(rhs)) && wf_cassign_needs_i128(kind, lty)))
+        {
+            // The low bits of the operands don't give this result (#6060): the operation is done in 128 bits.
+            rhs = wf_emit_i128_cassign_value_cold(eng, kind, lhs, rhs);
+            kind = WF_TOK_ASSIGN;
+        }
         const uint32_t lsz = wf_ty_size_log2(lty);
-        const uint32_t rsz = lsz < 2u ? 2u : lsz;
+        // A _Bool object keeps whether the result is nonzero, so a 64-bit operand needs a 64-bit operation (#6060); the
+        // object's own 0 or 1 is zero-extended to 64 bits wherever it is.
+        const bool wide_bool = kind != WF_TOK_ASSIGN && wf_ty_is_bool(lty) && kind != WF_TOK_SHL_ASSIGN && kind != WF_TOK_SHR_ASSIGN &&
+                               wf_ty_size_log2(wf_ty_promote_bitfield(wf_val_type(rhs))) == 3u;
+        const uint32_t rsz = wide_bool ? 3u : (lsz < 2u ? 2u : lsz);
         const uint32_t rty = wf_ty_promote_bitfield(wf_val_type(rhs));
         uint8_t val_reg = dst_reg;
         if (lhs_lval && !lhs_stack && lhs_reg == val_reg)
@@ -9667,7 +9688,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
             }
             if (wf_ty_is_bool(lty))
             {
-                (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, wf_ty_scalar(2u, false), 0), lty, cur_reg);
+                (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, wf_ty_scalar(wide_bool ? 3u : 2u, false), 0), lty, cur_reg);
             }
             if (!lhs_lval)
             {

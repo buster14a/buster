@@ -1234,6 +1234,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     of a step and the load of a bit-field write no general register but their destination, and the conversions of an
     `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
     the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+  - `compound_wide.c` ([#6060](https://github.com/buster14a/buster/issues/6060)): `a op= b` with `b` wider than `a`. The
+    operation has the common type of both (C17 6.5.16.2p3), but its result's low bits are all an integer object keeps, and
+    `+`, `-`, `*`, `&`, `|` and `^` take those from the operands' low bits, so they stay at the object's width. `/=` and `%=`
+    don't: by an `__int128` they are done in 128 bits (`wf_cassign_needs_i128`). A `_Bool` object keeps whether the whole
+    result is nonzero, so its operation is as wide as `b`.
   - `deep_operand.c` ([#5852](https://github.com/buster14a/buster/issues/5852)): the same operands, and shifts, divisions,
     subscripts, structs, vectors and `__int128` values, with 0 to 12 others waiting to their left. The rule: a register that
     holds a live operand, or the address of a pending assignment target, is written only by its owner, and no value waits in
