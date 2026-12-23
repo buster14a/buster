@@ -354,6 +354,9 @@ cloned at `~/llm-memory` on the owner's computers:
   has the rules. Codex's automatic memories are not copied there.
 - Don't save what this repository records, and never save secrets.
 - After saving, run `~/llm-memory/bin/llm-memory sync` to share it.
+- Which model and effort suits which work:
+  `~/llm-memory/projects/buster-fast/model-picks-for-buster-work.md`
+  ([guide](docs/commands/llm-memory.md#choosing-a-model)).
 - A hook sets it up in the cloud ([guide](docs/commands/llm-memory.md)).
   Elsewhere, without `~/llm-memory`, skip this.
 
