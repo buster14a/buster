@@ -4413,6 +4413,29 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     return result;
 }
 
+#if BUSTER_WF_CXX
+// Takes the tokens that the compaction is about to drop, the later parts of joined ones, out of the runs' numbers.
+BUSTER_WF_PRESERVE_FE_COLD
+static void cxx_move_runs(WfEngine* eng, uint32_t start_count)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t at = start_count;
+    uint32_t dropped = 0u;
+    for (uint32_t i = 0u; i < eng->cxx.run_count; i += 1u)
+    {
+        CxxRun* const run = &eng->cxx.runs[i];
+        while (at < run->token)
+        {
+            const uint32_t left = run->token - at;
+            const uint64_t live = left >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << left) - 1u;
+            dropped += (uint32_t)_mm_popcnt_u64((uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + at)), _mm512_set1_epi8((char)WF_TOK_OTHER)) & live);
+            at += left < 64u ? left : 64u;
+        }
+        run->token -= dropped;
+    }
+}
+#endif
+
 BUSTER_WF_PRESERVE_FE_COLD
 static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
 {
@@ -4853,6 +4876,9 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
     if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole))
     {
         tile->exp_hole = false;
+#if BUSTER_WF_CXX
+        cxx_move_runs(eng, start_count);
+#endif
         wf_compact_skipped_cold(tile, start_count);
     }
 }
@@ -4922,6 +4948,9 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
         if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole))
         {
             tile->exp_hole = false;
+#if BUSTER_WF_CXX
+            cxx_move_runs(eng, start_count);
+#endif
             wf_compact_skipped_cold(tile, start_count);
         }
     }

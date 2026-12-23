@@ -8341,7 +8341,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     fr->hs_off = nhs_off;
                     fr->hs_len = nhs_len;
                     fr->inv_flags = tok.flags;
+#if BUSTER_WF_CXX
+                    fr->inv_src_off = rparen_tok.src_off; // the line of a __LINE__ out of the body, as clang has it
+#else
                     fr->inv_src_off = tok.src_off;
+#endif
                     fr->cur_body_i = 0u;
                     fr->va_gap_len = 0u;
                     fr->pending_space = false;
@@ -17130,8 +17134,9 @@ static uint64_t cxx_skip_blanks(const uint8_t* src, uint64_t p, uint64_t end)
     {
         const bool line_comment = src[p] == '/' && src[p + 1u] == '/';
         const bool comment = src[p] == '/' && src[p + 1u] == '*';
-        more = line_comment || comment || src[p] == ' ' || (src[p] >= '\t' && src[p] <= '\r');
-        p += line_comment || comment ? 2u : (more ? 1u : 0u);
+        const uint64_t spliced = wf_after_splices(src, p);
+        more = line_comment || comment || spliced != p || src[p] == ' ' || (src[p] >= '\t' && src[p] <= '\r');
+        p = spliced != p ? spliced : p + (line_comment || comment ? 2u : (more ? 1u : 0u));
         while ((line_comment || comment) && p < end && !(line_comment ? src[p] == '\n' : src[p] == '*' && src[p + 1u] == '/'))
         {
             p += 1u;
@@ -17141,25 +17146,44 @@ static uint64_t cxx_skip_blanks(const uint8_t* src, uint64_t p, uint64_t end)
     return p < end ? p : end;
 }
 
-// The start of the n-th token from the one at p on, over names and numbers alone. `end` when something else is between.
+// The start of the n-th token from the one at p on, over names, numbers and character constants alone. `end` when something
+// else is between.
 BUSTER_WF_COLD
 static uint64_t cxx_skip_words(const uint8_t* src, uint64_t p, uint32_t n, uint64_t end)
 {
     for (; n != 0u && p < end; n -= 1u)
     {
         const uint64_t start = p;
-        while (p < end && (wf_ident_char_lut[src[p]] != 0u || src[p] == '.' || src[p] == '$'))
+        const bool number = (uint8_t)(src[p] - '0') <= 9u || src[p] == '.';
+        bool more = true;
+        while (more && p < end)
         {
-            p += 1u;
+            const uint8_t c = src[p];
+            const bool sign = (c == '+' || c == '-') && number && p != start && ((src[p - 1u] | 0x20u) == 'e' || (src[p - 1u] | 0x20u) == 'p');
+            const bool quote = c == '\'' && !number;
+            const bool word = wf_ident_char_lut[c] != 0u || c == '.' || c == '$' || sign;
+            p += word ? 1u : 0u;
+            more = word || quote;
+            if (quote)
+            {
+                p += 1u;
+                while (p < end && src[p] != '\'' && src[p] != '\n')
+                {
+                    p += src[p] == '\\' ? 2u : 1u;
+                }
+                p += 1u;
+                more = p < end && src[p] == '_'; // a suffix
+            }
         }
         p = p != start ? cxx_skip_blanks(src, p, end) : end;
     }
     return p;
 }
 
-static inline bool cxx_token_has_place(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i)
+// Whether a token's data is its place in the current file.
+static inline bool cxx_token_has_place(const WfEngine* eng, uint8_t kind, uint32_t data)
 {
-    return (kinds[i] == WF_TOK_STR || (kinds[i] >= WF_TOK_LPAREN && kinds[i] <= WF_TOK_INC)) && datas[i] >= eng->cur_src_start && datas[i] < eng->cur_src_end;
+    return (kind == WF_TOK_STR || (kind >= WF_TOK_LPAREN && kind <= WF_TOK_INC)) && data >= eng->cur_src_start && data < eng->cur_src_end;
 }
 
 // Whether the identifier of that many bytes starts at p.
@@ -17168,41 +17192,56 @@ static inline bool cxx_is_name_at(const uint8_t* src, uint64_t p, const uint8_t*
     return src[p] == name[0] && memcmp(src + p, name, bytes) == 0 && wf_ident_char_lut[src[p + bytes]] == 0u;
 }
 
-// The place in the source of token i of the tile's n, a macro's name that intern recorded no place for. The nearest token
-// in front of it that has one, a punctuator or a string, leads to it over names and numbers; with a directive between the
-// two, the nearest behind it does. UINT32_MAX when both fail.
+// The place in the source of token i of n, a macro's name that intern recorded no place for. Token 0 is the tile's token
+// `base`, and the tile still has the ones in front of it. Over names and numbers the nearest token before that has a place, a
+// punctuator or a string, leads to it, or the start of its run does (CxxRun), or the nearest token behind. UINT32_MAX when
+// all fail.
 BUSTER_WF_COLD
-static uint32_t cxx_place_of(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint32_t n)
+static uint32_t cxx_place_of(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t base, uint32_t i, uint32_t n)
 {
     const uint8_t* const src = eng->src;
     const uint64_t end = eng->cur_src_end;
     const uint8_t* const name = wf_ident_ptr(eng, datas[i]);
     const uint32_t bytes = eng->ident_str_len[datas[i]];
-    uint64_t place = end;
-    uint32_t before = i;
-    while (before != 0u && i - before < 64u && (before == i || !cxx_token_has_place(eng, kinds, datas, before)))
+    const uint32_t token = base + i;
+    uint32_t run = eng->cxx.run_count;
+    while (run != 0u && eng->cxx.runs[run - 1u].token > token)
+    {
+        run -= 1u;
+    }
+    const uint32_t first = run != 0u ? eng->cxx.runs[run - 1u].token : base;
+    uint32_t before = token;
+    WfPpTok anchor = { 0 };
+    bool found = false;
+    while (before > first && token - before < 64u && !found)
     {
         before -= 1u;
+        anchor.kind = before < base ? eng->tile->kind[before] : kinds[before - base];
+        anchor.data = before < base ? eng->tile->data[before] : datas[before - base];
+        found = cxx_token_has_place(eng, anchor.kind, anchor.data);
     }
-    if (before != i && cxx_token_has_place(eng, kinds, datas, before))
+    uint64_t p = end;
+    if (found)
     {
-        uint64_t p = datas[before];
         uint8_t spelling[16];
-        const WfPpTok t = { .kind = kinds[before], .data = datas[before] };
-        p = kinds[before] == WF_TOK_STR ? wf_scan_string(src, p, eng->src_arena_cap) : p + wf_pp_spell_tok_cold(eng, &t, spelling, (uint32_t)sizeof(spelling) - 1u);
-        p = cxx_skip_words(src, cxx_skip_blanks(src, p, end), i - before - 1u, end);
-        place = p < end && cxx_is_name_at(src, p, name, bytes) ? p : end;
+        p = anchor.kind == WF_TOK_STR ? wf_scan_string(src, anchor.data, eng->src_arena_cap) : anchor.data + wf_pp_spell_tok_cold(eng, &anchor, spelling, (uint32_t)sizeof(spelling) - 1u);
+        p = cxx_skip_words(src, cxx_skip_blanks(src, p, end), token - before - 1u, end);
     }
+    else if (run != 0u && before == first)
+    {
+        p = cxx_skip_words(src, cxx_skip_blanks(src, eng->cxx.runs[run - 1u].place, end), token - first, end);
+    }
+    uint64_t place = p < end && cxx_is_name_at(src, p, name, bytes) ? p : end;
     uint32_t behind = i + 1u;
-    while (behind < n && behind - i < 64u && !cxx_token_has_place(eng, kinds, datas, behind))
+    while (behind < n && behind - i < 64u && !cxx_token_has_place(eng, kinds[behind], datas[behind]))
     {
         behind += 1u;
     }
-    if (place == end && behind < n && cxx_token_has_place(eng, kinds, datas, behind))
+    if (place == end && behind < n && cxx_token_has_place(eng, kinds[behind], datas[behind]))
     {
         const uint64_t stop = datas[behind];
         const uint64_t least = stop > eng->cur_src_start + 4096u ? stop - 4096u : eng->cur_src_start;
-        for (uint64_t p = stop; p > least && place == end;)
+        for (p = stop; p > least && place == end;)
         {
             p -= 1u;
             const bool starts = p == least || wf_ident_char_lut[src[p - 1u]] == 0u;
@@ -17210,6 +17249,29 @@ static uint32_t cxx_place_of(const WfEngine* eng, const uint8_t* kinds, const ui
         }
     }
     return place < end ? (uint32_t)place : UINT32_MAX;
+}
+
+// Whether the tile's token `last` stands on the line of the place `start`, in front of it. False when it has no place.
+BUSTER_WF_COLD
+static bool cxx_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t last, uint32_t start)
+{
+    const bool known = cxx_token_has_place(eng, kinds[last], datas[last]) && datas[last] >= start;
+    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start) == 0u;
+}
+
+// Whether the macro call whose name is token i of the tile's n, at `start` in the source, ends on the line on which it
+// starts. An object-like macro does, and one whose value takes the parentheses behind it ends with them.
+BUSTER_WF_COLD
+static bool cxx_call_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint32_t n, uint32_t start)
+{
+    uint32_t behind = i + 1u;
+    while (behind < n && kinds[behind] == WF_TOK_LPAREN)
+    {
+        const uint32_t next = wf_pp_skip_balanced_parens(kinds, behind, n);
+        behind = next == UINT32_MAX ? n : next;
+        behind += next == UINT32_MAX ? 1u : 0u;
+    }
+    return behind == i + 1u || (behind <= n && cxx_on_one_line(eng, kinds, datas, behind - 1u, start));
 }
 #endif
 
@@ -17239,7 +17301,7 @@ static inline uint32_t wf_pp_resolve_inv_soff(
 #if BUSTER_WF_CXX
     if (!found && src_k[in_i] == WF_TOK_MACRO_IDENT)
     {
-        const uint32_t place = cxx_place_of(eng, src_k, src_d, in_i, src_end);
+        const uint32_t place = cxx_place_of(eng, src_k, src_d, src_base, in_i, src_end);
         found = place != UINT32_MAX;
         res = found ? place : res;
         *last_soff = found && place > *last_soff ? place : *last_soff;
@@ -21088,6 +21150,9 @@ static uint32_t wf_pp_phase2_case_e_cold(
                                                           kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
     const uint32_t seg_n = seg_end - in_i;
     const uint32_t n_in = seg_n < seg_cap ? seg_n : seg_cap;
+#if BUSTER_WF_CXX
+    const bool several_lines = !cxx_on_one_line(eng, kinds, datas, seg_end - 1u, seg_base_soff);
+#endif
     for (uint32_t si = 0u; si < n_in; si += 1u)
     {
         const uint32_t ti = in_i + si;
@@ -21106,6 +21171,13 @@ static uint32_t wf_pp_phase2_case_e_cold(
         {
             soff = datas[ti];
         }
+#if BUSTER_WF_CXX
+        else if (several_lines && si != 0u && kinds[ti] == WF_TOK_MACRO_IDENT)
+        {
+            const uint32_t place = cxx_place_of(eng, kinds, datas, src_base, ti, count);
+            soff = place != UINT32_MAX ? place : soff;
+        }
+#endif
         if (soff > last_soff)
         {
             last_soff = soff;
@@ -21233,6 +21305,18 @@ static inline uint32_t wf_pp_ctx_inv_soff(WfSoaCtx* ctx)
     }
     return ctx->inv_soff;
 }
+
+#if BUSTER_WF_CXX
+// Whether the fast path knows the value of a dynamic macro: all but a __LINE__ in a macro call over several lines. There
+// one that stands in the call has its own line, and one out of the macro's body the line of the call's `)`, as clang has
+// them. Only the stream path keeps a place for each token.
+BUSTER_WF_COLD
+static bool cxx_dynamic_is_plain(WfSoaCtx* ctx, uint32_t dyn_kind)
+{
+    const WfPhase2State* const p2 = ctx->p2;
+    return dyn_kind != 1u || cxx_call_on_one_line(ctx->eng, p2->src_k, p2->src_d, ctx->top_in_i, p2->count, wf_pp_ctx_inv_soff(ctx));
+}
+#endif
 
 static inline bool wf_pp_is_active_id(const WfSoaCtx* ctx, uint32_t id)
 {
@@ -21719,6 +21803,13 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             uint32_t rd = 0u;
             if (pkind == BUSTER_WF_BC_DYN)
             {
+#if BUSTER_WF_CXX
+                if (!cxx_dynamic_is_plain(ctx, ppay))
+                {
+                    ok = false;
+                    break;
+                }
+#endif
                 wf_pp_emit_dyn_soa(eng, (uint8_t)ppay, wf_pp_ctx_inv_soff(ctx), &rk, &rd, 0u);
             }
             else
@@ -22821,6 +22912,13 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                             exec_ok = false;
                             break;
                         }
+#if BUSTER_WF_CXX
+                        if (!cxx_dynamic_is_plain(ctx, pay))
+                        {
+                            exec_ok = false;
+                            break;
+                        }
+#endif
                         wf_pp_emit_dyn_soa(eng, (uint8_t)pay, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
                         on += 1u;
                         break;
@@ -23304,7 +23402,12 @@ static uint32_t wf_pp_exec_mac_soa(
     if (!done && mac->mac_kind == WF_MAC_DYNAMIC)
     {
         const uint32_t on = ctx->out_n;
-        if (!(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && on < out_cap)
+#if BUSTER_WF_CXX
+        const bool plain = cxx_dynamic_is_plain(ctx, mac->dyn_kind);
+#else
+        const bool plain = true;
+#endif
+        if (!(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && plain && on < out_cap)
         {
             wf_pp_emit_dyn_soa(eng, mac->dyn_kind, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
             ctx->out_n = on + 1u;

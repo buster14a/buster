@@ -112,6 +112,16 @@ struct CxxNameBucket
     uint32_t rows[8];
 };
 
+typedef struct CxxRun CxxRun;
+struct CxxRun
+{
+    uint32_t token; // its first one's number in the tile
+    uint32_t place; // where it starts in the source
+};
+
+// The runs that are kept. Behind the last one the places of a few macros' names stay unknown.
+#define BUSTER_CXX_MAX_RUNS 64u
+
 typedef struct CxxUnit CxxUnit;
 struct CxxUnit
 {
@@ -140,6 +150,9 @@ struct CxxUnit
     // The engine's table of names longer than 24 bytes, eng->l2_idents.
     uint32_t long_name_count;
     uint32_t long_name_mask; // its sets - 1
+    // The runs of text without a directive in them that the lexer's last call read (cxx_place_of).
+    CxxRun runs[BUSTER_CXX_MAX_RUNS];
+    uint32_t run_count;
 };
 
 // WfMacro.dyn_kind of the macros that only the C++ mode has (cxx_dynamic_macro); C's are below 8.
