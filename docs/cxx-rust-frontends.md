@@ -1,18 +1,17 @@
 # C++ and Rust front ends
 
-This is a design and a measuring plan. Nothing of it is built and the engine does not use it. It is tracked in
+This is a design. The engine compiles only C today, and the first step of code, X1, is being written. It is tracked in
 [#6135](https://github.com/buster14a/buster/issues/6135), under the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961)). [The wavefront guide](commands/wavefront.md) describes the
 engine as it is.
 
-**Status: X0, the measuring step, is running.** No front-end code goes into this repository before its report, and each
-later step starts only when the owner says so.
+**Status.** X0, the measuring step, is done, and [its five results](#x0-the-five-results) changed six things here. X1 (C++
+text and the index) has started. Each later step starts only when the owner says so.
 
-**What is measured and what is planned.** Counts are clang 23's, from a frozen set of sources and headers, in
-[cxx-rust-x0-6135-2026-12-23](https://github.com/buster14a/buster-performance/tree/4de4283830/docs/measurements/cxx-rust-x0-6135-2026-12-23).
-They were taken in a cloud container and are not timings. Cycle figures marked *measured* are the 9700X's, from existing
-records of the C engine. Every other cycle figure is a guess with a range, and [X0](#x0-five-results-before-any-code)
-says how it is tested.
+**What is measured and what is planned.** Counts are clang 23's, from a frozen set of sources and headers in
+[cxx-rust-x0-6135-2026-12-23](https://github.com/buster14a/buster-performance/tree/4072339cc3/docs/measurements/cxx-rust-x0-6135-2026-12-23).
+Cycle figures marked *measured* are the 9700X's, from the same record. Those for reading and copying come from X0's
+prototype, which chooses no overloads and evaluates no constants. Every other cycle figure is a guess with a range.
 
 ## In brief
 
@@ -22,8 +21,11 @@ says how it is tested.
   an explicit work stack.
 - **One reader, one typed tape.** Each body is read once. The `-O0` emitter, the IR emitter and the constant evaluator read
   the reader's output, not the source.
+- **A template is read once, at its definition.** An instance is a copy of the tape that the definition left, with what
+  waited for the arguments filled in.
 - **A lookup has a position.** A body read late sees what it would have seen in its place.
-- **Tables hold 32-bit ids and no pointers,** so a header image or a Rust crate file is the tables themselves.
+- **Tables hold 32-bit ids and no pointers,** in one packed area, so a header image or a Rust crate file is the tables
+  themselves.
 
 ## What C++ units contain
 
@@ -53,7 +55,7 @@ The owner's, of 22 and 23 December 2026:
 - Both languages check by default, system headers included. `--unchecked` skips what the object doesn't need.
 - Compiling from text comes first. A header image
   ([#5254](https://github.com/buster14a/buster/issues/5254)) comes second.
-- How templates are instantiated is decided by measurement.
+- How templates are instantiated is decided by measurement. X0 chose the [template tape](#templates).
 - Rust works as rustc under cargo first. Building a whole project in one process comes later.
 
 ## Shared machinery
@@ -69,7 +71,7 @@ Proposed rows, which X1 fixes:
 | --- | --- | --- |
 | Token tape | a kind byte and 4 bytes of data. A bracket's data is its partner's place | place in the unit |
 | Runs | first token, file, offset: 12 bytes | first token |
-| Index | name, token, scope, kind and flags: 16 bytes | place in the unit |
+| Index, with `--unchecked` only | name, token, scope, kind and flags: 16 bytes | place in the unit |
 | Names | a 64-byte bucket of eight 4-byte tags and eight chain heads, newest declaration first | scope and name |
 | Types | a class byte ([numbered as C's](c-semantics-bytes.md#the-class-byte)), two ids, size, alignment. `const` and `volatile` are the id's low bits | the row's contents |
 | Argument lists | a run of ids | its contents |
@@ -78,24 +80,32 @@ Proposed rows, which X1 fixes:
 
 Types need ids of their own because C's 24-bit type word has room for 8,191 structs.
 
+**One packed area.** All tables of a unit lie in one reserved stretch of address space, in 2 MiB pages, one behind the
+other. X0's prototype left gaps between and inside its tables and used 4 KiB pages, and the kernel took 5.3 to 6.8 M
+cycles to supply them (*measured*). The same data, packed, should cost 0.6 to 1.1 M. The lookup tables are sized from what
+the text stage has counted, so that their lines fill up: the prototype's held 1.1 to 1.3 names where five fit.
+
 ## How a C++ unit compiles
 
 1. **Text.** C's lexer, interner and preprocessor (`wf_lex_tile`, `wf_intern_tile`, `wf_pp_expand_tile`), in a C++ mode,
    write one tape for the whole unit. It has no spacing bits: after preprocessing C++ never looks at the space between
    tokens, and the reader splits `>>`.
-2. **Index.** Each namespace-scope declaration's name, kind and place, jumping over bodies through the bracket links and
-   following reopened and inline namespaces. Angle brackets are matched only in template headers, with the names indexed so
-   far, because `<` can't be matched without knowing which names are templates.
-3. **Meaning.** The declarations in source order, then the bodies that the object needs, then every other body. A body that
-   will be emitted or evaluated leaves a typed tape. This step also settles every implicit member, vtable, thunk and
-   type-information object that the unit needs.
-4. **Errors.** Reported in source order. If there are any, no object is written.
-5. **Emission.** The typed tapes become micro-ops in batches that stay in L2, then `wf_encode_flush` and the object writer
+2. **Meaning.** The declarations in source order, then the bodies that the object needs, then every other body. The reader
+   enters each name as it reads the declaration. A body that will be emitted or evaluated leaves a typed tape. This step also
+   settles every implicit member, vtable, thunk and type-information object that the unit needs.
+3. **Errors.** Reported in source order. If there are any, no object is written.
+4. **Emission.** The typed tapes become micro-ops in batches that stay in L2, then `wf_encode_flush` and the object writer
    run. Emission never asks for meaning.
 
-**Two tapes, two formats.** A typed tape is concrete: every type and declaration is known. A template tape, if X0 chooses
-one, also has entries that wait for the arguments, and instantiating it gives a typed tape. Only typed tapes reach the
-emitters and the evaluator.
+**With `--unchecked` an index comes before step 2:** each namespace-scope declaration's name, kind and place, jumping over
+bodies through the bracket links and following reopened and inline namespaces. Angle brackets are matched only in template
+headers, with the names indexed so far, because `<` can't be matched without knowing which names are templates. The reader
+then takes only the declarations that the object needs, with 15% to 18% of their tokens. The default check reads them all,
+so a pass that only finds them would gain nothing.
+
+**Two tapes, two formats.** A typed tape is concrete: every type and declaration is known. A [template tape](#templates)
+has the same entries, and marks the ones that wait for the arguments. Instantiating it gives a typed tape. Only typed tapes
+reach the emitters and the evaluator.
 
 **Locations.** A run is a stretch of tokens from one place in one file. It starts at a macro expansion, a directive or a new
 file. By clang's counts of expansions and directives, that is at most 0.34 MiB of runs for the containers unit and 0.57 MiB
@@ -106,6 +116,29 @@ for llvm's. Error text finds the exact token by lexing the run again.
 are 1% to 28% of the tokens, and one reader's output serves three consumers, so the budget charges 40 cycles a token for
 emission and accepts it.
 
+### Templates
+
+A template is read at its definition, whether or not anything uses it, because the default check reports what clang reports
+there. That leaves its template tape. An instance is one pass over that tape, which copies the settled entries and works out
+the marked ones. X0 measured this at 0.39 to 0.62 of reading the tokens again, and at 0.15 to 0.20 after a header image.
+
+**What waits.** An expression waits if its type or its value depends on a parameter, and the two are kept apart. A waiting
+type needs lookup and overloads in the instance. A waiting value needs only the value.
+
+- A value waits if it names a non-type parameter, a constant whose initializer waits, a static member of a template's class,
+  or a member reached through `this`, or if it asks for the size or another property of a type that waits.
+- From outside, members of a class nested in a template always wait, because it can be specialized.
+- Whatever the reader can't tell waits. Waiting for nothing costs some time. Taking for settled what waits is an error, and
+  the gate for it is zero against clang.
+
+```cpp
+template<class T, int N> struct Buffer {
+    static constexpr int length = N + 1;  // an int. Its value waits
+    T items[length];                      // the type waits, for T and for the value of length
+    int size() const { return length; }   // an int. Its value waits
+};
+```
+
 ### Work on request
 
 | Fact | Gives | Needs first |
@@ -115,11 +148,22 @@ emission and accepts it.
 | Value | a constant expression's result, or "not constant" | the meaning of every function that it runs |
 
 A fact is not started, running, done or failed. Asking for one that isn't done puts it on the work stack at once, and the
-asker resumes afterwards. There is no recursion ([coding style](coding-style.md#explicit-control-flow)). Only the reader
-ever pauses, and what it saves is small: a tape position, a scope and the base of its operand stack.
+asker resumes afterwards. There is no recursion ([coding style](coding-style.md#explicit-control-flow)). On X0's five units
+the stack got 23 to 90 deep. Only the reader ever pauses, and what it saves is small: a tape position, a scope and the base
+of its operand stack.
+
+**A pause is dear all the same.** It costs 119 to 630 cycles (*measured*), and little of that is the saving: its code has to
+come back into the instruction cache, and branches are mispredicted. On the llvm unit pauses take 9.7% of the budget. So:
+
+- **The reader stops once for all that a call needs.** It reads the whole call first, then asks for its arguments' classes
+  together, and for its candidates' signatures and constraints together. With four instances a pause, each costs 0.53 to
+  0.65 as much.
+- **An instance that needs another goes on in the same loop,** with its own place on the work stack. It doesn't go back to
+  the reader, and costs 32 to 95 cycles. Most requests are of this kind: 11,276 of 15,936 on the containers unit.
 
 Asking for a fact that is running is a cycle, and C++ says what each cycle means: a class that is still incomplete, or an
-error for a return type used before it is deduced.
+error for a return type used before it is deduced. A function that calls itself in a constant expression is no cycle
+([below](#constant-evaluation)).
 
 ```cpp
 constexpr auto width() { return 3; }
@@ -153,26 +197,32 @@ constexpr int g(int) { return 2; }
 static_assert(f<int>() == 1);
 ```
 
-Every template is read at its definition, whether or not anything uses it, because the default check reports what clang
-reports there.
-
 ### Constant evaluation
 
 The evaluator runs typed tapes. A pointer is an object and a path inside it, never an address, so comparing unrelated
 objects or leaving a member array is caught. It tracks lifetimes, the active union member, initialized parts and `constexpr`
-allocations. Failing is a result and not an error, so overload resolution can drop a candidate. Step and depth limits
-follow clang's. The IR interpreter of the optimizing path (`c_wavefront_opt_interp.c`) can't serve: it compares raw
-addresses, and by then the unions and lifetimes are gone.
+allocations. Failing is a result and not an error, so overload resolution can drop a candidate. The IR interpreter of the
+optimizing path (`c_wavefront_opt_interp.c`) can't serve: it compares raw addresses, and by then the unions and lifetimes are
+gone.
+
+**An evaluation is not a fact.** Each call in it has its own frame, arguments, local objects and lifetimes, so a `constexpr`
+function can call itself, and can run again with other arguments. From the facts it needs each function's meaning, which is
+worked out once. Only the value of the whole constant expression is kept. Clang's limits on steps and depth end an
+evaluation that doesn't stop.
 
 ### What the object writer lacks
 
+X0 made C++ objects from hand-written micro-ops, with the engine's unchanged encoder and a throwaway object writer. They
+work with clang++'s and g++'s, so no new micro-op code is needed. This is:
+
 | Today | Needed |
 | --- | --- |
-| all 64 micro-op codes are used | no new code for a call that may throw: a side table maps it to its landing pad |
+| a call is one micro-op | a label on each side of a call that may throw, and a side table with its landing pad and action |
+| `LOAD_RIP` reads the symbol itself, and there are no GOT relocations ([#6106](https://github.com/buster14a/buster/issues/6106)) | a mark for "through the GOT", for the personality, type information and library symbols in PIE programs |
+| every function has a frame and ends in `leave; ret`, which the label-check build expects | thunks without a frame that end in a jump, and functions that end in `__cxa_throw` or a landing pad |
 | one `.text`, no COMDAT groups | a group for each inline function, template instance, inline variable, guard, vtable, VTT and type-information object, and each function's exception table |
-| one unwind header without a personality. The label-check build expects every function to end in `leave; ret` | a second header with personality and exception-table pointers, and functions that end in a landing pad |
+| one unwind header without a personality | a second header with personality and exception-table pointers |
 | 16-bit section numbers, at most 65,536 symbols | the extended form, which `buster-ld` already reads, and a wider symbol field in the unwind writer |
-| no GOT relocations ([#6106](https://github.com/buster14a/buster/issues/6106)) | GOT addresses for the personality, type information and library symbols in PIE programs |
 
 ## Rust
 
@@ -211,142 +261,97 @@ A header image and a crate file are the tables, written out and mapped. Both nee
 
 | Zen 5 has | Use | Status |
 | --- | --- | --- |
-| 64-byte vectors, one-uop byte permutes, masks | lexing, bracket links and declaration starts, 64 tokens a step | proven on C |
-| two loads a cycle, 64-byte lines | a table probe is one line and one compare of eight tags | X0 |
-| many misses in flight | prefetching a name's possible scopes or an overload set together | X0 |
-| about 28 cycles a mispredict | overload candidates filtered in vectors by argument count and type, then one branch | X0 |
-| 6 K-op op cache, 32 KiB L1I | emission is a phase of its own. The semantic code nests, so it must fit as a whole | the main risk |
-| 1 MiB L2 | the tape doesn't fit (1.7 to 2.9 MiB). Bodies read after the index touch 0.2 to 0.8 MiB of it | X0 |
+| 64-byte vectors, one-uop byte permutes, masks | lexing, bracket links and declaration starts, 64 tokens a step | *measured*: C's text stages read C++ at 30.8 cycles a token |
+| two loads a cycle, 64-byte lines | a table probe is one line and one compare | works in the prototype. Its tables must be fuller |
+| 6 K-op op cache, 32 KiB L1I | emission is a phase of its own. The semantic code nests, so it must fit as a whole | the main risk: in the text stages and in the reader, 27% to 38% of the dispatch slots are empty because the front end delivers nothing (*measured*) |
+| 1 MiB L2 | the tape doesn't fit (1.7 to 2.9 MiB). While declarations are read, 68% to 73% of the visits to it go to L3 | open |
+| 2 MiB pages | all tables in one packed area | X1 |
+
+Two ideas were measured and dropped. Prefetching the lines where the next names will be looked up gains nothing in
+declarations and costs 2% to 3% in bodies. Filtering overload candidates in vectors has too few to work on: 2.2 to 3.6 a
+call, and more than eight in 2% to 12% of the calls.
 
 ## Budget
 
-**Rates.** On the six main stages of `sqlite3.c`, instructions divided by 4, plus 28 cycles a mispredict, comes within 14%
-of the measured cycles. The guesses below are stated that way. The floor is the same instructions at 5.4 a cycle, the best
-that the engine has measured, with no mispredicts.
+| Work | Cycles (range) | Basis |
+| --- | ---: | --- |
+| text to tape, a token | 30.8 (25.7 to 37.9 by unit) | *measured* on 17 C++ units |
+| a file | 17,600 | *measured*, all the kernel's time |
+| a declaration, a token | 66 to 71 | *measured* on the prototype |
+| a template definition with its tape, a token | 61 to 65 | *measured* on the prototype |
+| a plain body, a token | 58 to 67 | *measured* on the prototype |
+| a class instance, copied | 420 to 620 | *measured* on the prototype |
+| a pause | 32 to 630 | *measured* on the prototype |
+| an overload chosen, with its conversions | 500 (300 to 1,000) | guess |
+| finding a class's specialization and setting it up | 1,000 (500 to 2,000) | guess |
+| a constraint check, repeated or new | 60, 400 (30 to 120, 200 to 1,200) | guess |
+| a constant | 500 (200 to 1,500) | guess |
+| emission, a token | 40 (25 to 80) | guess |
 
-| Work | Instructions | Mispredicts | Cycles (range) | Floor | Basis |
-| --- | ---: | ---: | ---: | ---: | --- |
-| text to tape, a token | 80 | 0.55 | 36 (25 to 45) | 15 | *measured* on C: `raddbg_main.c` 25, `sqlite3.c` 27, `radbin_main.c` 44 |
-| a file | | | 5,500 (4,500 to 8,000) | | *measured*, kernel time |
-| index, a declaration | 172 | 2 | 100 (60 to 200) | 32 | instructions *measured* in C's phrase reader (#5928) |
-| declarations and template definitions, a token | 90 | 0.6 | 40 (25 to 80) | 17 | guess |
-| body, a token | 180 | 1.25 | 80 (50 to 150) | 33 | twice C's *measured* 91, 0.69 and 41 |
-| emission, a token | 90 | 0.6 | 40 (25 to 80) | 17 | guess |
-| class instantiation | 5,600 | 39 | 2,500 (1,000 to 6,000) | 1,040 | guess |
-| constraint check, repeated or new | 130, 800 | 1, 7 | 60, 400 (30 to 120, 200 to 1,200) | 24, 150 | guess |
+M cycles on one 9700X core, cold process, 5.46 GHz:
 
-**Units.** M cycles on one 9700X core, cold process, 5.46 GHz.
+| Row | Basis | containers, default | `--unchecked` | llvm, default | `--unchecked` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Text to tape | *measured* | 12.9 | 12.9 | 21.7 | 21.7 |
+| Files and start-up | *measured* | 4.7 | 4.7 | 6.5 | 6.5 |
+| Index | guess | 0 | 0.6 | 0 | 0.7 |
+| Declarations | *measured* | 14.5 | 2.6 | 24.1 | 3.5 |
+| Template definitions | *measured* | 8.3 | 0.7 | 9.8 | 0.2 |
+| Plain bodies | *measured* | 0.8 | 0.1 | 5.8 | 0.1 |
+| Instances copied | *measured* | 1.6 | 0.8 | 4.5 | 0.3 |
+| Arguments put into declarations | *measured* | 1.6 | 0.7 | 4.8 | 0.3 |
+| Pauses | *measured* | 2.4 | 1.2 | 10.5 | 0.9 |
+| Fresh memory | *measured* | 0.6 | 0.4 | 1.1 | 0.7 |
+| Overloads and conversions | guess | 1.6 | 0.3 | 8.0 | 0.2 |
+| Classes found and set up | guess | 1.5 | 0.7 | 7.1 | 0.6 |
+| Constraint checks | guess | 5.1 | 1.0 | 0.7 | 0 |
+| Constants | guess | 0.6 | 0.3 | 2.4 | 0.3 |
+| Emission and object | guess | 1.9 | 1.9 | 0.5 | 0.5 |
+| **Total** | | **58.1 = 10.6 ms (8.8 to 17.7)** | **28.8 = 5.3 ms (4.1 to 7.9)** | **107.4 = 19.7 ms (16.0 to 31.1)** | **36.5 = 6.7 ms (5.3 to 8.8)** |
+| Before X0 | | 8.5 ms | 4.4 ms | 16.0 ms | 5.9 ms |
+| With a header image | | 7.8 = 1.4 ms (1.0 to 2.7) | | 2.6 = 0.5 ms (0.3 to 0.8) | |
 
-| Row | containers, default | `--unchecked` | llvm, default | `--unchecked` |
-| --- | ---: | ---: | ---: | ---: |
-| Text to tape | 13.4 | 13.4 | 21.6 | 21.6 |
-| Files and start-up | 2.5 | 2.5 | 3.1 | 3.1 |
-| Index | 1.2 | 0.6 | 2.3 | 0.7 |
-| Declarations | 9.1 | 1.8 | 14.8 | 4.0 |
-| Template definitions | 4.5 | 0 | 5.2 | 0 |
-| Bodies | 4.6 | 1.4 | 21.4 | 0.3 |
-| Emission | 0.7 | 0.7 | 0.1 | 0.1 |
-| Class instantiations | 3.9 | 1.5 | 17.8 | 2.0 |
-| Constraint checks | 5.1 | 1.0 | 0.7 | 0 |
-| Object | 1.2 | 1.2 | 0.4 | 0.4 |
-| **Total** | **46.3 = 8.5 ms (5.3 to 15.9)** | **24.1 = 4.4 ms (2.8 to 8.9)** | **87.3 = 16.0 ms (9.6 to 30.2)** | **32.1 = 5.9 ms (3.4 to 11.0)** |
-| With a header image | 7.2 = 1.3 ms (0.8 to 2.9) | | 3.0 = 0.5 ms (0.4 to 1.0) | |
+- **82% of the default totals rests on measured rates,** 34% before X0. The prototype leaves out checks that a real reader
+  makes (access, redeclarations, attributes), so its rows may cost half as much again. The ranges allow for that.
+- **Reading declarations costs more than the text.** Only `--unchecked` or a header image avoids it.
+- **`--unchecked`** takes its counts from X0's graph of what the object needs: 1,007 classes on the containers unit, 836 on
+  llvm's.
+- **The largest guess is choosing overloads,** with deduction and conversions: 15,962 choices on the llvm unit. It should be
+  measured before X2 is built.
+- **In no row:** the instruction-cache misses of a reader several times the prototype's size, and error text.
+- For scale, `clang -fsyntax-only` takes 244 and 589 ms on the two units, and `clang -O0 -c` 281 and 634 ms.
 
-- **`--unchecked`** takes its declarations from what clang's debug information reaches. Its class counts come from two
-  places: 614 classes that clang instantiated for the containers unit's own code, traits included, and the 782 classes in
-  the llvm unit's debug information, of which 75 must be complete. Both can be off either way: debug information has classes
-  that are only mentioned, and misses traits, rejected overload candidates and `constexpr` helpers.
-- **The llvm unit is C++17,** so its 72 K constraint checks cost one flag test each, up to 60 cycles in the range.
-- **The header-image row** uses the *measured* 1,500 to 2,700 cycles to `statx` a header.
-- **In no row:** L1I, op-cache and L2 misses, page faults for new tables, pauses of the reader, error text.
-- **Only the text and file rates are measured,** and they are 34% of the containers total.
+## X0: the five results
 
-## X0: five results before any code
+The record has the method, the checks and the scripts of each.
 
-Every run uses the record's frozen sources and headers, copied to the 9700X. clang reads the same files with the same flags,
-and is timed there with `-O0 -c` and with `-fsyntax-only`.
+| | Result |
+| --- | --- |
+| X0.1 Text | 30.8 user cycles a token over 17 C++ units. The stop rule was 45, so C's lexer, interner and preprocessor stay. Every unit's expanded tokens equal clang's |
+| X0.2 Templates | The template tape wins on all five units. A table of settled results beside the tokens loses. Of 1,093,874 expressions in 17 units, none that clang lets wait was taken for settled, and 0.17% wait for nothing |
+| X0.3 Requests | The model is sound: nothing is missing at emission, and no body is worked out twice. Pauses take 4.2% of the containers unit's budget and 9.7% of llvm's. The limit was 5% |
+| X0.4 ABI | Feasible. 64 of 72 links with clang++'s and g++'s objects pass, and the other 8 are `buster-ld` with `-fno-pie` objects ([#6147](https://github.com/buster14a/buster/issues/6147), [#5885](https://github.com/buster14a/buster/issues/5885)). 205,985 class layouts and 55,381 mangled names equal clang's |
+| X0.5 Budget | [Above](#budget) |
 
-### X0.1 Text speed
+**What they changed here:**
 
-A patch to a pinned commit of the engine, kept in `buster-performance`, makes it answer `__has_builtin`,
-`__has_cpp_attribute` and `__has_feature` as clang does, take clang's C++ predefines, and lex raw strings, digit separators,
-literal suffixes, alternative operator names and `<::`. The queries matter most: clang says yes to 18 of the 24
-`__has_builtin` names that libstdc++ asks about, and the engine says no to all.
+1. The reader stops once for all that a call needs, and instances that need others don't go back to it
+   ([work on request](#work-on-request)).
+2. All tables share one packed area of 2 MiB pages ([shared machinery](#shared-machinery)).
+3. The default check has no index pass ([how a unit compiles](#how-a-c-unit-compiles)).
+4. Prefetching later names and filtering overload candidates in vectors are dropped ([Zen 5](#how-it-uses-zen-5)).
+5. A value can wait while its type is settled ([templates](#templates)).
+6. An evaluation is not a fact ([constant evaluation](#constant-evaluation)).
 
-- A unit counts only when its expanded tokens equal clang's in number and digest, with a listed mapping for operators that
-  C's lexer splits, such as `::`.
-- Text speed is the user cycles of lexing, interning, preprocessing and structure, in a cold process, from counters in its
-  only pass. Repeated passes would teach the branch predictor the input. Opening and reading files is kernel time and
-  belongs to the files row, for C and C++ alike.
-- **Stop rule:** above 45 cycles a token over the C++ units together, C's preprocessor is no longer the plan as it is, and
-  [the digest spine](preprocessor-digest-spine.md) is compared with it. Each unit's own rate is reported beside the total.
-
-### X0.2 Templates
-
-Every template is read at its definition, so every instantiated token is a second read. What can be saved is the part that
-the definition already settled. By the budget's rates that is at most 3% of the containers unit and 10% of llvm's, or 12%
-and 6% with a header image.
-
-1. **The ceiling.** One prototype reads template tokens, decides which expressions wait for the arguments and settles the
-   rest. If skipping all of that saves under 3% on every unit, from text and with an image, templates are read again each
-   time and the question is closed.
-2. **Otherwise** two more prototypes: reading again with the settled results in a side table, and a template tape, where an
-   instantiation is one linear pass.
-
-**Which expressions wait** follows from declared types, without overload resolution or deduction. An expression waits if an
-operand waits, or if it names something whose declared type depends on a parameter. A call waits if its callee or any
-argument does. `auto` takes its initializer's answer. A member of the template's own class waits only if its declared type
-does. The prototype's answer for every expression is compared with clang's, and the result is valid only if under 1%
-differ.
-
-Calls that don't wait need their overload chosen at the definition. They are 6% to 8% of the calls there. The prototype
-charges each one 1,000 cycles, so that the ceiling can't come out too low, and every result is reported with and without
-that charge.
-
-- Work that waits is the same in every method. It is left out, and reported as left out.
-- The input is the preprocessed tokens alone. clang's syntax tree is only the answer key.
-- The result is valid only if every method covers the same functions and at least 80% of each unit's template tokens.
-  Otherwise it is inconclusive, and the choice stays open.
-- A method that keeps results must save 3%, from text or with an image, and slow no unit by over 1%.
-
-### X0.3 The request model
-
-Which fact needs which is extracted from clang's tree, and this design's scheduler runs over that graph. clang's own order
-isn't used.
-
-- **The model is wrong if** a request has no C++ rule behind it, a body's meaning is worked out twice, or emission would need
-  something that step 3 didn't settle.
-- **It is too slow if** pauses pass 5% of the budget. At an assumed 100 cycles each, clang's nesting suggests 1.5% to 3.4%.
-
-### X0.4 ABI feasibility
-
-A one-off program drives the engine's encoder and a copy of its object writer with hand-written micro-ops. clang++ and g++
-compile the other half. Every case links with ld, lld and `buster-ld`, as a PIE against `libstdc++.so.6` and with `-no-pie`.
-
-- **Exceptions:** thrown on one side and caught on the other, by type and by base; cleanup in our frame; landing pads after
-  calls with stack arguments; the personality through the GOT.
-- **Sharing:** one copy and one address for inline functions, inline variables, statics and their guards; an object with
-  over 65,280 sections and over 65,536 symbols.
-- **Classes:** `dynamic_cast` and `typeid` across the boundary; virtual bases, VTTs and thunks; the constructor and
-  destructor variants; 16-byte member pointers.
-- **Calls:** types with a non-trivial copy or destructor, passed and returned by address.
-- **Layout:** every class in the units, against clang's `-fdump-record-layouts`.
-- **Names:** every mangled name in the units' objects, read into type rows and written back unchanged.
-
-### X0.5 Budget and memory
-
-The tables above with measured rates, the L1I, op-cache, L2 and kernel costs of each row, the cost of a pause, live bytes by
-table, revisits to the tape, and a list of what is still unmeasured.
-
-## Milestones after X0
+## Milestones
 
 Each starts only when the owner says so, keeps C's objects identical and keeps C within the 1% limit
 ([#5640](https://github.com/buster14a/buster/issues/5640)).
 
 | Step | Builds | Passes when |
 | --- | --- | --- |
-| X1 | shared machinery, C++ text, the index | tokens and declarations equal clang's, at most 1.25 times X0's text rate |
-| X2 | requests, C++ meaning, the constant evaluator, the default check | valid units are accepted and invalid tests rejected as clang does. Types and chosen declarations equal clang's. Within twice the revised budget |
+| X1 | shared machinery, C++ text, the index for `--unchecked` | tokens and declarations equal clang's. The text costs at most 1.25 times X0's rate, 38.5 cycles a token |
+| X2 | requests, C++ meaning, the constant evaluator, the default check | valid units are accepted and invalid tests rejected as clang does. Types and chosen declarations equal clang's, and no expression that waits is taken for settled. Recursive `constexpr` functions, and one function evaluated with different arguments, give clang's values. Within twice the budget above |
 | X3 | `-O0` emission, exceptions, objects | json, fmt and pugixml pass their own tests, and objects mix with clang's and g++'s. `--unchecked` gives the same bytes |
 | X4 | LLVM with clang: PIC, EH, RTTI and the LLVM dylib off | the same `check-llvm` tests pass as in a clang build with the same flags, and both clangs compile `sqlite3.c` to the same object |
 | X5 | the header image | #5254's stale-file tests pass, and objects are identical |
