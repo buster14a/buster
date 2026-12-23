@@ -2458,7 +2458,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
             const uint32_t tok_tot = b1_eng.opt != NULL ? b1_eng.opt->store.tok_kind_used : 0u;
             const size_t arena_sz = tok_tot > 800000u ? (UINT64_C(512) << 20) : (UINT64_C(128) << 20);
             const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(64) << 20) : (UINT64_C(32) << 20);
-            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz) ||
+            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz, true) ||
                 !wf_opt_ssa_init_sub_top(&ssa, &mod, ssa_sz))
             {
                 fprintf(stderr, "[%s] FAIL: WfOptModule single-slab init failed\n", label);

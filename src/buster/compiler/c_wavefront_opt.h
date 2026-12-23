@@ -428,6 +428,7 @@ struct WfOptUnitStore
     uint32_t tok_cap;
     uint32_t tok_kind_used;
     uint32_t tok_data_used;
+    uint32_t tok_longest; // the most tokens that a body has
     bool tok_huge;
     bool tok_owned;
     bool tok_tail_dirty;

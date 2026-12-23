@@ -664,6 +664,7 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
         inl->list_count = lists;
         inl->lane_count = lanes;
         inl->fn_flags = 0u;
+        wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);
         mc->roomy = false;

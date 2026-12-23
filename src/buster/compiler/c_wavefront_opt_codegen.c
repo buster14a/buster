@@ -90,7 +90,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
     memset(cg, 0, sizeof(*cg));
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
-    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz) &&
+    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
               wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
               wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
               wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
@@ -680,6 +680,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         bool ok = wf_b1_sink_lower_fn(&cg->mc, fi);
         if (!ok && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
         {
+            wf_b1_drop_rows(&cg->mc);
             cg->mc.roomy = true;
             ok = wf_b1_sink_lower_fn(&cg->mc, fi);
             cg->mc.roomy = false;
@@ -769,6 +770,12 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
             }
         }
+    }
+    // The next function takes the place of this one's rows, unless they go into its callers. A function that was lowered early, for one
+    // that it didn't go into after all, lies below others and stays.
+    if (!lowered || (cg->mc.inl.last == fi && cg->mc.inl.fns[fi].state != WF_INL_TAKEN))
+    {
+        wf_b1_drop_rows(&cg->mc);
     }
     const bool ok = cg->why == NULL && !eng->failed;
     cg->emitted += ok ? 1u : 0u;

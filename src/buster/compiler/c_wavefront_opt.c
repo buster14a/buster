@@ -1025,6 +1025,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         memset(opt->prim_ty, 0, sizeof(opt->prim_ty));
         s->tok_kind_used = 0u;
         s->tok_data_used = 0u;
+        s->tok_longest = 0u;
         s->fn_count = 0u;
         s->always_inline = false;
         s->param_used = 0u;
@@ -4400,6 +4401,7 @@ static bool wf_opt_capture_fn_cold(
             memcpy(s->tok_kind + toff, tile->kind + body_start, tok_count);
             memset(s->tok_kind + toff + tok_count, 0, 4u);
             s->tok_kind_used = toff + tok_count + 4u;
+            s->tok_longest = tok_count > s->tok_longest ? tok_count : s->tok_longest;
             memcpy(s->tok_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
             memset(s->tok_data + doff + tok_count, 0, 16u);
             s->tok_data_used = doff + tok_count + 4u;

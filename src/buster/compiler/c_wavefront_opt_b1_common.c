@@ -221,6 +221,8 @@ struct WfB1ModuleCtx
     const char* last_refusal; // why the last function was refused, or NULL
     uint8_t last_refused;     // enum WfB1Refusal of the last function
     bool roomy;               // reserve eight times what a function's tokens say it needs
+    uint32_t insts_before;    // mod->insts_used and mod->arena.used before the last function
+    size_t arena_before;
     bool log_refusals;
     bool skip_finalize;
     WfB1Stats stats;
@@ -683,8 +685,9 @@ static inline __attribute__((always_inline)) bool wf_b1_ok(const WfB1FnCtx* fc)
 // 4. Module Importer: WfEngine Globals, Rodata, BSS, Externs & Relocs -> WfOptModule
 // ---------------------------------------------------------------------------
 
+// ALL: the module keeps the rows of all functions. Else it has room for one at a time (wf_b1_drop_rows).
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes)
+static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
 {
     const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
@@ -706,7 +709,12 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
         const size_t huge = (size_t)(UINT64_C(2) << 20);
         const size_t half = huge >> 1;
         const bool pop_wr = !eng->lazy_static_fns;
-        const size_t est_inst = ((size_t)tok_tot * 2u / 5u) * sizeof(WfOptInst);
+        // What will be touched, as measured: the longest body has more rows for a token than the average one. In front are B1's tables
+        // for the unit, if they aren't behind the tokens, and B2's for one function.
+        const size_t longest = eng->opt != NULL ? eng->opt->store.tok_longest : 0u;
+        const size_t est_rows = all ? (size_t)tok_tot * 2u / 5u : longest * 4u / 5u;
+        const size_t est_tables = all ? (size_t)tok_tot * 5u : longest * 30u;
+        const size_t est_inst = est_rows * sizeof(WfOptInst);
         const size_t huge_inst = est_inst >= half ? ((est_inst + half) & ~(huge - 1u)) : 0u;
         if (huge_inst != 0u && mod->insts_buf != NULL &&
             huge_inst <= (size_t)mod->insts_cap * sizeof(WfOptInst))
@@ -717,7 +725,7 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
                 (void)madvise((void*)mod->insts_buf, huge_inst, BUSTER_WF_MADV_POPULATE_WRITE);
             }
         }
-        const size_t est_aux = ((size_t)tok_tot * 2u / 5u) * sizeof(WfOptInstAux);
+        const size_t est_aux = est_rows * sizeof(WfOptInstAux);
         const size_t huge_aux = est_aux >= half ? ((est_aux + half) & ~(huge - 1u)) : 0u;
         if (huge_aux != 0u && mod->aux_buf != NULL &&
             huge_aux <= (size_t)mod->insts_cap * sizeof(WfOptInstAux))
@@ -729,7 +737,7 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
             }
         }
         const bool tok_huge = eng->opt != NULL && eng->opt->store.tok_huge;
-        const size_t est_front = mod->arena.used + (size_t)tok_tot * 5u + (tok_huge ? 0u : (size_t)eng->ident_count * 26u);
+        const size_t est_front = mod->arena.used + est_tables + (tok_huge && all ? 0u : (size_t)eng->ident_count * 26u);
         const size_t huge_front = est_front >= half ? ((est_front + half) & ~(huge - 1u)) : 0u;
         if (huge_front != 0u && huge_front <= mod->arena.cap)
         {
@@ -742,6 +750,13 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
     }
 #endif
     return ok;
+}
+
+// Gives back the room of the function that was lowered last. Nothing reads its rows any more.
+static inline void wf_b1_drop_rows(WfB1ModuleCtx* mc)
+{
+    mc->mod->insts_used = mc->insts_before;
+    mc->mod->arena.used = mc->arena_before;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ

@@ -4986,6 +4986,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
 
     mc->last_refusal = NULL;
     mc->last_refused = WF_B1_OK;
+    mc->insts_before = mc->mod->insts_used;
+    mc->arena_before = mc->mod->arena.used;
     WfB1FnCtx fc;
     const uint32_t room = mc->roomy ? 8u : 1u;
     const WfInlRoom taken = mc->inl.room;

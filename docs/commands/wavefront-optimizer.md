@@ -479,6 +479,9 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
 - **Order** (`wf_inl_prepare`): a function is lowered before the first one that it goes into, its own callees first. A vector scan of the
   tokens finds each `name (`, and the name's binding says whether it is `always_inline`. A callee's check, `-O0`'s lowering, comes
   just before and once. Its finished rows stay for its callers and for its own code, which is written only if something refers to it.
+- **Memory:** the rows of a function that goes into others stay for the unit. Any other function's make room for the next one's once its code
+  is written (`wf_b1_drop_rows`), so the module needs little more than its longest function does, and its huge pages are counted by that
+  (`tok_longest`). Compiles take 0.4% to 2% fewer cycles than with all rows kept.
 - **The copy** (`wf_inl_take`): names, labels, types and modes are resolved in the rows. What changes is where a value is, so four rows at a
   time go over with their operands looked up in a table. A parameter's place is the argument. Calls, stack objects, branches, phis and
   pooled constants have a bit in a mask and go through the builder's own functions, which keep its counts. So do rows that a
