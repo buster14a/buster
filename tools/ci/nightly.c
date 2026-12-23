@@ -7556,7 +7556,7 @@ static int nightly_command_observe(int argc, char** argv)
     {
         status = 2;
     }
-    printf("observation\t%s\n", status == 0 ? "complete" : status == 1 ? "incomplete" : "evidence-unavailable");
+    printf("observation\t%s\n", status == 0 ? "latest-complete" : status == 1 ? "latest-incomplete" : "evidence-unavailable");
     char latest[11] = { 0 };
     if (nightly_observer_latest(&input, latest))
     {
