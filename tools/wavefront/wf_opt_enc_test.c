@@ -20,6 +20,7 @@
 #define _GNU_SOURCE
 
 #include <limits.h>
+#include <stddef.h>
 #include <time.h>
 
 #include <buster/compiler/c_wavefront_opt_enc.c>
@@ -1918,6 +1919,7 @@ static bool enc_self_test(const EncTools* tools, bool quiet)
     ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_pages(&work, false, quiet);
     ok = ok && enc_check_stream(tools, &ops, &work, "ops", quiet);
     ok = ok && enc_check_stream(tools, &branches, &work, "branches", quiet);
+    ok = ok && enc_vec_test_shapes(quiet) && enc_vec_test_reads(&work, quiet);
     ok = ok && enc_vec_test_refusals(&work, quiet) && enc_vec_test_illegal(&work, quiet) && enc_test_pages(&work, true, quiet);
     ok = ok && enc_vec_test_coverage(&vectors, quiet);
     ok = ok && enc_check_stream(tools, &vectors, &work, "vectors", quiet);

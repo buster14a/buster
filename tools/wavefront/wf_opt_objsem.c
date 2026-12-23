@@ -689,8 +689,14 @@ static void wf_obj_wide_reg(const char* name, char out[8])
     }
 }
 
+// Whether the operand at TEXT is a vector register.
+static bool wf_obj_is_vector(const char* text)
+{
+    return text[0] == '%' && (text[1] == 'x' || text[1] == 'y' || text[1] == 'z') && strncmp(text + 2, "mm", 2u) == 0;
+}
+
 // The name in VEX of an EVEX instruction that neither masks a lane nor repeats an element, or MNEMONIC. A move between
-// registers may be the aligned or the unaligned one.
+// registers may be the aligned or the unaligned one. An operand in memory may be an address without parentheses.
 static const char* wf_obj_vex_name(const char* mnemonic, const char* operands)
 {
     static const char* const names[][2] = {
@@ -708,7 +714,9 @@ static const char* wf_obj_vex_name(const char* mnemonic, const char* operands)
         {
             name = strcmp(mnemonic, names[i][0]) == 0 ? names[i][1] : name;
         }
-        name = strcmp(name, "vmovdqu") == 0 && strchr(operands, '(') == NULL ? "vmovdqa" : name;
+        const char* const second = strstr(operands, ", ");
+        const bool registers = second != NULL && wf_obj_is_vector(operands) && wf_obj_is_vector(second + 2);
+        name = strcmp(name, "vmovdqu") == 0 && registers ? "vmovdqa" : name;
     }
     return name;
 }

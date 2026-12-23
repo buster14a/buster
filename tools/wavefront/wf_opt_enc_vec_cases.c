@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The vector instructions of wf_opt_enc_test.c, which includes this file (#6125): each as AT&T text, with the lengths and
-// operands it takes, from the instruction set's manual and not from the encoder's tables; ops drawn from that; and which
-// features an instruction needs, by GNU as.
+// operands it takes, from the instruction set's manual and not from the encoder's tables; ops drawn from that; which features
+// an instruction needs, by GNU as; and which ones read the register that they write, by running them.
 #pragma once
 
 #define BUSTER_WF_EV_16 1u
@@ -26,154 +26,149 @@ struct EncVec
     uint8_t repeat;   // the bytes of an element that it repeats, or 0
     uint16_t imms;    // immediates 0 to this one, less 1; 0 for none
     uint8_t flags;
+    uint8_t shape;    // its operands, of enum WfOptViShape
 };
 
-static const uint8_t enc_vec_shapes[WF_VI_COUNT] = {
-#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = shape,
-    BUSTER_WF_VI_LIST(BUSTER_WF_VI)
-#undef BUSTER_WF_VI
-};
-
-#define BUSTER_WF_EV(name, evex, vex, lengths, narrow, repeat, imms, flags) [WF_VI_##name] = { evex, vex, lengths, narrow, repeat, imms, flags }
-#define BUSTER_WF_EV_SAME(name, text, repeat) BUSTER_WF_EV(name, text, text, BUSTER_WF_EV_ALL, 0, repeat, 0u, 0u)
-#define BUSTER_WF_EV_ONLY(name, text, repeat) BUSTER_WF_EV(name, text, NULL, BUSTER_WF_EV_ALL, 0, repeat, 0u, 0u)
-#define BUSTER_WF_EV_SAME_LAX(name, text, repeat) BUSTER_WF_EV(name, text, text, BUSTER_WF_EV_ALL, 0, repeat, 0u, BUSTER_WF_EV_LAX)
+#define BUSTER_WF_EV(name, shape, evex, vex, lengths, narrow, repeat, imms, flags) [WF_VI_##name] = { evex, vex, lengths, narrow, repeat, imms, flags, WF_VS_##shape }
+#define BUSTER_WF_EV_SAME(name, shape, text, repeat) BUSTER_WF_EV(name, shape, text, text, BUSTER_WF_EV_ALL, 0, repeat, 0u, 0u)
+#define BUSTER_WF_EV_ONLY(name, shape, text, repeat) BUSTER_WF_EV(name, shape, text, NULL, BUSTER_WF_EV_ALL, 0, repeat, 0u, 0u)
+#define BUSTER_WF_EV_SAME_LAX(name, shape, text, repeat) BUSTER_WF_EV(name, shape, text, text, BUSTER_WF_EV_ALL, 0, repeat, 0u, BUSTER_WF_EV_LAX)
 #define BUSTER_WF_EV_FMA(name, text) \
-    BUSTER_WF_EV_SAME_LAX(name##_PS, text "ps", 4u), \
-    BUSTER_WF_EV_SAME_LAX(name##_PD, text "pd", 8u)
+    BUSTER_WF_EV_SAME_LAX(name##_PS, TRI, text "ps", 4u), \
+    BUSTER_WF_EV_SAME_LAX(name##_PD, TRI, text "pd", 8u)
 
 static const EncVec enc_vecs[WF_VI_COUNT] = {
-    BUSTER_WF_EV(MOV_B, "vmovdqu8", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(MOV_W, "vmovdqu16", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(MOV_D, "vmovdqa32", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(MOV_Q, "vmovdqa64", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(LOAD_B, "vmovdqu8", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(LOAD_W, "vmovdqu16", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(LOAD_D, "vmovdqu32", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(LOAD_Q, "vmovdqu64", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(STORE_B, "vmovdqu8", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(STORE_W, "vmovdqu16", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(STORE_D, "vmovdqu32", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(STORE_Q, "vmovdqu64", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(REPEAT_B, "vpbroadcastb", "vpbroadcastb", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
-    BUSTER_WF_EV(REPEAT_W, "vpbroadcastw", "vpbroadcastw", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
-    BUSTER_WF_EV(REPEAT_D, "vpbroadcastd", "vpbroadcastd", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_LAX | BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(REPEAT_Q, "vpbroadcastq", "vpbroadcastq", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(REPEAT_GB, "vpbroadcastb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(REPEAT_GW, "vpbroadcastw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(REPEAT_GD, "vpbroadcastd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(REPEAT_GQ, "vpbroadcastq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_G64),
-    BUSTER_WF_EV(FROM_GD, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(FROM_GQ, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_G64),
-    BUSTER_WF_EV(TO_GD, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(TO_GQ, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_G64),
-    BUSTER_WF_EV(LOAD_4, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(LOAD_8, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(STORE_4, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(STORE_8, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(FROM_K_B, "vpmovm2b", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(FROM_K_W, "vpmovm2w", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(FROM_K_D, "vpmovm2d", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(FROM_K_Q, "vpmovm2q", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
-    BUSTER_WF_EV(SIGNS_B, "vpmovmskb", "vpmovmskb", BUSTER_WF_EV_16 | BUSTER_WF_EV_32, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_VEX),
-    BUSTER_WF_EV_SAME(ADD_B, "vpaddb", 0u),
-    BUSTER_WF_EV_SAME(ADD_W, "vpaddw", 0u),
-    BUSTER_WF_EV_SAME(ADD_D, "vpaddd", 4u),
-    BUSTER_WF_EV_SAME(ADD_Q, "vpaddq", 8u),
-    BUSTER_WF_EV_SAME(SUB_B, "vpsubb", 0u),
-    BUSTER_WF_EV_SAME(SUB_W, "vpsubw", 0u),
-    BUSTER_WF_EV_SAME(SUB_D, "vpsubd", 4u),
-    BUSTER_WF_EV_SAME(SUB_Q, "vpsubq", 8u),
-    BUSTER_WF_EV_SAME(MUL_W, "vpmullw", 0u),
-    BUSTER_WF_EV_SAME(MUL_D, "vpmulld", 4u),
-    BUSTER_WF_EV_ONLY(MUL_Q, "vpmullq", 8u),
-    BUSTER_WF_EV_SAME(MULHI_SW, "vpmulhw", 0u),
-    BUSTER_WF_EV_SAME(MULHI_UW, "vpmulhuw", 0u),
-    BUSTER_WF_EV_SAME(MUL_SDQ, "vpmuldq", 8u),
-    BUSTER_WF_EV_SAME(MUL_UDQ, "vpmuludq", 8u),
-    BUSTER_WF_EV_SAME(DOT_WD, "vpmaddwd", 0u),
-    BUSTER_WF_EV_SAME(MIN_SB, "vpminsb", 0u),
-    BUSTER_WF_EV_SAME(MIN_SW, "vpminsw", 0u),
-    BUSTER_WF_EV_SAME(MIN_SD, "vpminsd", 4u),
-    BUSTER_WF_EV_ONLY(MIN_SQ, "vpminsq", 8u),
-    BUSTER_WF_EV_SAME(MAX_SB, "vpmaxsb", 0u),
-    BUSTER_WF_EV_SAME(MAX_SW, "vpmaxsw", 0u),
-    BUSTER_WF_EV_SAME(MAX_SD, "vpmaxsd", 4u),
-    BUSTER_WF_EV_ONLY(MAX_SQ, "vpmaxsq", 8u),
-    BUSTER_WF_EV_SAME(MIN_UB, "vpminub", 0u),
-    BUSTER_WF_EV_SAME(MIN_UW, "vpminuw", 0u),
-    BUSTER_WF_EV_SAME(MIN_UD, "vpminud", 4u),
-    BUSTER_WF_EV_ONLY(MIN_UQ, "vpminuq", 8u),
-    BUSTER_WF_EV_SAME(MAX_UB, "vpmaxub", 0u),
-    BUSTER_WF_EV_SAME(MAX_UW, "vpmaxuw", 0u),
-    BUSTER_WF_EV_SAME(MAX_UD, "vpmaxud", 4u),
-    BUSTER_WF_EV_ONLY(MAX_UQ, "vpmaxuq", 8u),
-    BUSTER_WF_EV_SAME(ABS_B, "vpabsb", 0u),
-    BUSTER_WF_EV_SAME(ABS_W, "vpabsw", 0u),
-    BUSTER_WF_EV_SAME(ABS_D, "vpabsd", 4u),
-    BUSTER_WF_EV_ONLY(ABS_Q, "vpabsq", 8u),
-    BUSTER_WF_EV(AND_D, "vpandd", "vpand", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
-    BUSTER_WF_EV(AND_Q, "vpandq", "vpand", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
-    BUSTER_WF_EV(ANDN_D, "vpandnd", "vpandn", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
-    BUSTER_WF_EV(ANDN_Q, "vpandnq", "vpandn", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
-    BUSTER_WF_EV(OR_D, "vpord", "vpor", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
-    BUSTER_WF_EV(OR_Q, "vporq", "vpor", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
-    BUSTER_WF_EV(XOR_D, "vpxord", "vpxor", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
-    BUSTER_WF_EV(XOR_Q, "vpxorq", "vpxor", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
-    BUSTER_WF_EV(TERN_D, "vpternlogd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(TERN_Q, "vpternlogq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
-    BUSTER_WF_EV_ONLY(SHLV_W, "vpsllvw", 0u),
-    BUSTER_WF_EV_SAME_LAX(SHLV_D, "vpsllvd", 4u),
-    BUSTER_WF_EV_SAME_LAX(SHLV_Q, "vpsllvq", 8u),
-    BUSTER_WF_EV_ONLY(SHRV_W, "vpsrlvw", 0u),
-    BUSTER_WF_EV_SAME_LAX(SHRV_D, "vpsrlvd", 4u),
-    BUSTER_WF_EV_SAME_LAX(SHRV_Q, "vpsrlvq", 8u),
-    BUSTER_WF_EV_ONLY(SARV_W, "vpsravw", 0u),
-    BUSTER_WF_EV_SAME_LAX(SARV_D, "vpsravd", 4u),
-    BUSTER_WF_EV_ONLY(SARV_Q, "vpsravq", 8u),
-    BUSTER_WF_EV(SHLI_W, "vpsllw", "vpsllw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
-    BUSTER_WF_EV(SHLI_D, "vpslld", "vpslld", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(SHLI_Q, "vpsllq", "vpsllq", BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
-    BUSTER_WF_EV(SHRI_W, "vpsrlw", "vpsrlw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
-    BUSTER_WF_EV(SHRI_D, "vpsrld", "vpsrld", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(SHRI_Q, "vpsrlq", "vpsrlq", BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
-    BUSTER_WF_EV(SARI_W, "vpsraw", "vpsraw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
-    BUSTER_WF_EV(SARI_D, "vpsrad", "vpsrad", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(SARI_Q, "vpsraq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
-    BUSTER_WF_EV(CMP_SB, "vpcmpb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
-    BUSTER_WF_EV(CMP_SW, "vpcmpw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
-    BUSTER_WF_EV(CMP_SD, "vpcmpd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 8u, 0u),
-    BUSTER_WF_EV(CMP_SQ, "vpcmpq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 8u, 0u),
-    BUSTER_WF_EV(CMP_UB, "vpcmpub", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
-    BUSTER_WF_EV(CMP_UW, "vpcmpuw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
-    BUSTER_WF_EV(CMP_UD, "vpcmpud", NULL, BUSTER_WF_EV_ALL, 0, 4u, 8u, 0u),
-    BUSTER_WF_EV(CMP_UQ, "vpcmpuq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 8u, 0u),
-    BUSTER_WF_EV_ONLY(TEST_B, "vptestmb", 0u),
-    BUSTER_WF_EV_ONLY(TEST_W, "vptestmw", 0u),
-    BUSTER_WF_EV_ONLY(TEST_D, "vptestmd", 4u),
-    BUSTER_WF_EV_ONLY(TEST_Q, "vptestmq", 8u),
-    BUSTER_WF_EV_ONLY(TESTN_B, "vptestnmb", 0u),
-    BUSTER_WF_EV_ONLY(TESTN_W, "vptestnmw", 0u),
-    BUSTER_WF_EV_ONLY(TESTN_D, "vptestnmd", 4u),
-    BUSTER_WF_EV_ONLY(TESTN_Q, "vptestnmq", 8u),
-    BUSTER_WF_EV(CMP_PS, "vcmpps", NULL, BUSTER_WF_EV_ALL, 0, 4u, 32u, 0u),
-    BUSTER_WF_EV(CMP_PD, "vcmppd", NULL, BUSTER_WF_EV_ALL, 0, 8u, 32u, 0u),
-    BUSTER_WF_EV_SAME(ADD_PS, "vaddps", 4u),
-    BUSTER_WF_EV_SAME(ADD_PD, "vaddpd", 8u),
-    BUSTER_WF_EV_SAME(SUB_PS, "vsubps", 4u),
-    BUSTER_WF_EV_SAME(SUB_PD, "vsubpd", 8u),
-    BUSTER_WF_EV_SAME(MUL_PS, "vmulps", 4u),
-    BUSTER_WF_EV_SAME(MUL_PD, "vmulpd", 8u),
-    BUSTER_WF_EV_SAME(DIV_PS, "vdivps", 4u),
-    BUSTER_WF_EV_SAME(DIV_PD, "vdivpd", 8u),
-    BUSTER_WF_EV_SAME(MIN_PS, "vminps", 4u),
-    BUSTER_WF_EV_SAME(MIN_PD, "vminpd", 8u),
-    BUSTER_WF_EV_SAME(MAX_PS, "vmaxps", 4u),
-    BUSTER_WF_EV_SAME(MAX_PD, "vmaxpd", 8u),
-    BUSTER_WF_EV_SAME(SQRT_PS, "vsqrtps", 4u),
-    BUSTER_WF_EV_SAME(SQRT_PD, "vsqrtpd", 8u),
-    BUSTER_WF_EV(ROUND_PS, "vrndscaleps", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(ROUND_PD, "vrndscalepd", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV(MOV_B, MOV, "vmovdqu8", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(MOV_W, MOV, "vmovdqu16", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(MOV_D, MOV, "vmovdqa32", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(MOV_Q, MOV, "vmovdqa64", "vmovdqa", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(LOAD_B, LOAD, "vmovdqu8", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(LOAD_W, LOAD, "vmovdqu16", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(LOAD_D, LOAD, "vmovdqu32", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(LOAD_Q, LOAD, "vmovdqu64", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(STORE_B, STORE, "vmovdqu8", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(STORE_W, STORE, "vmovdqu16", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(STORE_D, STORE, "vmovdqu32", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(STORE_Q, STORE, "vmovdqu64", "vmovdqu", BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(REPEAT_B, UN, "vpbroadcastb", "vpbroadcastb", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
+    BUSTER_WF_EV(REPEAT_W, UN, "vpbroadcastw", "vpbroadcastw", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
+    BUSTER_WF_EV(REPEAT_D, UN, "vpbroadcastd", "vpbroadcastd", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_LAX | BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(REPEAT_Q, UN, "vpbroadcastq", "vpbroadcastq", BUSTER_WF_EV_ALL, 7, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(REPEAT_GB, UN_G, "vpbroadcastb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(REPEAT_GW, UN_G, "vpbroadcastw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(REPEAT_GD, UN_G, "vpbroadcastd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(REPEAT_GQ, UN_G, "vpbroadcastq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_G64),
+    BUSTER_WF_EV(FROM_GD, UN_G, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(FROM_GQ, UN_G, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_G64),
+    BUSTER_WF_EV(TO_GD, TO_G, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(TO_GQ, TO_G, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_G64),
+    BUSTER_WF_EV(LOAD_4, LOAD, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(LOAD_8, LOAD, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(STORE_4, STORE, "vmovd", "vmovd", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(STORE_8, STORE, "vmovq", "vmovq", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(FROM_K_B, UN_K, "vpmovm2b", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(FROM_K_W, UN_K, "vpmovm2w", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(FROM_K_D, UN_K, "vpmovm2d", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(FROM_K_Q, UN_K, "vpmovm2q", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED),
+    BUSTER_WF_EV(SIGNS_B, SIGNS, "vpmovmskb", "vpmovmskb", BUSTER_WF_EV_16 | BUSTER_WF_EV_32, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_VEX),
+    BUSTER_WF_EV_SAME(ADD_B, BIN, "vpaddb", 0u),
+    BUSTER_WF_EV_SAME(ADD_W, BIN, "vpaddw", 0u),
+    BUSTER_WF_EV_SAME(ADD_D, BIN, "vpaddd", 4u),
+    BUSTER_WF_EV_SAME(ADD_Q, BIN, "vpaddq", 8u),
+    BUSTER_WF_EV_SAME(SUB_B, BIN, "vpsubb", 0u),
+    BUSTER_WF_EV_SAME(SUB_W, BIN, "vpsubw", 0u),
+    BUSTER_WF_EV_SAME(SUB_D, BIN, "vpsubd", 4u),
+    BUSTER_WF_EV_SAME(SUB_Q, BIN, "vpsubq", 8u),
+    BUSTER_WF_EV_SAME(MUL_W, BIN, "vpmullw", 0u),
+    BUSTER_WF_EV_SAME(MUL_D, BIN, "vpmulld", 4u),
+    BUSTER_WF_EV_ONLY(MUL_Q, BIN, "vpmullq", 8u),
+    BUSTER_WF_EV_SAME(MULHI_SW, BIN, "vpmulhw", 0u),
+    BUSTER_WF_EV_SAME(MULHI_UW, BIN, "vpmulhuw", 0u),
+    BUSTER_WF_EV_SAME(MUL_SDQ, BIN, "vpmuldq", 8u),
+    BUSTER_WF_EV_SAME(MUL_UDQ, BIN, "vpmuludq", 8u),
+    BUSTER_WF_EV_SAME(DOT_WD, BIN, "vpmaddwd", 0u),
+    BUSTER_WF_EV_SAME(MIN_SB, BIN, "vpminsb", 0u),
+    BUSTER_WF_EV_SAME(MIN_SW, BIN, "vpminsw", 0u),
+    BUSTER_WF_EV_SAME(MIN_SD, BIN, "vpminsd", 4u),
+    BUSTER_WF_EV_ONLY(MIN_SQ, BIN, "vpminsq", 8u),
+    BUSTER_WF_EV_SAME(MAX_SB, BIN, "vpmaxsb", 0u),
+    BUSTER_WF_EV_SAME(MAX_SW, BIN, "vpmaxsw", 0u),
+    BUSTER_WF_EV_SAME(MAX_SD, BIN, "vpmaxsd", 4u),
+    BUSTER_WF_EV_ONLY(MAX_SQ, BIN, "vpmaxsq", 8u),
+    BUSTER_WF_EV_SAME(MIN_UB, BIN, "vpminub", 0u),
+    BUSTER_WF_EV_SAME(MIN_UW, BIN, "vpminuw", 0u),
+    BUSTER_WF_EV_SAME(MIN_UD, BIN, "vpminud", 4u),
+    BUSTER_WF_EV_ONLY(MIN_UQ, BIN, "vpminuq", 8u),
+    BUSTER_WF_EV_SAME(MAX_UB, BIN, "vpmaxub", 0u),
+    BUSTER_WF_EV_SAME(MAX_UW, BIN, "vpmaxuw", 0u),
+    BUSTER_WF_EV_SAME(MAX_UD, BIN, "vpmaxud", 4u),
+    BUSTER_WF_EV_ONLY(MAX_UQ, BIN, "vpmaxuq", 8u),
+    BUSTER_WF_EV_SAME(ABS_B, UN, "vpabsb", 0u),
+    BUSTER_WF_EV_SAME(ABS_W, UN, "vpabsw", 0u),
+    BUSTER_WF_EV_SAME(ABS_D, UN, "vpabsd", 4u),
+    BUSTER_WF_EV_ONLY(ABS_Q, UN, "vpabsq", 8u),
+    BUSTER_WF_EV(AND_D, BIN, "vpandd", "vpand", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
+    BUSTER_WF_EV(AND_Q, BIN, "vpandq", "vpand", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
+    BUSTER_WF_EV(ANDN_D, BIN, "vpandnd", "vpandn", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
+    BUSTER_WF_EV(ANDN_Q, BIN, "vpandnq", "vpandn", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
+    BUSTER_WF_EV(OR_D, BIN, "vpord", "vpor", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
+    BUSTER_WF_EV(OR_Q, BIN, "vporq", "vpor", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
+    BUSTER_WF_EV(XOR_D, BIN, "vpxord", "vpxor", BUSTER_WF_EV_ALL, 0, 4u, 0u, 0u),
+    BUSTER_WF_EV(XOR_Q, BIN, "vpxorq", "vpxor", BUSTER_WF_EV_ALL, 0, 8u, 0u, 0u),
+    BUSTER_WF_EV(TERN_D, TRI, "vpternlogd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(TERN_Q, TRI, "vpternlogq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV_ONLY(SHLV_W, BIN, "vpsllvw", 0u),
+    BUSTER_WF_EV_SAME_LAX(SHLV_D, BIN, "vpsllvd", 4u),
+    BUSTER_WF_EV_SAME_LAX(SHLV_Q, BIN, "vpsllvq", 8u),
+    BUSTER_WF_EV_ONLY(SHRV_W, BIN, "vpsrlvw", 0u),
+    BUSTER_WF_EV_SAME_LAX(SHRV_D, BIN, "vpsrlvd", 4u),
+    BUSTER_WF_EV_SAME_LAX(SHRV_Q, BIN, "vpsrlvq", 8u),
+    BUSTER_WF_EV_ONLY(SARV_W, BIN, "vpsravw", 0u),
+    BUSTER_WF_EV_SAME_LAX(SARV_D, BIN, "vpsravd", 4u),
+    BUSTER_WF_EV_ONLY(SARV_Q, BIN, "vpsravq", 8u),
+    BUSTER_WF_EV(SHLI_W, SHIFT, "vpsllw", "vpsllw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
+    BUSTER_WF_EV(SHLI_D, SHIFT, "vpslld", "vpslld", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(SHLI_Q, SHIFT, "vpsllq", "vpsllq", BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV(SHRI_W, SHIFT, "vpsrlw", "vpsrlw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
+    BUSTER_WF_EV(SHRI_D, SHIFT, "vpsrld", "vpsrld", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(SHRI_Q, SHIFT, "vpsrlq", "vpsrlq", BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV(SARI_W, SHIFT, "vpsraw", "vpsraw", BUSTER_WF_EV_ALL, 0, 0u, 256u, 0u),
+    BUSTER_WF_EV(SARI_D, SHIFT, "vpsrad", "vpsrad", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(SARI_Q, SHIFT, "vpsraq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV(CMP_SB, CMP, "vpcmpb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
+    BUSTER_WF_EV(CMP_SW, CMP, "vpcmpw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
+    BUSTER_WF_EV(CMP_SD, CMP, "vpcmpd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 8u, 0u),
+    BUSTER_WF_EV(CMP_SQ, CMP, "vpcmpq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 8u, 0u),
+    BUSTER_WF_EV(CMP_UB, CMP, "vpcmpub", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
+    BUSTER_WF_EV(CMP_UW, CMP, "vpcmpuw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 8u, 0u),
+    BUSTER_WF_EV(CMP_UD, CMP, "vpcmpud", NULL, BUSTER_WF_EV_ALL, 0, 4u, 8u, 0u),
+    BUSTER_WF_EV(CMP_UQ, CMP, "vpcmpuq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 8u, 0u),
+    BUSTER_WF_EV_ONLY(TEST_B, CMP, "vptestmb", 0u),
+    BUSTER_WF_EV_ONLY(TEST_W, CMP, "vptestmw", 0u),
+    BUSTER_WF_EV_ONLY(TEST_D, CMP, "vptestmd", 4u),
+    BUSTER_WF_EV_ONLY(TEST_Q, CMP, "vptestmq", 8u),
+    BUSTER_WF_EV_ONLY(TESTN_B, CMP, "vptestnmb", 0u),
+    BUSTER_WF_EV_ONLY(TESTN_W, CMP, "vptestnmw", 0u),
+    BUSTER_WF_EV_ONLY(TESTN_D, CMP, "vptestnmd", 4u),
+    BUSTER_WF_EV_ONLY(TESTN_Q, CMP, "vptestnmq", 8u),
+    BUSTER_WF_EV(CMP_PS, CMP, "vcmpps", NULL, BUSTER_WF_EV_ALL, 0, 4u, 32u, 0u),
+    BUSTER_WF_EV(CMP_PD, CMP, "vcmppd", NULL, BUSTER_WF_EV_ALL, 0, 8u, 32u, 0u),
+    BUSTER_WF_EV_SAME(ADD_PS, BIN, "vaddps", 4u),
+    BUSTER_WF_EV_SAME(ADD_PD, BIN, "vaddpd", 8u),
+    BUSTER_WF_EV_SAME(SUB_PS, BIN, "vsubps", 4u),
+    BUSTER_WF_EV_SAME(SUB_PD, BIN, "vsubpd", 8u),
+    BUSTER_WF_EV_SAME(MUL_PS, BIN, "vmulps", 4u),
+    BUSTER_WF_EV_SAME(MUL_PD, BIN, "vmulpd", 8u),
+    BUSTER_WF_EV_SAME(DIV_PS, BIN, "vdivps", 4u),
+    BUSTER_WF_EV_SAME(DIV_PD, BIN, "vdivpd", 8u),
+    BUSTER_WF_EV_SAME(MIN_PS, BIN, "vminps", 4u),
+    BUSTER_WF_EV_SAME(MIN_PD, BIN, "vminpd", 8u),
+    BUSTER_WF_EV_SAME(MAX_PS, BIN, "vmaxps", 4u),
+    BUSTER_WF_EV_SAME(MAX_PD, BIN, "vmaxpd", 8u),
+    BUSTER_WF_EV_SAME(SQRT_PS, UN, "vsqrtps", 4u),
+    BUSTER_WF_EV_SAME(SQRT_PD, UN, "vsqrtpd", 8u),
+    BUSTER_WF_EV(ROUND_PS, UN, "vrndscaleps", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(ROUND_PD, UN, "vrndscalepd", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
     BUSTER_WF_EV_FMA(MADD213, "vfmadd213"),
     BUSTER_WF_EV_FMA(MSUB213, "vfmsub213"),
     BUSTER_WF_EV_FMA(NMADD213, "vfnmadd213"),
@@ -186,100 +181,100 @@ static const EncVec enc_vecs[WF_VI_COUNT] = {
     BUSTER_WF_EV_FMA(MSUB132, "vfmsub132"),
     BUSTER_WF_EV_FMA(NMADD132, "vfnmadd132"),
     BUSTER_WF_EV_FMA(NMSUB132, "vfnmsub132"),
-    BUSTER_WF_EV_ONLY(BLEND_B, "vpblendmb", 0u),
-    BUSTER_WF_EV_ONLY(BLEND_W, "vpblendmw", 0u),
-    BUSTER_WF_EV_ONLY(BLEND_D, "vpblendmd", 4u),
-    BUSTER_WF_EV_ONLY(BLEND_Q, "vpblendmq", 8u),
-    BUSTER_WF_EV(COMPRESS_B, "vpcompressb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
-    BUSTER_WF_EV(COMPRESS_W, "vpcompressw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
-    BUSTER_WF_EV(COMPRESS_D, "vpcompressd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(COMPRESS_Q, "vpcompressq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(EXPAND_B, "vpexpandb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
-    BUSTER_WF_EV(EXPAND_W, "vpexpandw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
-    BUSTER_WF_EV(EXPAND_D, "vpexpandd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(EXPAND_Q, "vpexpandq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV_ONLY(PERM_B, "vpermb", 0u),
-    BUSTER_WF_EV_ONLY(PERM_W, "vpermw", 0u),
-    BUSTER_WF_EV(PERM_D, "vpermd", "vpermd", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 0, 4u, 0u, BUSTER_WF_EV_LAX),
-    BUSTER_WF_EV(PERM_Q, "vpermq", NULL, BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 0, 8u, 0u, 0u),
-    BUSTER_WF_EV_ONLY(PERM2T_B, "vpermt2b", 0u),
-    BUSTER_WF_EV_ONLY(PERM2T_W, "vpermt2w", 0u),
-    BUSTER_WF_EV_ONLY(PERM2T_D, "vpermt2d", 4u),
-    BUSTER_WF_EV_ONLY(PERM2T_Q, "vpermt2q", 8u),
-    BUSTER_WF_EV_ONLY(PERM2I_B, "vpermi2b", 0u),
-    BUSTER_WF_EV_ONLY(PERM2I_W, "vpermi2w", 0u),
-    BUSTER_WF_EV_ONLY(PERM2I_D, "vpermi2d", 4u),
-    BUSTER_WF_EV_ONLY(PERM2I_Q, "vpermi2q", 8u),
-    BUSTER_WF_EV_SAME(SHUF_B, "vpshufb", 0u),
-    BUSTER_WF_EV(SHUF_D, "vpshufd", "vpshufd", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(ALIGN_D, "valignd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
-    BUSTER_WF_EV(ALIGN_Q, "valignq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
-    BUSTER_WF_EV(GET_16, "vextracti32x4", "vextracti128", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, -7, 0u, 4u, 0u),
-    BUSTER_WF_EV(GET_32, "vextracti64x4", NULL, BUSTER_WF_EV_64, -1, 0u, 2u, 0u),
-    BUSTER_WF_EV(PUT_16, "vinserti32x4", "vinserti128", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 7, 0u, 4u, 0u),
-    BUSTER_WF_EV(PUT_32, "vinserti64x4", NULL, BUSTER_WF_EV_64, 1, 0u, 2u, 0u),
-    BUSTER_WF_EV(ZEXT_BW, "vpmovzxbw", "vpmovzxbw", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEXT_BD, "vpmovzxbd", "vpmovzxbd", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEXT_BQ, "vpmovzxbq", "vpmovzxbq", BUSTER_WF_EV_ALL, 3, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEXT_WD, "vpmovzxwd", "vpmovzxwd", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEXT_WQ, "vpmovzxwq", "vpmovzxwq", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEXT_DQ, "vpmovzxdq", "vpmovzxdq", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_BW, "vpmovsxbw", "vpmovsxbw", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_BD, "vpmovsxbd", "vpmovsxbd", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_BQ, "vpmovsxbq", "vpmovsxbq", BUSTER_WF_EV_ALL, 3, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_WD, "vpmovsxwd", "vpmovsxwd", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_WQ, "vpmovsxwq", "vpmovsxwq", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
-    BUSTER_WF_EV(SEXT_DQ, "vpmovsxdq", "vpmovsxdq", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_WB, "vpmovwb", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_DB, "vpmovdb", NULL, BUSTER_WF_EV_ALL, -2, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_QB, "vpmovqb", NULL, BUSTER_WF_EV_ALL, -3, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_DW, "vpmovdw", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_QW, "vpmovqw", NULL, BUSTER_WF_EV_ALL, -2, 0u, 0u, 0u),
-    BUSTER_WF_EV(TRUNC_QD, "vpmovqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
-    BUSTER_WF_EV_SAME(SD_TO_PS, "vcvtdq2ps", 4u),
-    BUSTER_WF_EV_ONLY(UD_TO_PS, "vcvtudq2ps", 4u),
-    BUSTER_WF_EV_ONLY(SQ_TO_PD, "vcvtqq2pd", 8u),
-    BUSTER_WF_EV_ONLY(UQ_TO_PD, "vcvtuqq2pd", 8u),
-    BUSTER_WF_EV_SAME(PS_TO_SD, "vcvttps2dq", 4u),
-    BUSTER_WF_EV_ONLY(PS_TO_UD, "vcvttps2udq", 4u),
-    BUSTER_WF_EV_ONLY(PD_TO_SQ, "vcvttpd2qq", 8u),
-    BUSTER_WF_EV_ONLY(PD_TO_UQ, "vcvttpd2uqq", 8u),
-    BUSTER_WF_EV(SD_TO_PD, "vcvtdq2pd", "vcvtdq2pd", BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
-    BUSTER_WF_EV(UD_TO_PD, "vcvtudq2pd", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
-    BUSTER_WF_EV(PS_TO_PD, "vcvtps2pd", "vcvtps2pd", BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
-    BUSTER_WF_EV(PS_TO_SQ, "vcvttps2qq", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
-    BUSTER_WF_EV(PS_TO_UQ, "vcvttps2uqq", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
-    BUSTER_WF_EV(PD_TO_PS, "vcvtpd2ps", "vcvtpd2ps", BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
-    BUSTER_WF_EV(PD_TO_SD, "vcvttpd2dq", "vcvttpd2dq", BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
-    BUSTER_WF_EV(PD_TO_UD, "vcvttpd2udq", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
-    BUSTER_WF_EV(SQ_TO_PS, "vcvtqq2ps", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
-    BUSTER_WF_EV(UQ_TO_PS, "vcvtuqq2ps", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
-    BUSTER_WF_EV(GATHER_DD, "vpgatherdd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(GATHER_DQ, "vpgatherdq", NULL, BUSTER_WF_EV_ALL, 1, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(GATHER_QD, "vpgatherqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(GATHER_QQ, "vpgatherqq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(SCATTER_DD, "vpscatterdd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(SCATTER_DQ, "vpscatterdq", NULL, BUSTER_WF_EV_ALL, 1, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
-    BUSTER_WF_EV(SCATTER_QD, "vpscatterqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
-    BUSTER_WF_EV(SCATTER_QQ, "vpscatterqq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV_ONLY(BLEND_B, BIN, "vpblendmb", 0u),
+    BUSTER_WF_EV_ONLY(BLEND_W, BIN, "vpblendmw", 0u),
+    BUSTER_WF_EV_ONLY(BLEND_D, BIN, "vpblendmd", 4u),
+    BUSTER_WF_EV_ONLY(BLEND_Q, BIN, "vpblendmq", 8u),
+    BUSTER_WF_EV(COMPRESS_B, NARROW, "vpcompressb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
+    BUSTER_WF_EV(COMPRESS_W, NARROW, "vpcompressw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
+    BUSTER_WF_EV(COMPRESS_D, NARROW, "vpcompressd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(COMPRESS_Q, NARROW, "vpcompressq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(EXPAND_B, UN, "vpexpandb", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(1u)),
+    BUSTER_WF_EV(EXPAND_W, UN, "vpexpandw", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(2u)),
+    BUSTER_WF_EV(EXPAND_D, UN, "vpexpandd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(EXPAND_Q, UN, "vpexpandq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV_ONLY(PERM_B, BIN, "vpermb", 0u),
+    BUSTER_WF_EV_ONLY(PERM_W, BIN, "vpermw", 0u),
+    BUSTER_WF_EV(PERM_D, BIN, "vpermd", "vpermd", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 0, 4u, 0u, BUSTER_WF_EV_LAX),
+    BUSTER_WF_EV(PERM_Q, BIN, "vpermq", NULL, BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 0, 8u, 0u, 0u),
+    BUSTER_WF_EV_ONLY(PERM2T_B, TRI, "vpermt2b", 0u),
+    BUSTER_WF_EV_ONLY(PERM2T_W, TRI, "vpermt2w", 0u),
+    BUSTER_WF_EV_ONLY(PERM2T_D, TRI, "vpermt2d", 4u),
+    BUSTER_WF_EV_ONLY(PERM2T_Q, TRI, "vpermt2q", 8u),
+    BUSTER_WF_EV_ONLY(PERM2I_B, TRI, "vpermi2b", 0u),
+    BUSTER_WF_EV_ONLY(PERM2I_W, TRI, "vpermi2w", 0u),
+    BUSTER_WF_EV_ONLY(PERM2I_D, TRI, "vpermi2d", 4u),
+    BUSTER_WF_EV_ONLY(PERM2I_Q, TRI, "vpermi2q", 8u),
+    BUSTER_WF_EV_SAME(SHUF_B, BIN, "vpshufb", 0u),
+    BUSTER_WF_EV(SHUF_D, UN, "vpshufd", "vpshufd", BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(ALIGN_D, BIN, "valignd", NULL, BUSTER_WF_EV_ALL, 0, 4u, 256u, 0u),
+    BUSTER_WF_EV(ALIGN_Q, BIN, "valignq", NULL, BUSTER_WF_EV_ALL, 0, 8u, 256u, 0u),
+    BUSTER_WF_EV(GET_16, NARROW, "vextracti32x4", "vextracti128", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, -7, 0u, 4u, 0u),
+    BUSTER_WF_EV(GET_32, NARROW, "vextracti64x4", NULL, BUSTER_WF_EV_64, -1, 0u, 2u, 0u),
+    BUSTER_WF_EV(PUT_16, BIN, "vinserti32x4", "vinserti128", BUSTER_WF_EV_32 | BUSTER_WF_EV_64, 7, 0u, 4u, 0u),
+    BUSTER_WF_EV(PUT_32, BIN, "vinserti64x4", NULL, BUSTER_WF_EV_64, 1, 0u, 2u, 0u),
+    BUSTER_WF_EV(ZEXT_BW, UN, "vpmovzxbw", "vpmovzxbw", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEXT_BD, UN, "vpmovzxbd", "vpmovzxbd", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEXT_BQ, UN, "vpmovzxbq", "vpmovzxbq", BUSTER_WF_EV_ALL, 3, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEXT_WD, UN, "vpmovzxwd", "vpmovzxwd", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEXT_WQ, UN, "vpmovzxwq", "vpmovzxwq", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEXT_DQ, UN, "vpmovzxdq", "vpmovzxdq", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_BW, UN, "vpmovsxbw", "vpmovsxbw", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_BD, UN, "vpmovsxbd", "vpmovsxbd", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_BQ, UN, "vpmovsxbq", "vpmovsxbq", BUSTER_WF_EV_ALL, 3, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_WD, UN, "vpmovsxwd", "vpmovsxwd", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_WQ, UN, "vpmovsxwq", "vpmovsxwq", BUSTER_WF_EV_ALL, 2, 0u, 0u, 0u),
+    BUSTER_WF_EV(SEXT_DQ, UN, "vpmovsxdq", "vpmovsxdq", BUSTER_WF_EV_ALL, 1, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_WB, NARROW, "vpmovwb", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_DB, NARROW, "vpmovdb", NULL, BUSTER_WF_EV_ALL, -2, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_QB, NARROW, "vpmovqb", NULL, BUSTER_WF_EV_ALL, -3, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_DW, NARROW, "vpmovdw", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_QW, NARROW, "vpmovqw", NULL, BUSTER_WF_EV_ALL, -2, 0u, 0u, 0u),
+    BUSTER_WF_EV(TRUNC_QD, NARROW, "vpmovqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, 0u),
+    BUSTER_WF_EV_SAME(SD_TO_PS, UN, "vcvtdq2ps", 4u),
+    BUSTER_WF_EV_ONLY(UD_TO_PS, UN, "vcvtudq2ps", 4u),
+    BUSTER_WF_EV_ONLY(SQ_TO_PD, UN, "vcvtqq2pd", 8u),
+    BUSTER_WF_EV_ONLY(UQ_TO_PD, UN, "vcvtuqq2pd", 8u),
+    BUSTER_WF_EV_SAME(PS_TO_SD, UN, "vcvttps2dq", 4u),
+    BUSTER_WF_EV_ONLY(PS_TO_UD, UN, "vcvttps2udq", 4u),
+    BUSTER_WF_EV_ONLY(PD_TO_SQ, UN, "vcvttpd2qq", 8u),
+    BUSTER_WF_EV_ONLY(PD_TO_UQ, UN, "vcvttpd2uqq", 8u),
+    BUSTER_WF_EV(SD_TO_PD, UN, "vcvtdq2pd", "vcvtdq2pd", BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
+    BUSTER_WF_EV(UD_TO_PD, UN, "vcvtudq2pd", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
+    BUSTER_WF_EV(PS_TO_PD, UN, "vcvtps2pd", "vcvtps2pd", BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
+    BUSTER_WF_EV(PS_TO_SQ, UN, "vcvttps2qq", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
+    BUSTER_WF_EV(PS_TO_UQ, UN, "vcvttps2uqq", NULL, BUSTER_WF_EV_ALL, 1, 4u, 0u, 0u),
+    BUSTER_WF_EV(PD_TO_PS, UN, "vcvtpd2ps", "vcvtpd2ps", BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
+    BUSTER_WF_EV(PD_TO_SD, UN, "vcvttpd2dq", "vcvttpd2dq", BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
+    BUSTER_WF_EV(PD_TO_UD, UN, "vcvttpd2udq", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
+    BUSTER_WF_EV(SQ_TO_PS, UN, "vcvtqq2ps", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
+    BUSTER_WF_EV(UQ_TO_PS, UN, "vcvtuqq2ps", NULL, BUSTER_WF_EV_ALL, -1, 8u, 0u, 0u),
+    BUSTER_WF_EV(GATHER_DD, GATHER, "vpgatherdd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(GATHER_DQ, GATHER, "vpgatherdq", NULL, BUSTER_WF_EV_ALL, 1, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(GATHER_QD, GATHER, "vpgatherqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(GATHER_QQ, GATHER, "vpgatherqq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(SCATTER_DD, SCATTER, "vpscatterdd", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(SCATTER_DQ, SCATTER, "vpscatterdq", NULL, BUSTER_WF_EV_ALL, 1, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
+    BUSTER_WF_EV(SCATTER_QD, SCATTER, "vpscatterqd", NULL, BUSTER_WF_EV_ALL, -1, 0u, 0u, BUSTER_WF_EV_ONE(4u)),
+    BUSTER_WF_EV(SCATTER_QQ, SCATTER, "vpscatterqq", NULL, BUSTER_WF_EV_ALL, 0, 0u, 0u, BUSTER_WF_EV_ONE(8u)),
     // The letter for the mask's size follows, and K_UNPACK has both its halves' and its own.
-    BUSTER_WF_EV(K_MOV, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_STORE, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_FROM_G, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_TO_G, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_AND, "kand", "kand", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_ANDN, "kandn", "kandn", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_OR, "kor", "kor", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_XNOR, "kxnor", "kxnor", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_XOR, "kxor", "kxor", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_ADD, "kadd", "kadd", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_UNPACK, "kunpck", "kunpck", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_NOT, "knot", "knot", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_SHL, "kshiftl", "kshiftl", 0u, 0, 0u, 256u, 0u),
-    BUSTER_WF_EV(K_SHR, "kshiftr", "kshiftr", 0u, 0, 0u, 256u, 0u),
-    BUSTER_WF_EV(K_ORTEST, "kortest", "kortest", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(K_TEST, "ktest", "ktest", 0u, 0, 0u, 0u, 0u),
-    BUSTER_WF_EV(ZEROUPPER, "vzeroupper", "vzeroupper", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_VEX),
+    BUSTER_WF_EV(K_MOV, K_MOV, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_STORE, K_STORE, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_FROM_G, K_FROM_G, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_TO_G, K_TO_G, "kmov", "kmov", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_AND, K_BIN, "kand", "kand", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_ANDN, K_BIN, "kandn", "kandn", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_OR, K_BIN, "kor", "kor", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_XNOR, K_BIN, "kxnor", "kxnor", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_XOR, K_BIN, "kxor", "kxor", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_ADD, K_BIN, "kadd", "kadd", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_UNPACK, K_BIN, "kunpck", "kunpck", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_NOT, K_UN, "knot", "knot", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_SHL, K_UN, "kshiftl", "kshiftl", 0u, 0, 0u, 256u, 0u),
+    BUSTER_WF_EV(K_SHR, K_UN, "kshiftr", "kshiftr", 0u, 0, 0u, 256u, 0u),
+    BUSTER_WF_EV(K_ORTEST, K_TEST, "kortest", "kortest", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(K_TEST, K_TEST, "ktest", "ktest", 0u, 0, 0u, 0u, 0u),
+    BUSTER_WF_EV(ZEROUPPER, NONE, "vzeroupper", "vzeroupper", BUSTER_WF_EV_16, 0, 0u, 0u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_VEX),
 };
 
 // ---------------------------------------------------------------------------
@@ -288,7 +283,7 @@ static const EncVec enc_vecs[WF_VI_COUNT] = {
 
 static bool enc_vec_on_masks(uint32_t vi)
 {
-    return enc_vec_shapes[vi] >= WF_VS_K_MOV;
+    return enc_vecs[vi].shape >= WF_VS_K_MOV;
 }
 
 // A vector register of BYTES bytes, at least 16.
@@ -337,14 +332,14 @@ static bool enc_vec_fits_vex(const WfOptPhysMop* m)
                       (m->src1_reg >= 48u && m->src1_reg < 64u) || (m->idx_reg >= 48u && m->idx_reg < 64u);
     const bool mem = (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
     return enc_vecs[vi].vex != NULL && m->width <= 32u && !high && (m->cc_scale & 15u) == 0u && (m->flags & 1u) == 0u &&
-           !(mem && enc_vec_shapes[vi] == WF_VS_SHIFT);
+           !(mem && enc_vecs[vi].shape == WF_VS_SHIFT);
 }
 
 static EncText enc_vec_print_masks(const WfOptPhysMop* m)
 {
     static const char* const halves[9] = { [2] = "bw", [4] = "wd", [8] = "dq" };
     const uint32_t vi = wf_vi_of(m->op, m->cc_scale);
-    const uint8_t shape = enc_vec_shapes[vi];
+    const uint8_t shape = enc_vecs[vi].shape;
     const char size = m->width == 1u ? 'b' : (m->width == 2u ? 'w' : (m->width == 4u ? 'd' : 'q'));
     const EncText name = vi == WF_VI_K_UNPACK ? enc_fmt("kunpck%s", halves[m->width]) : enc_fmt("%s%c", enc_vecs[vi].vex, size);
     const uint32_t g = m->width == 8u ? 8u : 4u;
@@ -383,7 +378,7 @@ static EncText enc_vec_print(const WfOptPhysMop* m, bool evex)
 {
     const uint32_t vi = wf_vi_of(m->op, m->cc_scale);
     const EncVec* const v = &enc_vecs[vi];
-    const uint8_t shape = enc_vec_shapes[vi];
+    const uint8_t shape = enc_vecs[vi].shape;
     const bool mem = (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
     const bool vex = !evex && enc_vec_fits_vex(m);
     const uint32_t g = (v->flags & BUSTER_WF_EV_G64) != 0u ? 8u : 4u;
@@ -511,7 +506,7 @@ static uint32_t enc_vec_unit(const WfOptPhysMop* m)
 {
     const uint32_t vi = wf_vi_of(m->op, m->cc_scale);
     const EncVec* const v = &enc_vecs[vi];
-    const uint32_t shorter = enc_vec_shapes[vi] == WF_VS_NARROW ? (uint32_t)-v->narrow : (v->narrow > 0 ? (uint32_t)v->narrow : 0u);
+    const uint32_t shorter = enc_vecs[vi].shape == WF_VS_NARROW ? (uint32_t)-v->narrow : (v->narrow > 0 ? (uint32_t)v->narrow : 0u);
     uint32_t unit = (uint32_t)m->width >> shorter;
     unit = vi == WF_VI_GET_16 || vi == WF_VI_PUT_16 ? 16u : unit;
     unit = (v->flags >> 4) != 0u ? (uint32_t)v->flags >> 4 : unit;
@@ -522,7 +517,7 @@ static uint32_t enc_vec_unit(const WfOptPhysMop* m)
 static WfOptPhysMop enc_vec_make(EncRandom* r, uint32_t vi, uint32_t width)
 {
     const EncVec* const v = &enc_vecs[vi];
-    const uint8_t shape = enc_vec_shapes[vi];
+    const uint8_t shape = enc_vecs[vi].shape;
     const bool masks = enc_vec_on_masks(vi);
     WfOptPhysMop m;
     memset(&m, 0, sizeof(m));
@@ -746,7 +741,7 @@ static void enc_vec_build_forms(EncStream* s)
                 if ((seen & kind) == 0u && (m.flags & BUSTER_WF_ENC_F_MEM_TPOFF) == 0u)
                 {
                     seen |= kind;
-                    m.cc_scale &= (uint8_t)(enc_vec_shapes[vi] == WF_VS_GATHER || enc_vec_shapes[vi] == WF_VS_SCATTER ? 0xF7u : 0xF0u);
+                    m.cc_scale &= (uint8_t)(enc_vecs[vi].shape == WF_VS_GATHER || enc_vecs[vi].shape == WF_VS_SCATTER ? 0xF7u : 0xF0u);
                     m.flags &= (uint8_t)~BUSTER_WF_VI_F_REPEAT;
                     enc_vec_registers(&m, false);
                     enc_push(s, m);
@@ -889,6 +884,188 @@ static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, boo
     }
     free(takes);
     enc_free(&s);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Shapes: the encoder's list has each instruction's operands as the table above does
+// ---------------------------------------------------------------------------
+
+// How many of SHAPES, one an instruction, aren't the table's.
+static uint32_t enc_vec_other_shapes(const uint8_t* shapes, bool quiet)
+{
+    uint32_t others = 0u;
+    for (uint32_t vi = 0u; vi < WF_VI_COUNT; vi += 1u)
+    {
+        if (shapes[vi] != enc_vecs[vi].shape)
+        {
+            others += 1u;
+            if (!quiet)
+            {
+                fprintf(stderr, "shapes: the encoder has shape %u for '%s', which is %u\n", shapes[vi], enc_vecs[vi].evex, enc_vecs[vi].shape);
+            }
+        }
+    }
+    return others;
+}
+
+// As a control, any other shape of any instruction must be seen.
+static bool enc_vec_test_shapes(bool quiet)
+{
+    static const uint8_t listed[WF_VI_COUNT] = {
+#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = shape,
+        BUSTER_WF_VI_LIST(BUSTER_WF_VI)
+#undef BUSTER_WF_VI
+    };
+    uint8_t changed[WF_VI_COUNT];
+    uint32_t seen = 0u;
+    memcpy(changed, listed, sizeof(changed));
+    for (uint32_t k = 0u; k < WF_VI_COUNT * WF_VS_COUNT; k += 1u)
+    {
+        const uint32_t vi = k / WF_VS_COUNT;
+        changed[vi] = (uint8_t)(k % WF_VS_COUNT);
+        seen += enc_vec_other_shapes(changed, true) == (changed[vi] != listed[vi] ? 1u : 0u) ? 1u : 0u;
+        changed[vi] = listed[vi];
+    }
+    const bool ok = enc_vec_other_shapes(listed, false) == 0u && seen == WF_VI_COUNT * WF_VS_COUNT;
+    if (ok && !quiet)
+    {
+        printf("  shapes     %u instructions, and %u others that aren't theirs\n", (uint32_t)WF_VI_COUNT, (uint32_t)(WF_VI_COUNT * (WF_VS_COUNT - 1u)));
+    }
+    return ok;
+}
+
+// The registers that an op under test finds, and the first of each kind that it leaves.
+typedef struct EncVecRegs EncVecRegs;
+struct EncVecRegs
+{
+    uint8_t zmm[4][64];
+    uint64_t k[4]; // k1 to k4
+    uint64_t gpr[4]; // rax, rcx, rdx and rsi
+};
+_Static_assert(offsetof(EncVecRegs, k) == 256u && offsetof(EncVecRegs, gpr) == 288u, "enc_vec_execute's offsets");
+
+// Calls CODE, one instruction and a return, with REGS.
+static __attribute__((noinline)) void enc_vec_execute(const uint8_t* code, EncVecRegs* regs)
+{
+    __asm__ volatile("subq $128, %%rsp\n"
+                     "vmovdqu64 0(%[regs]), %%zmm0\n"
+                     "vmovdqu64 64(%[regs]), %%zmm1\n"
+                     "vmovdqu64 128(%[regs]), %%zmm2\n"
+                     "vmovdqu64 192(%[regs]), %%zmm3\n"
+                     "kmovq 256(%[regs]), %%k1\n"
+                     "kmovq 264(%[regs]), %%k2\n"
+                     "kmovq 272(%[regs]), %%k3\n"
+                     "kmovq 280(%[regs]), %%k4\n"
+                     "movq 288(%[regs]), %%rax\n"
+                     "movq 296(%[regs]), %%rcx\n"
+                     "movq 304(%[regs]), %%rdx\n"
+                     "movq 312(%[regs]), %%rsi\n"
+                     "callq *%[code]\n"
+                     "vmovdqu64 %%zmm0, 0(%[regs])\n"
+                     "kmovq %%k1, 256(%[regs])\n"
+                     "movq %%rax, 288(%[regs])\n"
+                     "addq $128, %%rsp\n"
+                     :
+                     : [code] "r"(code), [regs] "r"(regs)
+                     : "rax", "rcx", "rdx", "rsi", "zmm0", "zmm1", "zmm2", "zmm3", "k1", "k2", "k3", "k4", "memory", "cc");
+}
+
+#define BUSTER_WF_ENC_READ_DRAWS 16u
+
+// Which instructions read the register that they write: the processor says it, by two runs that differ in its old contents
+// alone. Such an instruction overwrites its first source, and one that is listed without that has the same text and the same
+// bytes, so LLVM can't tell.
+static bool enc_vec_test_reads(WfOptEncWork* work, bool quiet)
+{
+    const size_t cap = (size_t)WF_VI_COUNT * BUSTER_WF_ENC_READ_DRAWS * 32u + BUSTER_WF_ENC_OUT_SLACK;
+    uint8_t* const code = (uint8_t*)mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint32_t* const at = (uint32_t*)calloc((size_t)WF_VI_COUNT * BUSTER_WF_ENC_READ_DRAWS, sizeof(uint32_t));
+    bool ok = code != MAP_FAILED && at != NULL;
+    EncRandom r = {
+        .state = UINT64_C(61253),
+    };
+    uint32_t used = 0u;
+    for (uint32_t k = 0u; k < WF_VI_COUNT * BUSTER_WF_ENC_READ_DRAWS && ok; k += 1u)
+    {
+        const uint32_t vi = k / BUSTER_WF_ENC_READ_DRAWS;
+        const uint8_t shape = enc_vecs[vi].shape;
+        const bool only_mem = shape == WF_VS_LOAD || shape == WF_VS_STORE || shape == WF_VS_GATHER || shape == WF_VS_SCATTER || shape == WF_VS_K_STORE;
+        at[k] = UINT32_MAX;
+        if (!only_mem && shape != WF_VS_NONE && shape != WF_VS_K_TEST)
+        {
+            WfOptPhysMop ops[2] = { enc_vec_make(&r, vi, 0u), { WF_MOP2_RET, 0u, 0u, 0u, BUSTER_WF_ENC_TEST_NONE, BUSTER_WF_ENC_TEST_NONE, BUSTER_WF_ENC_TEST_NONE, BUSTER_WF_ENC_TEST_NONE, 0, 0 } };
+            while ((ops[0].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u)
+            {
+                ops[0] = enc_vec_make(&r, vi, 0u);
+            }
+            // Without a mask, which keeps some of what was there, and with registers of its own for each operand.
+            uint8_t* const regs[4] = { &ops[0].dst_reg, &ops[0].src0_reg, &ops[0].src1_reg, &ops[0].idx_reg };
+            static const uint8_t general[4] = { BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_RDX, BUSTER_WF_B2_GPR_RSI };
+            ops[0].cc_scale &= BUSTER_WF_VI_CS_LIST;
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                const uint8_t was = *regs[i];
+                *regs[i] = was == BUSTER_WF_ENC_TEST_NONE ? was : was < 16u ? general[i] : was >= 32u && was < 40u ? (uint8_t)(33u + i) : (uint8_t)(16u + i);
+            }
+            ops[0].src0_reg = shape == WF_VS_TRI ? ops[0].dst_reg : ops[0].src0_reg;
+            const WfOptEncJob job = {
+                .ops = ops,
+                .op_count = 2u,
+                .out = code + used,
+                .out_cap = (uint32_t)(cap - used),
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+            };
+            const WfOptEncResult res = wf_opt_enc_job(&job, work);
+            ok = res.status == WF_ENC_OK;
+            at[k] = used;
+            used += res.bytes;
+        }
+    }
+    ok = ok && mprotect(code, cap, PROT_READ | PROT_EXEC) == 0;
+    uint32_t readers = 0u;
+    uint32_t tried = 0u;
+    for (uint32_t vi = 0u; vi < WF_VI_COUNT && ok; vi += 1u)
+    {
+        bool reads = false;
+        for (uint32_t k = vi * BUSTER_WF_ENC_READ_DRAWS; k < (vi + 1u) * BUSTER_WF_ENC_READ_DRAWS && at[k] != UINT32_MAX; k += 1u)
+        {
+            EncVecRegs a;
+            for (uint32_t i = 0u; i < sizeof(a); i += 1u)
+            {
+                ((uint8_t*)&a)[i] = (uint8_t)enc_random(&r, 256u);
+            }
+            EncVecRegs b = a;
+            for (uint32_t i = 0u; i < 64u; i += 1u)
+            {
+                b.zmm[0][i] ^= (uint8_t)enc_random(&r, 256u);
+            }
+            b.k[0] = ~a.k[0];
+            b.gpr[0] = ~a.gpr[0];
+            enc_vec_execute(code + at[k], &a);
+            enc_vec_execute(code + at[k], &b);
+            const uint8_t shape = enc_vecs[vi].shape;
+            const bool general = shape == WF_VS_TO_G || shape == WF_VS_SIGNS || shape == WF_VS_K_TO_G;
+            const bool mask = shape == WF_VS_CMP || shape == WF_VS_K_MOV || shape == WF_VS_K_FROM_G || shape == WF_VS_K_UN || shape == WF_VS_K_BIN;
+            reads = reads || (general ? a.gpr[0] != b.gpr[0] : mask ? a.k[0] != b.k[0] : memcmp(a.zmm[0], b.zmm[0], 64u) != 0);
+            tried += 1u;
+        }
+        ok = reads == (enc_vecs[vi].shape == WF_VS_TRI);
+        readers += reads ? 1u : 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "reads: '%s' %s its result's register, which its shape %s\n", enc_vecs[vi].evex, reads ? "reads" : "doesn't read", reads ? "leaves out" : "says it does");
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("  reads      %u instructions read the register they write and no other does, in %u pairs of runs\n", readers, tried);
+    }
+    free(at);
+    if (code != MAP_FAILED)
+    {
+        (void)munmap(code, cap);
+    }
     return ok;
 }
 
@@ -1053,7 +1230,7 @@ static bool enc_vec_test_illegal(WfOptEncWork* work, bool quiet)
     for (uint32_t vi = 0u; vi < WF_VI_COUNT && ok; vi += 1u)
     {
         const EncVec* const v = &enc_vecs[vi];
-        const uint8_t shape = enc_vec_shapes[vi];
+        const uint8_t shape = enc_vecs[vi].shape;
         const bool masks = enc_vec_on_masks(vi);
         const bool lanes = shape == WF_VS_GATHER || shape == WF_VS_SCATTER;
         const bool unmasked = masks || (v->flags & BUSTER_WF_EV_UNMASKED) != 0u;
@@ -1141,7 +1318,7 @@ static bool enc_vec_test_coverage(const EncStream* s, bool quiet)
     {
         const WfOptPhysMop* const m = &s->ops[i];
         const uint32_t vi = wf_vi_of(m->op, m->cc_scale);
-        const uint8_t shape = enc_vec_shapes[vi];
+        const uint8_t shape = enc_vecs[vi].shape;
         const bool mem = (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
         const bool plain = mem && (m->flags & BUSTER_WF_ENC_F_MEM_TPOFF) == 0u;
         if (shape == WF_VS_GATHER || shape == WF_VS_SCATTER)

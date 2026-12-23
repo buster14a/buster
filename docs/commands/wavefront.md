@@ -1953,7 +1953,9 @@ The names, lengths and operands of the vector instructions are listed again in `
 From that list the test makes ops that LLVM must agree with, no longer than either of LLVM's forms, and ops that are wrong
 in each way an instruction can be, which must be refused. Which features a form needs is GNU `as`'s to say (`--as PATH`),
 since LLVM's assembler takes them all: under each of 25 sets of features the encoder takes what `as` takes. The exception
-is 31 instructions whose 16- and 32-byte EVEX forms `as` 2.42 to 2.47 takes without AVX512VL, against the manual.
+is 31 instructions whose 16- and 32-byte EVEX forms `as` 2.42 to 2.47 takes without AVX512VL, against the manual. Which
+instructions read the register that they write is the processor's to say, since LLVM's text and bytes are the same for both
+kinds: the test runs each one twice, with other bits in that register alone.
 `--vectors --iters N` times a stream of vector instructions alone.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
