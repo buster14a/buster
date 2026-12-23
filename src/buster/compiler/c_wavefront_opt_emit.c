@@ -841,7 +841,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         {
             // An __int128 becomes one vector register, or fills its slot.
             const bool to_reg = m[i].dst_reg != BUSTER_WF_EMIT_NONE;
-            const int32_t at = to_reg ? -(int32_t)(e->pairs + 16u * k) : slot;
+            const int32_t at = to_reg ? -(int32_t)(e->pairs - 16u * k) : slot;
             wf_ke_store(e, 8u, p->reg[k][0], BUSTER_WF_EMIT_RBP, at);
             wf_ke_store(e, 8u, p->reg[k][1], BUSTER_WF_EMIT_RBP, at + 8);
         }
@@ -907,7 +907,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         }
         else if (dst != BUSTER_WF_EMIT_NONE && m[i].width == 16u && p->cls[k] == WF_IR_ABI_INT_INT)
         {
-            wf_ke_load(e, 16u, dst, BUSTER_WF_EMIT_RBP, -(int32_t)(e->pairs + 16u * k));
+            wf_ke_load(e, 16u, dst, BUSTER_WF_EMIT_RBP, -(int32_t)(e->pairs - 16u * k));
         }
     }
 }

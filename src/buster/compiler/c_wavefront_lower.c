@@ -7231,6 +7231,25 @@ static WfBind wf_init_ident_bind_cold(WfEngine* eng, uint32_t id, uint32_t p)
 
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, WfTyEx ae, uint32_t b, WfTyEx be, uint32_t* out_ty, WfTyEx* out_ex);
 
+// Joins `c ? t : f` of an __int128 arm and a float or double arm, whose common type is the floating one (#6181): the
+// result is a value in treg on both paths. The floating arm already has that type; an __int128 true arm, whose address
+// is in treg, converts in a stub the false arm jumps over.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_tern_reduce_i128_fp_cold(WfEngine* eng, uint32_t lbl_end, uint8_t treg, uint32_t tty, WfVal fv, uint32_t rty)
+{
+    const bool f_wide = wf_ty_is_i128(wf_val_type(fv));
+    wf_emit_load_lval(eng, f_wide ? wf_emit_i128_cast_cold(eng, fv, rty, treg) : fv, treg);
+    const uint32_t lbl_join = f_wide ? lbl_end : eng->label_count++;
+    if (!f_wide)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        wf_emit_load_lval(eng, wf_emit_i128_cast_cold(eng, wf_val_pack(treg, BUSTER_WF_VAL_LVAL, tty, 0), rty, treg), treg);
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+    return wf_val_pack(treg, 0u, rty, 0);
+}
+
 // Reduces `c ? t : f` when an arm is passed by address (wf_ty_tern_in_memory). saved holds the end label, the true
 // arm's type and its register, which holds its address or, for a scalar arm, its value. The result's address ends in
 // that register on both paths; a true arm not in the result's form is converted in a stub the false arm jumps over.
@@ -7254,30 +7273,45 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
         wf_expr_usual_arith(eng, tty, 0u, fty, 0u, &ct, &cex);
         rty = ct;
     }
-    WfVal v = fv;
-    if ((wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(fty, rty)) || (cx && fty != rty))
+    else if ((wf_ty_is_i128(tty) || wf_ty_is_i128(fty)) && !wf_ty_is_ldouble(rty) &&
+             ((tty | fty) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == 0u)
     {
-        v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
+        // An __int128 arm meets a floating arm in the floating type, and an unsigned __int128 arm in that type (#6181).
+        rty = wf_ty_common(wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty));
     }
-    else if (wf_ty_is_i128(rty) && !wf_ty_is_i128(fty))
+    WfVal result;
+    if (wf_ty_is_float(rty))
     {
-        v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
-    }
-    wf_emit_tern_addr(eng, v, treg);
-    if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(tty, rty)) || (cx && tty != rty))
-    {
-        const uint32_t lbl_join = eng->label_count++;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
-        const WfVal tv = wf_emit_cast_cold(eng, wf_val_pack(treg, t_agg ? BUSTER_WF_VAL_LVAL : 0u, tty, 0), rty, WF_REG_RAX);
-        wf_emit_tern_addr(eng, tv, treg);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+        result = wf_tern_reduce_i128_fp_cold(eng, lbl_end, treg, tty, fv, rty);
     }
     else
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        WfVal v = fv;
+        if ((wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(fty, rty)) || (cx && fty != rty))
+        {
+            v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
+        }
+        else if (wf_ty_is_i128(rty) && !wf_ty_is_i128(fty))
+        {
+            v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
+        }
+        wf_emit_tern_addr(eng, v, treg);
+        if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(tty, rty)) || (cx && tty != rty))
+        {
+            const uint32_t lbl_join = eng->label_count++;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+            const WfVal tv = wf_emit_cast_cold(eng, wf_val_pack(treg, t_agg ? BUSTER_WF_VAL_LVAL : 0u, tty, 0), rty, WF_REG_RAX);
+            wf_emit_tern_addr(eng, tv, treg);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        }
+        result = wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
     }
-    return wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
+    return result;
 }
 
 // The value of the hex digits of a \u or \U escape at sp[*i_io], at most max_digits of them; advances *i_io past them.

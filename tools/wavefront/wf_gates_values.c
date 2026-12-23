@@ -315,6 +315,7 @@ struct WfVlUnit
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
+// ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -554,6 +555,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "switch_table", true },
     { "t1l_pp", true },
     { "tag_scope", true },
+    { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
     { "tls_label", true },
