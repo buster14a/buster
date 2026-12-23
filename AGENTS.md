@@ -273,8 +273,9 @@ existing design guides. Commands and source paths in those guides are relative
 to the repository root. Keep detailed flags, fixtures, acceptance boundaries and
 benchmark recipes in the owning guide, not in this file. A new command adds or
 updates its guide and one compact index line here. CI limits this file to
-**30,000 bytes** and `CLAUDE.md`, which imports only it, to 1,024; do not raise
-the limits to accommodate module detail.
+**30,000 bytes**, `CLAUDE.md`, which imports only it, to 1,024 and each wavefront
+guide (`docs/commands/wavefront*.md`) to 60,000; do not raise the limits to
+accommodate module detail.
 
 ## How much to check
 
