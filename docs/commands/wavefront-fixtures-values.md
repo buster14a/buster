@@ -220,6 +220,12 @@ Part of [the wavefront guide](wavefront.md).
 - `const_ptr_addr.c` (#5590): `&((T*)N)->m` and `&((T*)N)[i]` for constants `N` that point at no object, 0 among them,
   as a hand-written `offsetof` has. **This is a compatibility contract, not defined C**: the address is `N` plus the
   offset, modulo 2^64, as clang and gcc give it. The unit dereferences none.
+- `static_int128.c` ([#6011](https://github.com/buster14a/buster/issues/6011)): a static initializer with an `__int128`
+  operand or object. Both evaluators of initializers, `wf_ac_*` for integers and addresses and `wf_float_val_*` for
+  expressions with a floating operand, hold a 128-bit integer and have the classes `WF_CONST_I128` and
+  `WF_CONST_U128` (`wf_const_binop_wide_cold`). A narrower class keeps its value in 64 bits, as
+  `wf_const_binop_typed_cold` does. Integer constant expressions elsewhere, such as an array bound, are still
+  folded in 64 bits ([#6218](https://github.com/buster14a/buster/issues/6218)).
 - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
   expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
   and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

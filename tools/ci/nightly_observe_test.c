@@ -244,7 +244,11 @@ static void nightly_test_observe(NightlyTest* test)
     const NightlyObserverCycle missing_date = nightly_observe_cycle(&fixture->input, "2026-11-25");
     nightly_expect(test, strcmp(missing_date.status, "not-attempted") == 0 && missing_date.pin == NULL && missing_date.latest == NULL, "observer: a whole lost date has its own not-attempted result without a fabricated pin");
     report = nightly_observer_test_report(&fixture->input, &result);
-    nightly_expect(test, result == 1 && strstr(report, "2026-11-24") != NULL && strstr(report, "2026-11-25") != NULL && strstr(report, "2026-11-26") != NULL, "observer: the closed civil-date cohort includes the missing middle date after noon");
+    nightly_expect(test, result == 0 && strstr(report, "2 complete, 1 known incomplete") != NULL && strstr(report, "**latest-complete**") != NULL && strstr(report, "2026-11-24") != NULL && strstr(report, "2026-11-25") != NULL && strstr(report, "2026-11-26") != NULL, "observer: the closed civil-date cohort includes the missing middle date after noon");
+    free(report);
+    fixture->attempts[1].hardware_conclusion = NIGHTLY_CONCLUSION_FAILURE;
+    report = nightly_observer_test_report(&fixture->input, &result);
+    nightly_expect(test, result == 1 && strstr(report, "**latest-incomplete**") != NULL, "observer: a failed latest cycle fails the observation");
     free(report);
 
     nightly_observer_test_reset(fixture, 2026, 11, 26);

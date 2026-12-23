@@ -1985,8 +1985,11 @@ unread or malformed day hides every cycle through the next date, the latest one
 a run created that day can belong to; a ledger or closing-listing failure hides
 all of them. Cycles outside every gap keep their verdicts. The report opens
 with the latest closed cycle's verdict, what collection spent and each gap, and
-the job's annotation names that verdict. Any gap or incomplete cycle still
-fails the observation: exit 2 for unavailable evidence, else 1.
+the job's annotation names that verdict. The
+observation fails with exit 2 when any cycle's evidence is unavailable, else
+with exit 1 when the latest closed cycle is not complete. An older cycle whose
+failure is established can never complete, so the report lists and counts it
+(`latest-complete`) without failing every later observation.
 
 Settled runs are not read again. An observation seals each run whose every
 attempt and record it read without a gap, and the workflow retains them as
