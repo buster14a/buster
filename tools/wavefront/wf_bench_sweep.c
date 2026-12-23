@@ -201,8 +201,36 @@ static WfsCell wfs_next(const char* directory, const WfsSettings* settings)
     return cell;
 }
 
+// Ends the build on a name that --corpora doesn't know, before anything is built or timed.
+static const char* wfs_corpora(const char* names)
+{
+    static const char* const known[] = { "sqlite3", "shell", "lua33", "musl1336", "ctest220", "raddbg", "radbin", "lnk" };
+    char* list = wfb_text("%s", names);
+    char* rest = NULL;
+    uint32_t count = 0u;
+    for (char* name = strtok_r(list, ",", &rest); name != NULL; name = strtok_r(NULL, ",", &rest))
+    {
+        bool found = false;
+        for (size_t i = 0u; i < sizeof(known) / sizeof(known[0]); i += 1u)
+        {
+            found = found || strcmp(name, known[i]) == 0;
+        }
+        if (!found)
+        {
+            wfb_corpora_die("no corpus '%s'", name);
+        }
+        count += 1u;
+    }
+    if (count == 0u || count > BUSTER_WFS_CORPORA)
+    {
+        wfb_corpora_die("name 1 to %u corpora, not %u", BUSTER_WFS_CORPORA, count);
+    }
+    return names;
+}
+
 static int wfs_build(const char* directory, const char* inputs, const char* revision)
 {
+    const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", "sqlite3,shell"));
     const char* driver = wfb_corpora_setting("BUSTER_SWEEP_DRIVER", "buster-wf-cc");
     const bool optimizing = strcmp(driver, "buster-wf-opt") == 0;
     if (!optimizing && strcmp(driver, "buster-wf-cc") != 0)
@@ -210,7 +238,7 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         wfb_corpora_die("no driver %s", driver);
     }
     char* head = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet '%s^{commit}'", wfs_plain(revision)));
-    char* base = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet \"$(git merge-base '%s' '%s')^{commit}\"", wfb_corpora_setting("BUSTER_SWEEP_BASE", "origin/main"), revision));
+    char* base = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet \"$(git merge-base '%s' '%s')^{commit}\"", wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_BASE", "origin/main")), revision));
     if (head[0] == '\0' || base[0] == '\0' || strcmp(head, base) == 0)
     {
         wfb_corpora_die("no change to time: %s is '%s', its base '%s'", revision, head, base);
@@ -281,7 +309,7 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         printf("sweep: the change moved the functions above, so the arms differ in layout at those pads; read the whole sweep, not one pad\n");
     }
     FILE* file = fopen(wfb_text("%s/settings", directory), "w");
-    const bool written = file != NULL && fprintf(file, "%s %s %s %s\n", wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", "sqlite3,shell")), optimizing ? "-O2" : "-", base, head) > 0;
+    const bool written = file != NULL && fprintf(file, "%s %s %s %s\n", corpora, optimizing ? "-O2" : "-", base, head) > 0;
     wfs_expect(file != NULL && fclose(file) == 0 && written ? 0 : 1, "writing the settings");
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);
@@ -318,7 +346,7 @@ static int wfs_send(const char* directory, const char* owner, const char* title,
         status = wfs_shell("tailscale ssh %s \"mkdir -p %s && cd %s && if [ -e run.log ]; then echo 'sweep: %s was sent before' >&2; exit 9; fi && cat > sweep.tgz && "
                            "echo '%s  sweep.tgz' | sha256sum -c --quiet && tar -xzf sweep.tgz && rm sweep.tgz && "
                            "{ setsid nohup ./wf_bench --sweep run . > run.log 2>&1 < /dev/null & } && echo 'sweep: started in %s'\" < '%s/sweep.tgz'",
-                           wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress"), remote, remote, remote, sum, remote, directory);
+                           wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), remote, remote, remote, sum, remote, directory);
     }
     wfs_expect(status, "sending");
     return 0;
@@ -467,7 +495,7 @@ static int wfs_report(const char* directory)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
     wfs_expect(wfs_shell("tailscale ssh %s 'cd %s && mkdir -p raw && tar -czf - raw run.log' > '%s/results.tgz' && tar -xzf '%s/results.tgz' -C '%s'",
-                         wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress"), wfs_remote(directory, &settings), directory, directory, directory),
+                         wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), wfs_remote(directory, &settings), directory, directory, directory),
                "fetching the samples");
     const int result = wfs_print(directory);
     if (result == 3)
