@@ -48,7 +48,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
-| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_gen`, `wf_fuzz`, fixture suites, diagnostics |
+| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 
 Each holds at most 60,000 bytes, which `tools/ci/guide-size.c` checks. When one is full, split it by subject, or move what a
@@ -74,6 +74,7 @@ fixture or a function does into its own comment.
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([the preprocessor guide](wavefront-preprocessor.md#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
+| `wf_sema` | `tools/wavefront/wf_sema.c`, `wf_sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([the checks guide](wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |

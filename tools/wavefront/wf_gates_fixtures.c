@@ -3,9 +3,9 @@
 // The fixture suites of tests/wavefront that compile units and judge the refusal, the object or the program's output
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, errors, names or
-// references (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a buster-wf), or values.
-// The self gate starts each as a process of its own, so that they run at once and keep their logs.
+// SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// the driver's level, -O2), errors, names or references (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
+// buster-wf), or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
 #include <ftw.h>
@@ -1648,7 +1648,41 @@ static void wf_fx_pptok(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 9. preamble: the preamble pool's fixtures (#5992)
+// 9. sema: types and constant expressions, form by form and place by place (#4961)
+// ---------------------------------------------------------------------------
+
+// wf_sema compiles each form in each place with the driver, and compares the refusal, the value or what the program prints
+// with expected.tsv, which clang and gcc wrote; picks.tsv says whose answer counts where they differ. known.tsv lists the
+// cells known to be wrong, by issue, with their wrong answer; a new one fails, and so does a listed one that is right or
+// wrong in another way. At LEVEL, buster-wf-opt's, known-opt.tsv has where it differs from buster-wf-cc. clang builds the
+// tool and links the programs. To add a form or a place, edit the tables in wf_sema_cells.c and write the answers again:
+//   wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv
+static void wf_fx_sema(WfFx* fx, const char* level)
+{
+    char exe[BUSTER_WF_FX_PATH], expected[BUSTER_WF_FX_PATH], picks[BUSTER_WF_FX_PATH], known[BUSTER_WF_FX_PATH], over[BUSTER_WF_FX_PATH];
+    char both[2 * BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, exe, "wf_sema");
+    wf_fx_in(fx, expected, "sema/expected.tsv");
+    wf_fx_in(fx, picks, "sema/picks.tsv");
+    wf_fx_in(fx, known, "sema/known.tsv");
+    wf_fx_in(fx, over, "sema/known-opt.tsv");
+    snprintf(both, sizeof(both), "%s,%s", known, over);
+    if (wf_fx_build_checker(fx, "tools/wavefront/wf_sema.c", exe))
+    {
+        if (level[0] == '\0')
+        {
+            wf_fx_checker(fx, "wf_sema --self-test", (const char* const[]){ exe, "--self-test", fx->clang, NULL });
+            wf_fx_checker(fx, "wf_sema --check", (const char* const[]){ exe, "--check", fx->cc, expected, picks, known, fx->clang, NULL });
+        }
+        else
+        {
+            wf_fx_checker(fx, "wf_sema --check", (const char* const[]){ exe, "--check", fx->cc, expected, picks, both, fx->clang, "--", level, NULL });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. preamble: the preamble pool's fixtures (#5992)
 // ---------------------------------------------------------------------------
 // A unit's object is the same from any batch as compiled alone. BUSTER_WF_CC is the production driver, or the msan gate's
 // build, and EXTRA buster-wf (that build again).
@@ -2079,7 +2113,7 @@ static void wf_fx_preamble(WfFx* fx)
 #include "wf_gates_errors.c"
 
 // ---------------------------------------------------------------------------
-// 10. The command
+// 11. The command
 // ---------------------------------------------------------------------------
 
 // wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]], from the repository's root: 0 where every check passes, 2 for a wrong
@@ -2087,7 +2121,7 @@ static void wf_fx_preamble(WfFx* fx)
 static int wf_fx_main(int argc, char** argv)
 {
     static const char* const names[] = {
-        "pragma", "cond", "attributes", "diag", "required", "pptok", "preamble", "options", "driver", "errors", "names", "references", "values",
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "values",
     };
     int result = 2;
     uint32_t suite = 0u;
@@ -2100,7 +2134,7 @@ static int wf_fx_main(int argc, char** argv)
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -2122,12 +2156,13 @@ static int wf_fx_main(int argc, char** argv)
             case 3u: wf_fx_diag(&fx); break;
             case 4u: wf_fx_required(&fx); break;
             case 5u: wf_fx_pptok(&fx); break;
-            case 6u: wf_fx_preamble(&fx); break;
-            case 7u: wf_dr_options(&fx); break;
-            case 8u: wf_dr_driver(&fx); break;
-            case 9u: wf_er_errors(&fx); break;
-            case 10u: wf_er_names(&fx); break;
-            case 11u: wf_er_references(&fx); break;
+            case 6u: wf_fx_sema(&fx, fx.extra); break;
+            case 7u: wf_fx_preamble(&fx); break;
+            case 8u: wf_dr_options(&fx); break;
+            case 9u: wf_dr_driver(&fx); break;
+            case 10u: wf_er_errors(&fx); break;
+            case 11u: wf_er_names(&fx); break;
+            case 12u: wf_er_references(&fx); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
