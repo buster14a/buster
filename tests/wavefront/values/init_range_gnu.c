@@ -108,6 +108,28 @@ void sh(void)
     static void* self[2] = { self, (void*)sizeof self };
     printf("sh %lu %lu %lu %d %d %lu\n", shadow[0].z[0], shadow[0].z[1], shadow[1].z[0], tt[0], self[0] == self, (unsigned long)self[1]);
 }
+// The value after .k goes to .a, so the union changes its member without a designator: gcc drops .d, as C17 6.7.9p19 has
+// it, and clang keeps it.
+struct T
+{
+    int k;
+    union
+    {
+        struct
+        {
+            int a, b;
+        };
+        struct
+        {
+            int c, d;
+        };
+    };
+} step = { .d = 4, .k = 1, 2 };
+void stepped(void)
+{
+    struct T local = { .d = 4, .k = 1, 2 };
+    printf("step %d %d %d, %d %d %d\n", step.k, step.a, step.b, local.k, local.a, local.b);
+}
 int main(void)
 {
     printf("%d %d %d\n", r[0] == r[2], r[1][1], r[0] == r[1]);
@@ -135,6 +157,7 @@ int main(void)
     printf("%d\n", oo[2].a == oo[3].a);
     printf("%d %d %d\n", fp[0][0] == text, fp[1][0] == 0, fp[1][1] == text);
     lab();
+    stepped();
     loc(3);
     sh();
 }

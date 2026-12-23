@@ -220,7 +220,7 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 72 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 79 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal

@@ -363,6 +363,14 @@ IW_CASE(57, IwAnonInAnon, { 1, 1, { .m7=1, .m9=3 }, 5, 6 })
 IW_CASE(58, IwAnonInAnon, { { 1, 2, { 3, { 4, 5 } }, 6 }, 7 })
 IW_CASE(59, IwAnonInAnon, { 1, 2, 3, { 4 }, 6, 7 })
 
+IW_CASE(74, IwHolder, { .u={ .x=1 }, .u.p.b=2 })
+IW_CASE(75, IwHolder, { .u={ .p={ 1, 2 } }, .u.p.b=3 })
+IW_CASE(76, IwHolder, { .u={ .x=-1 }, .u.x=2, .k=5, { .f=1 } })
+IW_CASE(77, IwHolders, { [0 ... 2]={ .u.x=-1 }, [1].u.p.b=2, [2]={ .u.f=1 }, [2].u.x=7 })
+IW_CASE(78, IwTagged, { .d=4, .k=1, { 2 } })
+// A compound literal between the two, with a union of its own.
+IW_CASE(79, IwHolder, { .u={ .x=1 }, .k=sizeof(IwHolder){ .u.x=2 }, .u.p.b=2 })
+
 // GNU ranges (#6113): of aggregates, of members, and nested.
 IW_CASE(60, IwPairs3, { [0 ... 2]={ 1, 2 } })
 IW_CASE(61, IwPairs3, { [0 ... 2].b=5 })
@@ -453,8 +461,8 @@ static uint32_t (*const iw_cases[])(uint8_t* out) = {
     iw_case_69,
     iw_case_70,
     iw_case_71,
-    iw_case_72,
-    iw_case_73,
+    iw_case_72, iw_case_73, iw_case_74, iw_case_75, iw_case_76, iw_case_77, iw_case_78,
+    iw_case_79,
 };
 
 uint32_t iw_count(void)
@@ -466,6 +474,63 @@ uint32_t iw_count(void)
 uint32_t iw_bytes(uint32_t index, uint8_t* out)
 {
     return iw_cases[index](out);
+}
+
+// How long the members that designators named are remembered (#6114): element 0 has .d, then as many others as the name says
+// get one, and then its .a takes its union from .d. Range copies count as well. A table that forgot would leave .d.
+#define IW_16(e, n) e(n), e(n + 1), e(n + 2), e(n + 3), e(n + 4), e(n + 5), e(n + 6), e(n + 7), e(n + 8), e(n + 9), e(n + 10), \
+    e(n + 11), e(n + 12), e(n + 13), e(n + 14), e(n + 15)
+#define OA_R256(e, n) IW_16(e, n), IW_16(e, n + 16), IW_16(e, n + 32), IW_16(e, n + 48), IW_16(e, n + 64), IW_16(e, n + 80), \
+    IW_16(e, n + 96), IW_16(e, n + 112), IW_16(e, n + 128), IW_16(e, n + 144), IW_16(e, n + 160), IW_16(e, n + 176), \
+    IW_16(e, n + 192), IW_16(e, n + 208), IW_16(e, n + 224), IW_16(e, n + 240)
+#define IW_240(e, n) IW_16(e, n), IW_16(e, n + 16), IW_16(e, n + 32), IW_16(e, n + 48), IW_16(e, n + 64), IW_16(e, n + 80), \
+    IW_16(e, n + 96), IW_16(e, n + 112), IW_16(e, n + 128), IW_16(e, n + 144), IW_16(e, n + 160), IW_16(e, n + 176), \
+    IW_16(e, n + 192), IW_16(e, n + 208), IW_16(e, n + 224)
+#define OA_ELEMENT(i) [(i) + 1].d = (i)
+#define IW_254 IW_240(OA_ELEMENT, 0), OA_ELEMENT(240), OA_ELEMENT(241), OA_ELEMENT(242), OA_ELEMENT(243), OA_ELEMENT(244), \
+    OA_ELEMENT(245), OA_ELEMENT(246), OA_ELEMENT(247), OA_ELEMENT(248), OA_ELEMENT(249), OA_ELEMENT(250), OA_ELEMENT(251), \
+    OA_ELEMENT(252), OA_ELEMENT(253)
+#define IW_HISTORY_254 { [0].d = 4, IW_254, [0].a = 1 }
+#define IW_HISTORY_255 { [0].d = 4, IW_254, OA_ELEMENT(254), [0].a = 1 }
+#define IW_HISTORY_256 { [0].d = 4, OA_R256(OA_ELEMENT, 0), [0].a = 1 }
+#define IW_HISTORY_257 { [0].d = 4, OA_R256(OA_ELEMENT, 0), OA_ELEMENT(256), [0].a = 1 }
+#define IW_HISTORY_COPIES { [0].d = 4, [1 ... 300] = { .d = 6 }, [299].a = 2, [0].a = 1, [1].a = 3 }
+static IwTagged iw_history_254[] = IW_HISTORY_254;
+static IwTagged iw_history_255[] = IW_HISTORY_255;
+static IwTagged iw_history_256[] = IW_HISTORY_256;
+static IwTagged iw_history_257[] = IW_HISTORY_257;
+static IwTagged iw_history_copies[] = IW_HISTORY_COPIES;
+// Longer than a tile.
+static IwTagged iw_history_8192[] = {
+    [0].d = 4,
+#include "open_array_rows.h"
+    [0].a = 1
+};
+
+static uint64_t iw_hash(const IwTagged* t, uint32_t count)
+{
+    uint64_t hash = count;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        hash = ((hash * 31u + (uint32_t)t[i].k) * 31u + (uint32_t)t[i].a) * 31u + (uint32_t)t[i].b;
+        hash = hash * 31u + (uint32_t)t[i].z;
+    }
+    return hash;
+}
+
+#define IW_HASH(object) iw_hash(object, sizeof(object) / sizeof(object[0]))
+uint32_t iw_histories(uint64_t* out)
+{
+    IwTagged auto_254[] = IW_HISTORY_254;
+    IwTagged auto_255[] = IW_HISTORY_255;
+    IwTagged auto_256[] = IW_HISTORY_256;
+    IwTagged auto_257[] = IW_HISTORY_257;
+    IwTagged auto_copies[] = IW_HISTORY_COPIES;
+    const uint64_t hashes[] = { IW_HASH(iw_history_254), IW_HASH(auto_254), IW_HASH(iw_history_255), IW_HASH(auto_255),
+        IW_HASH(iw_history_256), IW_HASH(auto_256), IW_HASH(iw_history_257), IW_HASH(auto_257), IW_HASH(iw_history_copies),
+        IW_HASH(auto_copies), IW_HASH(iw_history_8192), (uint64_t)iw_history_8192[0].d, (uint64_t)auto_257[0].d };
+    memcpy(out, hashes, sizeof(hashes));
+    return sizeof(hashes) / sizeof(hashes[0]);
 }
 
 uint64_t iw_shadowed = 1;

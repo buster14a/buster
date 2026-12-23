@@ -8,6 +8,7 @@
 uint32_t iw_count(void);
 uint32_t iw_bytes(uint32_t index, uint8_t* out);
 uint32_t iw_sizes(uint64_t* out);
+uint32_t iw_histories(uint64_t* out);
 
 int main(void)
 {
@@ -27,6 +28,11 @@ int main(void)
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         printf("size %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    const uint32_t histories = iw_histories(sizes);
+    for (uint32_t i = 0u; i < histories; i += 1u)
+    {
+        printf("history %u: %llx\n", i, (unsigned long long)sizes[i]);
     }
     return 0;
 }

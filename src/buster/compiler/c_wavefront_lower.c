@@ -19675,27 +19675,59 @@ static uint32_t wf_init_rep_total(const WfInitRep* rep)
     return total;
 }
 
-static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi)
+static inline uint32_t wf_init_note_hash(int32_t base, uint32_t sid)
 {
-    eng->init_notes[eng->init_note_count % BUSTER_WF_INIT_NOTES] = (WfInitNote){ .base = base, .sid = sid, .fi = fi };
-    eng->init_note_count += 1u;
+    return (((uint32_t)base ^ (sid << 20)) * UINT32_C(0x9e3779b1)) >> (32u - (uint32_t)__builtin_ctz(BUSTER_WF_INIT_NOTE_HEADS));
 }
 
-// How many of the notes, the last ones, are this initializer's and still there.
-static uint32_t wf_init_note_live(const WfEngine* eng)
+BUSTER_WF_COLD
+static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi)
 {
-    const uint32_t own = eng->init_note_count - eng->init_note_from;
-    return own < BUSTER_WF_INIT_NOTES ? own : BUSTER_WF_INIT_NOTES;
+    if (eng->init_notes == NULL)
+    {
+        void* const m = mmap(NULL, sizeof(WfInitNotes), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->init_notes = m != MAP_FAILED ? (WfInitNotes*)m : NULL;
+    }
+    if (eng->init_notes == NULL || eng->init_note_count >= BUSTER_WF_INIT_NOTES)
+    {
+        wf_fail_cold(eng, "an initializer with more than 4194304 designated members in structs with overlapping fields");
+    }
+    else
+    {
+        // A head past the count is of a list that has ended, and so is what a head below it leads to in another list: a
+        // reader compares base and sid, and the numbers only go down.
+        uint32_t* const head = &eng->init_notes->heads[wf_init_note_hash(base, sid)];
+        const uint32_t prev = *head <= eng->init_note_count ? *head : 0u;
+        eng->init_notes->at[eng->init_note_count] = (WfInitNote){ .base = base, .sid = sid, .fi = fi, .prev = prev };
+        eng->init_note_count += 1u;
+        *head = eng->init_note_count;
+    }
+}
+
+// The last note of this initializer about the struct sid at base, before the one numbered `than` when that isn't 0: its
+// number, or 0.
+static uint32_t wf_init_note_find(const WfEngine* eng, int32_t base, uint32_t sid, uint32_t than)
+{
+    uint32_t number = 0u;
+    if (eng->init_notes != NULL)
+    {
+        number = than != 0u ? eng->init_notes->at[than - 1u].prev : eng->init_notes->heads[wf_init_note_hash(base, sid)];
+        number = number <= eng->init_note_count ? number : 0u;
+        while (number > eng->init_note_from && (eng->init_notes->at[number - 1u].base != base || eng->init_notes->at[number - 1u].sid != sid))
+        {
+            number = eng->init_notes->at[number - 1u].prev;
+        }
+    }
+    return number > eng->init_note_from ? number : 0u;
 }
 
 // The size bytes at off get a new value, so what was noted about them says nothing any more.
 BUSTER_WF_COLD
 static void wf_init_note_forget_cold(WfEngine* eng, int32_t off, uint32_t size)
 {
-    const uint32_t live = wf_init_note_live(eng);
-    for (uint32_t i = 1u; i <= live; i += 1u)
+    for (uint32_t i = eng->init_note_from; i < eng->init_note_count; i += 1u)
     {
-        WfInitNote* const note = &eng->init_notes[(eng->init_note_count - i) % BUSTER_WF_INIT_NOTES];
+        WfInitNote* const note = &eng->init_notes->at[i];
         note->sid = (uint32_t)(note->base - off) < size ? 0u : note->sid;
     }
 }
@@ -19706,11 +19738,11 @@ static void wf_init_note_rep_cold(WfEngine* eng, int32_t off, uint32_t size, con
 {
     const uint32_t end = eng->init_note_count;
     const uint32_t total = wf_init_rep_total(rep);
-    for (uint32_t i = wf_init_note_live(eng); i > 0u; i -= 1u)
+    for (uint32_t i = eng->init_note_from; i < end && !eng->failed; i += 1u)
     {
-        const WfInitNote note = eng->init_notes[(end - i) % BUSTER_WF_INIT_NOTES];
-        const bool own = note.sid != 0u && (uint32_t)(note.base - off) < size && eng->init_note_count - end + total <= BUSTER_WF_INIT_NOTES - i;
-        for (uint32_t k = own ? total - 1u : 0u; k > 0u; k -= 1u)
+        const WfInitNote note = eng->init_notes->at[i];
+        const bool own = note.sid != 0u && (uint32_t)(note.base - off) < size;
+        for (uint32_t k = own ? total - 1u : 0u; k > 0u && !eng->failed; k -= 1u)
         {
             wf_init_note(eng, note.base - (int32_t)wf_init_rep_back(rep, k), note.sid, note.fi);
         }
@@ -19737,10 +19769,11 @@ static bool wf_init_union_before_cold(WfEngine* eng, uint32_t sid, uint32_t hi)
 // A union has the value of one member, so a value for another one, or for a part of it, first takes back all that the
 // union had (C17 6.7.9p19, as gcc and clang read it). Whether field fi of the struct frame fr, about to get a value, does so
 // for a union that holds it, the frame's own or an anonymous one: *off and *size are that union, from the frame's base.
-// The outermost such union counts. Its member until now is the last one that a designator named, which *noted says, or
-// else the first, the only one that values without a designator go to.
+// The outermost such union counts. Its member until now is the last one that a designator named, or else the first, the
+// only one that values without a designator go to. A caller that doesn't note all of them gives 0 for it as `unnoted`,
+// and every member is another one then.
 BUSTER_WF_COLD
-static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t* off, uint32_t* size, bool* noted)
+static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t unnoted, uint32_t* off, uint32_t* size)
 {
     const uint32_t root = wf_init_frame_sid(fr);
     bool found = false;
@@ -19748,21 +19781,20 @@ static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint
     uint32_t sid = root;
     uint32_t base = 0u;
     uint32_t first = searching ? eng->structs[root].first_field : 0u; // the fields of sid as the root's list repeats them
-    const uint32_t live = wf_init_note_live(eng);
     while (searching)
     {
         const WfInitMember mine = wf_init_member_of_cold(eng, sid, first, fi);
         uint32_t before = 0u;
-        for (uint32_t i = 1u; i <= live && mine.of_union && before == 0u; i += 1u)
+        uint32_t note = mine.of_union ? wf_init_note_find(eng, fr->base_off, root, 0u) : 0u;
+        while (note != 0u && before == 0u)
         {
-            const WfInitNote* const note = &eng->init_notes[(eng->init_note_count - i) % BUSTER_WF_INIT_NOTES];
-            before = note->base == fr->base_off && note->sid == root ? wf_init_member_of_cold(eng, sid, first, note->fi).number : 0u;
+            before = wf_init_member_of_cold(eng, sid, first, eng->init_notes->at[note - 1u].fi).number;
+            note = wf_init_note_find(eng, fr->base_off, root, note);
         }
-        if (mine.of_union && mine.number != (before != 0u ? before : 1u))
+        if (mine.of_union && mine.number != (before != 0u ? before : unnoted))
         {
             *off = base;
             *size = eng->structs[sid].size;
-            *noted = before != 0u;
             found = wf_init_seen(fr, base, base + *size);
             searching = false;
         }
@@ -19783,8 +19815,7 @@ static void wf_init_union_member_cold(WfEngine* eng, const WfInitFrame* fr, uint
 {
     uint32_t off = 0u;
     uint32_t size = 0u;
-    bool noted = false;
-    if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, fr, fi, &off, &size, &noted))
+    if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, fr, fi, 1u, &off, &size))
     {
         *drop = (WfInitDrop){ .off = fr->base_off + (int32_t)off, .size = size, .rep = *rep };
     }
@@ -20232,7 +20263,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
     const uint32_t* const datas = tile->data;
     uint32_t p = *pos_io;
     const uint32_t note_from = eng->init_note_from;
-    eng->init_note_from = eng->init_note_count;
+    const uint32_t note_count = eng->init_note_count;
+    eng->init_note_from = note_count;
 
     if (p < limit)
     {
@@ -20919,6 +20951,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
         }
     }
     eng->init_note_from = note_from;
+    eng->init_note_count = note_count;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -24831,7 +24864,9 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     uint32_t p = *pos_io;
-    eng->init_note_from = eng->init_note_count;
+    const uint32_t note_from = eng->init_note_from;
+    const uint32_t note_count = eng->init_note_count;
+    eng->init_note_from = note_count;
     uint8_t root_trailing_rparen = 0u;
 
     if (p >= limit)
@@ -24928,6 +24963,8 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
             eng->ginit_top = base;
         }
     }
+    eng->init_note_from = note_from;
+    eng->init_note_count = note_count;
     return result;
 }
 
@@ -34967,9 +35004,13 @@ static void wf_stream_init_part_cold(WfEngine* eng)
         {
             si->st[i].base_off += (int32_t)(apart - home);
         }
-        for (uint32_t i = 1u; i <= wf_init_note_live(eng); i += 1u)
+        // The object's notes move with it, each to its new place's list.
+        const uint32_t notes = eng->init_note_count;
+        eng->init_note_count = eng->init_note_from;
+        for (uint32_t i = eng->init_note_from; i < notes; i += 1u)
         {
-            eng->init_notes[(eng->init_note_count - i) % BUSTER_WF_INIT_NOTES].base += (int32_t)(apart - home);
+            const WfInitNote note = eng->init_notes->at[i];
+            wf_init_note(eng, note.base + (int32_t)(apart - home), note.sid, note.fi);
         }
         si->home = home;
         si->data_off = apart;
@@ -35141,6 +35182,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         }
         wf_set_bind(eng, si->cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
         si->active = false;
+        eng->init_note_count = eng->init_note_from;
     }
     uint32_t lead = 0u;
     if (si->active && p > 0u)

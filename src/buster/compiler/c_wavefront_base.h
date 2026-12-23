@@ -2241,13 +2241,24 @@ struct WfInitFrame
 
 // A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
 // union's value (wf_init_union_switch_cold). Only structs with overlapping fields are noted.
-#define BUSTER_WF_INIT_NOTES 256u
+// They are kept for as long as the initializer is read: a table of 2^22, mapped at the first note, that fails the compile
+// when it is full. The notes that hash alike are a list, the last one first.
+#define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
+#define BUSTER_WF_INIT_NOTE_HEADS 16384u
 typedef struct WfInitNote WfInitNote;
 struct WfInitNote
 {
     int32_t base;
-    uint32_t sid;
+    uint32_t sid; // 0: no longer true
     uint32_t fi;
+    uint32_t prev; // the number from 1 on of the one before it in the list, or 0
+};
+
+typedef struct WfInitNotes WfInitNotes;
+struct WfInitNotes
+{
+    uint32_t heads[BUSTER_WF_INIT_NOTE_HEADS]; // each list's last one, from 1 on; one past the count is old
+    WfInitNote at[BUSTER_WF_INIT_NOTES];
 };
 
 // Bytes of an object that an initializer walk takes back, in the last element of the ranges in rep and the others.
@@ -3123,9 +3134,10 @@ struct WfEngine
     // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
     // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
     // tail so no hot field moves.
-    WfInitNote init_notes[BUSTER_WF_INIT_NOTES]; // a ring: note i is at i % BUSTER_WF_INIT_NOTES
+    WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read
+    bool init_note_inner; // B1's: a brace list inside the one being read had notes, which are gone
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;

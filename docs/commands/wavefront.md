@@ -1003,7 +1003,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
     [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
     [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-    72 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+    79 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
     - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
       initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
       evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
@@ -1011,9 +1011,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     - **A later value** for the same subobject takes the earlier one back whole (C17 6.7.9p19). A frame knows which bytes
       had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
     - **A union** has the value of one member, so naming another one, or a part of it, clears it
-      (`wf_init_union_switch_cold`). `init_notes`, a ring of 256, has the members that designators named. An initializer
-      that comes back to a union after naming 256 more members in structs with overlapping fields takes its first member
-      for the one it had.
+      (`wf_init_union_switch_cold`). `init_notes` has the members that designators named, those of a range's
+      copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full.
     - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
       also when it starts with a bit-field or holds an anonymous struct.
     - `buster-wf-opt` refuses a function where a designator changes a union's member, so it gets `-O0`'s code.

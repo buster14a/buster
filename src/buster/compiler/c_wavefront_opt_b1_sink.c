@@ -2955,7 +2955,8 @@ static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
 }
 
 // Whether naming field FI of the struct that LV fills takes a union's value from another member, all of which has to go
-// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does.
+// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does. The notes of a
+// brace list inside this one are gone, so after one that had some, a union without a note may have any member.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, uint32_t fi)
 {
@@ -2967,8 +2968,7 @@ static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, ui
     };
     uint32_t off = 0u;
     uint32_t size = 0u;
-    bool noted = false;
-    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, &off, &size, &noted);
+    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, eng->init_note_inner ? 0u : 1u, &off, &size);
     wf_init_note(eng, (int32_t)lv->off, lv->sid, fi);
     return change;
 }
@@ -3116,6 +3116,8 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     uint32_t str = p + 1u;
     uint32_t str_count = 0u;
     const bool vector = wf_ty_is_vector(eng, base_wty);
+    const bool outer_inner = eng->init_note_inner;
+    eng->init_note_inner = depth != 0u && outer_inner; // an object of its own, such as a compound literal in another's list
     if (depth == 0u && !vector)
     {
         wf_sink_zero_mem(fc, base_ptr, wf_type_byte_size(eng, base_wty), wf_type_align(eng, base_wty));
@@ -3155,6 +3157,8 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         const uint32_t note_from = eng->init_note_from;
         const uint32_t note_count = eng->init_note_count;
         eng->init_note_from = note_count;
+        const bool note_inner = eng->init_note_inner;
+        eng->init_note_inner = false;
         lv[0] = wf_sink_init_level(fc, base_wty, base_oty, 0u);
         p += 1u;
         while (p + 1u < end && wf_b1_ok(fc))
@@ -3185,6 +3189,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                 uint32_t oty = 0u;
                 uint32_t off = 0u;
                 uint32_t wty = wf_sink_init_current(fc, &lv[top], &oty, &off);
+                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u) &&
+                    wf_sink_init_union_switch(eng, &lv[top], lv[top].next))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a value that changes a union's member");
+                }
                 const uint32_t stride = lv[top].stride;
                 const uint32_t member = kinds[p] == WF_TOK_LBRACE && !named ? wf_sink_init_anon_member(fc, &lv[top], &off) : 0u;
                 wty = member != 0u ? member : wty;
@@ -3274,9 +3283,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             }
             p = p < end && kinds[p] == WF_TOK_COMMA ? p + 1u : p;
         }
+        eng->init_note_inner = note_inner || eng->init_note_inner || eng->init_note_count != note_count;
         eng->init_note_from = note_from;
         eng->init_note_count = note_count;
     }
+    eng->init_note_inner = depth == 0u ? outer_inner : eng->init_note_inner;
     return end;
 }
 
