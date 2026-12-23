@@ -3433,6 +3433,13 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_write_var(WfOptSsaBuilder* b, uint3
     return ok;
 }
 
+// Variable VAR_ID's declaration has just defined it.
+static inline void wf_opt_ssa_var_declared(WfOptSsaBuilder* b, uint32_t var_id)
+{
+    WfOptSsaVar* const v = &b->vars[var_id];
+    v->read_flags |= (uint8_t)((v->read_flags & 1u) != 0u ? 0u : BUSTER_WF_SSA_VAR_DECLARED);
+}
+
 static BUSTER_WF_OPT_SSA_HOT uint32_t wf_opt_ssa_read_var(WfOptSsaBuilder* b, uint32_t var_id, uint16_t mem_flags, uint32_t alias_id)
 {
     uint32_t val = BUSTER_WF_IR_VAL_NONE;
@@ -5759,6 +5766,15 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_copy_rare_tables_cold(
     return ok;
 }
 
+// Whether a variable is one value in every block: it has one definition, which dominates its reads, and isn't another
+// variable's value, which may be a home.
+static inline uint32_t wf_opt_ssa_var_is_value(const WfOptSsaVar* v)
+{
+    const uint32_t in_entry = (uint32_t)(v->last_def_bb == 0u) & (uint32_t)((v->read_flags & 2u) == 0u);
+    const uint32_t declared = (uint32_t)((v->read_flags & BUSTER_WF_SSA_VAR_DECLARED) != 0u);
+    return (uint32_t)(v->def_count == 1u) & (in_entry | declared) & (uint32_t)((v->last_def_val & BUSTER_WF_IR_SSA_READ_TAG) == 0u);
+}
+
 static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_classify_nondedup_cold(
     const WfOptSsaBuilder* b, uint32_t nd, uint32_t nr, uint8_t* var_kind, uint32_t* var_home,
     uint32_t* var_val, uint32_t* read_to_final, uint8_t* scratch_home_tys, uint32_t* out_home_count,
@@ -5773,13 +5789,11 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_classify_nondedup_cold(
         const WfOptSsaVar* const sv = &vars[v];
         const uint32_t active = (uint32_t)(sv->is_stack_homed == 0u) & (uint32_t)(sv->read_flags & 1u);
         const uint32_t is_undef = active & (uint32_t)(sv->def_count == 0u);
-        const uint32_t is_bb0_sd = active & (uint32_t)(sv->def_count == 1u) & (uint32_t)(sv->last_def_bb == 0u) &
-                                   (uint32_t)((sv->read_flags & 2u) == 0u) &
-                                   (uint32_t)((sv->last_def_val & BUSTER_WF_IR_SSA_READ_TAG) == 0u);
-        const uint32_t is_home = active & (uint32_t)((is_undef | is_bb0_sd) == 0u);
-        var_kind[v] = (uint8_t)(is_undef + is_bb0_sd * 2u + is_home * 3u);
+        const uint32_t is_value = active & wf_opt_ssa_var_is_value(sv);
+        const uint32_t is_home = active & (uint32_t)((is_undef | is_value) == 0u);
+        var_kind[v] = (uint8_t)(is_undef + is_value * 2u + is_home * 3u);
         var_home[v] = home_count;
-        var_val[v] = is_bb0_sd != 0u ? sv->last_def_val : (nd + home_count);
+        var_val[v] = is_value != 0u ? sv->last_def_val : (nd + home_count);
         scratch_home_tys[home_count] = sv->ir_ty;
         home_count += is_home;
         undef_needed += is_undef;
@@ -5794,7 +5808,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_classify_nondedup_cold(
 }
 
 // Finalizes a drafted function into mod->funcs[fn_idx] with one rule across blocks (#5601):
-// single-def-in-bb0 stays a plain SSA value; every other cross-BB variable gets one home.
+// a variable that is one value (wf_opt_ssa_var_is_value) stays plain SSA; every other cross-BB variable gets one home.
 // Common path writes rows once in final form (zero draft copy, emission-order block permutation, zero Cytron/Tarjan on DAGs!).
 static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t sym_id, uint8_t ret_ty,
                                                        uint32_t ret_agg_size, uint32_t fn_flags, const uint8_t* param_tys,
@@ -5890,19 +5904,16 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
                             const uint32_t active =
                                 (uint32_t)(sv->is_stack_homed == 0u) & (uint32_t)(sv->read_flags & 1u);
                             const uint32_t is_undef = active & (uint32_t)(sv->def_count == 0u);
-                            const uint32_t is_bb0_sd =
-                                active & (uint32_t)(sv->def_count == 1u) & (uint32_t)(sv->last_def_bb == 0u) &
-                                (uint32_t)((sv->read_flags & 2u) == 0u) &
-                                (uint32_t)((sv->last_def_val & BUSTER_WF_IR_SSA_READ_TAG) == 0u);
-                            const uint32_t is_home = active & (uint32_t)((is_undef | is_bb0_sd) == 0u);
+                            const uint32_t is_value = active & wf_opt_ssa_var_is_value(sv);
+                            const uint32_t is_home = active & (uint32_t)((is_undef | is_value) == 0u);
                             const uint32_t sd_val = sv->last_def_val;
                             const uint32_t h_val = nd + home_count;
                             const uint32_t sr = sv->shared_ridx;
                             uint32_t m_act = 0u - active;
-                            uint32_t m_sd = 0u - is_bb0_sd;
+                            uint32_t m_sd = 0u - is_value;
                             __asm__("" : "+r"(m_act), "+r"(m_sd));
                             const uint32_t r_slot = (sr & m_act) | (nr & ~m_act);
-                            var_kind[v] = (uint8_t)(is_undef + is_bb0_sd * 2u + is_home * 3u);
+                            var_kind[v] = (uint8_t)(is_undef + is_value * 2u + is_home * 3u);
                             var_home[v] = home_count;
                             read_to_final[r_slot] = (sd_val & m_sd) | (h_val & ~m_sd);
                             scratch_home_tys[home_count] = sv->ir_ty;

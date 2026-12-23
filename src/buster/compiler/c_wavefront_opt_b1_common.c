@@ -1616,6 +1616,25 @@ static inline void wf_b1_loc_pop_to(WfB1FnCtx* fc, uint32_t mark)
     }
 }
 
+static inline void wf_b1_loc_entered(WfB1FnCtx* fc, WfB1LocFast at)
+{
+    if ((at.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u)
+    {
+        fc->ssa->vars[at.var_id].read_flags &= (uint8_t)~BUSTER_WF_SSA_VAR_DECLARED;
+    }
+}
+
+// A label stands in the scope of what was declared from MARK on, so control may enter there without running the declarations.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_label_enters(WfB1FnCtx* fc, uint32_t mark)
+{
+    for (uint32_t i = mark; i < fc->loc_undo_count; i += 1u)
+    {
+        wf_b1_loc_entered(fc, fc->mc->loc_fast[fc->loc_undo[i].ident_id]);
+        wf_b1_loc_entered(fc, fc->loc_undo[i].prev); // one that a later declaration of the name hides
+    }
+}
+
 static inline void wf_b1_loc_clear_all(WfB1FnCtx* fc)
 {
     WfB1ModuleCtx* const mc = fc->mc;

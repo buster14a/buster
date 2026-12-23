@@ -178,6 +178,7 @@ static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_s
             break;
         }
     }
+    wf_b1_label_enters(fc, 0u);
     const uint32_t lbb = wf_b1_get_label_bb(fc, id, false);
     if (wf_b1_ok(fc))
     {
@@ -3336,6 +3337,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         }
         if (sw_ci != UINT32_MAX)
         {
+            if (BUSTER_UNLIKELY(fc->loc_undo_count != sink->sctrl[sw_ci].loc_mark))
+            {
+                wf_b1_label_enters(fc, sink->sctrl[sw_ci].loc_mark);
+            }
             const uint32_t cbb = wf_opt_ssa_new_block(ssa);
             if (cbb == BUSTER_WF_IR_BB_NONE || sink->case_used >= BUSTER_WF_SINK_MAX_CASES)
             {
@@ -4511,6 +4516,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                     {
                         const WfB1Val lval = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, v_wty, v_oty, mfl);
                         (void)wf_b1_store_to_lval(fc, lval, iv);
+                        wf_opt_ssa_var_declared(fc->ssa, vid);
                     }
                 }
             }
@@ -4810,6 +4816,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                                 if (BUSTER_LIKELY(wf_b1_ok(fc)))
                                 {
                                     (void)wf_opt_ssa_write_var(fc->ssa, vid, iv, 0u, 0u);
+                                    wf_opt_ssa_var_declared(fc->ssa, vid);
                                 }
                                 const uint8_t next_k = kinds[q + 1u];
                                 q += 2u;
@@ -4825,6 +4832,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                             {
                                 const WfB1Val lval = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, v_wty, v_oty, 0u);
                                 (void)wf_b1_store_to_lval(fc, lval, iv);
+                                wf_opt_ssa_var_declared(fc->ssa, vid);
                             }
                             if (q < body_end && kinds[q] == WF_TOK_SEMI)
                             {

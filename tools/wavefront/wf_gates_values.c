@@ -282,6 +282,7 @@ struct WfVlUnit
 // alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
 // edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
 // optimizer borrows on the back edge (#6100).
+// declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
 // homes_start.c has loops whose variables start in pairs from one constant or as copies of a parameter, more of them than
 // registers, all written in the block in front of the loop (#5601).
 // pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
@@ -442,6 +443,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "def_burst", true },
     { "def_burst_crlf", true },
     { "declarator_types", true },
+    { "declared_scope", false },
     { "dense", true },
     { "digraph", true },
     { "edge_borrow", false },

@@ -919,12 +919,16 @@ struct WfOptModule
 // 5. Sound 2-Tier Iterative Homes / SSA Builder (#5601)
 // ---------------------------------------------------------------------------
 
+// The variable's own declaration defined it before anything read it, and no label stands in its scope behind that. So the
+// definition dominates every read, and if it is the only one, the variable is that value in every block.
+#define BUSTER_WF_SSA_VAR_DECLARED 4u
+
 typedef struct WfOptSsaVar WfOptSsaVar;
 struct WfOptSsaVar
 {
     uint8_t ir_ty;
     uint8_t is_stack_homed;
-    uint8_t read_flags; // bit 0 = has_cross_bb_read, bit 1 = read_before_def_bb0
+    uint8_t read_flags; // bit 0 = has_cross_bb_read, bit 1 = read_before_def_bb0, bit 2 = BUSTER_WF_SSA_VAR_DECLARED
     uint8_t def_count;  // saturated at 2 (0 = undef, 1 = single-def, 2 = multi-def)
     union
     {
