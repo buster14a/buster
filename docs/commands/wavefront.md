@@ -1332,6 +1332,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
     Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
     sets (#5308).
+  - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
+    [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
+    comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+    80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
   - `splice_escape.c` ([#5775](https://github.com/buster14a/buster/issues/5775)): a splice inside an escape, behind its
     backslash (`"a\\⏎b"` is `"a\b"`) or between its digits, in plain and prefixed strings, character constants, macro
     bodies, arguments and stringizing, `#if`, `#line`, `#pragma` and skipped groups, with 0 to 70 bytes before it, so
@@ -2178,7 +2182,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
-  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
+  object that is returned in memory (#6145).
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
   gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
 - `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
@@ -2906,8 +2911,20 @@ A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite
 a token moves to that token's end, and one between a directive's `#` and the end of its name moves in front of the
 `#`. The line keeps its length and every newline, so later lines keep their numbers, a token after the joined one
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
-source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
-that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303, #5937)
+and #5293's continuation lines in skipped groups are not covered.
+
+**A comment's end (#5969).** A splice that cuts `*/` leaves the slash first on its physical line. A newline and a star differ
+in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
+slash behind either: one AND more for each vector (`wf_star_or_newline`). A slash behind a newline goes to
+`wf_comment_spliced_close_cold`, which moves the splices behind the `*/` in place if a star stands before them. The lexer
+takes comments that open and close in one 64-byte block without that scan; there a backslash in the comment sends it to
+`wf_comment_block_spliced_cold`. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
+directive's comment may go on past its line.
+
+**`#define` names (#5968) and pragmas (#5970).** A splice between `#define` and the name joins nothing, so no rewrite
+happens: the slow directive path skips it as `#undef` and `#ifdef` do. A `#pragma` line with a backslash is read from a
+copy without its splices, and `_Pragma`'s operand drops them as it is destringized. `splice_comment.c` holds these.
 
 A splice inside a string literal stays where it is, since the literal's readers skip a backslash-newline, unless it
 stands inside an escape: `"a\\⏎b"` is `"a\b"`, and `"\1\⏎1"` is `"\11"` (#5775). Every later stage reads the literal's
@@ -2927,8 +2944,7 @@ written. `wf_pp_spell_tok_cold` copies a string that has a newline in it with `w
 punctuator, a string, a stray byte and a literal with a recorded spelling stand, so `x'c'` and `'a''b'` get no space;
 two tokens without a known place always have one, since they can't touch. A `#define` body with
 splices is lexed from a copy without them, so `wf_pp_body_unsplice_offsets_cold` moves its punctuators' offsets back to
-the source, where `#` tells `{` from the digraph `<%`. Not covered: a splice between `#define` and the macro's name
-(the macro stays undefined), and one that cuts a comment's opener in a `#define` when the comment goes on past the line.
+the source, where `#` tells `{` from the digraph `<%`.
 
 clang and gcc also take a backslash, blanks and a newline for a splice. `wf_spl_len` does too, so a string continued that
 way keeps its text without the blanks: in code the rewrite moves them past its closing quote inside a splice, and a directive's copy
