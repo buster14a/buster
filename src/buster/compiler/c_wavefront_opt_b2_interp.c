@@ -2664,7 +2664,6 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
     switch ((enum WfOptMopOp)pm->op)
     {
         case WF_MOP2_NOP:
-        case WF_MOP2_HOME_MOV:
             break;
         case WF_MOP2_MOV_RR:
         case WF_MOP2_TRUNC:
@@ -2830,7 +2829,8 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_INLINE_ASM:
             break; // the empty template
         case WF_MOP2_VEC: wf_b2i_vec_op(m, pm); break;
-        // No B1 unit makes these, and an aggregate is moved by copies.
+        // K-RA turns the first into moves. No B1 unit makes the others, and an aggregate is moved by copies.
+        case WF_MOP2_HOME_MOV:
         case WF_MOP2_AGG_STORE:
         case WF_MOP2_VLOAD_PAGE:
         case WF_MOP2_VBROADCAST:

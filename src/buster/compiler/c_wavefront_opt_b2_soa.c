@@ -3156,7 +3156,10 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
 
     if (n_mov > 0u)
     {
+        // wf_b2_soa_build_func numbers a copy for every terminator that may need one. If it had none left, wf_b2_soa_match
+        // gives up on the function, whose terminator would read the home's new value.
         const bool need_snap = (term_hv != UINT32_MAX) && (home_end + *term_tmp_used < nval);
+        *term_tmp_used += term_hv != UINT32_MAX && !need_snap ? 1u : 0u;
         const uint32_t n_ins = n_mov + (need_snap ? 1u : 0u);
         WfOptMop* const new_cur = cur_m - n_ins;
         if (body_cnt > 0u)
@@ -3185,6 +3188,7 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
                     tm->v_src2 = tv;
                 }
             }
+            // All 8 bytes, whatever the home's type: a spill slot has as many, and the terminator reads only its own.
             (void)wf_b2_soa_push_m(dst_m + 1, WF_MOP2_MOV_RR, 8u, 0u, 0u, BUSTER_WF_IR_VAL_NONE, tv, term_hv, nval,
                                    nval, 0, 0u);
             dst_m += 1;
@@ -3790,7 +3794,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         out->static_alloca_bytes = frame_off;
         out->vmops = cur_m;
         out->vmop_count = vmop_cap - base_off;
-        ok = true;
+        ok = ni + nh + term_tmp_used <= nval;
     }
     return ok;
 }

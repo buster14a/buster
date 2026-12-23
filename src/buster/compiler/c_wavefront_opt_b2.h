@@ -22,8 +22,8 @@ struct WfOptSoAFunc
     const WfOptFunc* base_fn;
     uint32_t inst_count;
     uint32_t inst_pad;   // inst_count rounded up to multiple of 64 for tail-free AVX-512 loads
-    uint32_t home_count; // number of block-exit homes (value IDs [inst_count .. val_count))
-    uint32_t val_count;  // inst_count + home_count
+    uint32_t home_count; // the homes, whose value IDs follow the rows'
+    uint32_t val_count;  // rows, homes, and one for each terminator that may have to read a copy of a home
     uint32_t val_pad;    // val_count rounded up to multiple of 64
     uint32_t block_count;
 

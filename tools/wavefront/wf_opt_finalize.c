@@ -591,7 +591,6 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
         switch (pm->op)
         {
             case WF_MOP2_NOP:
-            case WF_MOP2_HOME_MOV:
             case WF_MOP2_MOV_UNDEF:
             case WF_MOP2_VA_END:
             case WF_MOP2_INLINE_ASM:
