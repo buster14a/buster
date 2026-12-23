@@ -4351,6 +4351,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
         };
+        eng->vm_params = false;
         (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
         if (eng->fn_proto_idx[fn->name_id] != 0u)
         {
@@ -4379,6 +4380,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         }
         fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) |
                    ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ? 0u : 1u);
+        fn_flags |= BUSTER_UNLIKELY(eng->vm_params) ? wf_vm_list_cold(eng, 1u) : 0u;
         eng->cur_param_ids = eng->param_ids_ext;
         eng->cur_param_types = eng->param_types_ext;
         eng->fn_is_variadic = pr.is_variadic;

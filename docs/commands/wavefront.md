@@ -548,7 +548,7 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   statements and 96 tokens, `lnk.c` took 2.6% longer to compile and radbin ran no faster. 88% of the calls that radbin
   executes are to bodies of one `return`.
 - **What always stays a call:** a body with a `static` object, a label, `goto`, a `switch`, an `asm` statement, `__func__`,
-  `cleanup` or its own `va_start`; a variadic function, and one that returns an `__int128` or a `long double`; one that is
+  `cleanup` or its own `va_start`; a variadic function, one with a size in its parameter list to compute on entry, and one that returns an `__int128` or a `long double`; one that is
   being expanded already; and a call before the definition. A C17 inline definition that can't be expanded is called too,
   as another unit may have its external definition; without one, the linker names it. A function whose address is taken
   has its copy.
@@ -1112,8 +1112,30 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
     evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from
     being a constant now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
-    function's arrays and in parameters: `buster-wf-cc` still gives a variable length array no elements
-    ([#5560](https://github.com/buster14a/buster/issues/5560)).
+    function's arrays and in parameters.
+  - `vla_scope.c`, `vla_types.c`, `vla_align.c` and `always_inline_scope.c`
+    ([#5560](https://github.com/buster14a/buster/issues/5560)): arrays of variable length and variably modified types.
+    - **Types.** An array type whose size is not a constant has its own `WfArrayInfo`, whose `elem_count` names the frame
+      slot with the array's bytes (`wf_count_varies`). `sizeof` loads the slot, and a subscript, a step or a difference of
+      pointers scales by it. The code that computes the slots is emitted where the program reaches the declarator: a
+      declaration, a type name in `sizeof` or a cast, and a function's entry set `vm_eval` while the declarator is read.
+      Any other reader gets `BUSTER_WF_VLA_UNKNOWN`, and a use that needs such a size fails the compile.
+    - **Storage.** `wf_declare_vla_cold` lowers the stack pointer, aligned, and keeps the array's address in a slot, from
+      which a name bound as `WF_SYM_VLA` loads it. The scope is an entry of `cleanups` without a function, so everything
+      that ends a cleanup variable's scope gives the stack pointer back. A `return` doesn't: the epilogue needs no stack
+      pointer.
+    - **Parameters.** C17 6.9.1p10 has a definition's sizes computed on entry, side effects included. The list's tokens stay
+      in the lazy token store, whose offset the function's flags carry (`BUSTER_WF_FN_VM_LIST_SHIFT`), and
+      `wf_enter_vm_params_cold` reads them again with the parameters bound.
+    - **Refused:** an array of variable length in the first clause of a `for`, one with `cleanup` or an initializer, a
+      computed `goto` that may leave its scope, more than 32 in scope at once (cleanup variables included), a variably
+      modified parameter of an old-style definition, a `static` pointer to such an array and `typeof` of such an
+      expression with a side effect.
+    - `buster-wf-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
+      again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
+      other function with a variably modified type takes `-O0`'s code.
+    - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
+      caller's cleanup functions early.
   - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
     initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
     the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands
@@ -1433,7 +1455,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     lists unread, so theirs are not diagnosed.
     The fixture is paired, checked at every tile target and compiled in `san` as `kr_declarator`'s is. Beside it, 23
     lists that clang refuses must fail with their diagnostic and no object, and four valid ones must define `f`.
-    Extents that are not constant (`int (*p)[n]`) are read, but have no size
+    Extents that are not constant (`int (*p)[n]`) are read too
     ([#5560](https://github.com/buster14a/buster/issues/5560)).
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
@@ -1965,7 +1987,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
+compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences and thread-local ones of labels, and
 `__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
 these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
@@ -2064,8 +2086,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
   clang's linker with `-no-pie` and `-pie`.
-- Two of the value fixtures are for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what they test wrong:
-  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers, and `vla_align.c` (#5560).
+- One of the value fixtures is for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what it tests wrong:
+  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
 - The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
@@ -2955,7 +2977,8 @@ clang's object or stop the compile with a diagnostic naming them:
   for the label: a brace depth below the variable's between the goto and the label, or a label before its
   declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
   attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
-  extern, in a `for` initializer or a statement expression, more than 32 in scope at once, a computed `goto` in a
+  extern, in a `for` initializer or a statement expression, more than 32 in scope at once (arrays of variable length, whose
+  scopes end the same way, included), a computed `goto` in a
   cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
   with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
 - **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of

@@ -3246,6 +3246,70 @@ static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     return p;
 }
 
+// Whether the `goto` at token Q, behind the declaration at token P, may jump before it.
+static bool wf_b1_goto_leaves(const WfEngine* eng, uint32_t q, uint32_t p)
+{
+    bool result = eng->tok_kind[q + 1u] != WF_TOK_IDENT;
+    for (uint32_t l = 1u; l < p && !result; l += 1u)
+    {
+        result = eng->tok_kind[l] == WF_TOK_IDENT && eng->tok_data[l] == eng->tok_data[q + 1u] && eng->tok_kind[l + 1u] == WF_TOK_COLON;
+    }
+    return result;
+}
+
+// Whether the program can reach the declaration at token P again without returning, by the blocks around it: each must stand
+// behind a finished statement, by itself or as the body of such an `if`.
+static bool wf_b1_block_repeats(const uint8_t* kinds, uint32_t p)
+{
+    bool result = false;
+    uint32_t depth = 0u;
+    for (uint32_t q = p - 1u; q > 0u && !result; q -= 1u)
+    {
+        depth += kinds[q] == WF_TOK_RBRACE ? 1u : 0u;
+        if (kinds[q] == WF_TOK_LBRACE && depth != 0u)
+        {
+            depth -= 1u;
+        }
+        else if (kinds[q] == WF_TOK_LBRACE)
+        {
+            uint32_t s = q - 1u;
+            if (kinds[s] == WF_TOK_RPAREN)
+            {
+                uint32_t parens = 1u;
+                while (s > 0u && parens != 0u)
+                {
+                    s -= 1u;
+                    parens += kinds[s] == WF_TOK_RPAREN ? 1u : 0u;
+                    parens -= kinds[s] == WF_TOK_LPAREN ? 1u : 0u;
+                }
+                s = s > 1u && kinds[s - 1u] == WF_TOK_KW_IF ? s - 2u : s;
+            }
+            result = kinds[s] != WF_TOK_SEMI && kinds[s] != WF_TOK_LBRACE && kinds[s] != WF_TOK_RBRACE;
+        }
+    }
+    return result;
+}
+
+// Whether B1 lowers the array of variable length ID, declared at token P of a function whose body ends at END (#5560). It
+// keeps the array as a pointer to its first element, so nothing may ask for the array itself: its address, or its type in
+// typeof, sizeof and _Alignof. The IR has no release for its stack space, which goes back when the function returns, so nothing
+// may take it again and again.
+static bool wf_b1_lowers_vla(const WfEngine* eng, uint32_t id, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tok_kind;
+    bool result = !wf_b1_block_repeats(kinds, p);
+    for (uint32_t q = p; q < end && result; q += 1u)
+    {
+        const uint8_t before = kinds[q - 1u];
+        const uint8_t outer = kinds[q - 2u];
+        const bool whole = kinds[q] == WF_TOK_IDENT && eng->tok_data[q] == id && kinds[q + 1u] != WF_TOK_LBRACKET;
+        const bool in_group = before == WF_TOK_LPAREN && (outer == WF_TOK_AMP || outer == WF_TOK_LPAREN || outer == WF_TOK_KW_TYPEOF ||
+                                                          outer == WF_TOK_KW_SIZEOF || outer == WF_TOK_KW_ALIGNOF);
+        result = !(whole && (before == WF_TOK_AMP || in_group)) && (kinds[q] != WF_TOK_KW_GOTO || !wf_b1_goto_leaves(eng, q, p));
+    }
+    return result;
+}
+
 BUSTER_WF_OPT_B1_OS
 static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool for_init)
 {
@@ -3378,6 +3442,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                             wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d.ex, v_oty, 2u);
                         }
                     }
+                }
+                else if (d.is_vla && !wf_b1_lowers_vla(eng, v_id, d.vla_expr_s, sink->body_limit))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an array of variable length that isn't kept as a pointer until the function returns");
                 }
                 else if (d.is_vla)
                 {
@@ -3532,6 +3600,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     const WfOptTypeId* potys = s->param_opt_tys + fn->param_off;
     uint32_t nparams = fn->nparams;
     bool is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
+    bool vm_params = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
         const uint32_t plen = fn->nparams;
@@ -3553,10 +3622,13 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             .dst_pids = eng->param_ids_ext,
             .dst_ptys = eng->param_types_ext,
         };
+        eng->vm_params = false;
         (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
         pids = eng->param_ids_ext;
         pwtys = eng->param_types_ext;
         potys = NULL;
+        vm_params = eng->vm_params;
+        eng->vm_params = false;
         nparams = pr.nparams;
         is_variadic = pr.is_variadic;
     }
@@ -3595,6 +3667,11 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t np = nparams > 64u ? 64u : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
+        if (BUSTER_UNLIKELY(vm_params))
+        {
+            wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified parameter");
+        }
+        eng->vm_types = false;
         for (uint32_t pi = 0u; pi < np && wf_b1_ok(&fc); pi += 1u)
         {
             const uint32_t pid = pids != NULL ? pids[pi] & BUSTER_WF_PARAM_ID_MASK : 0u;
@@ -3691,6 +3768,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
             wf_lower_function_body_fast(eng, tile, 1u, fn->tok_count - 1u);
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+            if (BUSTER_UNLIKELY(eng->vm_types && wf_b1_ok(&fc)))
+            {
+                wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified type");
+            }
         }
         eng->cur_fn_name_id = saved_fn_name_id;
         eng->cur_fn_name_sym = saved_fn_name_sym;

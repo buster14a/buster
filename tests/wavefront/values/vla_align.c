@@ -2,8 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Variable length arrays have the alignment that their declaration asks for, or their element type's, where that is more than
 // the stack's 16 bytes (#5994). They are made and left in a loop, beside each other, plain ones and locals whose alignment is
-// as large. wf_gates compares what vla_align_main.c prints from buster-wf-opt's code with clang's. The values suite doesn't
-// have it, because buster-wf-cc has no variable length arrays yet (#5560).
+// as large. vla_align_main.c prints how far off they are.
 typedef unsigned long U64;
 
 struct VaLine
