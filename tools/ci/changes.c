@@ -3077,6 +3077,12 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     {
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
+    // The generated programs (#5638) run in the snapshot's wavefront block alone, after its evidence is kept.
+    const char* const generated = strstr(execution, "      - name: Compare generated programs with clang and gcc\n");
+    const char* const retained = strstr(execution, "      - name: Retain the block attempt and raw observations\n");
+    valid = valid && generated != NULL && retained != NULL && retained < generated;
+    valid = valid && strstr(generated, "        if: ${{ !cancelled() && inputs.purpose == 'snapshot' && matrix.block == 'wavefront' && steps.campaign_finish.outcome == 'success' }}\n") != NULL;
+    valid = valid && strstr(generated, "        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n") != NULL && strstr(generated, "continue-on-error:") == NULL;
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
     valid = valid && cases == 9 && assigned == cases && groups.count == 4;
     return valid;
@@ -3103,6 +3109,9 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
         { "        shell: campaign-step {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
+        { "        run: ./build/wf_gates --only gen\n", "        run: true\n" },
+        { "inputs.purpose == 'snapshot' && matrix.block == 'wavefront' && steps", "false && steps" },
+        { "        timeout-minutes: 3\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n", "        continue-on-error: true\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
         { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
