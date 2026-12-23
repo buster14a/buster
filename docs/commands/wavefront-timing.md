@@ -161,8 +161,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
   positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
-  sections and the ordinary `.text` move together. `--sweep build` does this; by hand, with `head` a tree at the change and
-  `base` one at its merge base:
+  sections and the ordinary `.text` move together.
+
+  In `buster-wf-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
+  alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
+  `c1bdd07`. `--check-placements` doesn't look at it: compare the address of `wf_opt_ssa_finalize` in `nm`.
+
+  `--sweep build` makes all these drivers. By hand, with `head` a tree at the change and `base` one at its merge base:
 
   ```sh
   mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
