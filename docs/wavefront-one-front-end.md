@@ -411,16 +411,24 @@ slices' pull requests. It has to meet [slice 6's conditions](#slices) before it 
 | --- | --- | --- |
 | the prototype | the design itself | both |
 | its base | what the prototype saves | both |
-| the base without the first lowering, with masks and prototypes of B1's own | the most that can be saved. The difference to the prototype is the design's whole overhead | both |
+| the control: the base without the first lowering, with masks and prototypes of B1's own | the most that can be saved. The difference to the prototype is the design's whole overhead | both |
 | the prototype with the names as of the end of the file | what the names cost | both |
 | the prototype without its checks | their part of the overhead | `sqlite3.c` |
 | the base with a first lowering that makes no micro-ops, relocations or code | #6089's second way, the cheapest step if the shared text fails | `sqlite3.c` |
 | `2f5b6515f` | #5520's running total | `sqlite3.c` |
 
-"Both" is `sqlite3.c` and `raddbg_main.c`, with `--opt-strict`. L1I and op-cache misses are reported with the cycles.
+"Both" is `sqlite3.c` and `raddbg_main.c`, with `--opt-strict`.
+
+- **Cycles are user and kernel cycles together,** in every build and in the limits below. The two parts are also
+  reported on their own, with the L1I and op-cache misses.
+- **The control says something only about files that it compiles like the base,** with `--opt-strict` and to the same
+  object, so that no refusal gets into the comparison. Both files qualify at `9dd989d`, and that is checked again before
+  the timing. A function that a body declares first is still refused there, so a file that has one doesn't qualify.
+
 The design fails if
 
-- the overhead comes within 2.5 M cycles (1% of the baseline) of what the first lowering costs;
+- the overhead comes within 2.5 M cycles of what the first lowering costs on `sqlite3.c`, 1% of the 251.9 M that the
+  baseline takes with the kernel's;
 - `.text.wf_opt_b1` can't stay within 24 KiB;
 - `wf_cc.o` can't stay identical;
 - names as of the definition cost more than 1% on `sqlite3.c` or on the RAD Debugger.
@@ -475,14 +483,17 @@ and cause, and a test fails when any of it changes.
   `-O0`'s lowering. A body for each is also in a held-back function, and in functions that B1, K-Emit and the last step
   refuse. B2 refuses only when memory runs out.
 - **Names** (`--fixture names`): #6172's programs, and one for each kind of state in [the
-  table](#names-as-of-the-definition). A build that notes what every name in every body means at the definition, and
-  compares when the body is read, stays a script of the record. A kind of state that the log misses shows up there, as
-  pragmas did in [#6124](https://github.com/buster14a/buster/issues/6124).
-- **References** (`--fixture references`): a function for each row of the table above, and the chain through a `static`
-  local, with one expected result for each driver.
+  table](#names-as-of-the-definition), a function that a body declares first and calls among them. A build that notes
+  what every name in every body means at the definition, and compares when the body is read, stays a script of the
+  record. A kind of state that the log misses shows up there, as pragmas did in
+  [#6124](https://github.com/buster14a/buster/issues/6124).
+- **References** (`--fixture references`): a function for each row of the table above, one that is named only through a
+  prototype in a body, and the chain through a `static` local, with one expected result for each driver.
 - **Qualifiers,** in B1's IR (`wf_opt_b1_test`): the width, `volatile` and memory order of loads, stores, compound
   assignments and `++`, on objects, members, members of qualified structs, elements, and through one and two pointers.
-  Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`.
+  Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`. B1
+  loses both in some places today ([#6229](https://github.com/buster14a/buster/issues/6229)), and reads no volatile
+  object that is a whole statement ([#6230](https://github.com/buster14a/buster/issues/6230)).
 - **The typed trace,** with slice 3: both copies log each operation with its token and its kinds. While there are two
   texts, the differences are listed, and the list only shrinks.
 - **Conversions,** in [`wf_sema`](https://github.com/buster14a/buster/pull/6200): every scalar type in every place where
