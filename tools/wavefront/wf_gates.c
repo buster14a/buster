@@ -4837,6 +4837,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "proto_declarator_caller",
                                 "scalar_excess",
                                 "splice_comment",
+                                "splice_digraph",
                                 "splice_skip",
                                 "splice_stringize",
                                 "splice_token",

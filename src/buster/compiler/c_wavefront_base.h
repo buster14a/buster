@@ -749,14 +749,39 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32
     return (base_ty & (7u | BUSTER_WF_TY_PUNSIGNED)) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
 }
 
+// A bit-field that packing places at a byte, with its bits in fewer bytes than its type's unit has: the record may end
+// with them, so an access covers those bytes alone (#6006). It is a pair of offset and width that no other field has:
+// the offset, at most 7, plus 56, and 65 less the width. Other pairs with an offset of 8 or more end inside a unit.
+static inline __attribute__((always_inline)) bool wf_ty_bf_is_short(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return off >= 56u && off + ((t >> 14) & 63u) + 1u > 64u;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
 {
-    return (t >> 8) & 63u;
+    const uint32_t off = (t >> 8) & 63u;
+    return wf_ty_bf_is_short(t) ? off - 56u : off;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
 {
-    return ((t >> 14) & 63u) + 1u;
+    const uint32_t width = ((t >> 14) & 63u) + 1u;
+    return wf_ty_bf_is_short(t) ? 65u - width : width;
+}
+
+// The type of a field that packing places BIT_OFF bits, at most 7, into its first byte.
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_packed_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
+{
+    const bool is_short = ((bit_off + bit_width + 7u) >> 3) < (1u << (base_ty & 3u));
+    return is_short ? wf_ty_make_bitfield(base_ty, bit_off + 56u, 65u - bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
+}
+
+// How many bytes an access of the field covers, one that crosses its unit's end (#5558) aside: its unit's, or a short
+// field's own, from 1 to 7.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_bytes(uint32_t t)
+{
+    return wf_ty_bf_is_short(t) ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : 1u << (t & 3u);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
