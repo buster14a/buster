@@ -1883,7 +1883,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **Twins with homes (`tools/wavefront/wf_opt_b2_exec_homes.c`, #5601):** each function with phis has a twin, `X_homes`, in
     which [homes](#homes-5601) take their place and one more is written and never read. Every second one keeps about a
     quarter of its phis. `wf_opt_homes_to_ssa` makes another, `X_rebuilt`, of that one. Both must do what the function does,
-    about 3,300 of them.
+    about 3,400 of them.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match. Nor may two `long double`s that differ in the exponent alone, though both are 0 as a `double`.
   - **Native code (`tools/wavefront/wf_opt_b2_native.c`, #6125):** `--exec` then puts each function through K-Emit and the
