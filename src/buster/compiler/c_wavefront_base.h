@@ -1638,6 +1638,8 @@ struct WfFnSymFixup
 
 #define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
 #define BUSTER_WF_STRUCT_HAS_ANON 0x02u
+// A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
+#define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
 
 typedef struct WfStructInfo WfStructInfo;
@@ -2231,6 +2233,7 @@ static inline __attribute__((always_inline)) bool wf_fn_sig_is_variadic(const Wf
 // The elements that the GNU ranges of one designator name, `[0 ... 3].x[1 ... 2] =`: the walk initializes the last one, where
 // it also goes on, and the others are copies of it. cnt[i] elements, stride[i] bytes apart, for each range.
 #define BUSTER_WF_INIT_RANGES 3u
+#define BUSTER_WF_INIT_REPS 256u
 typedef struct WfInitRep WfInitRep;
 struct WfInitRep
 {
@@ -2261,7 +2264,7 @@ struct WfInitFrame
     bool is_struct;
     bool is_array;
     bool has_brace;
-    WfInitRep rep; // the elements to copy this one to when it ends
+    uint32_t rep; // the elements to copy this one to when it ends: eng->init_reps[rep - 1], or none when 0
 };
 
 // A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
@@ -2340,7 +2343,7 @@ struct WfGInitScalar
     uint32_t target_off;
     uint32_t target_ty;
     uint32_t val_p;
-    WfInitRep rep;
+    uint32_t rep; // as a frame's
     bool evaluated;
     bool scalar_braced;
 };
@@ -3159,6 +3162,8 @@ struct WfEngine
     // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
     // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
     // tail so no hot field moves.
+    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
+    uint32_t init_rep_count;
     WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read

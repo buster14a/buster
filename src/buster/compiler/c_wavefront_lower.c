@@ -1216,6 +1216,18 @@ static bool wf_member_hash_insert_cold(
     return done;
 }
 
+// The bit where a field starts in its struct.
+static inline uint64_t wf_field_start_bit(const WfStructField* f)
+{
+    return (uint64_t)f->byte_off * 8u + (wf_ty_is_bitfield(f->field_type) ? wf_ty_bf_off(f->field_type) : 0u);
+}
+
+// Whether the field n, which follows f in the struct's list, is another member of f's union: it doesn't start behind f.
+static inline bool wf_field_is_sibling(const WfStructField* f, const WfStructField* n)
+{
+    return n->byte_off <= f->byte_off && wf_field_start_bit(n) <= wf_field_start_bit(f);
+}
+
 // Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring 512 KiB eng->members
 // hash-table population until an actual member_l1 eviction miss on a >4-field struct (#5487).
 BUSTER_WF_COLD_OZ
@@ -1256,6 +1268,10 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             if (byte_off <= eng->struct_fields[si->last_field].byte_off)
             {
                 si->overlap_flags |= BUSTER_WF_STRUCT_HAS_OVERLAP;
+                if (wf_field_is_sibling(&eng->struct_fields[si->last_field], &eng->struct_fields[fi]))
+                {
+                    si->overlap_flags |= BUSTER_WF_STRUCT_HAS_UNION;
+                }
             }
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
@@ -18957,18 +18973,6 @@ static inline uint32_t wf_init_frame_sid(const WfInitFrame* fr)
     return (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
 }
 
-// The bit where a field starts in its struct.
-static inline uint64_t wf_field_start_bit(const WfStructField* f)
-{
-    return (uint64_t)f->byte_off * 8u + (wf_ty_is_bitfield(f->field_type) ? wf_ty_bf_off(f->field_type) : 0u);
-}
-
-// Whether the field n, which follows f in the struct's list, is another member of f's union: it doesn't start behind f.
-static inline bool wf_field_is_sibling(const WfStructField* f, const WfStructField* n)
-{
-    return n->byte_off <= f->byte_off && wf_field_start_bit(n) <= wf_field_start_bit(f);
-}
-
 // The anonymous struct or union member whose fields `wf_flatten_anon_members_cold` copied into the struct `parent_sid`
 // from `taken` on, or 0. The member's struct was made inside the parent's body, after it, and the copies were appended
 // right after the member's own fields, so its last field is `taken - 1` and the run from `taken` repeats its fields.
@@ -19087,6 +19091,15 @@ static uint32_t wf_init_field_after_cold(WfEngine* eng, uint32_t sid, uint32_t f
         nxt = 0u; // the struct is the union
     }
     else if (sibling)
+    {
+        // Mostly the union ends the struct: no field behind it is left.
+        const uint64_t start = wf_field_start_bit(&f);
+        while (nxt != 0u && wf_field_start_bit(&eng->struct_fields[nxt]) <= start)
+        {
+            nxt = eng->struct_fields[nxt].next_field;
+        }
+    }
+    if (sibling && nxt != 0u)
     {
         uint32_t first = eng->structs[sid].first_field;
         nxt = 0u;
@@ -19777,6 +19790,33 @@ static uint32_t wf_init_rep_back(const WfInitRep* rep, uint32_t k)
     return back;
 }
 
+// Keeps rep for a frame or scalar until it ends: its number, or 0 for no range.
+static inline uint32_t wf_init_rep_keep(WfEngine* eng, const WfInitRep* rep)
+{
+    uint32_t number = 0u;
+    if (BUSTER_UNLIKELY(rep->n != 0u))
+    {
+        if (eng->init_rep_count < BUSTER_WF_INIT_REPS)
+        {
+            eng->init_reps[eng->init_rep_count] = *rep;
+            eng->init_rep_count += 1u;
+            number = eng->init_rep_count;
+        }
+        else
+        {
+            wf_fail_cold(eng, "ranges in an initializer nested more than 256 deep");
+        }
+    }
+    return number;
+}
+
+// Gives back the ranges that wf_init_rep_keep numbered, the innermost ones there are.
+static inline WfInitRep wf_init_rep_take(WfEngine* eng, uint32_t number)
+{
+    eng->init_rep_count = number - 1u;
+    return eng->init_reps[number - 1u];
+}
+
 static uint32_t wf_init_rep_total(const WfInitRep* rep)
 {
     uint32_t total = 1u;
@@ -19992,7 +20032,7 @@ static void wf_init_designators_cold(WfEngine* eng, WfInitFrame st[16], uint32_t
             target_off += disp;
             lo = (uint32_t)disp;
             hi = lo + (reading ? wf_type_byte_size(eng, target_ty) : 0u);
-            if (BUSTER_UNLIKELY(reading && des_frame && dfr->is_struct && dfr->last_fi != 0u && (dfr->elem_ty & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u))
+            if (BUSTER_UNLIKELY(reading && des_frame && dfr->is_struct && dfr->last_fi != 0u && (dfr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
             {
                 wf_init_union_member_cold(eng, dfr, dfr->last_fi, rep, drop);
             }
@@ -20363,10 +20403,11 @@ static void wf_emit_init_rep_cold(WfEngine* eng, int32_t off, uint32_t size, con
 // Ends the local walk's frame fr.
 static inline void wf_init_end_local_frame(WfEngine* eng, const WfInitFrame* fr)
 {
-    if (BUSTER_UNLIKELY(fr->rep.n != 0u))
+    if (BUSTER_UNLIKELY(fr->rep != 0u))
     {
-        wf_emit_init_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &fr->rep);
-        wf_init_note_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &fr->rep);
+        const WfInitRep rep = wf_init_rep_take(eng, fr->rep);
+        wf_emit_init_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &rep);
+        wf_init_note_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &rep);
     }
 }
 
@@ -20494,7 +20535,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             const int32_t target_off = base_slot + wf_val_disp(mf);
                             const uint32_t target_ty = wf_val_type(mf);
                             const uint32_t val_p = p + 3u;
-                            const bool overlap = (eng->structs[flat_sid].overlap_flags & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u;
+                            const bool overlap = (eng->structs[flat_sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
                             if (BUSTER_UNLIKELY(overlap && flat_hi != 0u) && wf_init_union_before_cold(eng, flat_sid, flat_hi))
                             {
                                 break; // a union may change its member
@@ -20772,7 +20813,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 const WfStructField f = eng->struct_fields[fr->cur_fi];
                                 target_off = fr->base_off + (int32_t)f.byte_off;
                                 target_ty = f.field_type;
-                                if (BUSTER_UNLIKELY(fr->seen_hi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u))
+                                if (BUSTER_UNLIKELY(fr->seen_hi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
                                 {
                                     wf_init_union_member_cold(eng, fr, fr->cur_fi, &rep, &drop);
                                 }
@@ -20874,7 +20915,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                     wf_init_note_forget_cold(eng, target_off, wf_type_byte_size(eng, target_ty));
                                 }
                                 st[sp] = wf_make_init_frame_cold(eng, target_off, target_ty, true);
-                                st[sp].rep = rep;
+                                st[sp].rep = wf_init_rep_keep(eng, &rep);
                                 sp += 1u;
                                 p += 1u;
                                 continue;
@@ -20890,7 +20931,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     WfInitFrame cfr = wf_make_init_frame_cold(eng, target_off, target_ty, true);
                                     cfr.trailing_rparen = cl_outer_p;
-                                    cfr.rep = rep;
+                                    cfr.rep = wf_init_rep_keep(eng, &rep);
                                     if (stale)
                                     {
                                         wf_init_note_forget_cold(eng, target_off, wf_type_byte_size(eng, target_ty));
@@ -20925,7 +20966,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             {
                                 st[sp] = wf_make_init_frame_cold(eng, target_off, target_ty, false);
                                 wf_init_frame_reopen(&st[sp], wf_type_byte_size(eng, target_ty), stale);
-                                st[sp].rep = rep;
+                                st[sp].rep = wf_init_rep_keep(eng, &rep);
                                 sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
                                 continue;
                             }
@@ -20941,7 +20982,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                                  (p < limit && kinds[p] == WF_TOK_LBRACE)) &&
                                                 wf_init_anon_frame_local_cold(eng, st, sp, p, target_off, target_ty)))
                             {
-                                st[sp].rep = rep;
+                                st[sp].rep = wf_init_rep_keep(eng, &rep);
                                 sp += 1u;
                                 continue;
                             }
@@ -24640,10 +24681,11 @@ static void wf_init_global_rep_cold(WfEngine* eng, uint32_t off, uint32_t size, 
 // Ends the static walk's frame fr.
 static inline void wf_init_end_global_frame(WfEngine* eng, const WfInitFrame* fr)
 {
-    if (BUSTER_UNLIKELY(fr->rep.n != 0u))
+    if (BUSTER_UNLIKELY(fr->rep != 0u))
     {
-        wf_init_global_rep_cold(eng, (uint32_t)fr->base_off, wf_type_byte_size(eng, fr->ty), &fr->rep);
-        wf_init_note_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &fr->rep);
+        const WfInitRep rep = wf_init_rep_take(eng, fr->rep);
+        wf_init_global_rep_cold(eng, (uint32_t)fr->base_off, wf_type_byte_size(eng, fr->ty), &rep);
+        wf_init_note_rep_cold(eng, fr->base_off, wf_type_byte_size(eng, fr->ty), &rep);
     }
 }
 
@@ -24668,15 +24710,20 @@ static bool wf_init_global_scalar_run_cold(
     {
         const uint32_t tsz = wf_type_byte_size_fast(eng, rs->target_ty);
         const uint32_t end_w = (rs->target_off - data_off) + tsz;
-        const uint32_t total = BUSTER_UNLIKELY(rs->rep.n != 0u) ? wf_init_rep_total(&rs->rep) : 1u;
-        if (total > 1u && !wf_ty_is_bitfield(rs->target_ty))
+        if (BUSTER_UNLIKELY(rs->rep != 0u))
         {
-            wf_init_global_rep_cold(eng, rs->target_off, tsz, &rs->rep);
-        }
-        for (uint32_t k = 1u; k < total && wf_ty_is_bitfield(rs->target_ty) && !eng->failed; k += 1u)
-        {
-            uint32_t again = rs->val_p; // the bits around the field stay, so its bytes can't be copied
-            (void)wf_eval_global_scalar_cold(eng, rs->target_off - wf_init_rep_back(&rs->rep, k), rs->target_ty, &again, limit, lit_out);
+            const WfInitRep rep = wf_init_rep_take(eng, rs->rep);
+            const uint32_t total = wf_init_rep_total(&rep);
+            const bool bits = wf_ty_is_bitfield(rs->target_ty); // the bits around the field stay, so its bytes can't be copied
+            if (!bits)
+            {
+                wf_init_global_rep_cold(eng, rs->target_off, tsz, &rep);
+            }
+            for (uint32_t k = 1u; k < total && bits && !eng->failed; k += 1u)
+            {
+                uint32_t again = rs->val_p;
+                (void)wf_eval_global_scalar_cold(eng, rs->target_off - wf_init_rep_back(&rep, k), rs->target_ty, &again, limit, lit_out);
+            }
         }
         if (end_w > *written_io)
         {
@@ -24727,7 +24774,8 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
     if (eng->ginit != NULL && eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
     {
         result = &eng->ginit[eng->ginit_top];
-        memset(result, 0, sizeof(*result));
+        // A frame is set whole when it is pushed.
+        memset((uint8_t*)result + offsetof(WfGInitLevel, rs), 0, sizeof(*result) - offsetof(WfGInitLevel, rs));
         eng->ginit_top += 1u;
     }
     else
@@ -25206,7 +25254,7 @@ static inline __attribute__((always_inline)) uint32_t wf_push_init_frame_inline(
     dst->seen_hi = 0u;
     dst->run_lo = 0u;
     dst->last_fi = 0u;
-    dst->rep.n = 0u;
+    dst->rep = 0u;
     if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
     {
         dst->is_array = true;
@@ -27877,6 +27925,7 @@ static uint32_t wf_init_global_struct_burst_cold(
     const uint32_t* const datas = tile->data;
     const uint32_t st_stride = fr->stride;
     const bool st_has_overlap = (fr->elem_ty & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u;
+    const bool st_has_union = (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
     const uint32_t st_sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     uint32_t first_fi = 0u;
     if (parent_arr != NULL && st_sid > 0u && st_sid <= eng->struct_count)
@@ -28169,7 +28218,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                     break;
                 }
                 const uint32_t nxt = f.next_field;
-                fi = BUSTER_UNLIKELY(st_has_overlap && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
+                fi = BUSTER_UNLIKELY(st_has_union && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
@@ -28239,7 +28288,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                 max_end = eoff;
             }
             const uint32_t nxt = f.next_field;
-            fi = BUSTER_UNLIKELY(st_has_overlap && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
+            fi = BUSTER_UNLIKELY(st_has_union && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
             p = next_p;
             if (p < limit && kinds[p] == WF_TOK_COMMA)
             {
@@ -28463,12 +28512,12 @@ static uint32_t wf_init_global_step_cold(
                 const WfStructField f = eng->struct_fields[fr->cur_fi];
                 target_off = (uint32_t)fr->base_off + f.byte_off;
                 target_ty = f.field_type;
-                if (BUSTER_UNLIKELY(fr->seen_hi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u))
+                if (BUSTER_UNLIKELY(fr->seen_hi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
                 {
                     wf_init_union_member_cold(eng, fr, fr->cur_fi, &rep, &drop);
                 }
                 const uint32_t nxt = f.next_field;
-                fr->cur_fi = BUSTER_UNLIKELY(nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, wf_init_frame_sid(fr), fr->cur_fi) : nxt;
+                fr->cur_fi = BUSTER_UNLIKELY((fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, wf_init_frame_sid(fr), fr->cur_fi) : nxt;
             }
             else
             {
@@ -28655,7 +28704,7 @@ static uint32_t wf_init_global_step_cold(
                     wf_init_note_forget_cold(eng, (int32_t)target_off, tsz);
                 }
                 st[sp].trailing_rparen = cl_outer_p;
-                st[sp].rep = rep;
+                st[sp].rep = wf_init_rep_keep(eng, &rep);
                 sp += 1u;
                 p = cl_lbrace + 1u;
                 if ((target_off - data_off) + tsz > written)
@@ -28677,7 +28726,7 @@ static uint32_t wf_init_global_step_cold(
                     .target_off = target_off,
                     .target_ty = vec_int_ty,
                     .val_p = p,
-                    .rep = rep,
+                    .rep = wf_init_rep_keep(eng, &rep),
                     .scalar_braced = false,
                 };
                 lit_pending = wf_init_global_scalar_run_cold(eng, rs, data_off, &written, &p, limit, lit_out);
@@ -28687,7 +28736,7 @@ static uint32_t wf_init_global_step_cold(
             wf_init_frame_reopen(&st[sp], tsz, stale && !braced);
             if (BUSTER_UNLIKELY(rep.n != 0u))
             {
-                st[sp].rep = rep;
+                st[sp].rep = wf_init_rep_keep(eng, &rep);
             }
             sp = braced || wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
             if (braced)
@@ -28710,7 +28759,7 @@ static uint32_t wf_init_global_step_cold(
                                  (p < limit && kinds[p] == WF_TOK_LBRACE)) &&
                                 wf_init_anon_frame_global_cold(eng, st, &sp, p, target_off, target_ty, data_off, &written)))
             {
-                st[sp - 1u].rep = rep;
+                st[sp - 1u].rep = wf_init_rep_keep(eng, &rep);
                 continue;
             }
         }
@@ -28719,7 +28768,7 @@ static uint32_t wf_init_global_step_cold(
             .target_off = target_off,
             .target_ty = target_ty,
             .val_p = p,
-            .rep = rep,
+            .rep = wf_init_rep_keep(eng, &rep),
             .scalar_braced = scalar_braced,
         };
         lit_pending = wf_init_global_scalar_run_cold(eng, rs, data_off, &written, &p, limit, lit_out);

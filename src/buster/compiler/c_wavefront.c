@@ -2227,6 +2227,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_other.reloc_count = 0u;
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
+    eng->init_rep_count = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -7193,6 +7194,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->init_other.reloc_count = 0u;
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
+    eng->init_rep_count = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
