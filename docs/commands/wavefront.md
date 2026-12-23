@@ -9,6 +9,10 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 [C semantics as class bytes](../c-semantics-bytes.md) derives a byte representation of types, conversions, constant
 evaluation and lowering, and proves which three dependences stay ordered. It is a design; the engine does not use it.
 
+[C types and constant expressions](../c-types-and-constants.md) has two contracts, what a type is and what a constant
+expression is, so that each rule gets one implementation, and the slices that build them. Until a slice lands, a fix in its
+area goes into the reader or evaluator that the slice keeps. It is a design; only its test matrix is built.
+
 [A correctness architecture](../correctness-architecture.md) classifies every transformation of the compiler and the
 linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
 and metamorphic tests, self-hosting), with the price of each inline check. It is a design; its refusal of skipped tokens
