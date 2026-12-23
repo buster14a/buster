@@ -4,6 +4,7 @@
 // scope, which the functions here take 20,000 times. vs_far is how far below the first array the lowest one was.
 #include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 int sprintf(char* out, const char* format, ...);
@@ -18,14 +19,14 @@ struct VsOne
 };
 
 long vs_far;
-static char* vs_first;
+static uintptr_t vs_first;
 static int vs_calls;
 
 static void vs_mark(void* array)
 {
-    char* const p = array;
+    const uintptr_t p = (uintptr_t)array;
     vs_first = vs_first ? vs_first : p;
-    vs_far = vs_first - p > vs_far ? vs_first - p : vs_far;
+    vs_far = (long)(vs_first - p) > vs_far ? (long)(vs_first - p) : vs_far;
 }
 
 static __attribute__((noinline)) int vs_one(int x)
@@ -397,7 +398,10 @@ int vs_clause(int n)
         for (int a[n], i = 0; i < 2; i++)
             for (int b[n], j = 0; j < 2; j++)
                 if (j)
-                    r += (a[i] = b[0] + i) + a[0];
+                {
+                    a[i] = b[0] + i;
+                    r += a[i] + a[0];
+                }
                 else
                 {
                     b[0] = j + 7;
@@ -584,7 +588,7 @@ int vs_live(int n, void* v)
     int r = 1;
     long k = 3;
     r = r + k * (*(int(*)[vs_one(n)])v)[1] + k * sizeof(int[vs_one(n)][vs_one(2)]) +
-        ((short(*)[n])v)[2][1] * (k + n * sizeof(char[vs_one(n) + 1]));
+        ((int(*)[n])v)[2][1] * (k + n * sizeof(char[vs_one(n) + 1]));
     r += vs_one(3) * (int)sizeof(char[vs_one(n)]) - vs_one(4) * ((char(*)[vs_one(n)])v + k - (char(*)[n])v);
     int(*p)[n] = v, (*q)[n] = p + 2;
     r += (q - p) * k + (p < q) + p[1][vs_one(1)] * (q[-1][0] + *p[2]);

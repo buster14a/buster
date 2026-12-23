@@ -324,7 +324,7 @@ int vt_before(int n)
     int(*list[2])[n] = { m, p };
     int(**at)[n] = list;
     at++;
-    return p[-1][0] + (*(p - 1))[0] + base[-2] + (p - m) + (int)((char*)&m[1] - (char*)m) + (at - list) + ((*at)[-1][0] == 4) +
+    return p[-1][0] + (*(p - 1))[0] + m[0][n - 1] + (p - m) + (int)((char*)&m[1] - (char*)m) + (at - list) + ((*at)[-1][0] == 4) +
            (int)sizeof **at;
 }
 
@@ -409,7 +409,10 @@ int vt_variadic(int n, int a[n][n], ...)
 }
 
 int vt_entry_one(int i, int a[i++]) { return i; }
-int vt_entry_two(int i, int a[i++][i++]) { return i; }
+int vt_entry_two(int i, int k, int a[i++][k++])
+{
+    return i * 10 + k;
+}
 int vt_entry_inner(int i, int a[3][i++]) { return i * 100 + (int)sizeof *a; }
 int vt_entry_pointer(int i, int (*a)[i++]) { return i; }
 static int vt_entry_call(int a[vt_one(3)][vt_one(5)]) { return vt_calls * 100 + (int)sizeof *a; }
@@ -417,8 +420,9 @@ static int vt_entry_object(int* x, int a[(*x)++]) { return *x; }
 int vt_entries(void)
 {
     int x = 4;
+    int cells[3][5] = { { 0 } };
     vt_calls = 0;
-    return vt_entry_call(0) * 10 + vt_entry_object(&x, 0);
+    return vt_entry_call(cells) * 10 + vt_entry_object(&x, 0);
 }
 
 // Old-style definitions, whose sizes are computed on entry too, in the order of the declarations.
@@ -438,13 +442,21 @@ struct VtSizes* b;
     return i + b->n;
 }
 
-// A pointer with static storage duration, whose type takes the size of each pass (C17 6.7.6.2p10).
+// Pointers with static storage duration (C17 6.7.6.2p10). The first keeps its value between calls, which all give the same n; the
+// second is set in each call, whose n gives its type.
 int vt_static_pointer(int n)
 {
     static int s[4][3] = { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 }, { 10, 11, 12 } };
     static int (*p)[n] = s;
-    static int (*q)[3];
-    q = p;
     p++;
-    return p[0][1] + (int)sizeof *p * 100 + q[1][0] * 10000;
+    return p[0][1] + (int)sizeof *p * 100;
+}
+
+int vt_static_type(int n)
+{
+    static int cells[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    static int (*p)[n];
+    p = (int (*)[n])cells;
+    p++;
+    return p[0][1] + (int)sizeof *p * 100;
 }

@@ -33,13 +33,14 @@ int vt_many(int a, int b, int c, int d, int e, int f, int g, int (*p)[g], float 
 int vt_callback(int n, int (*cb)(int k, int a[k][k]), int a[n][n]);
 int vt_variadic(int n, int a[n][n], ...);
 int vt_entry_one(int i, int* a);
-int vt_entry_two(int i, void* a);
-int vt_entry_inner(int i, void* a);
-int vt_entry_pointer(int i, void* a);
+int vt_entry_two(int i, int k, int a[*][*]);
+int vt_entry_inner(int i, int a[3][*]);
+int vt_entry_pointer(int i, int (*a)[*]);
 int vt_entries(void);
 int vt_old_style();
 int vt_old_effect();
 int vt_static_pointer(int n);
+int vt_static_type(int n);
 
 int vt_nested(int m, int (*v)[3]);
 int vt_once(int n, int* v);
@@ -77,9 +78,9 @@ int main(void)
     printf("nested %d %d %d\n", vt_nested(5, (int (*)[3])(z + 1)), vt_nested(31, (int (*)[3])(z + 1)), vt_once(3, z + 2));
     printf("parameters %d %d %d %d\n", vt_square(4, s), vt_star(4, s), vt_inlines(4, d, s), vt_many(4, 1, 1, 1, 1, 1, 7, g, 2.5f, s));
     printf("functions %d %d\n", vt_callback(4, vt_square, s), vt_variadic(4, s, 42));
-    printf("entry %d %d %d %d %d\n", vt_entry_one(4, 0), vt_entry_two(4, 0), vt_entry_inner(4, 0), vt_entry_pointer(4, 0), vt_entries());
+    printf("entry %d %d %d %d %d\n", vt_entry_one(4, 0), vt_entry_two(4, 7, 0), vt_entry_inner(4, s), vt_entry_pointer(4, 0), vt_entries());
     const int first = vt_static_pointer(3);
     printf("old %d %d\n", vt_old_style(4, s, 2.5, 4, s), vt_old_effect(3, z, &three));
-    printf("static %d %d\n", first, vt_static_pointer(2));
+    printf("static %d %d %d %d %d\n", first, vt_static_pointer(3), vt_static_type(3), vt_static_type(2), vt_static_type(4));
     return 0;
 }

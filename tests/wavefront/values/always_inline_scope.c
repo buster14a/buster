@@ -85,14 +85,14 @@ int sc_loop(int n)
     return r;
 }
 
-static long sc_far;
-static char* sc_first;
+long sc_far;
+__UINTPTR_TYPE__ sc_first;
 
-static void sc_mark(void* array)
+void sc_mark(void* array)
 {
-    char* const p = array;
+    const __UINTPTR_TYPE__ p = (__UINTPTR_TYPE__)array;
     sc_first = sc_first ? sc_first : p;
-    sc_far = sc_first - p > sc_far ? sc_first - p : sc_far;
+    sc_far = (long)(sc_first - p) > sc_far ? (long)(sc_first - p) : sc_far;
 }
 
 struct ScFive
