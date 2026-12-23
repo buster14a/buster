@@ -644,6 +644,52 @@ static void b2x_gen_carried_homes(B2xGen* g)
     }
 }
 
+// The same loop with 600 more homes, which the first block sets and only the last one reads, so that a row of homes takes more than one
+// vector and %h0 alone changes when the loop's head is known. The block behind the if needs every register.
+static void b2x_gen_carried_beside(B2xGen* g)
+{
+    enum
+    {
+        BESIDE = 600,
+        CROWD = 20,
+    };
+    B2xCase* const c = &g->cases[g->count];
+    g->count += 1u;
+    snprintf(c->name, sizeof(c->name), "carried_home_beside_%u", (uint32_t)BESIDE);
+    c->inputs = B2X_ANY;
+    b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [i64, i64, i64", c->name);
+    for (uint32_t k = 0u; k < BESIDE; k += 1u)
+    {
+        b2x_put(g, ", i64");
+    }
+    b2x_put(g, "]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n");
+    for (uint32_t k = 0u; k < BESIDE; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = iconst %u\n  %%%u:i64 = add %%0, %%%u\n", 1000u + k, 1000u * k + 7u, 2000u + k, 1000u + k);
+    }
+    b2x_put(g, "  home_write %%h0 = %%0\n  home_write %%h1 = %%3\n  home_write %%h2 = %%1\n");
+    for (uint32_t k = 0u; k < BESIDE; k += 1u)
+    {
+        b2x_put(g, "  home_write %%h%u = %%%u\n", 3u + k, 2000u + k);
+    }
+    b2x_put(g, "  br bb1\nbb1:\n  %%10:i64 = add %%h2, %%h0\n  %%11:i64 = and %%h1, %%4\n  %%12:i1 = icmp eq %%11, %%3\n  home_write %%h2 = %%10\n  cond_br %%12, bb2, bb3\n");
+    b2x_put(g, "bb2:\n  %%13:i64 = add %%h0, %%1\n  home_write %%h0 = %%13\n  br bb3\nbb3:\n");
+    for (uint32_t k = 0u; k < CROWD; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = iconst %u\n  %%%u:i64 = add %%h1, %%%u\n", 100u + k, 77u * k + 5u, 200u + k, 100u + k);
+    }
+    for (uint32_t k = 0u; k < CROWD; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = mul %%%u, %%%u\n  %%%u:i64 = xor %%%s%u, %%%u\n", 300u + k, 200u + k, 200u + (k + 7u) % CROWD, 400u + k, k != 0u ? "" : "h", k != 0u ? 399u + k : 2u, 300u + k);
+    }
+    b2x_put(g, "  home_write %%h2 = %%%u\n  br bb4\nbb4:\n  %%14:i64 = add %%h1, %%4\n  %%15:i1 = icmp ult %%h1, %%6\n  home_write %%h1 = %%14\n  cond_br %%15, bb1, bb5\nbb5:\n  %%16:i64 = iconst 31\n", 399u + CROWD);
+    for (uint32_t k = 0u; k < BESIDE; k += 1u)
+    {
+        b2x_put(g, "  %%%u:i64 = mul %%%s%u, %%16\n  %%%u:i64 = add %%%u, %%h%u\n", 3000u + k, k != 0u ? "" : "h", k != 0u ? 3999u + k : 2u, 4000u + k, 3000u + k, 3u + k);
+    }
+    b2x_put(g, "  ret %%%u\n}\n", 3999u + BESIDE);
+}
+
 // Homes that no result depends on: %h0 only goes round the loop into itself, and %h2 is written behind its last read.
 static void b2x_gen_unread_homes(B2xGen* g)
 {
@@ -794,6 +840,7 @@ static void b2x_gen_loops(B2xGen* g)
     b2x_gen_home_phis(g);
     b2x_gen_phi_reads(g);
     b2x_gen_carried_homes(g);
+    b2x_gen_carried_beside(g);
     b2x_gen_unread_homes(g);
     b2x_gen_late_homes(g);
     b2x_gen_many_variables(g);
