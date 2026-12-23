@@ -893,7 +893,7 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "int f(int i) { switch (i) { case 1 ... n: return 1; } return 0; }", "'n'", false },
     { "int f(int i) { enum { V = i }; return V; }", "'i'", false },
     { "int f(int i) { struct { int x : i; } s; return sizeof s; }", "'i'", false },
-    { "int f(int i) { static int a[i]; return sizeof a; }", "'i'", false },
+    { "int f(int i) { static int a[i]; return sizeof a; }", "automatic storage duration", false },
     { "int f(int i) { int a[4] = {[i] = 1}; return a[0]; }", "'i'", false },
     { "int f(int i) { int a[missing]; return i; }", "undeclared identifier 'missing'", false },
     { "enum { V = 1 || missing };", "undeclared identifier 'missing'", false },
@@ -958,11 +958,24 @@ static const WfVlRow wf_vl_computed_goto[] = {
     { "enum { A, B }; int f(int i) { void* p = &&out; int r = id(1) + ({ switch (i) { case 0 ? A : B: goto *p; } 3; }); return r; out: return 9; }", NULL, true },
 };
 
-// Arrays of variable length where C has none, and the forms that the engine leaves out (#5560). None of them may compile as
-// arrays without elements, as all did.
+// Variably modified types where C has none, and jumps into their scopes (#5560).
 static const WfVlRow wf_vl_variable_array[] = {
     { "void f(int n) { int a[n] = {1}; }", "cannot be initialized", false },
-    { "void f(int n) { static int a[n]; }", "not a constant", false },
+    { "void f(int n) { static int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { static _Thread_local int a[n]; }", "automatic storage duration", false },
+    { "void f(int n) { extern int (*p)[n]; }", "no linkage", false },
+    { "void f(int n) { goto l; int a[n]; l:; a[0] = 1; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; int (*p)[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { goto l; typedef int T[n]; l:; }", "a jump into the scope", false },
+    { "void f(int n) { if (n > 3) goto l; for (int a[n], i = 0; i < 2; i++) { l: a[0] = i; } }", "a jump into the scope", false },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else l:; goto l; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0:; int a[n]; default: a[0] = 1; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; case 2: a[0] = 1; } case 1:; } }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) for (int a[n], i = 0; i < 2; i++) case 1: a[0] = i; }", "a jump into the scope", false },
+    { "void f(int n) { switch (n) { case 0: { int a[n]; switch (n) { case 2: a[0] = 1; default:; } } case 1:; } }", NULL, true },
+    { "int f(int n) { int a[n]; a[0] = 1; return _Generic(a[0], default: 3, long: 4) + _Generic(a, long: 1, default: 2); }", NULL, true },
+    { "void f(int n) { for (int a[n], i = 0; i < 2; i++) if (n) a[0] = i; else goto l; l:; }", NULL, true },
+    { "void f(int n) { l:; int a[n]; a[0] = 0; if (n--) goto l; }", NULL, true },
     { "int a[n];", "not a constant", false },
     { "typedef int T[n];", "not a constant", false },
     { "void f(int n) { struct { int a[n]; } s; }", "not a constant", false },
@@ -977,13 +990,12 @@ static const WfVlRow wf_vl_variable_array[] = {
     { "void f(int n, int a[n][n]); void g(int n) { void h(int k, int b[k][k]); int a[n][n]; f(n, a); h(n, a); }", NULL, true },
 };
 
+// GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
 static const WfVlRow wf_vl_variable_limit[] = {
-    { "void f(int n) { for (int a[n], i = 0; i < 1; i++) { a[0] = i; } }", "first clause of a for statement", false },
-    { "void f(n, a) int n; int a[n][n]; { }", "old-style function definition", false },
     { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
     { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
-    { "void f(int n) { static int (*p)[n]; }", "not a constant", false },
-    { "int f(n, a) int n; int a[n]; { return a[0]; }", NULL, true },
+    { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
+    { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_paren_str[] = {

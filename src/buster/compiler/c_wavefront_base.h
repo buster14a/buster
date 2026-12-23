@@ -2067,7 +2067,7 @@ struct WfSymAlias
 #define BUSTER_WF_IDENT_WEAK_BIT 0x8000u
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
-#define BUSTER_WF_MAX_CLEANUPS 32u
+#define BUSTER_WF_MAX_CLEANUPS 512u // C17 5.2.4.1 has 511 identifiers in one block
 // Declarations of one unit that gave a function `aligned` or raised its value (#5861).
 #define BUSTER_WF_MAX_FN_ALIGNS 1024u
 
@@ -2098,6 +2098,7 @@ struct WfCleanup
     uint32_t fn_id;
     uint32_t bdepth;
     uint32_t pos;
+    uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
 };
 
 typedef struct WfSwitchCase WfSwitchCase;

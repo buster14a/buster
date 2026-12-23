@@ -1389,6 +1389,7 @@ static bool b1_run_refusals(void)
         "int r_vla_do(int n) { int s = 0; do if (n > 3) { int a[n]; a[0] = s; s += a[0]; } while (n--); return s; }\n"
         "int r_vla_while(int n) { int s = 0; while (n--) { s++; { int a[n + 1]; a[0] = s; s += a[0]; } } return s; }\n"
         "int r_vla_else(int n) { int s = 0; for (; n--;) if (n > 3) s++; else { int a[n + 1]; a[0] = s; s += a[0]; } return s; }\n"
+        "int r_vla_clause(int n) { int s = 0; for (int a[n], i = 0; i < n; i++) { a[i] = i; s += a[i]; } return s; }\n"
         "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
         "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
@@ -1407,7 +1408,7 @@ static bool b1_run_refusals(void)
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
-                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
+                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",

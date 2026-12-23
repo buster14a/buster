@@ -37,6 +37,9 @@ int vt_entry_two(int i, void* a);
 int vt_entry_inner(int i, void* a);
 int vt_entry_pointer(int i, void* a);
 int vt_entries(void);
+int vt_old_style();
+int vt_old_effect();
+int vt_static_pointer(int n);
 
 int vt_nested(int m, int (*v)[3]);
 int vt_once(int n, int* v);
@@ -75,5 +78,8 @@ int main(void)
     printf("parameters %d %d %d %d\n", vt_square(4, s), vt_star(4, s), vt_inlines(4, d, s), vt_many(4, 1, 1, 1, 1, 1, 7, g, 2.5f, s));
     printf("functions %d %d\n", vt_callback(4, vt_square, s), vt_variadic(4, s, 42));
     printf("entry %d %d %d %d %d\n", vt_entry_one(4, 0), vt_entry_two(4, 0), vt_entry_inner(4, 0), vt_entry_pointer(4, 0), vt_entries());
+    const int first = vt_static_pointer(3);
+    printf("old %d %d\n", vt_old_style(4, s, 2.5, 4, s), vt_old_effect(3, z, &three));
+    printf("static %d %d\n", first, vt_static_pointer(2));
     return 0;
 }

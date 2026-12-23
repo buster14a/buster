@@ -1127,10 +1127,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     - **Parameters.** C17 6.9.1p10 has a definition's sizes computed on entry, side effects included. The list's tokens stay
       in the lazy token store, whose offset the function's flags carry (`BUSTER_WF_FN_VM_LIST_SHIFT`), and
       `wf_enter_vm_params_cold` reads them again with the parameters bound.
-    - **Refused:** an array of variable length in the first clause of a `for`, one with `cleanup` or an initializer, a
-      computed `goto` that may leave its scope, more than 32 in scope at once (cleanup variables included), a variably
-      modified parameter of an old-style definition, a `static` pointer to such an array and `typeof` of such an
-      expression with a side effect.
+    - **C17** has every form, so `__STDC_NO_VLA__` (6.10.8.3) is not defined; the fixture fails to compile if it is. A
+      `goto` or a `switch` that jumps into the scope of a variably modified declaration (6.8.6.1p1, 6.8.4.2p2) is
+      diagnosed (`wf_check_jumps_into_cold`).
+    - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
+      that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
+      cleanup variables included.
     - `buster-wf-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
       again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
       other function with a variably modified type takes `-O0`'s code.
@@ -2980,7 +2982,7 @@ clang's object or stop the compile with a diagnostic naming them:
   for the label: a brace depth below the variable's between the goto and the label, or a label before its
   declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
   attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
-  extern, in a `for` initializer or a statement expression, more than 32 in scope at once (arrays of variable length, whose
+  extern, in a `for` initializer or a statement expression, more than 512 in scope at once (arrays of variable length, whose
   scopes end the same way, included), a computed `goto` in a
   cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
   with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.

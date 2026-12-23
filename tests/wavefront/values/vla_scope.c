@@ -370,6 +370,100 @@ int vs_conditions(int n)
     return r;
 }
 
+// In a for statement's first clause, whose scope ends with the statement.
+int vs_clause(int n)
+{
+    int r = 0;
+    for (int k = 0; k < 20000; k++)
+    {
+        for (int a[n], i = 0; i < 3; i++)
+        {
+            a[i] = i + k % 5;
+            vs_mark(a);
+            if (i == 1)
+            {
+                continue;
+            }
+            r += a[i];
+            char b[n];
+            b[0] = 1;
+            r += b[0];
+            if (k % 7 == 3)
+            {
+                break;
+            }
+        }
+        // Both statements end at the same token.
+        for (int a[n], i = 0; i < 2; i++)
+            for (int b[n], j = 0; j < 2; j++)
+                if (j)
+                    r += (a[i] = b[0] + i) + a[0];
+                else
+                {
+                    b[0] = j + 7;
+                    vs_mark(b);
+                }
+        for (int a[n], i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++)
+                if (i)
+                    r += a[j];
+                else
+                    a[j] = j + 3;
+        if (k & 1)
+            for (int a[n], i = 0;; i++)
+            {
+                a[0] = i;
+                if (i > 2)
+                {
+                    goto out;
+                }
+                r += a[0];
+            }
+        else
+            for (long a[n], i = 0; i < 1; i++)
+                do
+                {
+                    a[1] = i;
+                    r += a[1];
+                } while (i > 5);
+    out:
+        r += k & 3;
+    }
+    return r;
+}
+
+// No block around these ends the arrays' scopes.
+int vs_unbraced(int n)
+{
+    int r = 0;
+    int k = 0;
+    while (k++ < 20000)
+        for (int a[n], i = 0; i < 2; i++)
+        {
+            a[i] = i;
+            vs_mark(a);
+            r += a[i];
+            if (k % 3 == i)
+            {
+                break;
+            }
+        }
+    do
+        if (k & 1)
+            for (long a[n], i = 0; i < 2; i++)
+                for (char b[n], j = 0; j < 2; j++)
+                    r += (a[i] = b[j] = j) + i;
+        else
+            for (short a[n], i = 0; i < 2; i++)
+            {
+                vs_mark(a);
+                a[1] = i;
+                r += a[1];
+            }
+    while (k-- > 0);
+    return r;
+}
+
 int vs_switch(int n)
 {
     int r = 0;

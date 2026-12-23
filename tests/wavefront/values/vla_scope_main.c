@@ -22,6 +22,8 @@ int vs_values(int n);
 int vs_arguments(char* out, int n);
 int vs_conditions(int n);
 int vs_switch(int n);
+int vs_clause(int n);
+int vs_unbraced(int n);
 int vs_inlined(int n);
 int vs_cleanup(int n);
 int vs_call_count(void);
@@ -43,7 +45,7 @@ int main(void)
     printf("depth %d\n", vs_depth(100, 50));
     printf("values %d %d\n", vs_values(8), vs_conditions(3));
     printf("arguments %d %s\n", vs_arguments(text, 12), text);
-    printf("switch %d\n", vs_switch(4));
+    printf("switch %d %d %d\n", vs_switch(4), vs_clause(5), vs_unbraced(6000));
     printf("inlined %d\n", vs_inlined(6));
     const int left = vs_cleanup(6);
     printf("cleanup %d %d\n", left, vs_call_count());

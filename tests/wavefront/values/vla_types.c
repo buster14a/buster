@@ -18,6 +18,10 @@ struct VtSizes
     int n;
 };
 
+#ifdef __STDC_NO_VLA__
+#error every form that C17 has is here, so the macro of 6.10.8.3 is not defined
+#endif
+
 static int vt_calls;
 
 static __attribute__((noinline)) int vt_one(int x)
@@ -415,4 +419,32 @@ int vt_entries(void)
     int x = 4;
     vt_calls = 0;
     return vt_entry_call(0) * 10 + vt_entry_object(&x, 0);
+}
+
+// Old-style definitions, whose sizes are computed on entry too, in the order of the declarations.
+int vt_old_style(n, a, x, m, b) int m;
+int n;
+float x;
+int a[n][m];
+int (*b)[m];
+{
+    return a[1][m - 1] + (int)x + b[1][0] + (int)sizeof *a + (int)sizeof *b;
+}
+
+int vt_old_effect(i, a, b) int i;
+int a[i++];
+struct VtSizes* b;
+{
+    return i + b->n;
+}
+
+// A pointer with static storage duration, whose type takes the size of each pass (C17 6.7.6.2p10).
+int vt_static_pointer(int n)
+{
+    static int s[4][3] = { { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 }, { 10, 11, 12 } };
+    static int (*p)[n] = s;
+    static int (*q)[3];
+    q = p;
+    p++;
+    return p[0][1] + (int)sizeof *p * 100 + q[1][0] * 10000;
 }

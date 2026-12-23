@@ -3444,7 +3444,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         }
                     }
                 }
-                else if (d.is_vla && !wf_b1_lowers_vla(eng, v_id, d.vla_expr_s, sink->body_limit))
+                else if (d.is_vla && (for_init || !wf_b1_lowers_vla(eng, v_id, d.vla_expr_s, sink->body_limit)))
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an array of variable length that isn't kept as a pointer until the function returns");
                 }
@@ -3575,7 +3575,6 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             }
         }
     }
-    (void)for_init;
     return p;
 }
 
