@@ -138,7 +138,7 @@ expands none.
 
 Before anything else, `buster-ld`'s entry (`buster_ld_entry`, linked with `-Wl,-e,buster_ld_entry`; a link without
 it checks in `main`) asks the CPU which version of the linker it runs ([#5672](https://github.com/buster14a/buster/issues/5672),
-`host_tier.h`; [the wavefront guide](wavefront.md#start-up-a-compile-ends-before-glibc-starts-4961)
+`host_tier.h`; [the wavefront guide](wavefront-throughput.md#start-up-a-compile-ends-before-glibc-starts-4961)
 has the selection). The entry runs before glibc starts, whose amd64v3 variant would itself need instructions an
 older CPU lacks. A build holds the Zen 5 version alone for now: a CPU or OS
 without `host_isa.h`'s AVX-512 gets one line on standard error and exit status

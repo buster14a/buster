@@ -45,7 +45,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
-| `buster-wf, buster-wf-cc, wf_gates, wf_bench, wf_memtrace` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
+| `buster-wf, buster-wf-cc, wf_gates, wf_bench, wf_memtrace` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md), which lists its guides by subject |
 | `buster-wf-cxx, wf_cxx_check` (C++) | `cxx.h`, `cxx_*.c`, `tools/wavefront/` | [cxx](cxx.md) |
 
 ## Detailed sections
