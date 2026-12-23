@@ -392,8 +392,11 @@ static int wfs_run(const char* directory, const char* self)
     {
         const int status = wfs_shell("\"%s\" '%s' --sweep hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, directory);
         failures = status == 0 ? 0 : failures + 1;
-        // Others wait for the lock too.
-        sleep(pause);
+        if (wfs_next(directory, &settings).left)
+        {
+            // Others wait for the lock too.
+            sleep(pause);
+        }
     }
     printf("sweep: %s\n", failures < 3 ? "finished" : "stopped after three holds that failed");
     return failures < 3 ? 0 : 1;
