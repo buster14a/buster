@@ -12608,6 +12608,12 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         idx_v = tmp;
         bty = wf_val_type(base_v);
     }
+    // A constant pointer has no register until it is loaded (#5590).
+    if ((base_v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_IMM && (bty & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        wf_emit_load_lval(eng, base_v, breg);
+        base_v = wf_val_pack(breg, 0u, bty, 0);
+    }
     if (index_first && in_breg)
     {
         // The paths below load the pointer into breg first, over a computed index there (#5982). The addition `i + p`
@@ -13448,7 +13454,13 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     {
         if (p + 1u < end)
         {
-            const uint8_t base_reg = wf_val_reg(vtop);
+            // A constant pointer has no register until it is loaded (#5590).
+            const bool constant = wf_val_is_imm(vtop);
+            if (constant)
+            {
+                wf_emit_load_lval(eng, vtop, sreg_v);
+            }
+            const uint8_t base_reg = constant ? sreg_v : wf_val_reg(vtop);
             const WfVal mf = wf_member_lookup(eng, wf_val_arrow_struct_id(eng, vtop), tile->data[p + 1u]);
             eng->expr_io[1] = (uint64_t)(p + 2u);
             if (!wf_val_is_lval(vtop))

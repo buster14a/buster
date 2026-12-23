@@ -427,6 +427,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "complex", true },
     { "const_fold", true },
+    { "const_ptr", true },
+    { "const_ptr_addr", true },
     { "char_const", true },
     { "char_const_crlf", true },
     { "char_residual", true },
