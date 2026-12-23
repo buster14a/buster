@@ -566,8 +566,13 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   parameters and names. The intrinsics' headers define 4,104 of these functions and radbin calls 64 of them, so a
   definition costs one flag, and the first call lists their names for a look through 16 at a time.
 - **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
-- **The optimizing path** has no inliner yet and calls these functions
-  ([#6080](https://github.com/buster14a/buster/issues/6080)).
+- **Above `-O0`** ([#6080](https://github.com/buster14a/buster/issues/6080)) the expansion serves the functions that take
+  `-O0`'s code there. The bodies come from the optimizer's store, where all of a unit's are by the time the first function is
+  lowered, so one behind its caller is expanded too, as clang does. The optimizing path itself has no inliner yet
+  ([#6090](https://github.com/buster14a/buster/issues/6090)) and calls these functions. Where that leaves a call with nothing
+  to call, of a C17 inline definition whose body can be expanded, the calling function takes `-O0`'s code. The pass that
+  checks each function first finds these calls (`wf_ai_note_needed`), those in code that never runs included. It expands
+  nothing itself: each called body is checked once, on its own.
 - **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values`, below.
 
 ## Header declarations are read by the phrase in front of their name (#5928)
@@ -1370,6 +1375,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
     `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
     to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
+  - `always_linkage_a.c`, `always_linkage_b.c` and `always_linkage_main.c` with `always_linkage.h`
+    ([#6080](https://github.com/buster14a/buster/issues/6080)): the same for `always_inline` C17 inline definitions, over two
+    units whose bodies differ. A direct call has its own unit's body and needs no external definition, an address is the
+    external definition's, and a later `extern` declaration makes one. Objects of clang, `buster-wf-cc` and
+    `buster-wf-opt -O2` are linked in all nine pairings, their symbols are compared, and every tile target gives the same.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
     pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
     array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
@@ -2037,9 +2047,10 @@ full section say, has its constants, data, relocations and symbols taken back (`
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences and thread-local ones of labels, and
-`__builtin_signbit`. The report names the assembly's template. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of
-these (#5994).
+compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
+([above](#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)). The report names the assembly's template and
+the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
@@ -2126,7 +2137,12 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
-  give the object that `--bisect-fn` gives when it keeps them from being optimized.
+  give the object that `--bisect-fn` gives when it keeps them from being optimized. Their `always_inline` calls are expanded
+  in both.
+- `tests/wavefront/opt_exec/inline_late.c` and the value fixtures `always_inline_c99.c`, `always_inline_needed.c` and
+  `always_inline_scope.c`: functions that nothing defines but inline
+  ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
+  function in turn. The first program calls its functions before it defines them.
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,

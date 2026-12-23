@@ -4268,7 +4268,8 @@ static bool wf_opt_capture_fn_cold(
                 .opt_ret_ty = opt_ret,
                 .fn_opt_ty = opt_fn_ty,
                 .wf_fn_flags = wf_fn_flags,
-                .attr_flags = attr.flags,
+                // Earlier declarations count too: `static int f(int) __attribute__((noinline));`.
+                .attr_flags = attr.flags | (name_id < opt->ident_meta_cap ? opt->ident_meta[name_id].attr_flags : 0u),
                 .attr_idx = aidx,
                 .bind_log_mark = s->bind_log_count,
                 .fallback_ref_off = 0u,

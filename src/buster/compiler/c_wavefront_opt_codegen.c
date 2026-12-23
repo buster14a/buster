@@ -767,10 +767,20 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
     }
     if (ok)
     {
+        eng->opt->needs_expansion = 0u;
         wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
         eng->tile->kind = own_kind;
         eng->tile->data = own_data;
-        ok = !eng->failed && wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
+        const uint32_t needed = eng->failed ? 0u : eng->opt->needs_expansion;
+        if (needed != 0u)
+        {
+            // B1 has no inliner yet (#6090). -O0's lowering expands the call.
+            snprintf(cg->msg, sizeof(cg->msg), "it calls '%.*s', which has only an inline definition",
+                     (int)(eng->ident_str_len[needed] < 64u ? eng->ident_str_len[needed] : 64u), (const char*)wf_ident_ptr(eng, needed));
+            cg->why = cg->msg;
+            cg->refused += 1u;
+        }
+        ok = !eng->failed && needed == 0u && wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
         *why = eng->failed ? NULL : cg->why;
     }
     return ok;
