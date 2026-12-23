@@ -1,0 +1,544 @@
+# Vectors and masks in `buster-wf-opt`
+
+**Status: a design. Nothing here is built yet.** It says how the optimizing path keeps 32- and 64-byte vectors and masks
+in registers: the IR's rows, the machine records, the registers, the spill slots, the calls and the encoding. Part of
+[#5520](https://github.com/buster14a/buster/issues/5520). Measurements are from the Ryzen 7 9700X. Those without a link
+are in [this design's
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
+
+Three things need it: [SPMD code](spmd.md), whose S1 builds it; the loop vectorizer of
+[#6091](https://github.com/buster14a/buster/issues/6091); and C's own `__m256i`, `__m512i` and vector types. Today a
+16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory,
+and a mask is an integer.
+
+**Wide** means 32 or 64 bytes here. B1 turns C into the IR, K-Match selects machine records, K-RA allocates registers,
+K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-RA with their checker.
+
+## Contents
+
+- [Types and features](#types-and-features), [rows in the IR](#rows-in-the-ir), [the floating-point
+  environment](#the-floating-point-environment)
+- [Masks](#masks), [lanes that aren't there](#lanes-that-arent-there)
+- [Machine records](#machine-records), [registers](#registers), [borrowing and edges](#borrowing-and-edges), [gathers
+  and scatters](#gathers-and-scatters)
+- [Calls and upper halves](#calls-and-upper-halves), [the stack](#the-stack), [the encoder](#the-encoder)
+- [Worked cases](#worked-cases), [what stage 1 runs into](#what-stage-1-runs-into), [stages](#stages),
+  [evidence](#evidence), [left open](#left-open)
+
+## Types and features
+
+The types are the IR's `v128`, `v256`, `v512` and `k8` to `k64`. A type gives the width, and the operation gives the
+size of a lane. A mask has the smallest type with a bit for each lane: `k8` for 2, 4 and 8 lanes.
+
+Being passed in a register and being kept in one are two questions:
+
+| | Passed in a register, by the psABI ([#5849](https://github.com/buster14a/buster/issues/5849)) | Kept in a register |
+| --- | --- | --- |
+| 32 bytes | AVX | AVX2 |
+| 64 bytes | AVX-512F | F, BW, DQ, VL and CD, as in `x86-64-v4` |
+| Masks | Never | The same set |
+
+An operation can need more, such as VBMI. The table below says so.
+
+**A function has two sets of features:**
+
+- **What its target allows,** by `-march`, `-m...` and `__attribute__((target))`. These hold on every path.
+- **What its builtins name.** RAD calls AVX-512 builtins behind a CPUID check in code for baseline x86-64. These hold
+  only where the program put the builtin, and the check can be in the same function.
+
+**Wide values and masks are kept in registers only if the first set allows it.** Allocation adds instructions that the
+program didn't write: it saves borrowed registers whole, reloads slots, moves values on edges, loads constants, and
+clears upper halves. Those run on paths that no check guards. With this rule all of them follow from the first set.
+
+**A builtin that only the second set covers stays isolated,** as it is today:
+
+- A 64-byte one has its operands in memory and counts as a call (`x86.sys`, `wf_ke_x86_wide`). All its instructions are
+  in the builtin's own block.
+- A 16-byte one, such as `pshufb` or `sha1msg1`, is one instruction on values that baseline instructions move.
+- No pass creates such a row, moves it to another block or runs it speculatively.
+
+The IR's verifier checks an operation against both sets, and a value's type against the first alone. B2's checker allows
+an instruction outside the first set only for the builtin that names it. Keeping such a builtin's values in registers
+would need the IR to say which blocks a check guards. That is [left open](#left-open).
+
+`WfOptFunc` has no such field today, and the binary dump doesn't store one. Both sets go into the dump's next version.
+An older dump reads as baseline.
+
+## Rows in the IR
+
+**One table,** `BUSTER_WF_VEC_LIST`, has a line for each operation. It has the name, the shape and the lane's size
+already, and gets these columns:
+
+| Column | Read by |
+| --- | --- |
+| The instruction at 16, 32 and 64 bytes: map, prefix, opcode, W | K-Emit, K-Enc's test against LLVM |
+| The features it needs at each width | Verifier, K-Match |
+| Whether it is a floating-point operation that can raise a flag | Verifier |
+| Which operands can't be `zmm16` to `zmm31` | K-Match |
+| Whether the result overwrites the first operand, and whether it must differ from another | K-Match, B2's checker |
+| How far an undefined lane spreads | Verifier, interpreters |
+
+**Six opcodes** join `vec.un` and `vec.bin`. They are appended after the last one on `main`, since opcode numbers never
+change. `load.aligned_page` and the three others without a C producer stay as they are.
+
+| Opcode | Operands | Gives |
+| --- | --- | --- |
+| `vec.un`, `vec.bin`, today's | One or two vectors, masks or integers | Arithmetic, shifts, conversions, permutes of one table, mask logic, moves between masks and integers, a test of a mask |
+| `vec.ter` | Three | Fused multiply-add, a blend by a mask, a permute of two tables, compress and expand |
+| `vec.cmp` | Two vectors and an active mask | A mask |
+| `vec.load` | Address, mask | A vector |
+| `vec.store` | Address, value, mask | Nothing |
+| `vec.gather` | Base, index, mask | A vector |
+| `vec.scatter` | Base, index, value, mask, in the `call_args` list | Nothing |
+
+- **The operation** is in the low aux word: the operation, its immediate, then two bytes for the alignment and "every
+  lane is active". A scatter's list uses that word, so its operation is in `meta`.
+- **"Has an operand list" and "is a call" are two questions.** Every pass that asks by opcode today has to ask the right
+  one. When the experiment's checker asked only one, it checked a scatter by the rules for calls.
+- **An unmasked load or store** is the ordinary `load` or `store` at the type's width.
+- **A constant** is one row in the entry block. A splat is stored once in `.rodata` and
+  broadcast. 23% of the intrinsics in Buster's own source make a constant, and clang rematerializes them freely
+  ([#1344](https://github.com/buster14a/buster/issues/1344), [#2781](https://github.com/buster14a/buster/issues/2781)).
+
+## The floating-point environment
+
+A widened loop runs operations in lanes that aren't there, and those can raise flags. C allows it while `FENV_ACCESS` is
+off: a program that reads the flags then is undefined (C17 7.6.1). Where it is on:
+
+- **`ON` anywhere in a function applies to all of it.** B1 sets a bit in the function's `flags`. When it has lowered the
+  body, it puts `F_FP_FENV` on every floating-point row, vector rows included. Today only scalar rows get it
+  (`wf_b1_fn_fp_flags`), and the verifier rejects it on `vec.un` and `vec.bin`.
+- **The mark says that the program itself asked for this operation in every lane.** Only B1 sets it. A pass that copies
+  a row keeps it.
+- **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
+  give a mask included. So `_mm256_add_ps` is fine there, and a row that a pass widened isn't.
+- **A pass that widens** looks at the bit before it starts. K-Gang makes `FENV_ACCESS ON` at a region an error already.
+- **A masked operation that the program wrote keeps its mask.** `_mm512_mask_fmadd_ps` raises nothing for a lane that
+  isn't there, but an unmasked operation and a blend do: infinity times zero in such a lane raises "invalid". The mark
+  doesn't show the difference, since the program did ask for the operation. So in such a function B1 makes one row,
+  `vec.masked`, whose list has the sources, the value for the other lanes and the mask. [Its mask goes through
+  `k7`](#machine-records). Stage 3 adds the row. Until then B1 refuses a masked intrinsic there.
+
+**B1 knows a masked intrinsic by its function,** not by its code: clang's header writes it as an unmasked operation and
+a select, just as a program can write a full addition and then a blend, which has to raise every lane's flags.
+
+A pragma inside a body is lost today and breaks the layout of structures after it
+([#6124](https://github.com/buster14a/buster/issues/6124)). The first rule needs that fixed.
+
+## Masks
+
+| Term | Meaning |
+| --- | --- |
+| Storage width | The bits that survive mask arithmetic and conversions: 8, 16, 32 or 64, by the type |
+| Lane count | The bits that an instruction reads: 2 to 64 |
+| Active mask | The lanes that take part. **Its bits above the lane count are zero** |
+
+- **An active mask comes from** a comparison, a constant with only lane bits, `a & x`, or `a & ~x`, where `a` is active.
+  A plain complement isn't one: of 4 lanes, `00001111` becomes `11110000`. Any other mask may hold anything above its
+  lanes.
+- **Any and all:** for a mask `p` and the active mask `a`, `any` is `(p & a) != 0` and `all` is `(p & a) == a`. One
+  `ktest` gives both, `any` as "not zero" and `all` as "carry". `p` is its first operand in Intel's order. With the
+  operands swapped, `all` is wrong in 1,345 of the 4,096 cases with 4 lanes.
+- **Conversions:** to and from an integer of the storage width without a change; to a wider mask with zeros; to a
+  narrower one by dropping bits. There is no sign extension.
+- **In mask registers:** `and`, `or`, `xor`, `not`, `and` with a complement, shifts by a constant, `ktest`. Counting,
+  adding and searching go through a general register. The way there and back takes about 10 cycles
+  ([#179](https://github.com/buster14a/buster/issues/179)), so K-Match keeps logic in mask registers only if all its
+  inputs and uses are masks.
+
+## Lanes that aren't there
+
+[The SPMD contract](spmd.md#lanes-that-arent-there) has three kinds of rows: masked, guarded and total. This adds what
+has to be defined, for the verifier and both interpreters.
+
+**Masked rows** touch memory, and depend on their mask lane by lane:
+
+- Only the mask's lane bits must be defined.
+- Only an active lane needs a defined address, a defined stored value and an access that is allowed.
+- An empty mask accesses nothing, whatever the address is.
+- A load or a gather gives 0 in the other lanes.
+
+**In every other row** an undefined input makes a result undefined, not the program. How far it spreads:
+
+| Operation | What is undefined in the result |
+| --- | --- |
+| Lane by lane | The same lane |
+| Bit by bit, masks included | The same bit |
+| Blend | The lane, if the operand it takes is undefined there or its mask bit is |
+| Permute by an index | The lane, if the element it takes is undefined or its index is |
+| Shift by one count | Every lane, if the count is |
+| Compress, reduction, move of a mask to an integer | All of it. A pass has to blend its input first |
+
+## Machine records
+
+B2 keeps its two records, `WfOptMop` and `WfOptPhysMop`, and **its numbers stay below 128.** All 128 are taken, and its
+tables have 128 entries. But 100 and 101 (`AGG_LOAD`, `AGG_STORE`) are never selected:
+
+| B2's number | Sources, in order | The rest |
+| --- | --- | --- |
+| 127 `VEC`, today's | One to three registers, a mask last | The operation and its immediate in `imm32` |
+| 100 `VEC_MEM`, was `AGG_LOAD` | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
+| 101 `MASK_IN`, was `AGG_STORE` | A mask, its spill slot or a constant | Writes `k7` |
+
+- **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first. A
+  fused multiply-add under a mask is followed by a blend, except for `vec.masked`. A masked load reads its base, index
+  and mask, and nothing else.
+- **`vec.masked` takes its mask from `k7`:** a `MASK_IN` right before it, then a `VEC` with up to three other sources
+  and a bit in `imm32`'s third byte that says so. The other lanes keep `v_src0` or become 0. The checker treats `k7` as
+  it does for a scatter.
+- **A result that overwrites a source overwrites `v_src0`.** K-Match chooses the form that makes this so: `vfmadd213` or
+  `231`, `vpermt2` or `vpermi2`. K-RA then needs no table for it. If the value lives on, K-RA copies it first, as today.
+- **A memory operand of `VEC`** replaces its last source before the mask. It is a spill slot, an address with room for
+  its registers among the three, or a constant of the function. `HAS_IMM` beside `HAS_MEM` means one element, repeated.
+- **Never a symbol,** since `imm32` holds the operation. A global's address goes through an `lea`. For a constant of the
+  function, `MEM_RIP` is set and `disp` is its number.
+
+**K-Emit turns these into K-Enc's own numbers,** 192 to 255, as it does for 128 to 148 today. S1's encoder defines them:
+the number and `cc_scale`'s top two bits name the instruction, the rest of `cc_scale` holds the scale, "zero the other
+lanes" and the mask register, and `width` is the length in bytes.
+
+## Registers
+
+| Numbers | Registers | Used for |
+| --- | --- | --- |
+| 0 to 15 | General | As today |
+| 16 to 31 | `zmm0` to `zmm15` | Scalars and 16-byte values. Wide values that need them or don't fit above |
+| 32 to 39 | `k0` to `k7` | Masks in `k1` to `k6`. `k7` for gathers and scatters, `k0` for moves on edges |
+| 48 to 63 | `zmm16` to `zmm31` | Wide values first, in functions with AVX-512 |
+
+`BUSTER_WF_B2_PHYS_REG_COUNT` becomes 64, so a location from 64 on is a spill slot. A set of registers still fits 64
+bits.
+
+- **The upper half is a preference, not a rule.** In [#3826](https://github.com/buster14a/buster/issues/3826) it removed
+  all 4.63 million `vzeroupper` that speedtest1 ran. Forcing it cost 1,516 more spills.
+- **Some operands can only be in the lower half,** such as `vpmovmskb`'s, which has no EVEX form. That is one bit for
+  each value, from K-Match. Only the path for vectors and masks reads it (`wf_b2_soa_alloc_non_gpr`). One more check in
+  the loop for general registers costs K-RA 2.5 to 5% ([#5680](https://github.com/buster14a/buster/issues/5680)).
+- **`k7` is reserved in every function with masks.** Giving it to functions without a gather isn't worth the code: in
+  clang's build of `buster-wf-cc`, 1 of 1,406 functions uses all seven masks and 7 spill one.
+- **A mask can be evicted.** Today a new mask is spilled whenever the registers are busy, however rarely it is used.
+- **A result shares a register with a source only by the tie to `v_src0`.** A register is free only after its value's
+  last use, so K-RA keeps this already. `wf_b2_soa_emit_slow` relies on it, and so does a gather. The checker has to
+  require it.
+- **A wide constant** weighs what its uses weigh when K-RA picks what to evict. Today every constant weighs nothing, so
+  a loop would load its table again on each turn.
+
+If [#6103](https://github.com/buster14a/buster/pull/6103) replaces phis with homes, the same holds for a home: it has
+one type, so one class, one width and one size of slot.
+
+## Borrowing and edges
+
+An operation whose operands are all in slots borrows registers for the time it runs.
+
+- **A borrowed register is saved whole,** whatever it is borrowed for: 8 bytes for a general register or a mask, and for
+  a vector register 16 bytes, or the size of a wide slot in a function that has wide values. Saving less loses the upper
+  half of a value that isn't part of the operation, which happens today with 16-byte ones
+  ([#6100](https://github.com/buster14a/buster/issues/6100)).
+- **Masks need emergency slots too,** because `k0` can't be a write mask.
+- **For a wide value,** borrow from `zmm16` to `zmm31` first. `wf_b2_soa_emit_pick_scratch` takes the lowest free
+  register today, which would be `zmm0`.
+- **At most four registers** are borrowed by one operation: a masked comparison takes two vectors and two masks. There
+  is room for six (`BUSTER_WF_B2_BORROWED`).
+
+**On an edge,** values move between registers and slots all at once:
+
+- **`k0` carries a mask from slot to slot,** and does nothing else.
+- **A cycle is broken through an emergency slot,** for masks as for vectors. `k0` can't hold the saved mask as well: a
+  cycle can contain a move from slot to slot, which would overwrite it. The experiment's checker found this.
+- **A vector register is borrowed once for an edge,** not once for each move. A value of up to 8 bytes goes through a
+  general register if one is free.
+
+## Gathers and scatters
+
+Both read their mask register and clear it.
+
+| Layer | A scatter |
+| --- | --- |
+| IR | One row with four operands in its list |
+| K-Match | `MASK_IN`, then `VEC_MEM` with base, index and value |
+| K-RA | Two records of at most three sources, at two positions |
+| Machine | `k7` is written, read and cleared |
+
+A gather is the same with a result. **It can't zero lanes itself:** `{z}` on a gather is an invalid instruction. So
+K-Emit clears the result first. The result must not be the index's register, or that would clear the index.
+
+The checker puts the mask's value in `k7` at `MASK_IN`, requires it at the gather or scatter, and then empties `k7`. So
+a second one without its own `MASK_IN` is refused.
+
+## Calls and upper halves
+
+No vector or mask register survives a call by the psABI, so whatever lives across one is in a slot.
+
+`wf_ke_x86_wide` runs the 64-byte builtins of today (`vpcmpub`, `vpermi2b` and a masked `vmovdqu8`) and writes `zmm16`
+to `zmm18` and `k1`. It **counts as a call** for K-RA today, and that stays: nothing wide and no mask is in a register
+across it.
+
+**A function is dirty** if it wrote more than 16 bytes to one of `zmm0` to `zmm15`. That includes its parameters, the
+results of its calls, borrowed registers and moves on edges. So it is known only once the edges are resolved. Only a
+function whose target has AVX can be dirty. Two things depend on it:
+
+**1. `vzeroupper`** clears the upper halves for code that follows. Leaving it out is never wrong. Putting it in is wrong
+where a wide argument or result is in a register:
+
+| In a dirty function, before | It is left out if |
+| --- | --- |
+| A call | The call **passes** a wide value in a register. If it only returns one, `vzeroupper` stays |
+| A return | The function **returns** a wide value in a register. If it only takes one, `vzeroupper` stays |
+
+K-Match sets bit `0x10` of `cc_scale` on the call or return where the right column holds. It is the only free bit on
+both. B2 reports "dirty" beside the records, and K-Emit writes `vzeroupper` if it is set and the bit isn't. Library
+calls that K-Emit makes itself (`wf_ke_call`, for `memcpy` or `__divti3`) pass nothing wide, and get it in every dirty
+function.
+
+**2. VEX forms for scalars.** An SSE instruction keeps the upper bits of its result's register, so it waits for that
+register's last writer. In a dirty function, scalar and 16-byte SSE instructions take their VEX forms. The registers and
+the two-address code don't change. K-Enc does it for the instructions that it has forms of, and K-Emit for those that it
+writes as bytes (`wf_ke_sse_map`). The `sha` ones have no VEX form and stay. On four kernels that mix wide and scalar
+work, SSE took this many times as long as VEX:
+
+| | 64 bytes | 32 bytes |
+| --- | ---: | ---: |
+| `axpy`, with a scalar rest | 1.44 | 1.24 |
+| `dot`, with a scalar rest | 1.41 | 1.13 |
+| `poly`, with a scalar rest | 1.75 | 1.27 |
+| Wide and scalar work in every turn | 1.13 | 1.14 |
+| **Geometric mean** | **1.42** [1.36, 1.48] | **1.19** [1.10, 1.29] |
+
+With the wide work in `zmm16` to `zmm31`, SSE is within 1% of VEX. So every function with 32-byte values needs this on
+an AVX2 target, and few do with AVX-512.
+
+## The stack
+
+```text
+rbp ->  saved registers
+        local objects
+        16-byte slots: scalars, masks, 16-byte vectors, and their emergency slots
+        K-Emit's own areas
+        ...  up to 63 bytes, from rounding rsp down
+        wide slots, and their emergency slots
+rsp ->  outgoing arguments
+```
+
+- **16-byte slots** keep today's displacements from `rbp`. A one-byte displacement reaches 8 of them, where it would
+  reach 2 of 64 bytes, and `wf_b2_soa_color_spills` puts the 8 hottest there.
+- **Wide slots** are all of one size, 32 or 64 bytes, by the function's widest value. Slot `j` is at
+  `rsp + outgoing + j * size`, where `outgoing` is rounded up to a multiple of `size`.
+- **`rsp`** is rounded down after `sub rsp` to a multiple of 16, of `size`, and of what the arguments need.
+  `wf_ke_align_stack` does this for arguments today. The prologue up to `sub rsp` doesn't change, because `.eh_frame` is
+  read from it.
+- **Aligned, because it pays where spills are hot:** a tile of a matrix product with 36 live sums takes 1.28 times as
+  long [1.24, 1.32] with its slots 16 bytes off. The compiler itself, built to spill as K-RA does, loses 0.4%.
+- **With `alloca` or a variable length array,** `rsp` moves. Then wide slots lie below the 16-byte ones, from `rbp`,
+  unaligned. All wide spills use unaligned moves, which cost nothing extra on an aligned address.
+- **Locals aligned to more than 16 bytes** go above the wide slots. Until a stage needs that, `wf_ke_unsupported`
+  refuses them, as today.
+
+**How B2 names a wide slot.** Only K-Emit knows `outgoing`, so B2 writes `j * size` as the displacement of slot `j`, and
+K-Emit adds the rest. Today a spill slot's displacement is always negative, so one of zero or more is a wide slot.
+**This holds only for accesses to spill slots:** `SPILL_STORE`, `RELOAD_LOAD`, a folded spill, and an argument,
+parameter or mask taken from its slot. An ordinary access to a local can have a positive displacement: `a[5]`
+of an array of 4, in a branch that never runs. The checker and the interpreter work with B2's numbers and need no
+`outgoing`.
+
+## The encoder
+
+EVEX's four prefix bytes fit bytes 0 to 3 of an instruction's 16-byte lane, so branch relaxation and packing don't
+change.
+
+- **No second scalar encoder.** A batch of 64 records asks once whether it has a vector or mask record. If so, a
+  separate function fills the lanes of those records alone. Other functions run today's code.
+- **The lane's last eight bytes** are a copy of `disp` and `imm32` (`wf_opt_enc_lanes`). That function has to rewrite
+  them: a one-byte displacement counts in units of the operand's size, and an immediate byte isn't where `imm32` starts.
+- **A memory operand relative to `rip` has no immediate byte beside it.** `wf_opt_enc_places` takes the displacement as
+  an instruction's last four bytes. So K-Emit doesn't fold a constant into an operation with an immediate.
+- **VEX forms of SSE instructions** are chosen once for a function, see [above](#calls-and-upper-halves). The extra
+  operand is the result's own register where the SSE form reads it, and none for a load, a store or a copy.
+- **`c_wavefront_opt_enc_wide.c` goes.** Only tests use it. Its tables and its comparison with LLVM move to K-Enc
+  ([#2924](https://github.com/buster14a/buster/issues/2924)).
+
+## Worked cases
+
+Each is a test of stage 1. The code of the first four is the experiment's, and was run; the others are written by hand
+and assembled.
+
+**1. A scatter with everything spilled, and its mask used again.** All six masks and every vector register hold values
+that are needed later.
+
+```text
+kmovw     -32(%rbp), %k7               MASK_IN: from the mask's slot, which keeps it
+movq      %rax, -128(%rbp)             borrow a general register for the base
+movq      -16(%rbp), %rax
+vmovdqu64 %zmm16, 512(%rsp)            borrow two vector registers, saved whole
+vmovdqu64 0(%rsp), %zmm16
+vmovdqu64 %zmm17, 576(%rsp)
+vmovdqu64 64(%rsp), %zmm17
+vpscatterdd %zmm17, (%rax,%zmm16,4){%k7}      62 e2 7d 47 a0 0c 80
+vmovdqu64 576(%rsp), %zmm17            and back, in reverse
+vmovdqu64 512(%rsp), %zmm16
+movq      -128(%rbp), %rax
+```
+
+A second scatter begins with its own `kmovw` from the same slot.
+
+**2. A gather with everything spilled.** As above, with the result in a borrowed register that is cleared, and then
+stored in the result's slot:
+
+```text
+vpxord     %zmm17, %zmm17, %zmm17             62 a1 75 40 ef c9
+vpgatherdd (%rax,%zmm16,4), %zmm17{%k7}       62 e2 7d 47 90 0c 80
+```
+
+**3. A comparison under a mask with all masks alive.** The most that one operation borrows:
+
+```text
+vmovdqu64 %zmm16, 512(%rsp)
+vmovdqu64 0(%rsp), %zmm16
+vmovdqu64 %zmm17, 576(%rsp)
+vmovdqu64 64(%rsp), %zmm17
+kmovq     %k1, -176(%rbp)
+kmovw     -16(%rbp), %k1
+kmovq     %k2, -192(%rbp)
+vpcmpgtd  %zmm16, %zmm17, %k2{%k1}
+kmovw     %k2, -128(%rbp)              then the four registers come back
+```
+
+**4. A cycle of masks on an edge,** with moves from slot to slot inside it:
+
+```text
+kmovw     -48(%rbp), %k0               the cycle's saved mask, to the emergency slot
+kmovw     %k0, -400(%rbp)
+kmovw     -16(%rbp), %k0               a move of the cycle, from slot to slot
+kmovw     %k0, -48(%rbp)
+...
+kmovw     -400(%rbp), %k0
+kmovw     %k0, -32(%rbp)
+```
+
+The same edge has cycles of 8-, 16- and 64-byte values, all in slots, while the register it borrows holds 64 bytes.
+
+**5. A masked store with an index, and a masked load at the end of a page.**
+
+```text
+leaq      64(%rdi,%rcx,4), %rax
+vmovdqu32 %zmm16, (%rax){%k1}                 62 e1 7e 49 7f 00
+vmovdqu32 64(%rdi,%rcx,4), %zmm17{%k1}{z}     62 e1 7e c9 6f 4c 8f 01
+```
+
+The load's inactive lanes are on a page that can't be read. The interpreter accepts it, and it doesn't fault. The last
+byte is the displacement, 64 bytes as one unit.
+
+**6. Any and all with 4 lanes.** `p` is a comparison under `a`, and `q` is "not `p`, among `a`":
+
+```text
+vcmpltpd  %ymm17, %ymm16, %k1{%k2}            62 b1 fd 22 c2 c9 01
+kandnb    %k2, %k1, %k3                       c5 f5 42 da
+ktestb    %k2, %k1                            c5 f9 99 ca     any: jne    all: jb
+```
+
+Also with 2 lanes, with an active mask that is empty, and with one from a partial last turn.
+
+**7. A fused multiply-add whose first source lives on,** and a permute whose table is in its slot:
+
+```text
+vmovaps     %zmm16, %zmm19                    the copy that the tie needs
+vfmadd213ps 64(%rsp), %zmm17, %zmm19          62 e2 75 40 a8 5c 24 01
+vpermt2d    128(%rsp), %zmm17, %zmm19         62 e2 75 40 7e 5c 24 02
+```
+
+**8. Upper halves.** Four callees: one takes a wide value, one returns one, one does both, one does neither. Each is
+called from a function that is dirty only through a borrowed register. `vzeroupper` comes before the second and the
+fourth. The same four as functions: before the return of the first and the fourth. `wide_abi.c`, which pairs our code
+with clang's and gcc's, gets them.
+
+**9. A value for the lower half** (`vpmovmskb %ymm3, %eax`) while `zmm0` to `zmm15` are all taken. K-RA evicts one of
+them, though the upper half is free.
+
+**10. Values across a call and across `_mm512_permutex2var_epi8`.** Wide values in `zmm16` to `zmm18` and a mask in `k1`
+are the ones that K-RA would lose if the builtin weren't a call.
+
+**11. `FENV_ACCESS ON` in one block of a function.** `_mm256_div_ps` in another block compiles. The same row without its
+mark, as a pass would make it, is refused, and so is a comparison that gives a mask. With `_mm512_mask_fmadd_ps` (stage
+3), the program clears the flags, runs it with infinity times zero in one lane, and reads them:
+
+| Mask | "Invalid" | Result |
+| --- | --- | --- |
+| Every lane but that one | Not raised | The first source in that lane |
+| That lane alone | Raised | NaN there, the first source elsewhere |
+| Empty | Not raised, and no other flag | The first source |
+| A full operation, then a blend that drops the lane | Raised | As in the first row |
+
+The processor's own masked instruction is the oracle. Clang 23.1.8 raises the flag in every row, at `-O0` too, and gcc
+in the second alone.
+
+**12. Builtins behind checks, in a function for baseline x86-64:**
+
+```c
+for (...) { ... }                             // more than 16 doubles, a 16-byte vector and an __int128 stay alive
+if (has_avx2) { ... }                         // a 32-byte builtin, and new values for some of them
+for (...) { ... }
+if (has_avx512)
+{
+    _mm512_storeu_si512(out, _mm512_permutex2var_epi8(a, table, b));
+}
+for (...) { ... }                             // the values from both sides are joined here
+```
+
+The scalar loops borrow registers, spill, and move values on every edge. **Outside the two builtins' blocks, the
+disassembly has no instruction beyond baseline.** The function gives clang's results with both checks on, with each one
+alone and with none. An emulated CPU without AVX runs it with none, so that a wide save on that path would fault.
+
+The same function for `x86-64-v3` keeps its 32-byte values in registers and saves those whole. The AVX-512 builtin alone
+stays isolated, and no instruction outside its block goes beyond v3.
+
+## What stage 1 runs into
+
+Places on `main` that assume 16-byte vectors or 32 registers, by file (`c_wavefront_opt_...`):
+
+| File | What |
+| --- | --- |
+| `b2_soa.c` | `wf_b2_soa_emit_pick_scratch` and `..._slow` use 16-bit sets, and the slow one never frees a mask register. K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
+| `b2_edge.c` | `wf_b2_emit_edge_move_slot_to_slot` and `wf_b2_resolve_parallel_edge` cut the set of busy registers to 16 bits, and fall back to `xmm15` and `k7` |
+| `t1.c`, `t3.c` | They too find an operand list by the opcodes of calls |
+| `b2_verify.c` | `wf_b2v_allocatable` refuses `k0` everywhere. Edge moves need it |
+| `emit.c` | `WfEmitCopies` holds 32 registers, and shifts 1 by a register's number in 32 bits. `wf_ke_params` masks a register's number with 31, which turns `zmm16`, number 48, into `zmm0`. `wf_ke_move` and `wf_ke_swap` move 16 bytes |
+| `emit.c` | `wf_ke_ops` subtracts the saved registers' size from every frame displacement. It, `wf_ke_args`, `wf_ke_params` and the edges have to turn a wide slot's into one from `rsp`, in functions that have any. The others keep today's loop |
+| `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes |
+| `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
+
+Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`, `wf_gates.c`, `CMakeLists.txt` and
+`tools/codegen/build_step.c`.
+
+## Stages
+
+| | Work | Who | Gate |
+| --- | --- | --- | --- |
+| **1a** | Registers, both sizes of slots, saves at whole width, eviction of masks, the checker's rules, a fixture for values across `wf_ke_x86_wide`. No new operations | S1 | The objects of SQLite, Lua and RAD byte for byte the same. Compile time within 1% |
+| **1b** | The table, the features, masks, K-Emit, K-Enc, both interpreters, `vzeroupper` and VEX forms | S1 | S1's gate in [the SPMD contract](spmd.md#milestones), and the cases above |
+| **2** | Loops: K-Gang ([#6082](https://github.com/buster14a/buster/issues/6082)) and the loop vectorizer ([#6091](https://github.com/buster14a/buster/issues/6091)) | Their own plans | Theirs |
+| **3** | C's `__m256i`, `__m512i`, vector types and builtins in registers, on [#5849](https://github.com/buster14a/buster/issues/5849)'s convention, and `vec.masked`. After inlining ([#6090](https://github.com/buster14a/buster/issues/6090)), since each `_mm512_add_epi32` is a call until then | Unclaimed | #5994's 32-byte loop at most 1.25 times clang's cycles at the same `-march`. It is 7.7 times today, both for baseline |
+| **4** | More blends folded into their operations. Three-operand forms for scalars with AVX | Unclaimed | Runtime on the 9700X |
+
+Every stage keeps 1a's gate for code without wide values. Stage 1a has no other effect to measure than its compile time.
+
+## Evidence
+
+| Decision | From |
+| --- | --- |
+| Records of at most three sources, `MASK_IN`, saves at whole width, `k0` on edges | A throwaway copy of the optimizer. Nine functions give plain C's results in 20,000 random runs each, with wild addresses in lanes that aren't there. The checker refuses 15 planted faults |
+| Two sizes of slots don't change scalar code | The same copy gives the same output for 407 fixtures, `sqlite3.c` and Lua's 34 files |
+| Aligned slots, VEX forms | 25 pairs at each of four placements, two runs, rules pushed before timing. An interval above has 95% confidence |
+| `k7` reserved | Clang's `-O3` build of `buster-wf-cc`: of 1,406 functions, 331 use wide registers, 248 masks, 12 more than 16 wide registers and 1 all 32 |
+| Slots from `rbp` for the hottest values | `wf_b2_soa_color_spills`, [#3826](https://github.com/buster14a/buster/issues/3826) |
+
+**What it doesn't show.** The copy was tested on nine functions built for it, and its code was printed by a harness, not
+by K-Emit. `vec.masked` wasn't in it. No compile time was measured. The kernels for the timings are small, and how often
+real code puts wide and scalar work side by side isn't known.
+
+## Left open
+
+- **Builtins behind a check, with their values in registers.** The IR would need the blocks that a check guards, and
+  every move that allocation adds would have to respect them. RAD's builtins stay isolated until then.
+- **Which blends to fold.** A merge under a mask needs a fourth source in most operations. `k7` could hold it, but the
+  move there costs as much as the blend.
+- **Scalars and 16-byte values in `zmm16` to `zmm31`.** They need EVEX forms, one or two bytes longer.
+- **Two sizes of wide slots in one function.** 32-byte values take 64 bytes in a function that also has 64-byte ones.
