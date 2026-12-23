@@ -2894,8 +2894,6 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
     return ok;
 }
 
-#define BUSTER_WF_SELF_STEPS 13u
-
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     bool ok = cfg->ld_clang || wf_build_wait(cfg, 3u);
@@ -2907,7 +2905,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[BUSTER_WF_SELF_STEPS] = {
+    } steps[] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
@@ -2922,12 +2920,12 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
     };
-    char log[BUSTER_WF_SELF_STEPS][PATH_MAX];
-    pid_t pid[BUSTER_WF_SELF_STEPS];
+    char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
+    pid_t pid[BUSTER_WF_FX_COUNT(steps)];
     // The diagnostic pairs' report, a TSV of every run (#5636).
     char diag_report[PATH_MAX];
     snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < BUSTER_WF_SELF_STEPS; i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(steps); i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         if (steps[i].suite == NULL)
@@ -2965,7 +2963,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < BUSTER_WF_SELF_STEPS; i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(steps); i += 1u)
     {
         const int rc = wf_wait_proc(pid[i]);
         if (rc != 0)
@@ -2987,6 +2985,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-wf-cc");
+            }
+            else if (strcmp(steps[i].suite, "errors") == 0)
+            {
+                wf_print_file_lines(log[i], "self", "not qualified: ");
             }
         }
         if (i == 4u && include_ok)

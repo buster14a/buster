@@ -11,7 +11,7 @@
 //   references  references/references.txt: what makes a driver read a function that it holds back
 //
 // To add a unit: a line of its file, which says what the columns are. What a driver gets wrong today is in the line's KNOWN
-// column. The suite fails when that changes, so a fix deletes it there.
+// column (wf_er_verdict). The suite fails when that changes, so a fix deletes it there.
 #include <sys/resource.h>
 
 // ---------------------------------------------------------------------------
@@ -260,7 +260,34 @@ struct WfErSaid
     char message[2048];
 };
 
-// What DRIVER says of SRC. It refuses with exit 1, a message and no object; LEVEL and STRICT are options or NULL.
+enum WfErVerdict
+{
+    WF_ER_WRONG,
+    WF_ER_RIGHT,
+    WF_ER_KNOWN,       // wrong, exactly as its KNOWN column says
+    WF_ER_UNQUALIFIED, // its KNOWN column says that the result varies from run to run
+};
+
+// A refusal is exit 1, a message and no object. A crash is neither that nor an accepted unit, and a time limit isn't a crash.
+static enum WfErOutcome wf_er_outcome(int rc, bool object, const char* message)
+{
+    enum WfErOutcome outcome = WF_ER_FAILS;
+    if (rc == 0 && object)
+    {
+        outcome = WF_ER_ACCEPTS;
+    }
+    else if (rc == 1 && !object && message[0] != '\0')
+    {
+        outcome = WF_ER_REFUSES;
+    }
+    else if (rc > 128 && rc != 128 + SIGALRM)
+    {
+        outcome = WF_ER_CRASHES;
+    }
+    return outcome;
+}
+
+// What DRIVER says of SRC. LEVEL and STRICT are options or NULL.
 static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* level, const char* strict, const char* src, const char* obj)
 {
     WfErSaid said = { .outcome = WF_ER_FAILS };
@@ -278,19 +305,7 @@ static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* level, const
     const char* const message = failed != NULL ? strstr(failed, "): ") : NULL;
     snprintf(said.message, sizeof(said.message), "%s", message != NULL ? message + 3 : "");
     said.message[strcspn(said.message, "\n")] = '\0';
-    const bool object = wf_path_exists(obj);
-    if (said.rc == 0 && object)
-    {
-        said.outcome = WF_ER_ACCEPTS;
-    }
-    else if (said.rc == 1 && !object && said.message[0] != '\0')
-    {
-        said.outcome = WF_ER_REFUSES;
-    }
-    else if (said.rc > 128 && said.rc != 128 + SIGALRM)
-    {
-        said.outcome = WF_ER_CRASHES;
-    }
+    said.outcome = wf_er_outcome(said.rc, wf_path_exists(obj), said.message);
     return said;
 }
 
@@ -308,36 +323,130 @@ static bool wf_er_known(const char* known, const char* driver, char what[static 
     return found;
 }
 
-// Whether DRIVER does with the unit what it should. What is wrong as its KNOWN column says is no failure, but false as well.
-static bool wf_er_judge(WfFx* fx, const WfErUnit* unit, const char* driver, bool compiles, const WfErSaid* said)
+// Whether a unit that expects EXPECTED compiles.
+static bool wf_er_compiles(const char* expected)
 {
-    static const char* const words[] = { "refuses", "accepts", "crashes", "fails" };
+    return strcmp(expected, "ok") == 0 || (expected[0] >= '0' && expected[0] <= '9');
+}
+
+// What DRIVER says of a unit, against its line. KNOWN has one word for each driver: `accepts`, `crashes` or `refuses: MESSAGE`
+// for a result that is always the same, and `varies` if it crashes in one run and accepts the unit in the next.
+static enum WfErVerdict wf_er_verdict(const char* expected, const char* known, const char* driver, const WfErSaid* said)
+{
     static const char refuses[] = "refuses: ";
-    char known[256];
-    const bool listed = wf_er_known(unit->known, driver, known);
-    bool right = false;
-    if (!listed)
+    char word[256];
+    enum WfErVerdict verdict = WF_ER_WRONG;
+    if (!wf_er_known(known, driver, word))
     {
-        const bool any = strcmp(unit->expected, "*") == 0;
-        right = compiles ? said->outcome == WF_ER_ACCEPTS : said->outcome == WF_ER_REFUSES && (any || strstr(said->message, unit->expected) != NULL);
+        const bool refused = said->outcome == WF_ER_REFUSES && (strcmp(expected, "*") == 0 || strstr(said->message, expected) != NULL);
+        verdict = (wf_er_compiles(expected) ? said->outcome == WF_ER_ACCEPTS : refused) ? WF_ER_RIGHT : WF_ER_WRONG;
     }
-    else if (strncmp(known, refuses, sizeof(refuses) - 1u) == 0)
+    else if (strcmp(word, "varies") == 0)
     {
-        right = said->outcome == WF_ER_REFUSES && strstr(said->message, known + sizeof(refuses) - 1u) != NULL;
+        verdict = said->outcome == WF_ER_ACCEPTS || said->outcome == WF_ER_CRASHES ? WF_ER_UNQUALIFIED : WF_ER_WRONG;
     }
-    else
+    else if (strncmp(word, refuses, sizeof(refuses) - 1u) == 0)
     {
-        right = strcmp(known, "accepts") == 0              ? said->outcome == WF_ER_ACCEPTS
-                : strcmp(known, "accepts or crashes") == 0 ? said->outcome == WF_ER_ACCEPTS || said->outcome == WF_ER_CRASHES
-                                                           : false;
+        verdict = said->outcome == WF_ER_REFUSES && strstr(said->message, word + sizeof(refuses) - 1u) != NULL ? WF_ER_KNOWN : WF_ER_WRONG;
     }
-    if (!right)
+    else if ((strcmp(word, "accepts") == 0 && said->outcome == WF_ER_ACCEPTS) || (strcmp(word, "crashes") == 0 && said->outcome == WF_ER_CRASHES))
     {
+        verdict = WF_ER_KNOWN;
+    }
+    return verdict;
+}
+
+// The judge's own test: results that no driver has to give, and the verdict on what buster-wf-opt says of them.
+typedef struct WfErVerdictCase WfErVerdictCase;
+struct WfErVerdictCase
+{
+    const char* expected;
+    const char* known;
+    int rc;
+    bool object;
+    const char* message;
+    enum WfErVerdict verdict;
+};
+
+static const WfErVerdictCase wf_er_verdict_cases[] = {
+    // A unit to refuse: with its message, and with nothing left behind.
+    { "no name", "", 1, false, "line 1: no name x", WF_ER_RIGHT },
+    { "*", "", 1, false, "line 1: no name x", WF_ER_RIGHT },
+    { "no name", "", 1, false, "line 1: no type x", WF_ER_WRONG },
+    { "*", "", 1, false, "", WF_ER_WRONG },
+    { "*", "", 1, true, "line 1: no name x", WF_ER_WRONG },
+    { "*", "", 2, false, "line 1: no name x", WF_ER_WRONG },
+    { "*", "", 0, true, "", WF_ER_WRONG },
+    { "*", "", 128 + SIGSEGV, false, "", WF_ER_WRONG },
+    { "*", "", 128 + SIGSEGV, false, "line 1: no name x", WF_ER_WRONG },
+    { "*", "", 128 + SIGALRM, false, "", WF_ER_WRONG },
+    // A unit to compile.
+    { "ok", "", 0, true, "", WF_ER_RIGHT },
+    { "7", "", 0, true, "", WF_ER_RIGHT },
+    { "ok", "", 0, false, "", WF_ER_WRONG },
+    { "ok", "", 1, false, "line 1: no name x", WF_ER_WRONG },
+    { "ok", "", 128 + SIGSEGV, false, "", WF_ER_WRONG },
+    // Known: that very result and no other. The last of each is a fix.
+    { "*", "cc accepts, opt accepts, #1", 0, true, "", WF_ER_KNOWN },
+    { "*", "cc accepts, opt accepts, #1", 0, false, "", WF_ER_WRONG },
+    { "*", "cc accepts, opt accepts, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
+    { "*", "cc accepts, opt accepts, #1", 1, false, "line 1: no name x", WF_ER_WRONG },
+    { "*", "cc accepts, opt crashes, #1", 128 + SIGSEGV, false, "", WF_ER_KNOWN },
+    { "*", "cc accepts, opt crashes, #1", 128 + SIGALRM, false, "", WF_ER_WRONG },
+    { "*", "cc accepts, opt crashes, #1", 0, true, "", WF_ER_WRONG },
+    { "*", "cc accepts, opt crashes, #1", 1, false, "line 1: no name x", WF_ER_WRONG },
+    { "7", "opt refuses: too few, #1", 1, false, "line 1: too few arguments", WF_ER_KNOWN },
+    { "7", "opt refuses: too few, #1", 1, false, "line 1: too many arguments", WF_ER_WRONG },
+    { "7", "opt refuses: too few, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
+    { "7", "opt refuses: too few, #1", 0, true, "", WF_ER_WRONG },
+    // Known to vary: neither result counts as right, and anything else fails.
+    { "*", "cc accepts, opt varies, #1", 0, true, "", WF_ER_UNQUALIFIED },
+    { "*", "cc accepts, opt varies, #1", 128 + SIGSEGV, false, "", WF_ER_UNQUALIFIED },
+    { "*", "cc accepts, opt varies, #1", 128 + SIGALRM, false, "", WF_ER_WRONG },
+    { "*", "cc accepts, opt varies, #1", 1, false, "line 1: no name x", WF_ER_WRONG },
+    // The other driver's word doesn't count, nor does a word that KNOWN doesn't have.
+    { "*", "cc accepts, #1", 0, true, "", WF_ER_WRONG },
+    { "*", "cc accepts, #1", 1, false, "line 1: no name x", WF_ER_RIGHT },
+    { "*", "opt accepts or crashes, #1", 0, true, "", WF_ER_WRONG },
+    { "*", "opt accepts or crashes, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
+};
+
+static void wf_er_test_verdicts(WfFx* fx)
+{
+    static const char* const verdicts[] = { "wrong", "right", "known", "unqualified" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_er_verdict_cases); i += 1u)
+    {
+        const WfErVerdictCase* const c = &wf_er_verdict_cases[i];
+        WfErSaid said = { .outcome = wf_er_outcome(c->rc, c->object, c->message), .rc = c->rc };
+        snprintf(said.message, sizeof(said.message), "%s", c->message);
+        const enum WfErVerdict verdict = wf_er_verdict(c->expected, c->known, "opt", &said);
+        if (verdict != c->verdict)
+        {
+            wf_fx_fail(fx, "the judge: expected `%s`, KNOWN `%s`, exit %d, %s object, message `%s`: %s, not %s", c->expected, c->known, c->rc, c->object ? "an" : "no", c->message,
+                       verdicts[verdict], verdicts[c->verdict]);
+        }
+    }
+}
+
+// Reports what DRIVER says of UNIT. Returns whether it is right.
+static bool wf_er_judge(WfFx* fx, const WfErUnit* unit, const char* driver, const WfErSaid* said)
+{
+    static const char* const words[] = { "refuses", "accepts", "crashes on", "fails on" };
+    const enum WfErVerdict verdict = wf_er_verdict(unit->expected, unit->known, driver, said);
+    if (verdict == WF_ER_WRONG)
+    {
+        char known[256];
+        const bool listed = wf_er_known(unit->known, driver, known);
+        const char* const expected = wf_er_compiles(unit->expected) ? "It must compile:" : "It must refuse it with";
         wf_fx_fail(fx, "%s: %s: %s %s it (exit %d%s%s). %s `%s`:\n%s", unit->set, unit->name, driver, words[said->outcome], said->rc, said->message[0] != '\0' ? ": " : "",
-                   said->message, listed ? "If that is a fix, delete what its KNOWN column says:" : compiles ? "It must compile:" : "It must refuse it with", listed ? known : unit->expected,
-                   unit->text);
+                   said->message, listed ? "If that is a fix, delete what its KNOWN column says:" : expected, listed ? known : unit->expected, unit->text);
     }
-    return right && !listed;
+    else if (verdict == WF_ER_UNQUALIFIED)
+    {
+        // The self gate prints these lines (wf_gate_self), so each run's result is on record.
+        printf("not qualified: %s: %s: %s %s it (exit %d)\n", unit->set, unit->name, driver, words[said->outcome], said->rc);
+    }
+    return verdict == WF_ER_RIGHT;
 }
 
 // Runs the unit's program and compares its exit status.
@@ -365,7 +474,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
     {
         const WfErUnit* const unit = &wf_er_units[i];
         const bool program = unit->expected[0] >= '0' && unit->expected[0] <= '9';
-        const bool compiles = program || strcmp(unit->expected, "ok") == 0;
+        const bool compiles = wf_er_compiles(unit->expected);
         WfErSaid said[2];
         bool plain[2];
         wf_fx_need(fx, wf_write_text(src, unit->text) ? 0 : 1, "writing a unit");
@@ -385,7 +494,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         for (uint32_t d = 0u; d < 2u; d += 1u)
         {
             said[d] = wf_er_ask(fx, drivers[d], d != 0u ? "-O2" : NULL, NULL, src, obj);
-            plain[d] = wf_er_judge(fx, unit, names[d], compiles, &said[d]);
+            plain[d] = wf_er_judge(fx, unit, names[d], &said[d]);
             if (plain[d] && program && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking a unit"))
             {
                 wf_er_program(fx, unit, names[d], exe);
@@ -419,7 +528,9 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
 static void wf_er_run(WfFx* fx, const char* suite)
 {
     uint32_t known = 0u;
+    uint32_t varies = 0u;
     uint32_t valid = 0u;
+    wf_er_test_verdicts(fx);
     if (fx->extra[0] == '\0')
     {
         wf_fx_fail(fx, "--fixture %s compares BUSTER_WF_CC with a buster-wf-opt, the argument after clang", suite);
@@ -433,11 +544,13 @@ static void wf_er_run(WfFx* fx, const char* suite)
     }
     for (uint32_t i = 0u; i < wf_er_count; i += 1u)
     {
-        const char first = wf_er_units[i].expected[0];
-        known += wf_er_units[i].known[0] != '\0' ? 1u : 0u;
-        valid += strcmp(wf_er_units[i].expected, "ok") == 0 || (first >= '0' && first <= '9') ? 1u : 0u;
+        const WfErUnit* const unit = &wf_er_units[i];
+        known += unit->known[0] != '\0' ? 1u : 0u;
+        varies += strstr(unit->known, " varies") != NULL ? 1u : 0u;
+        valid += wf_er_compiles(unit->expected) ? 1u : 0u;
     }
-    printf("%s: %u failures over %u units that both drivers must refuse alike and %u that both must compile, with an entry in KNOWN for %u\n", suite, fx->bad, wf_er_count - valid, valid, known);
+    printf("%s: %u failures over %u units that both drivers must refuse alike and %u that both must compile. KNOWN has %u of them, and %u of those aren't qualified\n", suite, fx->bad,
+           wf_er_count - valid, valid, known, varies);
 }
 
 static void wf_er_errors(WfFx* fx)

@@ -1,6 +1,7 @@
 # Units that break a constraint of C17 in a function body: NAME|MESSAGE|KNOWN|UNIT, where \n is a newline (#6089). `wf_gates --fixture errors` has
 # clang, buster-wf-cc and buster-wf-opt -O2 refuse each. The two drivers give the same message, which holds MESSAGE, and leave no object. `*` is any
 # message. KNOWN is empty, or what a driver does instead today, and the issue: when that changes, the suite fails until the line says so.
+# `varies` is a result that isn't the same in every run. Such a unit isn't qualified: the suite prints what it did, and fails if it is refused.
 asm_no_paren|'' unsupported inline assembly||int f(int a) { __asm__ "nop"; return a; }
 break_outside|'break' statement not in loop or switch statement||int f(void) { break; return 1; }
 break_in_if|'break' statement not in loop or switch statement||int f(int a) { if (a) { break; } return 1; }
@@ -104,10 +105,11 @@ undef_label|use of undeclared label 'l'||int f(void) { goto l; return 1; }
 goto_undefined_in_nested|use of undeclared label 'l'||int f(int a) { if (a) { goto l; } { return 1; } }
 goto_in_dead_code|use of undeclared label 'nowhere'||int f(void) { return 1; goto nowhere; }
 return_struct_from_void|void function should not return a value||struct S { int a; }; void f(struct S s) { return s; }
-# buster-wf-cc compiles these, and buster-wf-opt mostly crashes on them.
-cast_to_struct|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
-dot_on_ptr|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
-member_int|*|cc accepts, opt accepts or crashes, #5564|int f(int a) { return a.b; }
-dot_on_ptr_local|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; int f(struct S s) { struct S* p = &s; return p.a; }
-dot_on_ptr_store|*|cc accepts, opt accepts or crashes, #5564|struct S { int a; }; void f(struct S* p) { p.a = 1; }
-member_int_store|*|cc accepts, opt accepts or crashes, #5564|void f(int a) { a.b = 1; }
+# buster-wf-cc compiles these. In the last two, buster-wf-opt always reads the row of no value, op[0xffffffff], and crashes. In the
+# others it reads 3 GiB past a table, where a page is mapped or not by address randomisation: it crashed in 64 to 86 of 100 runs.
+cast_to_struct|*|cc accepts, opt varies, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
+dot_on_ptr|*|cc accepts, opt varies, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
+member_int|*|cc accepts, opt varies, #5564|int f(int a) { return a.b; }
+dot_on_ptr_local|*|cc accepts, opt varies, #5564|struct S { int a; }; int f(struct S s) { struct S* p = &s; return p.a; }
+dot_on_ptr_store|*|cc accepts, opt crashes, #5564|struct S { int a; }; void f(struct S* p) { p.a = 1; }
+member_int_store|*|cc accepts, opt crashes, #5564|void f(int a) { a.b = 1; }
