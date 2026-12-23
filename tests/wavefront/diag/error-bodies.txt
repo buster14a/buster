@@ -1,0 +1,42 @@
+# Errors in a function's body: NAME|MESSAGE|RESULT|DECLARATIONS|STATEMENTS (#6089). There is one for each place in -O0's lowering of a body whose
+# error buster-wf-opt would lose without that lowering. `wf_gates --fixture errors` puts the statements into a function that returns RESULT and has the
+# parameters int a, int b and int* p, and into seven others: one that is held back until something names it, and six that the optimizer refuses, before
+# the body, in it or after it. Something that the optimizer can't do may never hide the error, so both drivers give the same message each time.
+too_many_arguments|too many arguments to function call|int|int g(int);|a = g(1, 2);
+undefined_label|use of undeclared label 'l'|int||goto l;
+jump_into_vla|a jump into the scope of a variably modified declaration|int||goto l; int v[a]; v[0] = 1; l: a = 1;
+shift_of_double|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value|int||double d = a; a = 1 << d;
+double_to_pointer|a floating value and a pointer cannot be converted to each other|int||double d = a; p = (int*)d;
+undeclared_size|use of undeclared identifier 'nowhere'|int||int v[nowhere];
+case_not_constant|not a constant in an integer constant expression: 'b'|int||switch (a) { case b: a = 1; }
+sizeof_nothing|unexpected ')' after '('|int||a = sizeof();
+call_of_int|called object is not a function or function pointer|int||a = b(1);
+undeclared_function|call of undeclared function 'nowhere'|int||a = nowhere(1);
+empty_parentheses|expected an expression after '('|int||a = ();
+conditional_without_colon|expected ':' after the second operand of '?'|int||a = a ? 1;
+do_without_while|unexpected 'a' after ';'|int||do a--; a = 1;
+do_without_semicolon|unexpected 'a' after ')'|int||do a--; while (a) a = 1;
+undeclared_name|use of undeclared identifier 'nowhere'|int||a = nowhere;
+sizeof_two_operands|unexpected 'a' after 'a'|int||a = sizeof(a a);
+member_designator_in_array|invalid initializer designator|int||int v[2] = { .x = 1 };
+body_in_typedef|function definition is not allowed here|int||typedef int g(int x) { return x; }
+initializer_of_two|unexpected 'a' after 'a'|int||int v = { a a };
+value_from_void|void function should not return a value|void||return a;
+nothing_from_int|non-void function should return a value|int||if (a) return;
+return_without_semicolon|expected ';' after an expression|int||if (a) { return b }
+asm_without_parentheses|unsupported inline assembly|int||__asm__ "nop";
+initialized_typedef|unexpected '=' after 'A'|int||typedef int A = 3;
+declarators_without_comma|unexpected 'y' after 'x'|int||int u, x y;
+array_of_functions|unexpected '[' after 'h'|int|int g(int);|__typeof__(g) h[3];
+initialized_vla|an array of variable length cannot be initialized|int||int v[a] = { 1 };
+no_member|no member named 'x'|int|struct S { int m; };|struct S s; s.x = 1;
+offsetof_two_names|unexpected 'm' after 'm'|int|struct S { int m; };|a = __builtin_offsetof(struct S, m m);
+sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type|int|struct T;|a = sizeof(struct T);
+static_assertion|static assertion failed: no|int||_Static_assert(0, "no");
+default_without_colon|unexpected 'a' after 'default'|int||switch (a) { default a = 1; }
+break_outside|'break' statement not in loop or switch statement|int||break;
+for_with_two_parts|unexpected ';' after|int||for (a = 0; a < 1) { }
+statement_without_semicolon|expected ';' after an expression|int||if (a) { a++ }
+declaration_without_semicolon|expected ';' after an expression|int||if (a) { int x = 3 }
+incomplete_object|a variable has an incomplete struct or union type|int|struct T;|struct T t;
+duplicate_case|duplicate case value|int||switch (a) { case 1: a = 2; case 1: a = 3; }
