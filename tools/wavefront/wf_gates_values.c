@@ -164,6 +164,7 @@ struct WfVlUnit
 // its diagnostic while clang compiles the unit.
 // stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 // after one stops inside them must start at the braces still open, not at depth 0 (#5453).
+// stream_self.c's initializers, longer than a tile, name the object that they initialize (#6178).
 // Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 // does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 // adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -315,8 +316,10 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
+// ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -448,6 +451,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "char_residual", true },
     { "cl_elide", true },
     { "compact_encode", true },
+    { "compound_wide", false },
     { "cond", false },
     { "decl_list", true },
     { "decl_phrase", true },
@@ -554,10 +558,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "str_subscript", true },
     { "stray", true },
     { "stream_depth", true },
+    { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
     { "t1l_pp", true },
     { "tag_scope", true },
+    { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
     { "tls_label", true },
