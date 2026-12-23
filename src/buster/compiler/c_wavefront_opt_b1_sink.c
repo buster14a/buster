@@ -3294,6 +3294,7 @@ static bool wf_b1_block_repeats(const uint8_t* kinds, uint32_t p)
 // keeps the array as a pointer to its first element, so nothing may ask for the array itself: its address, or its type in
 // typeof, sizeof and _Alignof. The IR has no release for its stack space, which goes back when the function returns, so nothing
 // may take it again and again.
+BUSTER_WF_COLD
 static bool wf_b1_lowers_vla(const WfEngine* eng, uint32_t id, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tok_kind;
