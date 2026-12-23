@@ -3632,6 +3632,13 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
     return kind;
 }
 
+// Whether the identifier `id` is the attribute name `packed` or `__packed__`.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id)
+{
+    return wf_attr_kind(wf_ident_ptr(eng, id), eng->ident_str_len[id]) == WF_ATTR_PACKED;
+}
+
 // One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
 // parenthesized arguments, [args, args_end), empty when it has none. Attributes that only advise (cold, pure, nonnull,
 // format, unused, ...) are ignored; those that change layout, linkage, the calling convention or control flow are
