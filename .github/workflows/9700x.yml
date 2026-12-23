@@ -1354,6 +1354,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      - name: Compare generated programs with clang and gcc
+        # tools/wavefront/wf_gen.c's fixed cases and its self-test (#5638), once a night: in the snapshot's run, not in the
+        # backlog's. It comes after the block's measurements are sealed and kept, so a failure fails the run and loses none
+        # of them. The seal also succeeds where the window or the host was refused before the checkout: campaign_begin tells
+        # that the tree and its tools are there, whatever the benchmark did. About half a minute under the lock.
+        if: ${{ !cancelled() && inputs.purpose == 'snapshot' && matrix.block == 'wavefront' && steps.campaign_begin.outcome == 'success' && steps.campaign_finish.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: campaign-step {0}
+        run: ./build/wf_gates --only gen
+
   benchmarks:
     # This hosted aggregate preserves the coverage interface. It never acquires the machine;
     # only a verified exact set of complete block receipts can make it succeed.

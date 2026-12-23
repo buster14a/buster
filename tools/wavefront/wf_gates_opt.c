@@ -1593,3 +1593,43 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
     }
     return ok;
 }
+
+// ---------------------------------------------------------------------------
+// 7. Generated expressions and initializers
+// ---------------------------------------------------------------------------
+
+// buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
+// failure that is known has a line in tests/wavefront/gen/known.tsv. gcc is on the PATH, and only --only gen runs the gate.
+static bool wf_gate_gen(const WfGateCfg* cfg)
+{
+    static const char* const runs[][2] = {
+        { "init", "1..2000" },
+        { "expr", "1..6000" },
+    };
+    char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tools/wavefront/wf_gen.c", cfg->repo);
+    snprintf(bin, sizeof(bin), "%s/wf_gen", cfg->tmp_dir);
+    snprintf(known, sizeof(known), "%s/tests/wavefront/gen/known.tsv", cfg->repo);
+    snprintf(log, sizeof(log), "%s/gen.log", cfg->tmp_dir);
+    char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, "-lm", NULL };
+    char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
+    bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
+    for (uint32_t i = 0u; ok && i < sizeof(runs) / sizeof(runs[0]); i += 1u)
+    {
+        char* av[] = {
+            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--wf-cc", (char*)cfg->wf_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+        };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0;
+        if (ok)
+        {
+            wf_print_file_lines(log, "gen", "");
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[gen] FAIL:\n");
+        wf_print_file_tail(log, 8192u);
+    }
+    return ok;
+}
