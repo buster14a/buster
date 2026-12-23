@@ -24,7 +24,8 @@
 //     (wfb_copies_summarize, wfb_self_test_copies). The copies are removed at the end (wfb_remove_copies).
 //   - --check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]: reads ELF64 .symtab from each linked executable or PIE
 //     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every symbol of wfb_hot_syms has pairwise
-//     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237).
+//     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237). The
+//     last symbol is buster-wf-opt's alone.
 //   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992).
 //   - --sweep: a change against its merge base on the 9700X at eight placements, for the 1% gate (wf_bench_sweep.c).
 #define _GNU_SOURCE
@@ -1937,12 +1938,14 @@ static int wfb_self_test_copies(void)
 
 #define BUSTER_WFB_MAX_PLACEMENTS 16u
 #define BUSTER_WFB_MAX_PLACEMENT_ARMS 2u
-#define BUSTER_WFB_HOT_SYM_COUNT 7u
+#define BUSTER_WFB_HOT_SYM_COUNT 8u
+#define BUSTER_WFB_HOT_SYM_REQUIRED (BUSTER_WFB_HOT_SYM_COUNT - 1u)
 #define BUSTER_WFB_MAX_ELF_BYTES (UINT64_C(256) << 20)
 
 // The functions whose page offsets a placement sweep must vary: five in the page-aligned hot sections, which
 // BUSTER_WF_HOT_PAD_BYTES moves, and two of the preprocessor's warm ones, which wf_pad.c's WF_PAD_BYTES moves. One
-// unpadded link of #5564 read 1.03 on sqlite3.c after only those two had moved by 16 bytes (#5237).
+// unpadded link of #5564 read 1.03 on sqlite3.c after only those two had moved by 16 bytes (#5237). The last is B1's, which
+// only buster-wf-opt has: its code comes after the hot sections, where none of the others speaks for it.
 static const char* const wfb_hot_syms[BUSTER_WFB_HOT_SYM_COUNT] = {
     "wf_eval_expr",
     "wf_lower_function_body_fast",
@@ -1951,9 +1954,11 @@ static const char* const wfb_hot_syms[BUSTER_WFB_HOT_SYM_COUNT] = {
     "wf_encode_flush",
     "wf_handle_directive",
     "wf_warp_inactive_if",
+    "wf_opt_ssa_finalize",
 };
 
-// Reads the virtual addresses of wfb_hot_syms[] from an in-memory ELF64 little-endian image.
+// Reads the virtual addresses of wfb_hot_syms[] from an in-memory ELF64 little-endian image: 0 for the last one where the
+// binary doesn't have it.
 static bool wfb_parse_elf_hot_addrs(const uint8_t* buf, size_t len, uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT], char* err, size_t err_cap)
 {
     bool ok = false;
@@ -2055,14 +2060,14 @@ static bool wfb_parse_elf_hot_addrs(const uint8_t* buf, size_t len, uint64_t add
             }
             else if (!bad_symtab)
             {
-                const uint32_t all_mask = (1u << BUSTER_WFB_HOT_SYM_COUNT) - 1u;
-                if (found_mask == all_mask)
+                const uint32_t required_mask = (1u << BUSTER_WFB_HOT_SYM_REQUIRED) - 1u;
+                if ((found_mask & required_mask) == required_mask)
                 {
                     ok = true;
                 }
                 else
                 {
-                    for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+                    for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_REQUIRED; k += 1u)
                     {
                         if ((found_mask & (1u << k)) == 0u)
                         {
@@ -2139,7 +2144,8 @@ static bool wfb_read_elf_hot_addrs(const char* path, uint64_t addrs[BUSTER_WFB_H
     return ok;
 }
 
-// Verifies pairwise distinct (addr & 0xfff) for every symbol of wfb_hot_syms across `count` placement binaries.
+// Verifies pairwise distinct (addr & 0xfff) for every symbol of wfb_hot_syms across `count` placement binaries, all of which
+// have the last one or none.
 static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUNT], const char* const* paths, uint32_t count, FILE* out, FILE* err_out)
 {
     bool ok = true;
@@ -2151,14 +2157,37 @@ static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUN
             for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
             {
                 const uint64_t a = addrs[i][k];
-                fprintf(out, "  %-28s 0x%016llx (page_off=0x%03llx line_off=0x%02llx)\n",
-                        wfb_hot_syms[k], (unsigned long long)a, (unsigned long long)(a & 0xfffu), (unsigned long long)(a & 0x3fu));
+                if (a != 0u)
+                {
+                    fprintf(out, "  %-28s 0x%016llx (page_off=0x%03llx line_off=0x%02llx)\n",
+                            wfb_hot_syms[k], (unsigned long long)a, (unsigned long long)(a & 0xfffu), (unsigned long long)(a & 0x3fu));
+                }
             }
         }
     }
     uint32_t min_line_distinct = count;
+    uint32_t checked = 0u;
     for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
     {
+        uint32_t present = 0u;
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            present += addrs[i][k] != 0u ? 1u : 0u;
+        }
+        if (present == 0u)
+        {
+            continue;
+        }
+        if (present != count)
+        {
+            if (err_out != NULL)
+            {
+                fprintf(err_out, "wf_bench: only %u of %u placements have %s\n", present, count, wfb_hot_syms[k]);
+            }
+            ok = false;
+            continue;
+        }
+        checked += 1u;
         uint32_t line_distinct = 0u;
         for (uint32_t i = 0u; i < count; i += 1u)
         {
@@ -2199,7 +2228,7 @@ static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUN
     if (ok && out != NULL)
     {
         fprintf(out, "check-placements: PASS (%u binaries, %u/%u symbols have %u distinct addr & 0xfff; min distinct addr & 0x3f = %u)\n",
-                count, BUSTER_WFB_HOT_SYM_COUNT, BUSTER_WFB_HOT_SYM_COUNT, count, min_line_distinct);
+                count, checked, checked, count, min_line_distinct);
     }
     return ok;
 }
@@ -2211,12 +2240,14 @@ static bool wfb_verify_placement_arms(const uint64_t base[][BUSTER_WFB_HOT_SYM_C
                                       const char* const* head_paths, uint32_t count, FILE* out, FILE* err_out)
 {
     bool ok = true;
+    uint32_t checked = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
         {
             const uint64_t base_off = base[i][k] & 0xfffu;
             const uint64_t head_off = head[i][k] & 0xfffu;
+            checked += i == 0u && base[i][k] != 0u ? 1u : 0u;
             if (base_off != head_off)
             {
                 if (err_out != NULL)
@@ -2230,7 +2261,7 @@ static bool wfb_verify_placement_arms(const uint64_t base[][BUSTER_WFB_HOT_SYM_C
     }
     if (ok && out != NULL)
     {
-        fprintf(out, "check-placements: PASS (base and head have equal addr & 0xfff for %u/%u symbols at each of %u pads)\n", BUSTER_WFB_HOT_SYM_COUNT, BUSTER_WFB_HOT_SYM_COUNT, count);
+        fprintf(out, "check-placements: PASS (base and head have equal addr & 0xfff for %u/%u symbols at each of %u pads)\n", checked, checked, count);
     }
     return ok;
 }
@@ -2469,6 +2500,7 @@ static int wfb_self_test_placements(void)
         0x4cc000u,
         0x401270u,
         0x401250u,
+        0x5696e0u,
     };
     const uint64_t a1[BUSTER_WFB_HOT_SYM_COUNT] = {
         0x486290u,
@@ -2478,6 +2510,7 @@ static int wfb_self_test_placements(void)
         0x488010u,
         0x401660u,
         0x401640u,
+        0x56a780u,
     };
     const uint64_t a2[BUSTER_WFB_HOT_SYM_COUNT] = {
         0x086690u,
@@ -2498,12 +2531,12 @@ static int wfb_self_test_placements(void)
         0x402270u,
         0x402250u,
     };
-    const size_t n0 = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT);
-    const size_t n1 = wfb_make_test_elf(elf1, sizeof(elf1), ET_EXEC, a1, BUSTER_WFB_HOT_SYM_COUNT);
-    const size_t n2 = wfb_make_test_elf(elf2_pie, sizeof(elf2_pie), ET_DYN, a2, BUSTER_WFB_HOT_SYM_COUNT);
-    const size_t nr = wfb_make_test_elf(elf_rel, sizeof(elf_rel), ET_REL, a1, BUSTER_WFB_HOT_SYM_COUNT);
-    const size_t nd = wfb_make_test_elf(elf_dup, sizeof(elf_dup), ET_EXEC, a_dup, BUSTER_WFB_HOT_SYM_COUNT);
-    const size_t ns = wfb_make_test_elf(elf_short, sizeof(elf_short), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT - 1u);
+    const size_t n0 = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const size_t n1 = wfb_make_test_elf(elf1, sizeof(elf1), ET_EXEC, a1, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const size_t n2 = wfb_make_test_elf(elf2_pie, sizeof(elf2_pie), ET_DYN, a2, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const size_t nr = wfb_make_test_elf(elf_rel, sizeof(elf_rel), ET_REL, a1, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const size_t nd = wfb_make_test_elf(elf_dup, sizeof(elf_dup), ET_EXEC, a_dup, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const size_t ns = wfb_make_test_elf(elf_short, sizeof(elf_short), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_REQUIRED - 1u);
     uint64_t parsed[3][BUSTER_WFB_HOT_SYM_COUNT];
     uint64_t parsed_dup[2][BUSTER_WFB_HOT_SYM_COUNT];
     uint64_t tmp[BUSTER_WFB_HOT_SYM_COUNT];
@@ -2539,21 +2572,33 @@ static int wfb_self_test_placements(void)
         head_arm[0][k] = a0[k] + 0x1000u;
         head_arm[1][k] = a1[k] + 0x3000u;
         moved_arm[0][k] = head_arm[0][k];
-        moved_arm[1][k] = head_arm[1][k] + (k == BUSTER_WFB_HOT_SYM_COUNT - 1u ? 16u : 0u);
+        moved_arm[1][k] = head_arm[1][k] + (k == BUSTER_WFB_HOT_SYM_REQUIRED - 1u ? 16u : 0u);
     }
     const bool ok_arms = wfb_verify_placement_arms(base_arm, head_arm, labels2, labels2, 2u, NULL, NULL);
     const bool ok_reject_moved = wfb_verify_placements(moved_arm, labels2, 2u, NULL, NULL) && !wfb_verify_placement_arms(base_arm, moved_arm, labels2, labels2, 2u, NULL, NULL);
+    // Two buster-wf-opt: B1's function is read and must move as well, and a driver without it isn't one of them.
+    uint64_t opt[2][BUSTER_WFB_HOT_SYM_COUNT];
+    const size_t no0 = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t no1 = wfb_make_test_elf(elf1, sizeof(elf1), ET_EXEC, a1, BUSTER_WFB_HOT_SYM_COUNT);
+    const bool ok_opt = no0 > 0u && no1 > 0u && wfb_parse_elf_hot_addrs(elf0, no0, opt[0], err, sizeof(err)) && wfb_parse_elf_hot_addrs(elf1, no1, opt[1], err, sizeof(err)) &&
+                        opt[1][BUSTER_WFB_HOT_SYM_REQUIRED] == a1[BUSTER_WFB_HOT_SYM_REQUIRED] && wfb_verify_placements(opt, labels2, 2u, NULL, NULL);
+    opt[1][BUSTER_WFB_HOT_SYM_REQUIRED] = opt[0][BUSTER_WFB_HOT_SYM_REQUIRED] + 0x1000u;
+    const bool ok_reject_opt = ok_opt && !wfb_verify_placements(opt, labels2, 2u, NULL, NULL);
+    opt[1][BUSTER_WFB_HOT_SYM_REQUIRED] = 0u;
+    const bool ok_reject_mixed = ok_opt && !wfb_verify_placements(opt, labels2, 2u, NULL, NULL);
     const bool ok_reject_args = wfb_self_test_placement_args();
     const bool ok_reject_missing = !wfb_parse_elf_hot_addrs(elf_short, ns, tmp, err, sizeof(err));
     const bool ok_reject_trunc = !wfb_parse_elf_hot_addrs(elf0, 32u, tmp, err, sizeof(err));
-    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved || !ok_reject_args)
+    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved || !ok_reject_args || !ok_opt ||
+        !ok_reject_opt || !ok_reject_mixed)
     {
-        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d)\n",
-                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved, (int)ok_reject_args);
+        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d opt=%d reject_opt=%d reject_mixed=%d)\n",
+                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved, (int)ok_reject_args,
+                (int)ok_opt, (int)ok_reject_opt, (int)ok_reject_mixed);
     }
     else
     {
-        printf("wf_bench --self-test: --check-placements 9/9 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, too few, too many, uneven, empty and third arms REJECTED)\n");
+        printf("wf_bench --self-test: --check-placements 12/12 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets, buster-wf-opt's B1 function; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, B1's function unmoved or in one binary alone, too few, too many, uneven, empty and third arms REJECTED)\n");
         result = 0;
     }
     return result;
