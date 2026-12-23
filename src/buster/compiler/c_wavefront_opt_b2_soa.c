@@ -6802,15 +6802,18 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
             const WfOptMop* const m = &vmops[k];
             const uint32_t hv = m->v_dst;
             const uint32_t sv = m->v_src0;
-            if (hv >= nval || sv >= nval || sf->op[sv] == WF_IR_OP_UNDEF)
+            if (sv < nval && sf->op[sv] == WF_IR_OP_UNDEF)
             {
                 continue;
+            }
+            // K-Match moves only what is alive, so both have a place, or the value is a constant.
+            if (BUSTER_UNLIKELY(hv >= nval || sv >= nval || (val_loc_u32[hv] & UINT32_C(0x40000000)) != 0u ||
+                                ((val_loc_u32[sv] & UINT32_C(0x40000000)) != 0u && !wf_b2_soa_is_remat(sf, sv))))
+            {
+                ec->mbuf->oom = true;
+                break;
             }
             const uint32_t dloc = val_loc_u32[hv];
-            if ((dloc & UINT32_C(0x40000000)) != 0u)
-            {
-                continue;
-            }
             const uint32_t dst_loc = (dloc & UINT32_C(0x80000000)) == 0u
                                          ? (dloc & 0xFFu)
                                          : ((uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + ((dloc >> 8) & 0xFFFFu));
@@ -6818,16 +6821,13 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
             const uint8_t hrc = wf_b2_type_rclass(sf->ty[hv]);
             if ((sloc & UINT32_C(0x40000000)) != 0u)
             {
-                if (wf_b2_soa_is_remat(sf, sv))
-                {
-                    remats[nr].dst_loc = dst_loc;
-                    remats[nr].src_loc = UINT32_MAX;
-                    remats[nr].src_val = sv;
-                    remats[nr].width = m->width;
-                    remats[nr].rclass = hrc;
-                    remats[nr].done = 0u;
-                    nr += 1u;
-                }
+                remats[nr].dst_loc = dst_loc;
+                remats[nr].src_loc = UINT32_MAX;
+                remats[nr].src_val = sv;
+                remats[nr].width = m->width;
+                remats[nr].rclass = hrc;
+                remats[nr].done = 0u;
+                nr += 1u;
             }
             else
             {
