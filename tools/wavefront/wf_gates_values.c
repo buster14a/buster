@@ -217,6 +217,13 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
+// open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
+// lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
+// open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
+// with sizes, which are read once, and both units' objects must be the same from a batch.
+// open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
+// accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
+// values are the fixture's, and no evidence of conformance.
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -515,6 +522,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "spell_batch", true },
     { "splice_skip", true },
     { "splice_skip_crlf", true },
+    { "open_array", true },
+    { "open_array_types", true },
     { "open_string", true },
     { "open_string_crlf", true },
     { "splice_escape", true },
@@ -2136,6 +2145,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
 }
 
@@ -2658,6 +2668,27 @@ static void wf_vl_always_inline(WfFx* fx)
                        "r_sc:- u48:- vadd:- vsame:- vtwice:- between:- k_ptr:- k_level:- changes:t conditional:t vloadu:t "
                        "statics:t labels:t loops:t fact:t late:t by_address:t "
                        "ai_external:T ai_extern_inline:T");
+}
+
+// Reading an initializer twice leaves what reading it once does, and nothing for the next unit of a batch (#5851).
+static void wf_vl_open_array(WfFx* fx)
+{
+    static const char* const names[] = { "open_array", "open_array_types", "static_lit" };
+    const char* const sized = wf_dr_at(fx, "sized.o");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", "-DOA_SIZED", BUSTER_WF_VL_SOURCE(fx, "open_array_types.c"), "-o", sized), "open_array_types.c with sizes"))
+    {
+        wf_vl_same_object(fx, "open_array_types.c with sizes", BUSTER_WF_VL_SHARED("open_array_types-wf.o"), sized);
+    }
+    for (uint32_t reverse = 0u; reverse < 2u; reverse += 1u)
+    {
+        if (wf_vl_batch(fx, "open arrays in a batch", "batch", "", BUSTER_WF_VL_SOURCE(fx, "."), names, 3u, reverse != 0u))
+        {
+            for (uint32_t i = 0u; i < 3u; i += 1u)
+            {
+                wf_vl_same_object(fx, names[i], BUSTER_WF_VL_SHARED("%s-wf.o", names[i]), wf_dr_at(fx, "batch/%s.o", names[i]));
+            }
+        }
+    }
 }
 
 static void wf_vl_static_linkage(WfFx* fx)
@@ -3388,6 +3419,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_open_array,
     wf_vl_always_inline,
     wf_vl_long_double_header,
     wf_vl_hashes,
