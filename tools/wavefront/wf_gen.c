@@ -24,11 +24,13 @@
 // accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
 // behind a signal handler. Before each case the stack is filled with a byte that differs from compiler to compiler, so a byte
 // that C leaves unspecified (padding of an automatic object) differs between clang and gcc, and isn't compared. Pointers are
-// replaced by what they point to. What fails is judged again in a unit of its own, since one wrong case can damage another.
+// replaced by what they point to. What fails is judged again in a unit of its own, since one wrong case can damage another; what
+// is right there still fails, as `beside`. A program under test that answers every case and then doesn't end with 0 fails its last.
 //
-// --known has `MODE TAB CASE TAB RESULT TAB #ISSUE` for each failure that is known, RESULT being wrong, crash or refused. A
-// failure that it doesn't list fails the run, and so does a listed one that is right, that fails in another way, or that the run
-// leaves out. A run whose compilers completed fewer than half of its cases fails.
+// --known has `MODE TAB CASE TAB RESULT TAB #ISSUE` for each failure that is known, RESULT being wrong, crash, refused or beside, and
+// `-` for the issue of each case that clang and gcc leave out, which is invalid or disagree. Any other result than the listed one,
+// or than right for a case that isn't listed, fails the run, so no case stops being compared unseen. Without a list a run fails when
+// its compilers completed fewer than half of its cases.
 //
 // Layout: processes and files; the tape and text; initializers (gen_init); expressions (gen_expr); programs (gen_program); the
 // judge; shrinking; runs (gen_run); the faulty compiler and the self-test; main.
@@ -1569,19 +1571,19 @@ enum GenResult
     GEN_WRONG,
     GEN_CRASH,
     GEN_REFUSED,
+    GEN_BESIDE,   // it fails in its unit, and is right alone
     GEN_INVALID,  // left out: clang or gcc refuses it, or it is too large
     GEN_DISAGREE, // left out: clang and gcc differ
     GEN_MODEL,    // clang and gcc agree against the generator: a fault of this program
     GEN_RESULTS,
 };
 
-static const char* const gen_result_names[] = { "right", "wrong", "crash", "refused", "invalid", "disagree", "model" };
+static const char* const gen_result_names[] = { "right", "wrong", "crash", "refused", "beside", "invalid", "disagree", "model" };
 
 typedef struct GenVerdict GenVerdict;
 struct GenVerdict
 {
     GenResult result;
-    bool beside; // it failed in a unit with others, and not alone
     char reason[BUSTER_GEN_REASON];
 };
 
@@ -1597,6 +1599,7 @@ struct GenAnswers
     char* data;
     size_t offset[BUSTER_GEN_UNIT];
     int32_t size[BUSTER_GEN_UNIT];
+    int status; // how the program ended
 };
 
 typedef struct GenUnit GenUnit;
@@ -1831,7 +1834,7 @@ static bool gen_answers(const GenUnit* u, const char* name, const char* fill, Ge
     if (ok)
     {
         size_t bytes = 0u;
-        (void)gen_exec(run, out, log, BUSTER_GEN_SECONDS); // what it printed counts, however it ends
+        a->status = gen_exec(run, out, log, BUSTER_GEN_SECONDS); // what it printed helps to find the case, however it ends
         a->data = gen_read(out, &bytes);
         size_t at = 0u;
         while (a->data != NULL && at + 8u <= bytes)
@@ -1992,12 +1995,24 @@ static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool qui
         ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
         ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
     }
+    if (ok && (answers[0].status != 0 || answers[1].status != 0))
+    {
+        fprintf(stderr, "wf_gen: a reference program ended with status %d or %d\n", answers[0].status, answers[1].status);
+        ok = false;
+    }
+    uint32_t last = count;
     for (uint32_t i = 0u; ok && i < count; i += 1u)
     {
         if (u->in_test[i])
         {
             gen_compare(u, i, &answers[0], &answers[1], &answers[2]);
+            last = i;
         }
+    }
+    if (ok && last < count && answers[2].status != 0 && verdicts[last].result == GEN_RIGHT)
+    {
+        verdicts[last].result = GEN_CRASH;
+        snprintf(verdicts[last].reason, BUSTER_GEN_REASON, "every case is answered, and the program ends with status %d", answers[2].status);
     }
     for (uint32_t i = 0u; u != NULL && i < count; i += 1u)
     {
@@ -2206,6 +2221,13 @@ struct GenKnown
     bool met;
 };
 
+// A failure has an issue. A case that clang and gcc leave out has none.
+static bool gen_known_line(const GenKnown* k)
+{
+    const bool unqualified = strcmp(k->result, gen_result_names[GEN_INVALID]) == 0 || strcmp(k->result, gen_result_names[GEN_DISAGREE]) == 0;
+    return unqualified ? strcmp(k->issue, "-") == 0 : k->issue[0] == '#';
+}
+
 // Reads the lines of KNOWN that are for the run's mode, or returns UINT32_MAX.
 static uint32_t gen_read_known(const GenCfg* cfg, GenKnown* known)
 {
@@ -2219,7 +2241,7 @@ static uint32_t gen_read_known(const GenCfg* cfg, GenKnown* known)
         GenKnown k = { 0 };
         if (line[0] != '/' && line[0] != '\n')
         {
-            ok = sscanf(line, "%7[^\t]\t%u\t%11[^\t]\t%15s", mode, &k.number, k.result, k.issue) == 4 && k.issue[0] == '#' && count < BUSTER_GEN_KNOWN;
+            ok = sscanf(line, "%7[^\t]\t%u\t%11[^\t]\t%15s", mode, &k.number, k.result, k.issue) == 4 && gen_known_line(&k) && count < BUSTER_GEN_KNOWN;
             if (ok && strcmp(mode, gen_mode_names[cfg->mode]) == 0)
             {
                 known[count] = k;
@@ -2233,7 +2255,7 @@ static uint32_t gen_read_known(const GenCfg* cfg, GenKnown* known)
     }
     if (!ok)
     {
-        fprintf(stderr, "wf_gen: %s can't be read, or this line isn't MODE TAB CASE TAB RESULT TAB #ISSUE: %s\n", cfg->known, file != NULL ? line : "");
+        fprintf(stderr, "wf_gen: %s can't be read, or this line isn't MODE TAB CASE TAB RESULT TAB #ISSUE (- for invalid and disagree): %s\n", cfg->known, file != NULL ? line : "");
     }
     return ok ? count : UINT32_MAX;
 }
@@ -2284,7 +2306,13 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 if (gen_failed(verdicts[i].result))
                 {
                     ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
-                    c->verdict.beside = !gen_failed(c->verdict.result);
+                    if (ok && !gen_failed(c->verdict.result))
+                    {
+                        // Being right alone tells whose fault it is, not that the unit is right.
+                        c->verdict.result = GEN_BESIDE;
+                        snprintf(c->verdict.reason, BUSTER_GEN_REASON, "right alone; in the unit --cases %u..%u %s: %.120s", cfg->first + begin, cfg->first + begin + count - 1u,
+                                 gen_result_names[verdicts[i].result], verdicts[i].reason);
+                    }
                 }
                 c->judged = ok;
             }
@@ -2337,7 +2365,7 @@ static void gen_print_program(GenMode mode, const GenTape* tape)
 static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, GenKnown* known, uint32_t known_count)
 {
     uint32_t totals[GEN_RESULTS] = { 0u };
-    uint32_t beside = 0u;
+    uint32_t left_out = 0u;
     uint32_t listed = 0u;
     uint32_t unexpected = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -2345,16 +2373,17 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
         const GenVerdict* const v = &cases[i].verdict;
         const uint32_t number = cfg->first + i;
         GenKnown* const k = gen_find_known(known, known_count, number);
-        const bool failed = gen_failed(v->result);
+        const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL;
+        const bool unqualified = v->result == GEN_INVALID || v->result == GEN_DISAGREE;
         totals[v->result] += 1u;
-        beside += v->beside ? 1u : 0u;
         if (k != NULL)
         {
             k->met = true;
         }
         if (k != NULL && strcmp(k->result, gen_result_names[v->result]) == 0)
         {
-            listed += 1u;
+            listed += failed ? 1u : 0u;
+            left_out += failed ? 0u : 1u;
         }
         else if (k != NULL)
         {
@@ -2362,7 +2391,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             (void)fflush(stdout);
             fprintf(stderr, "case %u is listed as %s (%s) and is %s: update %s\n", number, k->result, k->issue, gen_result_names[v->result], cfg->known);
         }
-        else if (failed || v->result == GEN_MODEL)
+        else if (failed || (unqualified && cfg->known != NULL))
         {
             unexpected += 1u;
             uint32_t first = 0u;
@@ -2391,11 +2420,11 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             fprintf(stderr, "case %u is listed (%s) and isn't in the run\n", known[i].number, known[i].issue);
         }
     }
-    const uint32_t completed = totals[GEN_RIGHT] + totals[GEN_WRONG];
+    const uint32_t completed = totals[GEN_RIGHT] + totals[GEN_WRONG] + totals[GEN_BESIDE];
     const uint32_t references = count - totals[GEN_INVALID];
     printf("wf_gen %s: %u cases; clang and gcc completed %u and agree on %u; the compiler under test completed %u: %u right, %u wrong; %u crashed, %u refused\n", gen_mode_names[cfg->mode], count, references,
            references - totals[GEN_DISAGREE], completed, totals[GEN_RIGHT], totals[GEN_WRONG], totals[GEN_CRASH], totals[GEN_REFUSED]);
-    printf("wf_gen %s: %u failures are known; %u cases failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, beside, unexpected);
+    printf("wf_gen %s: %u failures and %u left-out cases are listed; %u failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, left_out, totals[GEN_BESIDE], unexpected);
     const bool enough = completed >= (count + 1u) / 2u;
     if (!enough)
     {
@@ -2480,16 +2509,19 @@ struct GenFault
     uint32_t longest; // the choices that a shrunk failure can have at most
     uint32_t cases;
     bool lists; // also run with a list of known failures
+    bool batch; // planted only in a unit of several cases
 };
 
 static const GenFault gen_faults[] = {
-    { "sound", GEN_INIT, NULL, NULL, GEN_RIGHT, 0u, 200u, false },
-    { "sound", GEN_EXPR, NULL, NULL, GEN_RIGHT, 0u, 200u, false },
-    { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true },
-    { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false },
-    { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false },
-    { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false },
-    { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false }, // the run must fail for want of results
+    { "sound", GEN_INIT, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false },
+    { "sound", GEN_EXPR, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false },
+    { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true, false },
+    { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false, false },
+    { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false, false },
+    { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false },
+    { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true },
+    { "exit", GEN_EXPR, "unsigned long f0(", "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } unsigned long f0(", GEN_CRASH, 0u, 4u, false, false },
+    { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false, false }, // the run must fail for want of results
 };
 
 // `fault NAME CLANG -c SOURCE -o OBJECT`: clang on SOURCE with the fault's text replaced.
@@ -2504,7 +2536,13 @@ static int gen_faulty_cc(int argc, char** argv)
     size_t bytes = 0u;
     char* const source = fault != NULL ? gen_read(argv[5], &bytes) : NULL;
     const char* const cases = source != NULL ? strchr(source, '\n') : NULL; // the line before them is the prelude
-    if (cases != NULL && fault->find != NULL && fault->replace == NULL && strstr(cases, fault->find) != NULL)
+    uint32_t units = 0u; // lines with a case
+    for (const char* line = cases; line != NULL && line[0] != '\0'; line = strchr(line + 1, '\n'))
+    {
+        units += line[1] != '\n' && line[1] != '\0' ? 1u : 0u;
+    }
+    const bool planted = fault != NULL && fault->find != NULL && (!fault->batch || units > 1u);
+    if (cases != NULL && planted && fault->replace == NULL && strstr(cases, fault->find) != NULL)
     {
         fprintf(stderr, "a planted refusal\n");
         status = 1;
@@ -2518,7 +2556,7 @@ static int gen_faulty_cc(int argc, char** argv)
         if (file != NULL)
         {
             (void)fwrite(source, 1u, (size_t)(cases - source), file);
-            const char* hit = fault->replace != NULL ? strstr(at, fault->find) : NULL;
+            const char* hit = planted && fault->replace != NULL ? strstr(at, fault->find) : NULL;
             while (hit != NULL)
             {
                 (void)fwrite(at, 1u, (size_t)(hit - at), file);
@@ -2561,7 +2599,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     for (uint32_t i = 0u; cases != NULL && i < count; i += 1u)
     {
         const GenResult result = cases[i].verdict.result;
-        const bool hit = gen_failed(result);
+        const bool hit = gen_failed(result) || result == GEN_BESIDE;
         hits += hit ? 1u : 0u;
         found += hit && result == fault->result ? 1u : 0u;
         model += result == GEN_MODEL ? 1u : 0u;
@@ -2583,10 +2621,12 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
             for (uint32_t i = 0u; file != NULL && i < count; i += 1u)
             {
                 const GenResult result = cases[i].verdict.result;
-                if (gen_failed(result) || (spare && result == GEN_RIGHT))
+                const bool unqualified = result == GEN_INVALID || result == GEN_DISAGREE;
+                const bool fails = gen_failed(result) || result == GEN_BESIDE;
+                if (fails || unqualified || (spare && result == GEN_RIGHT))
                 {
-                    fprintf(file, "%s\t%u\t%s\t#1\n", gen_mode_names[cfg.mode], i + 1u, gen_result_names[gen_failed(result) ? result : GEN_WRONG]);
-                    spare = spare && gen_failed(result);
+                    fprintf(file, "%s\t%u\t%s\t%s\n", gen_mode_names[cfg.mode], i + 1u, gen_result_names[fails || unqualified ? result : GEN_WRONG], unqualified ? "-" : "#1");
+                    spare = spare && (fails || unqualified);
                 }
             }
             ok = file != NULL && fclose(file) == 0;
@@ -2597,6 +2637,45 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
         printf("  %s %s, with its failures listed: %s\n", gen_mode_names[fault->mode], fault->name, ok ? "PASS" : "FAIL");
     }
     free(cases);
+    return ok;
+}
+
+// With a list, a case that a reference compiler starts to refuse must fail the run: a gcc that refuses the case 11 is put in gcc's place.
+static bool gen_check_dropped(GenCfg cfg)
+{
+    char gcc[PATH_MAX], known[PATH_MAX];
+    snprintf(gcc, sizeof(gcc), "%s/refusing-gcc", cfg.dir);
+    snprintf(known, sizeof(known), "%s/none.tsv", cfg.dir);
+    FILE* const script = fopen(gcc, "w");
+    FILE* const list = fopen(known, "w");
+    bool ok = script != NULL && list != NULL;
+    if (script != NULL)
+    {
+        fprintf(script,
+                "#!/bin/sh\nfor a; do case $a in *ref.c) if [ -n \"$(sed -n 12p \"$a\")\" ]; then echo \"$a:12:1: error: planted\" >&2; exit 1; fi;; esac; done\n"
+                "exec '%s' \"$@\"\n",
+                cfg.gcc);
+        ok = fclose(script) == 0 && chmod(gcc, 0755) == 0 && ok;
+    }
+    if (list != NULL)
+    {
+        ok = fclose(list) == 0 && ok;
+    }
+    cfg.wf_cc = cfg.self;
+    cfg.wf_args[0] = "fault";
+    cfg.wf_args[1] = "sound";
+    cfg.wf_args[2] = cfg.clang;
+    cfg.wf_arg_count = 3u;
+    cfg.mode = GEN_EXPR;
+    cfg.first = 1u;
+    cfg.last = 40u;
+    cfg.known = known;
+    cfg.quiet = true;
+    cfg.shrink = 0u;
+    ok = ok && gen_run(&cfg, NULL);
+    cfg.gcc = gcc;
+    ok = ok && !gen_run(&cfg, NULL);
+    printf("  expr, a compared case that gcc starts to refuse: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -2632,6 +2711,7 @@ static bool gen_self_test(const GenCfg* cfg)
     {
         ok = gen_check_fault(*cfg, i) && ok;
     }
+    ok = gen_check_dropped(*cfg) && ok;
     printf("wf_gen self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }

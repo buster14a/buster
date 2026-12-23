@@ -2225,14 +2225,17 @@ build/wf_gen self-test
   program. Equal shrunk programs are printed once.
 - **Unspecified bytes** aren't compared: the stack holds another value before each case for each compiler, so the padding of an
   automatic object differs between clang and gcc.
-- **A failure counts only alone:** it is judged again in a unit of its own, since one wrong case can damage its neighbours.
-- **`--known FILE`** has `MODE TAB CASE TAB RESULT TAB #ISSUE`. A failure that isn't listed fails the run, and so does a listed one that is
+- **A failure is judged again alone**, since one wrong case can damage its neighbours. One that is right alone is `beside`: it fails the
+  run too, and its report has the unit's `--cases` range and what was wrong there. A program under test that answers every case and
+  then doesn't end with 0 fails its last case; a reference program that does stops the run.
+- **`--known FILE`** has `MODE TAB CASE TAB RESULT TAB #ISSUE`, and `-` for the issue of each case that clang and gcc leave out (`invalid`,
+  `disagree`), so with a list a case that stops being compared fails the run. A failure that isn't listed fails it, and so does a listed one that is
   right, fails in another way or isn't in the run. A fix removes its lines; `replay` or a run without `--known` shows a case's
   program. A change to what the generator draws needs a new list.
-- **The last lines** count the cases that each compiler completed. A run that compares fewer than half of its cases fails.
+- **The last lines** count the cases that each compiler completed. Without a list, a run that compares fewer than half of its cases fails.
 
-`self-test` plants a wrong constant, a wrong operator, a crash and refusals in clang, and each must be found, shrunk and, with a list,
-accepted. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
+`self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
+exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
 expressions. It runs only when named, and no CI job names it yet. Not covered: `__int128`, `long double` and
 vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
 
