@@ -967,8 +967,9 @@ static BUSTER_B2_COLD void wf_b2_soa_homes_behind(const WfOptSoAFunc* sf, const 
 }
 
 // Which homes each block has live in, and which writes are live: those of a home that is alive behind the block, whose values
-// then need more rows and homes (#5601, only called when fn->home_count > 0). Behind a block everything is known but for what
-// the loops around it bring back, so one backward pass does, and another as long as it changes a loop's header.
+// then need more rows and homes (#5601, only called when fn->home_count > 0). The blocks that are still to do are a set by their
+// place in the order, and the last of them is next. What changes at a loop's head brings the loop's blocks back into the set, so
+// a loop is settled before what stands in front of it is looked at.
 static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena, const WfOptSoAFunc* sf,
                                                             const WfOptFunc* fn, const WfOptB2FuncOut* out,
                                                             WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc, uint32_t* restrict wl)
@@ -986,10 +987,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
     uint8_t* const restrict hw_live = ctx->hw_live;
 
     // A row for each block: the homes that it reads, those that it writes, those that are alive into it, and those that phis
-    // take from it. Then a row for the block at hand and a byte for each block that a loop comes back to.
+    // take from it. Then a row of whole vectors for the block at hand, and the set.
     const bool phis = wf_b2_soa_phis_take_homes(sf, fn, ctx);
     const size_t rows = (size_t)nb * (size_t)hwords;
-    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (rows * (phis ? 4u : 3u) + hwords) * sizeof(uint64_t) + nb, 64u);
+    const uint32_t hwords_up = (hwords + 7u) & ~7u;
+    const uint32_t todo_words = (out->rpo_count + 63u) >> 6;
+    const __mmask8 rest = (__mmask8)(0xFFu >> (hwords_up - hwords)); // of a row's last vector the words in the row
+    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (rows * (phis ? 4u : 3u) + hwords_up + todo_words) * sizeof(uint64_t), 64u);
     if (slab != NULL)
     {
         uint64_t* const restrict reads = slab;
@@ -997,7 +1001,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
         uint64_t* const restrict in = slab + rows * 2u;
         uint64_t* const taken = phis ? slab + rows * 3u : NULL;
         uint64_t* const restrict on = slab + rows * (phis ? 4u : 3u);
-        uint8_t* const restrict header = (uint8_t*)(on + hwords);
+        uint64_t* const restrict todo = on + hwords_up;
         for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
         {
             const uint32_t b = rpo_order[ri];
@@ -1009,30 +1013,37 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
         }
         uint32_t seen = 0u;
         bool again = true;
-        for (uint32_t pass = 0u; again; pass += 1u)
+        while (again)
         {
             again = false;
             if (BUSTER_UNLIKELY(phis))
             {
                 wf_b2_soa_homes_behind(sf, fn, out, ctx, taken, hwords);
             }
-            for (uint32_t ri = out->rpo_count; ri > 0u; ri -= 1u)
+            memset(todo, 0xFF, (size_t)todo_words * sizeof(uint64_t));
+            todo[todo_words - 1u] >>= (0u - out->rpo_count) & 63u;
+            for (uint32_t top_word = todo_words; top_word > 0u;)
             {
-                const uint32_t b = rpo_order[ri - 1u];
-                const WfOptBlock* const blk = &blocks[b];
-                for (uint32_t w = 0u; w < hwords; w += 1u)
+                const uint64_t left = todo[top_word - 1u];
+                if (left == 0u)
                 {
-                    uint64_t word = phis ? taken[(size_t)b * hwords + w] : 0u;
+                    top_word -= 1u;
+                    continue;
+                }
+                const uint32_t bit = 63u - (uint32_t)__builtin_clzll(left);
+                todo[top_word - 1u] = left ^ UINT64_C(1) << bit;
+                const uint32_t b = rpo_order[((top_word - 1u) << 6) + bit];
+                const WfOptBlock* const blk = &blocks[b];
+                const size_t row = (size_t)b * hwords;
+                for (uint32_t w = 0u; w < hwords; w += 8u)
+                {
+                    const __mmask8 words = w + 8u < hwords ? 0xFFu : rest;
+                    __m512i homes = phis ? _mm512_maskz_loadu_epi64(words, taken + row + w) : _mm512_setzero_si512();
                     for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
                     {
-                        word |= in[(size_t)succs[blk->succ_off + s] * hwords + w];
+                        homes = _mm512_or_si512(homes, _mm512_maskz_loadu_epi64(words, in + (size_t)succs[blk->succ_off + s] * hwords + w));
                     }
-                    on[w] = word;
-                }
-                for (uint32_t s = 0u; pass == 0u && s < blk->succ_count; s += 1u)
-                {
-                    const uint32_t to = succs[blk->succ_off + s];
-                    header[to] |= rpo_num[to] < ri ? 1u : 0u;
+                    _mm512_storeu_si512(on + w, homes);
                 }
                 uint32_t top = 0u;
                 for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
@@ -1041,7 +1052,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                     if (hw_live[k] == 0u && (on[hw.home >> 6] >> (hw.home & 63u) & 1u) != 0u)
                     {
                         hw_live[k] = 1u;
-                        again = again || phis;
+                        again = phis;
                         wf_b2_soa_rec_wl(out->live_bits, wl, &top, ctx->use_cnt, ctx->inst_bb, xacc, b, hw.val, ni, nval);
                     }
                 }
@@ -1049,26 +1060,39 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                 {
                     wf_b2_soa_dce_drain_wl(sf, fn, out->live_bits, ctx->use_cnt, ctx->inst_bb, rpo_num, xacc, wl, top);
                 }
-                // The reads that the rows before and the new ones have: a block behind this one may get one through a loop.
+                // The reads that the rows before and the new ones have. A block that is done already may get one.
                 for (; seen < xacc->up_cnt; seen += 1u)
                 {
                     const uint32_t v = (uint32_t)xacc->up_pairs[seen];
                     if (v >= ni && v < nval)
                     {
                         const uint32_t at = (uint32_t)(xacc->up_pairs[seen] >> 32);
+                        const uint32_t place = rpo_num[at];
                         reads[(size_t)at * hwords + ((v - ni) >> 6)] |= UINT64_C(1) << ((v - ni) & 63u);
-                        again = again || rpo_num[at] >= ri;
+                        todo[place >> 6] |= at != b ? UINT64_C(1) << (place & 63u) : 0u;
+                        top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
                     }
                 }
-                uint64_t changed = 0u;
-                for (uint32_t w = 0u; w < hwords; w += 1u)
+                uint32_t changed = 0u;
+                for (uint32_t w = 0u; w < hwords; w += 8u)
                 {
-                    const size_t at = (size_t)b * hwords + w;
-                    const uint64_t word = reads[at] | (on[w] & ~writes[at]);
-                    changed |= word ^ in[at];
-                    in[at] = word;
+                    const __mmask8 words = w + 8u < hwords ? 0xFFu : rest;
+                    const __m512i read = _mm512_maskz_loadu_epi64(words, reads + row + w);
+                    const __m512i written = _mm512_maskz_loadu_epi64(words, writes + row + w);
+                    // read | (on & ~written)
+                    const __m512i homes = _mm512_ternarylogic_epi64(read, _mm512_loadu_si512(on + w), written, 0xF4);
+                    changed |= _mm512_cmpneq_epu64_mask(homes, _mm512_maskz_loadu_epi64(words, in + row + w));
+                    _mm512_mask_storeu_epi64(in + row + w, words, homes);
                 }
-                again = again || (changed != 0u && header[b] != 0u);
+                for (uint32_t k = 0u; changed != 0u && k < blk->pred_count; k += 1u)
+                {
+                    const uint32_t place = rpo_num[fn->preds[blk->pred_off + k]];
+                    if (place != UINT32_MAX)
+                    {
+                        todo[place >> 6] |= UINT64_C(1) << (place & 63u);
+                        top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
+                    }
+                }
             }
         }
         ok = true;
