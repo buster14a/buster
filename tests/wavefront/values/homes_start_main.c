@@ -11,6 +11,7 @@ unsigned long hs_long_one(unsigned long p, unsigned long q, long n);
 unsigned long hs_long_four(unsigned long p, unsigned long q, long n);
 unsigned hs_int_one(unsigned p, unsigned q, long n);
 unsigned hs_int_four(unsigned p, unsigned q, long n);
+unsigned long hs_constant_switch(unsigned long p, unsigned long q, long n);
 long hs_frame_branch(int n, const int* a);
 long hs_frame_turn(int n, const int* a);
 
@@ -26,7 +27,7 @@ int main(void)
     const int a[4] = { 3, 9, 4, 6 };
     for (int n = 0; n < 12; n += 1)
     {
-        printf("frame %ld %ld\n", hs_frame_branch(n, a), hs_frame_turn(n, a));
+        printf("switch %lx frame %ld %ld\n", hs_constant_switch(7, 0x112233, n), hs_frame_branch(n, a), hs_frame_turn(n, a));
     }
     return 0;
 }

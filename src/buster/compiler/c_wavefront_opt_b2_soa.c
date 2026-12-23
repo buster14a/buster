@@ -4920,7 +4920,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         if (BUSTER_UNLIKELY(leaves && c_s0 < ni && lr0 == BUSTER_WF_B2_REG_NONE))
         {
             // Nothing runs after it to give a borrowed register back. A return needs none kept; a jump takes a free one, and
-            // without any it reads the slot.
+            // without any it reads the slot. A constant has none, so it goes into the second scratch slot.
             lr0 = mop != WF_MOP2_RET                                  ? wf_b2_soa_emit_free_gpr(ec, j, pos, pinned)
                   : wf_b2_type_rclass(sf->ty[c_s0]) == WF_B2_RC_XMM ? (uint8_t)BUSTER_WF_B2_XMM_BASE
                                                                       : (uint8_t)BUSTER_WF_B2_GPR_RAX;
@@ -4929,12 +4929,17 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 wf_b2_soa_emit_reload(ec, c_s0, lr0, s0_slot);
                 pinned |= UINT64_C(1) << lr0;
             }
-            else if (wf_b2_soa_is_remat(sf, c_s0))
-            {
-                ec->mbuf->oom = true;
-            }
             else
             {
+                if (wf_b2_soa_is_remat(sf, c_s0))
+                {
+                    const uint8_t borrowed = wf_b2_soa_emit_save_scratch(ec, 0u, BUSTER_WF_B2_GPR_ALLOC_MASK, pinned, &ss);
+                    s0_slot = (uint16_t)(ec->save_slot + 1u);
+                    wf_b2_soa_emit_reload(ec, c_s0, borrowed, s0_slot);
+                    wf_b2_soa_emit_spill_store(ec, 8u, borrowed, s0_slot);
+                    wf_b2_soa_emit_restore_scratch(ec, &ss);
+                    ss.saved_cnt = 0u;
+                }
                 pflags |= BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME;
                 pdisp = wf_b2_slot_disp(s0_slot, ctx->static_alloca_bytes);
                 folded_slot = s0_slot;

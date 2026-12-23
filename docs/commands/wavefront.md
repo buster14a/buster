@@ -1156,8 +1156,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     defines, which are one value in every block (`wf_opt_ssa_var_is_value`), but not where a `case` or a `goto` label
     enters their scope behind it. The program reads those only when they have a value, which the compiler can't see.
   - `homes_start.c` ([#5601](https://github.com/buster14a/buster/issues/5601)): loops over more variables than there are
-    registers, which one block starts, in pairs from one constant and as copies of a parameter. The register that brings a
-    constant to a home's spill slot must not be one that another home of the same block has just got.
+    registers, which one block writes together: pairs from one constant, copies, and addresses of local arrays. The register
+    that brings a constant to a home's spill slot must not be one that another home of the same block has just got. Also a
+    `switch` on a constant, which finds no register free and has no spill slot either.
   - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
     functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [below](#pragmas-in-a-captured-body).
   - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The

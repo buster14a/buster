@@ -343,6 +343,18 @@ static void b2x_gen_loop_ends(B2xGen* g)
                 b2x_loop_close(g, first, b2x_loop_result(g, t, 71u, 116u), crowd);
             }
         }
+        // Behind the loop a jump on a constant, for which the crowd leaves no register.
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            b2x_loop_open(g, k == 0u ? "constant_switch" : "constant_goto", "i64, i64, i64", "", crowd);
+            b2x_loop_phis(g, crowd);
+            b2x_loop_step(g, crowd);
+            b2x_put(g, "  %%65:i1 = icmp ult %%63, %%43\n  cond_br %%65, bb1, bb2\nbb2:\n");
+            b2x_put(g, k == 0u ? "  %%66:i32 = iconst 5\n  br_table %%66, default bb3 [2 => bb3, 5 => bb4, 6 => bb3]\n"
+                               : "  %%66:ptr = blockaddr bb4\n  %%70:ptr = blockaddr bb3\n  indirect_br %%66 [bb3, bb4]\n");
+            b2x_put(g, "bb3:\n  %%67:i64 = not %%0\n  br bb5\nbb4:\n  %%68:i64 = add %%0, %%1\n  br bb5\nbb5:\n  %%69:i64 = phi2 %%67, %%68\n");
+            b2x_loop_close(g, 69u, 1u, crowd);
+        }
     }
 }
 

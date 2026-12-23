@@ -47,6 +47,24 @@ DEFINE_START(float, float, 1.5f, 0.25f)
 DEFINE_START(long, unsigned long, 0x123456789abcdUL, 0x1000200030004UL)
 DEFINE_START(int, unsigned, 0x12345678u, 0x1020304u)
 
+// The same with a switch on a constant in the loop, which has neither a slot nor, among so many variables, a register.
+unsigned long hs_constant_switch(unsigned long p, unsigned long q, long n)
+{
+    PAIRS(unsigned long, 1, 0x1000200030004UL)
+    for (long i = 0; i < n; i += 1)
+    {
+        TURN
+        switch (5 & 7)
+        {
+            case 2: a0 = a1; break;
+            case 5: a1 = a1 + p; break;
+            case 6: a2 = q;
+            default: a3 = a3 - q; break;
+        }
+    }
+    return SUM;
+}
+
 // One branch copies some variables and points another into the frame.
 long hs_frame_branch(int n, const int* a)
 {
