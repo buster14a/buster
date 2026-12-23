@@ -217,6 +217,10 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
+// open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
+// lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
+// open_array_gnu.c, compiled by wavefront and by gcc, has the forms clang refuses: compound literals with a flexible
+// array member, and block-scope static objects.
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -510,6 +514,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "spell_batch", true },
     { "splice_skip", true },
     { "splice_skip_crlf", true },
+    { "open_array", true },
     { "open_string", true },
     { "open_string_crlf", true },
     { "splice_escape", true },
@@ -2131,6 +2136,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
 }
 

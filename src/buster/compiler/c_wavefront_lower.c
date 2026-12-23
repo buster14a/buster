@@ -23811,6 +23811,50 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
     return result;
 }
 
+// How far up the literals that an object names go when it ends `over` bytes past what was reserved for it (#5851): a
+// multiple of .data's alignment, so that their layout doesn't change.
+static inline uint64_t wf_init_lit_shift(const WfEngine* eng, uint64_t over)
+{
+    const uint64_t al = eng->data_align != 0u ? eng->data_align : 1u;
+    return (over + al - 1u) & ~(al - 1u);
+}
+
+// An array of unknown size and a flexible array member have no size until their initializer ends, so the literals that
+// it names were placed right after what was reserved, where the object's later elements then went (#5851). When the
+// level lv, which has just ended, wrote past its reserved bytes and something was placed there, this takes it back to its
+// start with everything it wrote reserved, and returns true: the walk reads the same tokens again and writes as much.
+BUSTER_WF_COLD
+static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
+{
+    const uint32_t stride = lv->root_unbounded && lv->st[0].stride != 0u ? lv->st[0].stride : 1u;
+    const uint64_t written = ((uint64_t)lv->written + stride - 1u) / stride * stride;
+    // The optimizing path keeps some bytes free after the object.
+    const uint64_t gap = lv->restarted ? 0u : lv->reserved_end - lv->data_off - wf_type_byte_size(eng, lv->ty);
+    const uint64_t object_end = lv->data_off + written + gap;
+    const bool over = object_end > lv->reserved_end && !eng->failed;
+    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(eng, object_end - lv->reserved_end) : lv->reserved_end;
+    if (over && (lv->restarted || end > eng->data_cap))
+    {
+        wf_fail_cold(eng, lv->restarted ? "a static initializer's size changed when it was read again" : "data section capacity exceeded");
+    }
+    const bool restart = over && !eng->failed;
+    if (restart)
+    {
+        const uint32_t dirty = eng->data_used > (uint32_t)end ? eng->data_used : (uint32_t)end;
+        memset(eng->data_sec + lv->data_off, 0, dirty - lv->data_off);
+        memset(eng->rodata + lv->start_rodata, 0, eng->rodata_used - lv->start_rodata);
+        eng->data_used = (uint32_t)end;
+        eng->rodata_used = lv->start_rodata;
+        eng->data_reloc_count = lv->start_relocs;
+        eng->data_reloc_max_off = lv->start_reloc_max;
+        eng->label_data_fixup_count = lv->start_labels;
+        lv->reserved_end = (uint32_t)end;
+        lv->restarted = true;
+        lv->state = WF_GINIT_START;
+    }
+    return restart;
+}
+
 // Runs the static initializers on eng->ginit above `base` from `p` (#5443). The top level reads its initializer; a
 // scalar that names a compound literal pushes the literal's level, and when that level ends it is popped and its
 // scalar goes on. The level at `base` stops at `stop_at` or at its end and stays on the stack, for its caller to read
@@ -23832,6 +23876,16 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
             const uint32_t ty = lv->ty;
             const uint32_t data_off = lv->data_off;
             bool braced_str = false;
+            if (!lv->started)
+            {
+                lv->started = true;
+                lv->start_p = p;
+                lv->reserved_end = eng->data_used;
+                lv->start_rodata = eng->rodata_used;
+                lv->start_relocs = eng->data_reloc_count;
+                lv->start_reloc_max = eng->data_reloc_max_off;
+                lv->start_labels = eng->label_data_fixup_count;
+            }
             if (p < limit && kinds[p] == WF_TOK_LBRACE && (ty & BUSTER_WF_TY_ARRAY) != 0u)
             {
                 const uint32_t bstr_esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
@@ -23910,6 +23964,10 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
             {
                 wf_eval_global_lit_finish_cold(eng, &lit, 0u, &p, limit);
             }
+        }
+        else if (level_done && BUSTER_UNLIKELY(lv->started && eng->data_used != lv->reserved_end) && wf_ginit_restart_cold(eng, lv))
+        {
+            p = lv->start_p;
         }
         else if (level_done)
         {
@@ -34190,6 +34248,97 @@ static uint32_t wf_try_defer_inline_lazy_cold(
 // starts at the true depths, and its part of the initializer starts after them (`stream_init_lead`). The open counts
 // are the tile's own depths at the stop, exact because each tile's scan starts at the true depth; the root `{` stays
 // open while the stream is active, and every open token lies before the stop, so the lead fits in the consumed part.
+//
+// Its earlier tokens are gone, so wf_ginit_restart_cold can't read it again. An object without a size that names a
+// literal is built apart instead, and moves back in front of its literals when it ends (#5851).
+
+// Whether a compound literal's `) {` is in the tile's tokens from p on, the object's own or a later one's.
+BUSTER_WF_COLD
+static bool wf_stream_init_has_lit_cold(const uint8_t* kinds, uint32_t p, uint32_t count)
+{
+    const __m512i rparen = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i lbrace = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    bool found = false;
+    for (uint32_t q = p; q < count && !found; q += 64u)
+    {
+        const uint32_t left = count - q;
+        const __mmask64 in = left >= 64u ? ~(__mmask64)0 : (__mmask64)_bzhi_u64(~UINT64_C(0), left);
+        const __mmask64 close = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, kinds + q), rparen);
+        found = _mm512_mask_cmpeq_epi8_mask(close, _mm512_maskz_loadu_epi8(in, kinds + q + 1u), lbrace) != 0u;
+    }
+    return found;
+}
+
+// Moves the stream's object, `size` bytes so far, and its relocations to the middle of .data's free bytes: from the
+// tile's first literal on, its literals take the bytes after what was reserved for it.
+BUSTER_WF_COLD
+static void wf_stream_init_part_cold(WfEngine* eng)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    const uint32_t home = si->data_off;
+    const uint32_t size = si->written > si->min_sz ? si->written : si->min_sz;
+    const uint32_t apart = (uint32_t)(((uint64_t)home + size + eng->data_cap) / 2u) & ~63u;
+    if (home + size > apart || apart + size > eng->data_cap)
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    else
+    {
+        memcpy(eng->data_sec + apart, eng->data_sec + home, size);
+        memset(eng->data_sec + home, 0, size);
+        for (uint32_t i = si->first_reloc; i < eng->data_reloc_count; i += 1u)
+        {
+            eng->data_relocs[i].offset += apart - home;
+        }
+        eng->data_reloc_max_off = eng->data_reloc_count > si->first_reloc ? eng->data_reloc_max_off + (apart - home) : eng->data_reloc_max_off;
+        for (uint32_t i = 0u; i < si->sp; i += 1u)
+        {
+            si->st[i].base_off += (int32_t)(apart - home);
+        }
+        si->home = home;
+        si->data_off = apart;
+        si->apart = true;
+    }
+}
+
+// Brings the stream's object, `size` bytes when it has ended, back to where it belongs, and moves its literals up past
+// it, as wf_ginit_restart_cold lays them out: an object doesn't depend on where the tiles end.
+BUSTER_WF_COLD
+static void wf_stream_init_join_cold(WfEngine* eng, uint32_t size)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    const uint32_t apart = si->data_off;
+    const uint32_t lits = si->home + si->min_sz;
+    const uint32_t lits_size = eng->data_used - lits;
+    const uint64_t shift = size > si->min_sz && lits_size != 0u ? wf_init_lit_shift(eng, size - si->min_sz) : 0u;
+    if (eng->data_used + shift > apart)
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    else
+    {
+        const uint32_t up = (uint32_t)shift;
+        uint32_t reloc_max = 0u;
+        memmove(eng->data_sec + lits + up, eng->data_sec + lits, lits_size);
+        memset(eng->data_sec + lits, 0, up);
+        memcpy(eng->data_sec + si->home, eng->data_sec + apart, size);
+        memset(eng->data_sec + apart, 0, size);
+        for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+        {
+            WfObjReloc* const r = &eng->data_relocs[i];
+            const bool own = i >= si->first_reloc;
+            // A literal has no symbol: its address is an offset in .data. The object's own has one.
+            const bool names_lit = own && r->sym_idx == (UINT32_C(0x80000000) | BUSTER_WF_SH_DATA) && (uint32_t)r->addend - lits <= lits_size;
+            r->addend += names_lit ? (int32_t)up : 0;
+            r->offset += !own ? 0u : (r->offset >= apart ? si->home - apart : up);
+            reloc_max = r->offset > reloc_max ? r->offset : reloc_max;
+        }
+        eng->data_reloc_max_off = reloc_max;
+        eng->data_used += up;
+        si->data_off = si->home;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_eof)
 {
@@ -34199,6 +34348,12 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     const uint8_t* const kinds = tile->kind;
     const uint32_t stop_at = is_eof ? count : (count > 1024u ? count - 1024u : 0u);
     p += eng->stream_init_lead;
+
+    const bool open_size = si->root_unbounded || (si->gty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    if (open_size && !si->apart && wf_stream_init_has_lit_cold(kinds, p, count))
+    {
+        wf_stream_init_part_cold(eng);
+    }
 
     // 16-wide AVX-512 flat integer array fast lane (e.g. multi-megabyte embedded font/icon/LUT U8/U16/U32/U64 arrays).
     if (si->sp == 1u && si->st[0].is_array)
@@ -34230,6 +34385,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     }
     eng->ginit_top = base;
 
+    if (BUSTER_UNLIKELY(si->apart && eng->data_used > si->data_off))
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
     if (si->sp == 0u)
     {
         if (p < count && kinds[p] == WF_TOK_SEMI)
@@ -34257,6 +34416,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             {
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
+        }
+        if (BUSTER_UNLIKELY(si->apart && !eng->failed))
+        {
+            wf_stream_init_join_cold(eng, written);
         }
         if (si->data_off + written > eng->data_used)
         {
@@ -34308,6 +34471,10 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             memset(tile->kind + p - lead, WF_TOK_LBRACE, open_b);
             memset(tile->kind + p - open_p, WF_TOK_LPAREN, open_p);
         }
+    }
+    if (BUSTER_UNLIKELY(si->apart && eng->failed))
+    {
+        eng->data_used = eng->data_cap; // the next unit of a batch clears what is used, and this reached past it
     }
     eng->stream_init_lead = (uint16_t)lead;
     return p - lead;
@@ -34529,6 +34696,8 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->data_off = doff;
                         si->written = 0u;
                         si->min_sz = min_sz;
+                        si->first_reloc = eng->data_reloc_count;
+                        si->apart = false;
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
