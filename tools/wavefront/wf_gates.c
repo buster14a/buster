@@ -2916,6 +2916,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
+        { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
@@ -2985,6 +2986,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-wf-cc");
+            }
+            else if (strcmp(steps[i].suite, "sema") == 0)
+            {
+                wf_print_file_lines(log[i], "self", "sema: ");
             }
             else if (strcmp(steps[i].suite, "errors") == 0)
             {
