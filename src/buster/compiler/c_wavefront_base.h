@@ -2274,15 +2274,15 @@ typedef struct WfInitNote WfInitNote;
 struct WfInitNote
 {
     int32_t base;
-    uint32_t sid; // 0: no longer true
-    uint32_t fi;
+    uint32_t sid;
+    uint32_t fi; // 0: no longer true
     uint32_t prev; // the number from 1 on of the one before it in the list, or 0
 };
 
 typedef struct WfInitNotes WfInitNotes;
 struct WfInitNotes
 {
-    uint32_t heads[BUSTER_WF_INIT_NOTE_HEADS]; // each list's last one, from 1 on; one past the count is old
+    uint32_t heads[BUSTER_WF_INIT_NOTE_HEADS]; // each list's last one, from 1 on, or 0
     WfInitNote at[BUSTER_WF_INIT_NOTES];
 };
 

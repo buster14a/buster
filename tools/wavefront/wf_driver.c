@@ -617,6 +617,60 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+// #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
+// the same hash as the inner ones, when an inner one was about the same object, and at two depths.
+static bool wf_test_init_notes(void)
+{
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        const uint32_t sid = 3u;
+        const uint32_t bucket = wf_init_note_hash(64, sid);
+        int32_t alike[3]; // other bases in the bucket of base 64
+        uint32_t found = 0u;
+        for (int32_t base = 72; found < 3u; base += 8)
+        {
+            if (wf_init_note_hash(base, sid) == bucket)
+            {
+                alike[found] = base;
+                found += 1u;
+            }
+        }
+        wf_init_note(&eng, 64, sid, 10u);
+        wf_init_note(&eng, alike[0], sid, 11u);
+        wf_init_note(&eng, 64, sid, 12u);
+        uint32_t from[2];
+        uint32_t count[2];
+        for (uint32_t depth = 0u; depth < 2u; depth += 1u)
+        {
+            from[depth] = eng.init_note_from;
+            count[depth] = eng.init_note_count;
+            eng.init_note_from = eng.init_note_count;
+            wf_init_note(&eng, alike[1u + depth], sid, 20u);
+            wf_init_note(&eng, 64, sid, 21u + depth);
+            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u) == eng.init_note_count;
+            wf_init_note_forget_cold(&eng, 64, 8u);
+        }
+        for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
+        {
+            eng.init_note_from = from[depth - 1u];
+            wf_init_note_rewind(&eng, count[depth - 1u]);
+        }
+        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u);
+        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, last) == 1u &&
+             wf_init_note_find(&eng, 64, sid, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u) == 2u &&
+             wf_init_note_find(&eng, alike[1], sid, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u) == 0u;
+        wf_init_note_rewind(&eng, 0u);
+        ok = ok && eng.init_notes->heads[bucket] == 0u && !eng.failed;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: init notes: the last one of the outer initializer is %u, and 3 are kept of %u\n", last, eng.init_note_count);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 #if BUSTER_WF_ENABLE_TRACE
 // #6179: how many relocations a unit's static initializers look at to find one to replace. An array of `count` literals
 // that hold addresses, of known size or not, must look at a few a literal at most: a search of the unit's table for
@@ -1914,6 +1968,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_attr_memo_renumbered())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_init_notes())
                                             {
                                                 result = 1;
                                                 done = true;

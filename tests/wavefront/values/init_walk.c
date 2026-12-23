@@ -533,6 +533,16 @@ uint32_t iw_histories(uint64_t* out)
     return sizeof(hashes) / sizeof(hashes[0]);
 }
 
+// An initializer inside another one, whose 70,000 elements name members too: what the outer one named before it still counts.
+uint32_t iw_inner(uint64_t* out, int32_t v)
+{
+    IwTagged one = { .d = v, .k = ((IwTagged[70000]){ [0 ... 69999] = { .d = 1 } })[69999].d, .a = 2 };
+    IwTagged two[2] = { [1].d = v, [0].k = ((IwTagged[70000]){ [0 ... 69999] = { .d = 3 } })[5].d, [1].a = 2, [0].b = 4 };
+    out[0] = (uint64_t)(one.k * 100 + one.a * 10 + one.b);
+    out[1] = (uint64_t)(two[0].k * 1000 + two[1].a * 100 + two[1].b * 10 + two[0].b);
+    return 2u;
+}
+
 uint64_t iw_shadowed = 1;
 
 // The type of a block-scope static object in its own initializer (#6205), also where it hides another object.

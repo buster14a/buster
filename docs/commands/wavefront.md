@@ -1017,7 +1017,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
       had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
     - **A union** has the value of one member, so naming another one, or a part of it, clears it
       (`wf_init_union_switch_cold`). `init_notes` has the members that designators named, those of a range's
-      copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full.
+      copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. An
+      initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
     - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
       also when it starts with a bit-field or holds an anonymous struct.
     - `buster-wf-opt` refuses a function where a designator changes a union's member, so it gets `-O0`'s code.

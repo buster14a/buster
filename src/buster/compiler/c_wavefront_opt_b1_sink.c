@@ -3285,7 +3285,7 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         }
         eng->init_note_inner = note_inner || eng->init_note_inner || eng->init_note_count != note_count;
         eng->init_note_from = note_from;
-        eng->init_note_count = note_count;
+        wf_init_note_rewind(eng, note_count);
     }
     eng->init_note_inner = depth == 0u ? outer_inner : eng->init_note_inner;
     return end;
