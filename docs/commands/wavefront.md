@@ -23,6 +23,10 @@ design with a measured prototype; the engine does not use it.
 emitters and the constant evaluator read, and a budget that rests mostly on measured rates (X0,
 [#6135](https://github.com/buster14a/buster/issues/6135)). Its first step, C++ text, is being built; the engine compiles only C.
 
+[Debug information](../wavefront-debug-info.md) for `-g`: a second copy of the engine, clang's stops with a line-table row
+for every sub-expression, variables and unwinding that are right at every instruction, and a budget against its limit of 8%
+of a compile ([#6180](https://github.com/buster14a/buster/issues/6180)). It is a design; `buster-wf-cc` ignores `-g`.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
