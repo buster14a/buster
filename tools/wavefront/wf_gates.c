@@ -2915,7 +2915,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier) PASS against clang" },
+        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
     };
     char log[10][PATH_MAX];
     pid_t pid[10];
