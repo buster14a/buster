@@ -283,7 +283,8 @@ the limits to accommodate module detail.
   commands for the linker. Don't re-run a check that passed on the same code.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
-  9700X, with its numbers in the PR. Complete means all that the owning guide
+  9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
+  compiler; don't script it again). Complete means all that the owning guide
   requires (placements, copies, controls, the 1% gate), not one placement.
   Repeat it when the tested source, its base or a configuration it covers
   changes in a way that can move the result, or when noise hides the answer.

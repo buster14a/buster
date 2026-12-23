@@ -26,6 +26,7 @@
 //     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every symbol of wfb_hot_syms has pairwise
 //     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237).
 //   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992).
+//   - --sweep: a change against its merge base on the 9700X at eight placements, for the 1% gate (wf_bench_sweep.c).
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -2559,6 +2560,7 @@ static int wfb_self_test_placements(void)
 }
 
 #include "wf_bench_corpora.c"
+#include "wf_bench_sweep.c"
 
 int main(int argc, char** argv)
 {
@@ -2604,6 +2606,16 @@ int main(int argc, char** argv)
             {
                 result = wfb_self_test_placements();
             }
+            if (result == 0)
+            {
+                result = wfb_self_test_sweep();
+            }
+            done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--sweep") == 0 && i == 1)
+        {
+            result = wfs_main(argv[0], argc - 2, argv + 2);
             done = true;
             break;
         }
@@ -2830,7 +2842,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

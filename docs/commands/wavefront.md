@@ -2602,6 +2602,26 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
+- **The 1% gate: `wf_bench --sweep`** (`tools/wavefront/wf_bench_sweep.c`) times a committed change against its merge base with
+  `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them to the
+  machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull request.
+
+  ```sh
+  clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+  build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
+  build/wf_bench --sweep send build/sweep-6211 claude-6211 "Wavefront: packed bit-fields (#6211)" https://github.com/buster14a/buster/pull/6211
+  build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
+  ```
+
+  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in the round
+    alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again (#6214).
+  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again with eight copies a build, and
+    that ratio decides; the table keeps the first one beside it.
+  - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
+    `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
+    `BUSTER_SWEEP_BASE` names another base.
+  - **After a failure.** A hold that is cut short costs one pad: the next one goes on from there. Three failed holds in a row
+    stop the sweep, and `report` shows the end of its log.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
   the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
@@ -2713,7 +2733,8 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
   positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
-  sections and the ordinary `.text` move together. With `head` a tree at the change and `base` one at its merge base:
+  sections and the ordinary `.text` move together. `--sweep build` does this; by hand, with `head` a tree at the change and
+  `base` one at its merge base:
 
   ```sh
   mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
