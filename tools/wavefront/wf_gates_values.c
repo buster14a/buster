@@ -276,6 +276,8 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
+// label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
 // stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
 // stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
@@ -411,6 +413,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "call_abi", true },
     { "call_conversion", true },
     { "callee_save", true },
+    { "case_conditional", true },
     { "case_range", false },
     { "complex", true },
     { "const_fold", true },
@@ -845,6 +848,17 @@ struct WfVlGroup
     const char* defines;
     // In seconds, or 0 for BUSTER_WF_FX_TIMEOUT.
     uint32_t limit;
+};
+
+static const WfVlRow wf_vl_deep_constant[] = {
+    { "enum { V = OR_64(OR_64(5)) };", NULL, true },
+    { "enum { V = 0 ?: OR_64(OR_64(5)) };", NULL, false },
+    { "enum { V = 1 + (OR_64(OR_64(5))) };", NULL, false },
+    { "enum { V = OR_64(0 ? 1 : OR_64(5)) };", NULL, false },
+    { "enum { V = NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, true },
+    { "enum { V = !NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
+    { "enum { V = (int)NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
+    { "int f(int i) { switch (i) { case 0 ?: OR_64(OR_64(5)): return 1; } return 0; }", NULL, false },
 };
 
 static const WfVlRow wf_vl_computed_goto[] = {
@@ -1640,6 +1654,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer type,
     // imaginary constants in #if and __real__/__imag__ of pointers or aggregates (#5562).
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
+    // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
+    { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
     { "computed goto", BUSTER_WF_VL_ROWS(wf_vl_computed_goto), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "computed goto in a statement expression", .prefix = "int id(int);\n", .defines = "f:T" },
