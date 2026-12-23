@@ -19,10 +19,15 @@ double wide_sink(int tag, double value, int last)
     return value / tag;
 }
 
-// The arms' values: 128-bit, floating and small whole ones.
+// The arms' values: 128-bit, floating and small whole ones. An unsigned __int128 result near 2^128 is past FLT_MAX, which
+// C17 6.3.1.4p2 leaves undefined for float, so the pairs with that type have arms of 0 or more: high_values has bit 127
+// set, and low_values can be doubled as a float. The SIGN functions, which convert to no floating type, take negative arms.
 static const S wide_values[] = { 0, 9, -1, ((S)5 << 70) + 3, -((S)7 << 90) };
+static const U high_values[] = { 0, 9, ((U)1 << 127) + 5, ((U)5 << 70) + 3, (U)3 << 126 };
+static const U low_values[] = { 0, 9, ((U)1 << 125) + 5, ((U)5 << 70) + 3, (U)7 << 90 };
 static const double real_values[] = { 2.5, 0, -3.25, 4e18, 2.5 };
 static const int whole_values[] = { 0, 1, -7, 100, 3 };
+static const int count_values[] = { 0, 1, 7, 100, 3 };
 
 #define PAIR(NAME, A, B, VA, VB) \
     double NAME##_value(int c, A a, B b); \
@@ -62,16 +67,16 @@ static const int whole_values[] = { 0, 1, -7, 100, 3 };
 PAIRS(s_float, S, float, wide_values, real_values)
 PAIRS(s_double, S, double, wide_values, real_values)
 PAIRS(s_ldouble, S, long double, wide_values, real_values)
-PAIRS(u_float, U, float, wide_values, real_values)
-PAIRS(u_double, U, double, wide_values, real_values)
-PAIRS(u_ldouble, U, long double, wide_values, real_values)
-PAIRS(s_u, S, U, wide_values, wide_values)
+PAIRS(u_float, U, float, low_values, real_values)
+PAIRS(u_double, U, double, high_values, real_values)
+PAIRS(u_ldouble, U, long double, high_values, real_values)
+PAIRS(s_u, S, U, low_values, high_values)
 PAIRS(s_int, S, int, wide_values, whole_values)
-PAIRS(u_int, U, int, wide_values, whole_values)
+PAIRS(u_int, U, int, high_values, count_values)
 PAIRS(s_ulong, S, unsigned long, wide_values, whole_values)
-PAIRS(u_ulong, U, unsigned long, wide_values, whole_values)
+PAIRS(u_ulong, U, unsigned long, high_values, whole_values)
 PAIRS(s_bool, S, _Bool, wide_values, whole_values)
-PAIRS(u_schar, U, signed char, wide_values, whole_values)
+PAIRS(u_schar, U, signed char, high_values, count_values)
 
 #define SIGN(NAME, A, B) \
     unsigned long NAME##_shift(int c, A a, B b); \

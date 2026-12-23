@@ -20,7 +20,12 @@ double wide_sink(int tag, double value, int last);
     double NAME##_value(int c, A a, B b) { return (double)(c ? a : b); } \
     float NAME##_float(int c, A a, B b) { return (float)(c ? a : b); } \
     double NAME##_operand(int c, A a, B b, double x) { return x - (c ? a : b) * 2 + (c ? b : a); } \
-    double NAME##_argument(int c, A a, B b) { return wide_sink(1, c ? a : b, 7) + wide_sink(2, !c ? a : b, 9); } \
+    double NAME##_argument(int c, A a, B b) \
+    { \
+        const double first = wide_sink(1, c ? a : b, 7); \
+        const double second = wide_sink(2, !c ? a : b, 9); \
+        return first + second; \
+    } \
     int NAME##_test(int c, A a, B b) { return ((c ? a : b) < 0) + 2 * ((c ? a : b) > 1) + 4 * !(c ? a : b); } \
     int NAME##_type(int c, A a, B b) \
     { \
@@ -77,7 +82,7 @@ unsigned long elvis_int(int i, U u) { return (unsigned long)((i ?: u) >> 70); }
 
 // Constant arms, and arms that are themselves conditionals.
 double constants(int c, S s, U u) { return (c ? s : 0.5) + (c ? 0.25f : u) + (c ? 3 : u) + (c ? -1 : s); }
-double nested(int c, int e, S s, U u, double d, float f) { return (c ? e ? s : f : e ? u : d) - (c ? (e ? f : s) : (e ? s : u)); }
+double nested(int c, int e, S s, U u, double d, float f) { return (c ? e ? s : f : e ? u : d) - (c ? (e ? d : s) : (e ? s : u)); }
 
 // Values wait in registers while the conditional converts an arm, which calls a libgcc function.
 double waiting(int c, long a, long b, double d, S s, U u)
