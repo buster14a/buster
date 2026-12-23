@@ -1,0 +1,61 @@
+# A function sees the names as they are where it stands (C17 6.2.1p7): NAME|EXPECTED|KNOWN|UNIT, where \n is a newline (#6172, #6089). `wf_gates
+# --fixture names` compiles each with clang, buster-wf-cc and buster-wf-opt -O2. EXPECTED is the message of both drivers, or a part of it, where the unit
+# must be refused, and `*` where neither has the check yet. Otherwise it is the program's exit status. KNOWN is as in diag/errors.txt.
+#
+# Declared, completed or defined after the function that needs it. The held-back ones are read only when something names them.
+enum_later|use of undeclared identifier 'A'|cc accepts, opt accepts, #6172|int f(void) { return A; }\nenum { A = 3 };
+typedef_later|use of undeclared identifier 'T'|cc accepts, opt accepts, #6172|int f(void) { return sizeof(T); }\ntypedef int T;
+object_later|use of undeclared identifier 'y'|opt accepts, #6172|int f(void) { return y; }\nint y;
+extern_later|use of undeclared identifier 'y'|opt accepts, #6172|int f(int x) { return x + y; }\nextern int y;
+function_later|call of undeclared function 'g'|cc accepts, opt accepts, #6172|int f(void) { return g(1); }\nint g(int a) { return a; }
+prototype_later|call of undeclared function 'g'|cc accepts, opt accepts, #6172|int f(void) { return g(1); }\nint g(int);
+static_later|call of undeclared function 'g'|cc accepts, opt accepts, #6172|int f(void) { return g(1); }\nstatic int g(int a) { return a; }
+assertion_later|use of undeclared identifier 'A'|cc accepts, opt accepts, #6172|int f(void) { _Static_assert(A == 3, "A"); return 0; }\nenum { A = 3 };
+held_back_enum_later|use of undeclared identifier 'A'|cc accepts, opt accepts, #6172|static inline int f(void) { return A; }\nenum { A = 3 };\nint u(void) { return f(); }
+held_back_object_later|use of undeclared identifier 'y'|cc accepts, opt accepts, #6172|static inline int f(void) { return y; }\nint y = 1;\nint u(void) { return f(); }
+held_back_typedef_later|use of undeclared identifier 'T'|cc accepts, opt accepts, #6172|static inline int f(void) { return sizeof(T); }\ntypedef int T;\nint u(void) { return f(); }
+held_back_recursive|use of undeclared identifier 'A'|cc accepts, opt accepts, #6172|static inline int f(int n) { return n ? f(n - 1) + A : 0; }\nenum { A = 1 };\nint u(void) { return f(2); }
+held_back_parameter|use of undeclared identifier 'A'|cc accepts, opt accepts, #6172|static inline int f(int (*a)[A]) { return sizeof *a; }\nenum { A = 3 };\nint u(void) { return f(0); }
+array_size_later|*|cc accepts, opt accepts, #6172 and #5564|extern int a[];\nint f(void) { return sizeof a; }\nint a[3];
+tentative_size_later|*|cc accepts, opt accepts, #6172 and #5564|int a[];\nint f(void) { return sizeof(a) / sizeof(a[0]); }\nint a[3] = { 1, 2, 3 };
+struct_member_later|*|cc accepts, opt accepts, #6172 and #5564|struct S;\nextern struct S* p;\nint f(void) { return p->a; }\nstruct S { int a; };
+union_member_later|*|cc accepts, opt accepts, #6172 and #5564|union U;\nextern union U* p;\nint f(void) { return p->a; }\nunion U { int a; };
+struct_copy_later|*|cc accepts, opt accepts, #6172 and #5564|struct S;\nextern struct S x, y;\nvoid f(void) { x = y; }\nstruct S { int a; };
+struct_step_later|*|cc accepts, opt accepts, #6172 and #5564|struct S;\nextern struct S* p;\nvoid* f(int i) { return p + i; }\nstruct S { int a; };
+struct_size_later|sizeof or _Alignof of an incomplete struct or union type|cc accepts, opt accepts, #6172|struct S;\nint f(void) { return sizeof(struct S); }\nstruct S { int a; };
+struct_object_later|a variable has an incomplete struct or union type|cc accepts, opt accepts, #6172|struct S;\nint f(void) { struct S s; return 0; }\nstruct S { int a; };
+struct_tag_later|sizeof or _Alignof of an incomplete struct or union type|cc accepts, opt accepts, #6172|int f(void) { return sizeof(struct S); }\nstruct S { int a; };
+enum_tag_later|*|cc accepts, opt accepts, #6172 and #5564|int f(void) { enum E x = 1; return x; }\nenum E { A = 1 };
+held_back_struct_later|*|cc accepts, opt accepts, #6172 and #5564|struct S;\nextern struct S* p;\nstatic inline int f(void) { return p->a; }\nstruct S { int a; };\nint u(void) { return f(); }
+# Valid: what comes later doesn't change what an earlier function means, and a name in a function doesn't change what a prototype, a struct or a held-back
+# function outside means, although those are parsed when something needs them.
+arguments_after|7|opt refuses: too many arguments, #6172|int g();\nint main(void) { return 0 ? g(1, 2) : 7; }\nint g(int x) { return x; }
+few_arguments_after|7|opt refuses: too few arguments, #6172|int g();\nint main(void) { return 0 ? g() : 7; }\nint g(int x) { return x; }
+struct_argument_after|7||struct S { int a[5]; };\nint g();\nstatic int f(struct S s) { return 0 ? g(s) : 7; }\nint g(int x) { return x; }\nint main(void) { struct S s = { { 1 } }; return f(s); }
+declared_in_body|4||static int f(void) { double half(int); return (int)half(9); }\ndouble half(int x) { return x / 2.0; }\nint main(void) { return f(); }
+declared_in_body_for_double|5||static int f(int a) { int twice(double, long); return twice(a, a); }\nint twice(double x, long y) { return (int)(x + x + y); }\nint main(void) { return f(1) + 2; }
+pointer_after|6||int g();\nstatic int f(void) { int (*p)(int) = g; return p(2); }\nint g(int a) { return a * 3; }\nint main(void) { return f(); }
+object_defined_after|5||extern int x;\nstatic int f(void) { return x; }\nint x = 5;\nint main(void) { return f(); }
+static_defined_after|6||static int x;\nstatic int f(void) { return x; }\nstatic int x = 6;\nint main(void) { return f(); }
+array_completed_after|18||extern int a[];\nstatic int f(void) { return a[1]; }\nint a[4] = { 0, 2 };\nstatic int h(void) { return sizeof a; }\nint main(void) { return f() + h(); }
+struct_completed_after|6||struct S;\nstatic int f(struct S* p) { return p != 0; }\nstruct S { int a, b; };\nstatic int h(struct S* p) { return p->b; }\nint main(void) { struct S s = { 1, 5 }; return f(&s) + h(&s); }
+inline_made_external|4||inline int g(void) { return 4; }\nstatic int f(void) { return g(); }\nextern int g(void);\nint main(void) { return f(); }
+recursion|10||static inline int f(int n) { return n ? n + f(n - 1) : 0; }\nint main(void) { return f(4); }
+mutual_recursion|6||static inline int g(int);\nstatic inline int f(int n) { return n ? 1 + g(n - 1) : 0; }\nstatic inline int g(int n) { return n ? 2 + f(n - 1) : 0; }\nint main(void) { return f(4); }
+hides_enumerator|10||enum { A = 2 };\nstatic int f(void) { enum { A = 8 }; return A; }\nint main(void) { return f() + A; }
+hides_tag|11||struct S { char c[3]; };\nstatic int f(void) { struct S { int a[2]; }; return sizeof(struct S); }\nint main(void) { return f() + sizeof(struct S); }
+label_named_later|5||static int f(int n) { x: if (n) { n = 0; goto x; } return 5; }\nint x;\nint main(void) { return f(1); }
+member_named_later|7||struct S { int A; };\nstatic int f(struct S* s) { return s->A; }\nenum { A = 3 };\nint main(void) { struct S s = { 4 }; return f(&s) + A; }
+member_named_as_type|10||struct S { int T; int b; };\ntypedef char T;\nstatic int f(struct S* s) { return s->b; }\nint main(void) { struct S s = { 1, 9 }; return f(&s) + sizeof(T); }
+parameter_named_later|7||static int f(int A) { return A; }\nenum { A = 3 };\nint main(void) { return f(4) + A; }
+parameter_named_as_type|7||static inline int f(int T) { return T; }\ntypedef int T;\nint main(void) { return f(3) + (int)sizeof(T); }
+prototype_named_as_type|6||int h(int T, int b);\ntypedef char T;\nint main(void) { return h(300, 1); }\nint h(int a, int b) { return a == 300 ? 5 + b : 0; }
+prototype_and_local_type|6||typedef int T;\nint h(T);\nstatic int f(void) { typedef char T; return h(300) + (int)sizeof(T); }\nint h(int a) { return a == 300 ? 5 : 0; }\nint main(void) { return f(); }
+prototype_and_local_enum|8||enum { N = 3 };\nint h(char (*)[N]);\nstatic int f(void) { enum { N = 5 }; char a[3]; return h(&a) + N; }\nint h(char (*p)[3]) { return sizeof *p; }\nint main(void) { return f(); }
+struct_and_local_type|5||typedef int T;\nstruct S { T a; };\nstatic int f(void) { typedef char T; struct S s; return sizeof s + sizeof(T); }\nint main(void) { return f(); }
+struct_and_local_enum|8||enum { N = 3 };\nstruct S { char a[N]; };\nstatic int f(void) { enum { N = 5 }; struct S s; return sizeof s + N; }\nint main(void) { return f(); }
+struct_and_local_tag|6||struct R { char c[2]; };\nstruct S { struct R r; };\nstatic int f(void) { struct R { int i; }; struct S s; return sizeof s + sizeof(struct R); }\nint main(void) { return f(); }
+held_back_and_local_type|5||typedef int T;\nstatic inline int g(T a) { return a; }\nstatic int f(void) { typedef char T; return g(300) == 300 ? 4 + (int)sizeof(T) : 0; }\nint main(void) { return f(); }
+held_back_and_local_enum|7||enum { A = 2 };\nstatic inline int g(void) { return A; }\nstatic int f(void) { enum { A = 5 }; return g() + A; }\nint main(void) { return f(); }
+always_inline_and_local_enum|9||enum { A = 2 };\nstatic inline __attribute__((always_inline)) int g(int b) { return A + b; }\nstatic int f(int b) { enum { A = 5 }; return g(1) + A + b; }\nint main(void) { return f(1); }
+always_inline_defined_after|4||static inline __attribute__((always_inline)) int g(int);\nstatic int f(void) { return g(3); }\nstatic inline __attribute__((always_inline)) int g(int a) { return a + 1; }\nint main(void) { return f(); }

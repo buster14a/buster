@@ -199,6 +199,9 @@ Part of [the wavefront guide](wavefront.md).
   there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
   struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
   `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
+- `elvis_wide.c` ([#6111](https://github.com/buster14a/buster/issues/6111)): GNU `a ?: b` with an `__int128`,
+  `long double`, `__float128` or complex `a`, whose result is an address. `wf_lower_cond_gnu_cold` reads `a` once into a
+  slot, tests that copy and gives its address to the join of `c ? a : b`.
 - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
   another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
   is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
