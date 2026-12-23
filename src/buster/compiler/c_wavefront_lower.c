@@ -21570,11 +21570,18 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         osp -= 1u;
                         failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
-                    if (!failed && osp < 32u)
+                    const bool elvis = q + 1u < end && kinds[q + 1u] == WF_TOK_COLON;
+                    if (!failed && osp < 32u && (!elvis || (vsp > 0u && vsp < 32u)))
                     {
-                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)WF_FLOAT_OP_Q, .prec = 0u };
+                        if (elvis)
+                        {
+                            // GNU C's `c ?: b` is `c ? c : b` (#6101).
+                            vals[vsp] = vals[vsp - 1u];
+                            vsp += 1u;
+                        }
+                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)(elvis ? WF_FLOAT_OP_C : WF_FLOAT_OP_Q), .prec = 0u };
                         osp += 1u;
-                        q += 1u;
+                        q += elvis ? 2u : 1u;
                         expect_term = true;
                     }
                     else
@@ -21849,6 +21856,7 @@ typedef struct WfAcCtx
     bool ptr_target;
     bool saw_addr;
     bool bad;
+    bool too_deep; // more values or operators than the stacks hold
 } WfAcCtx;
 
 static inline WfAcVal wf_ac_int(int64_t v, uint32_t cls)
@@ -22288,7 +22296,7 @@ enum
 };
 
 // Stack capacity of wf_eval_global_addr_cold; a deeper initializer fails the unit.
-#define BUSTER_WF_AC_STACK 64u
+#define BUSTER_WF_AC_STACK 256u
 // Precedence of `?:` and of prefix operators.
 #define BUSTER_WF_AC_PREC_TERN 1u
 #define BUSTER_WF_AC_PREC_UNARY 12u
@@ -22346,6 +22354,7 @@ static void wf_ac_push_val_cold(WfAcCtx* c, WfAcStacks* s, WfAcVal v)
     }
     else
     {
+        c->too_deep = true;
         wf_ac_syntax_cold(c, "initializer element nested too deeply");
     }
 }
@@ -22381,6 +22390,7 @@ static void wf_ac_push_op_cold(WfAcCtx* c, WfAcStacks* s, uint32_t kind, uint32_
     }
     else
     {
+        c->too_deep = true;
         wf_ac_syntax_cold(c, "initializer element nested too deeply");
     }
 }
@@ -22806,8 +22816,14 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
         {
             wf_ac_reduce_above_cold(eng, c, &s, BUSTER_WF_AC_PREC_TERN);
             const bool take = s.vsp > 0u && wf_ac_truth_cold(c, wf_ac_rvalue_cold(eng, c, s.vals[s.vsp - 1u]));
-            wf_ac_push_op_cold(c, &s, WF_AC_OP_QUESTION, take ? 1u : 0u, BUSTER_WF_AC_PREC_TERN, !take);
-            c->p += 1u;
+            const bool elvis = c->p + 1u < c->limit && kinds[c->p + 1u] == WF_TOK_COLON;
+            if (elvis && s.vsp > 0u)
+            {
+                // GNU C's `c ?: b` is `c ? c : b` (#6101).
+                wf_ac_push_val_cold(c, &s, s.vals[s.vsp - 1u]);
+            }
+            wf_ac_push_op_cold(c, &s, elvis ? WF_AC_OP_COLON : WF_AC_OP_QUESTION, take ? 1u : 0u, BUSTER_WF_AC_PREC_TERN, elvis ? take : !take);
+            c->p += elvis ? 2u : 1u;
             expect = true;
         }
         else if (k == WF_TOK_COLON)
@@ -23013,7 +23029,8 @@ static bool wf_eval_global_addr_cold(
     }
     // An integer expression this evaluator folds whole is stored here too, saving the integer path a second parse.
     // One with a string literal and a floating operand is the floating path's.
-    const bool handled = c.saw_addr || !c.bad ||
+    // One nested too deeply here is refused, since what was not read may be an address, which that path would read as 0.
+    const bool handled = c.saw_addr || !c.bad || c.too_deep ||
                          (c.str_e != 0u && !wf_expr_has_float_cold(eng, saved_p, wf_float_init_expr_end_cold(eng, saved_p, limit)));
     wf_ac_drop_strings_cold(eng, &c, r);
     if (handled)
@@ -23394,8 +23411,8 @@ static bool wf_eval_global_scalar_cold(
                         }
                         else
                         {
-                            // The integer evaluator takes what the address evaluator above declines: a cast to
-                            // __int128 and deeper nesting. A value it did not read the whole expression for is what
+                            // The integer evaluator takes what the address evaluator above declines, as a cast to
+                            // __int128. A value it did not read the whole expression for is what
                             // came before the token it can't read, or 0 (#5979).
                             uint8_t cls = 0u;
                             const int64_t val = wf_eval_const_expr_typed_cold(eng, saved_p, end, &p, &cls);
