@@ -1,0 +1,1662 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Holds buster-wf-cxx's text stage against clang (#6135): the tokens of C++ units after preprocessing.
+//
+//   wf_cxx_check --unit CXX CLANG [FLAG...] FILE    one unit under one set of flags
+//   wf_cxx_check --fixtures CXX CLANG DIR           every .cpp file in DIR, in each dialect its first line names
+//   wf_cxx_check --places CXX CLANG                 every spelling of cxx_spellings in every place of cxx_places
+//   wf_cxx_check --generate CXX CLANG SEED COUNT     random units of literals, comments, macros and skipped groups
+//   wf_cxx_check --facts CXX CLANG                  the tables of keywords, predefined macros and feature answers
+//   wf_cxx_check --self-test                        planted differences must be found
+//
+// CLANG is a clang that takes --driver-mode=g++. Its side of a small unit is the list of tokens that -dump-tokens writes;
+// that takes 9 s for one of LLVM's sources, so --unit reads the text of `clang -E -P` instead. (That text isn't exact: it has
+// `bR"(z)"` for the tokens `b` and `R"(z)"`.) A lexer in this file, a byte at a time, prints either in the form of
+// buster-wf-cxx --tokens (wf_cxx_print.c), and the two sides have to be equal. Numbers are read with strtod and its like. A
+// string keeps its spelling, a raw one included. #pragma lines are left out on both sides. The tool's lexer sorts words by
+// cxx_words.h, whose rows --facts checks with clang's own tokens.
+//
+// One difference is accepted in --unit, and counted: __LINE__ in a macro call over several lines is the call's first line
+// to the engine and to gcc, and its last to clang. The number may end a name that a macro pasted.
+//
+// Layout: text; processes; the lexer of clang's text; comparing a unit; the modes; main.
+#define _GNU_SOURCE
+#include <buster/compiler/cxx_clang_facts.h>
+#include <buster/compiler/cxx_words.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <float.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define BUSTER_CHECK_MAX_ARGS 1024u
+#define BUSTER_CHECK_MAX_JOBS 64u
+#define BUSTER_CHECK_CONTEXT 6u
+#define BUSTER_CHECK_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+
+static const char* const check_dialects[CXX_DIALECT_COUNT] = {
+    "c++11", "gnu++11", "c++14", "gnu++14", "c++17", "gnu++17", "c++20", "gnu++20", "c++23", "gnu++23", "c++26", "gnu++26",
+};
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+typedef struct CheckText CheckText;
+struct CheckText
+{
+    char* bytes; // followed by 64 zeros
+    size_t count;
+    size_t capacity;
+};
+
+static void check_die(const char* what)
+{
+    fprintf(stderr, "wf_cxx_check: %s\n", what);
+    exit(2);
+}
+
+static void check_reserve(CheckText* t, size_t more)
+{
+    if (t->count + more + 64u > t->capacity)
+    {
+        t->capacity = (t->count + more + 64u) * 2u;
+        t->bytes = realloc(t->bytes, t->capacity);
+        if (t->bytes == NULL)
+        {
+            check_die("out of memory");
+        }
+    }
+    memset(t->bytes + t->count + more, 0, 64u);
+}
+
+static void check_put(CheckText* t, const char* bytes, size_t n)
+{
+    check_reserve(t, n);
+    memcpy(t->bytes + t->count, bytes, n);
+    t->count += n;
+}
+
+__attribute__((format(printf, 2, 3))) static void check_printf(CheckText* t, const char* format, ...)
+{
+    char line[4096];
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= sizeof(line))
+    {
+        check_die("a line is too long");
+    }
+    check_put(t, line, (size_t)n);
+}
+
+// As cxx_print_text writes a spelling.
+static void check_put_escaped(CheckText* t, const char* bytes, size_t n)
+{
+    for (size_t i = 0u; i < n; i += 1u)
+    {
+        const uint8_t c = (uint8_t)bytes[i];
+        if (c == '\\')
+        {
+            check_put(t, "\\\\", 2u);
+        }
+        else if (c >= 0x20u && c < 0x7fu)
+        {
+            check_put(t, bytes + i, 1u);
+        }
+        else
+        {
+            check_printf(t, "\\x%02x", c);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+// ---------------------------------------------------------------------------
+
+// Runs args and gives its standard output, or its standard error with `errors`; the other goes to /dev/null. Returns its
+// exit status, or 1000 and its signal's number.
+static int check_run(const char* const* args, CheckText* out, bool errors)
+{
+    int fds[2];
+    if (pipe(fds) != 0)
+    {
+        check_die("no pipe");
+    }
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const int null = open("/dev/null", O_WRONLY);
+        (void)dup2(errors ? null : fds[1], 1);
+        (void)dup2(errors ? fds[1] : null, 2);
+        (void)close(fds[0]);
+        (void)alarm(100u);
+        execvp(args[0], (char* const*)(uintptr_t)args);
+        _exit(127);
+    }
+    (void)close(fds[1]);
+    bool open = true;
+    while (open)
+    {
+        check_reserve(out, 1u << 16);
+        const ssize_t n = read(fds[0], out->bytes + out->count, 1u << 16);
+        open = n > 0 || (n < 0 && errno == EINTR);
+        out->count += n > 0 ? (size_t)n : 0u;
+    }
+    (void)close(fds[0]);
+    check_reserve(out, 0u);
+    int status = 0;
+    while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
+    {
+    }
+    return pid <= 0 ? 999 : (WIFEXITED(status) ? WEXITSTATUS(status) : 1000 + WTERMSIG(status));
+}
+
+typedef struct CheckArgs CheckArgs;
+struct CheckArgs
+{
+    const char* list[BUSTER_CHECK_MAX_ARGS + 1u];
+    uint32_t count;
+};
+
+static void check_arg(CheckArgs* args, const char* arg)
+{
+    if (args->count >= BUSTER_CHECK_MAX_ARGS)
+    {
+        check_die("too many arguments");
+    }
+    args->list[args->count] = arg;
+    args->count += 1u;
+    args->list[args->count] = NULL;
+}
+
+// ---------------------------------------------------------------------------
+// The lexer of clang's text
+// ---------------------------------------------------------------------------
+
+static bool check_word_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || (uint8_t)c >= 0x80u;
+}
+
+static bool check_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static size_t check_word_length(const char* s)
+{
+    size_t n = 0u;
+    while (check_word_char(s[n]))
+    {
+        n += 1u;
+    }
+    return n;
+}
+
+// The length of the suffix at s behind a literal: [lex.ext]'s with a `_`, or for a string one of the library's.
+static size_t check_suffix(const char* s, bool string, uint32_t dialect)
+{
+    static const char* const standard[] = { "h", "min", "s", "ms", "us", "ns", "il", "i", "if", "sv", "d", "y" };
+    const size_t n = check_word_length(s);
+    const uint32_t count = !string || dialect < CXX_DIALECT_14 ? 0u : (dialect >= CXX_DIALECT_20 ? 12u : 10u);
+    bool ours = n != 0u && s[0] == '_';
+    for (uint32_t i = 0u; i < count && n != 0u; i += 1u)
+    {
+        ours = ours || (strlen(standard[i]) == n && memcmp(standard[i], s, n) == 0);
+    }
+    return ours ? n : 0u;
+}
+
+// The type of an integer constant ([lex.icon], table 8) of a 64-bit `long`.
+static const char* check_integer_type(uint64_t value, bool decimal, bool is_unsigned, uint32_t longs)
+{
+    const char* type = "unsigned long long";
+    if (longs == 0u && !is_unsigned && value <= INT32_MAX)
+    {
+        type = "int";
+    }
+    else if (longs == 0u && (is_unsigned || !decimal) && value <= UINT32_MAX)
+    {
+        type = "unsigned int";
+    }
+    else if (!is_unsigned && value <= INT64_MAX)
+    {
+        type = longs == 2u ? "long long" : "long";
+    }
+    else if (longs != 2u && (is_unsigned || !decimal))
+    {
+        type = "unsigned long";
+    }
+    return type;
+}
+
+// Prints the pp-number s[0, n).
+static void check_number(CheckText* out, const char* s, size_t n)
+{
+    char plain[1100];
+    size_t m = 0u;
+    bool floating = false;
+    const bool hex = n > 1u && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    for (size_t i = 0u; i < n && m + 1u < sizeof(plain); i += 1u)
+    {
+        const char c = s[i];
+        if (c != '\'')
+        {
+            plain[m] = c;
+            m += 1u;
+        }
+        floating = floating || c == '.' || (hex ? (c == 'p' || c == 'P') : (c == 'e' || c == 'E'));
+    }
+    plain[m] = '\0';
+    bool known = false;
+    if (floating)
+    {
+        char* end = NULL;
+        const long double extended = strtold(plain, &end);
+        const char suffix = *end;
+        const bool one = suffix != '\0' && end[1] == '\0';
+        if (suffix == '\0')
+        {
+            const double value = strtod(plain, NULL);
+            uint64_t bits = 0u;
+            memcpy(&bits, &value, sizeof(value));
+            check_printf(out, "float %llx double", (unsigned long long)bits);
+            known = true;
+        }
+        else if (one && (suffix == 'f' || suffix == 'F'))
+        {
+            const float value = strtof(plain, NULL);
+            uint32_t bits = 0u;
+            memcpy(&bits, &value, sizeof(value));
+            check_printf(out, "float %x float", bits);
+            known = true;
+        }
+        else if (one && (suffix == 'l' || suffix == 'L'))
+        {
+            uint64_t low = 0u;
+            uint16_t high = 0u;
+            memcpy(&low, &extended, 8u);
+            memcpy(&high, (const char*)&extended + 8, 2u);
+            check_printf(out, "float %04x%016llx long double", high, (unsigned long long)low);
+            known = true;
+        }
+        else if (one && (suffix == 'q' || suffix == 'Q'))
+        {
+            check_printf(out, "float ? __float128");
+            known = true;
+        }
+    }
+    else
+    {
+        size_t digits = m;
+        uint32_t longs = 0u;
+        bool is_unsigned = false;
+        while (digits > 1u && (plain[digits - 1u] == 'u' || plain[digits - 1u] == 'U' || plain[digits - 1u] == 'l' || plain[digits - 1u] == 'L'))
+        {
+            digits -= 1u;
+            longs += plain[digits] == 'l' || plain[digits] == 'L' ? 1u : 0u;
+            is_unsigned = is_unsigned || plain[digits] == 'u' || plain[digits] == 'U';
+        }
+        plain[digits] = '\0';
+        const bool binary = plain[0] == '0' && (plain[1] == 'b' || plain[1] == 'B');
+        const int radix = hex ? 16 : (binary ? 2 : (plain[0] == '0' ? 8 : 10));
+        const char* const first = plain + (hex || binary ? 2 : 0);
+        char* end = NULL;
+        errno = 0;
+        const unsigned long long value = strtoull(first, &end, radix);
+        if (*end == '\0' && end != first && errno == 0)
+        {
+            check_printf(out, "int %llu %s", value, check_integer_type(value, radix == 10, is_unsigned, longs));
+            known = true;
+        }
+    }
+    if (!known)
+    {
+        check_printf(out, "number ");
+        check_put_escaped(out, s, n);
+    }
+}
+
+// Prints the character constant s[0, n), which starts at its quote unless `prefix`.
+static void check_character(CheckText* out, const char* s, size_t n, bool prefix)
+{
+    static const char escapes[] = "n\nt\tr\ra\ab\bf\fv\ve\033E\033\\\\''\"\"??0\0";
+    int value = -1;
+    if (!prefix && n == 3u && s[1] != '\\' && (uint8_t)s[1] < 0x80u)
+    {
+        value = s[1];
+    }
+    else if (!prefix && n == 4u && s[1] == '\\')
+    {
+        for (size_t i = 0u; i + 1u < sizeof(escapes) - 1u; i += 2u)
+        {
+            value = escapes[i] == s[2] ? (uint8_t)escapes[i + 1u] : value;
+        }
+    }
+    if (value >= 0)
+    {
+        check_printf(out, "char %d", value);
+    }
+    else
+    {
+        check_printf(out, "chars ");
+        check_put_escaped(out, s, n);
+    }
+}
+
+// Cuts clang's text into tokens and prints them, the brackets with their partners' places. False when one has none.
+static bool check_lex(const CheckText* in, uint32_t dialect, CheckText* out)
+{
+    static const char* const punctuators[] = {
+        "<=>", "->*", "...", "<<=", ">>=", "::", ".*", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+        "(", ")", "{", "}", "[", "]", ";", ",", ":", "?", ".", "~", "=", "+", "-", "*", "/", "%", "&", "|", "^", "!", "<", ">",
+    };
+    static const char* const digraphs[] = { "<%", "{", "%>", "}", "<:", "[", ":>", "]" };
+    const char* s = in->bytes;
+    const char* const end = s + in->count;
+    typedef struct
+    {
+        size_t line; // where the opener's number goes in `out`
+        uint32_t place;
+        char kind;
+    } Open;
+    Open* stack = calloc(1u << 16, sizeof(Open));
+    uint32_t depth = 0u;
+    uint32_t place = 0u;
+    bool ok = stack != NULL;
+    bool line_start = true;
+    // A bracket's partner is printed as ten digits, so that an opener's can be filled in later; check_same skips the zeros.
+    while (ok && s < end)
+    {
+        const char c = *s;
+        if (c == '\n' || c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v')
+        {
+            line_start = c == '\n' || (line_start && c != '\n');
+            s += 1;
+            continue;
+        }
+        if (line_start && c == '#')
+        {
+            while (s < end && *s != '\n')
+            {
+                s += 1;
+            }
+            continue;
+        }
+        line_start = false;
+        size_t n = 0u;
+        const size_t word = check_digit(c) ? 0u : check_word_length(s);
+        const char quote = s[word];
+        const bool encoding = word == 0u || (word == 1u && (c == 'L' || c == 'u' || c == 'U')) || (word == 2u && c == 'u' && s[1] == '8');
+        const bool raw = quote == '"' && word != 0u && s[word - 1u] == 'R' && (word == 1u || (word == 2u && (c == 'L' || c == 'u' || c == 'U')) || (word == 3u && c == 'u' && s[1] == '8'));
+        if (raw)
+        {
+            const char* const mark = s + word + 1u;
+            const char* const open = memchr(mark, '(', (size_t)(end - mark));
+            const size_t mark_length = open != NULL ? (size_t)(open - mark) : 0u;
+            const char* close = open;
+            bool found = false;
+            while (close != NULL && !found)
+            {
+                close = memchr(close + 1, ')', (size_t)(end - close - 1));
+                found = close != NULL && memcmp(close + 1, mark, mark_length) == 0 && close[1u + mark_length] == '"';
+            }
+            ok = found;
+            n = found ? (size_t)(close - s) + mark_length + 2u : 1u;
+            n += check_suffix(s + n, true, dialect);
+            check_printf(out, "string ");
+            check_put_escaped(out, s, n);
+        }
+        else if ((quote == '"' || quote == '\'') && encoding)
+        {
+            n = word + 1u;
+            while (s + n < end && s[n] != quote)
+            {
+                n += s[n] == '\\' ? 2u : 1u;
+            }
+            n += 1u;
+            n += check_suffix(s + n, quote == '"', dialect);
+            if (quote == '"')
+            {
+                check_printf(out, "string ");
+                check_put_escaped(out, s, n);
+            }
+            else
+            {
+                check_character(out, s, n, word != 0u);
+            }
+        }
+        else if (word != 0u)
+        {
+            n = word;
+            bool keyword = false;
+            uint8_t kind = 0u;
+            for (uint32_t i = 0u; i < BUSTER_CXX_WORD_COUNT && !keyword; i += 1u)
+            {
+                keyword = strlen(cxx_words[i].text) == n && memcmp(cxx_words[i].text, s, n) == 0 && ((cxx_words[i].dialects >> dialect) & 1u) != 0u;
+                kind = cxx_words[i].kind;
+            }
+            // A type trait without a `(` is a name (cxx_tape.c).
+            keyword = keyword && !((kind == CXX_TOK_TRAIT || kind == CXX_TOK_TRANSFORM) && s[n + strspn(s + n, " \t\r\n")] != '(');
+            static const char* const operators[] = { "&&", "||", "!", "^", "&", "|", "~", "&=", "|=", "^=", "!=" };
+            if (keyword && kind >= CXX_TOK_ALT_FIRST && kind <= CXX_TOK_ALT_LAST)
+            {
+                check_printf(out, "punct %s", operators[kind - CXX_TOK_ALT_FIRST]);
+            }
+            else
+            {
+                check_printf(out, keyword ? "word " : "name ");
+                check_put_escaped(out, s, n);
+            }
+        }
+        else if (check_digit(c) || (c == '.' && check_digit(s[1])))
+        {
+            n = 1u;
+            while (check_word_char(s[n]) || s[n] == '.' || ((s[n] == '+' || s[n] == '-') && strchr("eEpP", s[n - 1u]) != NULL) || (s[n] == '\'' && check_word_char(s[n + 1u])))
+            {
+                n += 1u;
+            }
+            check_number(out, s, n);
+        }
+        else
+        {
+            const char* text = NULL;
+            const bool alone = c == '<' && s[1] == ':' && s[2] == ':' && s[3] != ':' && s[3] != '>';
+            for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(digraphs) && text == NULL && !alone; i += 2u)
+            {
+                if (strncmp(s, digraphs[i], 2u) == 0)
+                {
+                    text = digraphs[i + 1u];
+                    n = 2u;
+                }
+            }
+            for (uint32_t i = dialect >= CXX_DIALECT_20 ? 0u : 1u; i < BUSTER_CHECK_COUNT(punctuators) && text == NULL; i += 1u)
+            {
+                const size_t length = strlen(punctuators[i]);
+                if (strncmp(s, punctuators[i], length) == 0)
+                {
+                    text = punctuators[i];
+                    n = length;
+                }
+            }
+            ok = text != NULL;
+            check_printf(out, "punct %s", ok ? text : "?");
+            n = ok ? n : 1u;
+            const char* const brackets = "(){}[]";
+            const char* const bracket = ok && text[1] == '\0' ? strchr(brackets, text[0]) : NULL;
+            if (bracket != NULL && ((bracket - brackets) & 1) == 0)
+            {
+                ok = depth < (1u << 16);
+                if (ok)
+                {
+                    check_printf(out, " ");
+                    stack[depth] = (Open){ .line = out->count, .place = place, .kind = bracket[1] };
+                    depth += 1u;
+                    check_printf(out, "%010u", place);
+                }
+            }
+            else if (bracket != NULL)
+            {
+                ok = depth != 0u && stack[depth - 1u].kind == text[0];
+                if (ok)
+                {
+                    depth -= 1u;
+                    check_printf(out, " %010u", stack[depth].place);
+                    char digits[11];
+                    (void)snprintf(digits, sizeof(digits), "%010u", place);
+                    memcpy(out->bytes + stack[depth].line, digits, 10u);
+                }
+            }
+        }
+        check_put(out, "\n", 1u);
+        s += n;
+        place += 1u;
+    }
+    free(stack);
+    return ok && depth == 0u;
+}
+
+// Writes the tokens of clang's dump, each on lines of its own as it is spelled. One is a line
+//   KIND 'SPELLING' Loc=<PLACE> FLAGS
+// whose spelling is escaped and whose flags may end with [UnClean='...'], which has the source's own line ends. clang leaves
+// the splice in a `.*` that has one. False when a line has another form.
+static bool check_undump(const CheckText* dump, CheckText* out)
+{
+    const char* p = dump->bytes;
+    const char* const end = p + dump->count;
+    bool ok = true;
+    while (ok && p < end)
+    {
+        const char* const open = strchr(p, '\'');
+        const char* close = open;
+        const char* place = NULL;
+        while (close != NULL && place == NULL)
+        {
+            close = strchr(close + 1, '\'');
+            const char* const next = close != NULL ? close + 1 + strspn(close + 1, " ") : NULL;
+            place = next != NULL && next > close + 1 && strncmp(next, "Loc=<", 5u) == 0 ? next : NULL;
+        }
+        ok = place != NULL;
+        const bool member = ok && strncmp(p, "periodstar ", 11u) == 0;
+        if (member)
+        {
+            check_put(out, ".*", 2u);
+        }
+        for (const char* s = ok ? open + 1 : close; ok && !member && s < close; s += 1)
+        {
+            char c = *s;
+            if (c == '\\')
+            {
+                s += 1;
+                const bool octal = check_digit(s[0]);
+                c = octal ? (char)((s[0] - '0') * 64 + (s[1] - '0') * 8 + (s[2] - '0')) : (*s == 'n' ? '\n' : (*s == 't' ? '\t' : *s));
+                s += octal ? 2 : 0;
+            }
+            check_put(out, &c, 1u);
+        }
+        check_put(out, "\n", 1u);
+        const char* line = ok ? strchr(place, '\n') : NULL;
+        const char* const unclean = ok ? strstr(place, " [UnClean='") : NULL;
+        if (unclean != NULL && line != NULL && unclean < line)
+        {
+            const char* const last = strstr(unclean, "']\n");
+            line = last != NULL ? last + 2 : NULL;
+        }
+        p = line != NULL ? line + 1 : end;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Comparing a unit
+// ---------------------------------------------------------------------------
+
+// The next line of *io, which it steps over; pragma lines are skipped. Returns its length.
+static size_t check_line(const char** io, const char* end, const char** out_line)
+{
+    size_t n = 0u;
+    bool pragma = true;
+    while (pragma)
+    {
+        *out_line = *io;
+        const char* const stop = *io < end ? memchr(*io, '\n', (size_t)(end - *io)) : NULL;
+        n = stop != NULL ? (size_t)(stop - *io) : (size_t)(end - *io);
+        *io = stop != NULL ? stop + 1 : end;
+        pragma = n >= 7u && memcmp(*out_line, "pragma ", 7u) == 0;
+    }
+    return n;
+}
+
+// Whether two lines are the same token. A bracket's partner is compared without its leading zeros and, when our side has
+// pragmas in it, not at all.
+static bool check_same(const char* a, size_t an, const char* b, size_t bn, bool places)
+{
+    bool same = an == bn && memcmp(a, b, an) == 0;
+    if (!same && an > 8u && bn > 8u && memcmp(a, "punct ", 6u) == 0 && a[7] == ' ' && memcmp(a, b, 8u) == 0)
+    {
+        same = !places || strtoul(a + 8, NULL, 10) == strtoul(b + 8, NULL, 10);
+    }
+    return same;
+}
+
+// Whether two lines are `int N int`, or a name that ends in N, with N some lines before M (the head of the file).
+static bool check_line_number(const char* a, const char* b)
+{
+    unsigned long n = 0u;
+    unsigned long m = 0u;
+    int an = 0;
+    int bn = 0;
+    if (strncmp(a, "name ", 5u) == 0)
+    {
+        const size_t digits = strspn(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ ");
+        size_t from = digits;
+        while (from > 6u && a[from - 1u] >= '0' && a[from - 1u] <= '9')
+        {
+            from -= 1u;
+        }
+        const bool same = from < digits && strncmp(a, b, from) == 0;
+        an = same && sscanf(a + from, "%lu%n", &n, &an) == 1 ? an + (int)from : 0;
+        bn = same && sscanf(b + from, "%lu%n", &m, &bn) == 1 ? bn + (int)from : 0;
+    }
+    else
+    {
+        an = sscanf(a, "int %lu int%n", &n, &an) == 1 ? an : 0;
+        bn = sscanf(b, "int %lu int%n", &m, &bn) == 1 ? bn : 0;
+    }
+    return an != 0 && bn != 0 && a[an] == '\n' && b[bn] == '\n' && n < m && m - n < 64u;
+}
+
+// Compares our tokens with clang's; on a difference it says where, with the tokens before and after it. `lines` counts the
+// line numbers that differ and accepts them; NULL accepts none.
+static bool check_compare(const char* name, const CheckText* ours, const CheckText* theirs, FILE* report, uint32_t* out_count, uint32_t* lines)
+{
+    const char* a = ours->bytes;
+    const char* b = theirs->bytes;
+    const char* const a_end = a + ours->count;
+    const char* const b_end = b + theirs->count;
+    const bool places = memmem(ours->bytes, ours->count, "\npragma ", 8u) == NULL && strncmp(ours->bytes, "pragma ", 7u) != 0;
+    const char* recent[BUSTER_CHECK_CONTEXT] = { 0 };
+    uint32_t count = 0u;
+    bool same = true;
+    while (same && (a < a_end || b < b_end))
+    {
+        const char* la = NULL;
+        const char* lb = NULL;
+        const char* const from = a;
+        const size_t an = check_line(&a, a_end, &la);
+        const size_t bn = check_line(&b, b_end, &lb);
+        same = check_same(la, an, lb, bn, places);
+        if (!same && lines != NULL && check_line_number(la, lb))
+        {
+            *lines += 1u;
+            same = true;
+        }
+        if (same)
+        {
+            recent[count % BUSTER_CHECK_CONTEXT] = la;
+            count += an != 0u ? 1u : 0u;
+        }
+        else
+        {
+            fprintf(report, "%s: token %u differs\n", name, count);
+            for (uint32_t i = 0u; i < BUSTER_CHECK_CONTEXT; i += 1u)
+            {
+                const char* const line = recent[(count + i) % BUSTER_CHECK_CONTEXT];
+                if (line != NULL)
+                {
+                    fprintf(report, "      %.*s\n", (int)strcspn(line, "\n"), line);
+                }
+            }
+            fprintf(report, "  ours  %.*s\n  clang %.*s\n", (int)an, la, (int)bn, lb);
+            const char* next = a;
+            for (uint32_t i = 0u; i < 3u && next < a_end; i += 1u)
+            {
+                const char* line = NULL;
+                const size_t n = check_line(&next, a_end, &line);
+                fprintf(report, "      %.*s\n", (int)n, line);
+            }
+            BUSTER_UNUSED(from);
+        }
+    }
+    *out_count = count;
+    return same;
+}
+
+typedef enum CheckResult
+{
+    CHECK_DIFFERENT,
+    CHECK_EQUAL,
+    CHECK_REFUSED, // by both compilers
+} CheckResult;
+
+// Runs both compilers on `file` with `flags` and compares: clang's printed text, or its dump.
+static CheckResult check_unit(const char* cxx, const char* clang, const char* file, const CheckArgs* flags, uint32_t dialect, bool printed, FILE* report, uint32_t* out_count, uint32_t* out_lines)
+{
+    // The engine has the pinned clang's version, and CLANG may be another build.
+    static const char* const version[] = { "-D__clang_version__=\"\"", "-D__VERSION__=\"\"", "-D__clang_patchlevel__=0" };
+    char standard[32];
+    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[dialect]);
+    CheckArgs ours = { 0 };
+    check_arg(&ours, cxx);
+    check_arg(&ours, standard);
+    check_arg(&ours, "--tokens");
+    CheckArgs theirs = { 0 };
+    check_arg(&theirs, clang);
+    check_arg(&theirs, "--driver-mode=g++");
+    check_arg(&theirs, standard);
+    check_arg(&theirs, "-x");
+    check_arg(&theirs, "c++");
+    check_arg(&theirs, printed ? "-E" : "-fsyntax-only");
+    check_arg(&theirs, printed ? "-P" : "-Xclang");
+    check_arg(&theirs, printed ? "-w" : "-dump-tokens");
+    check_arg(&theirs, "-Wno-everything");          // with it, "a"b is two tokens, as here; X2's checks have to refuse it
+    check_arg(&theirs, "-Werror=invalid-pp-token"); // a quote left open, which its lexer only warns about
+    for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(version); i += 1u)
+    {
+        check_arg(&ours, version[i]);
+        check_arg(&theirs, version[i]);
+    }
+    for (uint32_t i = 0u; i < flags->count; i += 1u)
+    {
+        check_arg(&ours, flags->list[i]);
+        check_arg(&theirs, flags->list[i]);
+    }
+    check_arg(&ours, file);
+    check_arg(&theirs, file);
+    CheckText a = { 0 };
+    CheckText b = { 0 };
+    CheckText plain = { 0 };
+    CheckText lexed = { 0 };
+    char name[512];
+    (void)snprintf(name, sizeof(name), "%s (%s)", file, check_dialects[dialect]);
+    const int our_status = check_run(ours.list, &a, false);
+    const int their_status = check_run(theirs.list, &b, !printed);
+    *out_count = 0u;
+    CheckResult result = CHECK_DIFFERENT;
+    if (their_status == 1 && our_status == 1)
+    {
+        result = CHECK_REFUSED;
+    }
+    else if (their_status != 0 || our_status != 0)
+    {
+        fprintf(report, "%s: ours exits with %d, clang with %d\n", name, our_status, their_status);
+    }
+    else if (!(printed || check_undump(&b, &plain)) || !check_lex(printed ? &b : &plain, dialect, &lexed))
+    {
+        fprintf(report, "%s: this tool can't read clang's text\n", name);
+    }
+    else if (check_compare(name, &a, &lexed, report, out_count, printed ? out_lines : NULL))
+    {
+        result = CHECK_EQUAL;
+    }
+    free(a.bytes);
+    free(b.bytes);
+    free(plain.bytes);
+    free(lexed.bytes);
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Work in parallel
+// ---------------------------------------------------------------------------
+
+typedef struct CheckContext CheckContext;
+struct CheckContext
+{
+    const char* cxx;
+    const char* clang;
+    const char* directory; // of the fixtures, or a temporary one for generated units
+    uint64_t seed;
+};
+
+// One item. It writes about a difference to `report`.
+typedef CheckResult (*CheckItem)(const CheckContext* context, uint32_t item, FILE* report);
+
+typedef struct CheckTotals CheckTotals;
+struct CheckTotals
+{
+    uint32_t failed;
+    uint32_t refused;
+};
+
+// Runs `count` items on as many processes as this one may use CPUs.
+static CheckTotals check_all(const CheckContext* context, uint32_t count, CheckItem run)
+{
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    (void)sched_getaffinity(0, sizeof(cpus), &cpus);
+    const uint32_t available = (uint32_t)CPU_COUNT(&cpus);
+    const uint32_t jobs = available < 1u ? 1u : (available > BUSTER_CHECK_MAX_JOBS ? BUSTER_CHECK_MAX_JOBS : available);
+    pid_t pids[BUSTER_CHECK_MAX_JOBS] = { 0 };
+    int results[2];
+    if (pipe(results) != 0)
+    {
+        check_die("no pipe");
+    }
+    for (uint32_t j = 0u; j < jobs; j += 1u)
+    {
+        pids[j] = fork();
+        if (pids[j] == 0)
+        {
+            char* text = NULL;
+            size_t size = 0u;
+            FILE* const report = open_memstream(&text, &size);
+            CheckTotals mine = { 0 };
+            for (uint32_t i = j; i < count && report != NULL; i += jobs)
+            {
+                const CheckResult result = run(context, i, report);
+                mine.failed += result == CHECK_DIFFERENT ? 1u : 0u;
+                mine.refused += result == CHECK_REFUSED ? 1u : 0u;
+            }
+            (void)fclose(report);
+            size_t done = 0u;
+            while (done < size && size < (1u << 22))
+            {
+                const ssize_t n = write(1, text + done, size - done);
+                done = n > 0 ? done + (size_t)n : size;
+            }
+            (void)!write(results[1], &mine, sizeof(mine));
+            _exit(0);
+        }
+    }
+    CheckTotals total = { 0 };
+    for (uint32_t j = 0u; j < jobs; j += 1u)
+    {
+        int status = 0;
+        CheckTotals part = { 0 };
+        const bool ended = pids[j] > 0 && waitpid(pids[j], &status, 0) == pids[j] && status == 0 && read(results[0], &part, sizeof(part)) == (ssize_t)sizeof(part);
+        total.failed += ended ? part.failed : 1u;
+        total.refused += ended ? part.refused : 0u;
+    }
+    (void)close(results[0]);
+    (void)close(results[1]);
+    return total;
+}
+
+// For a unit that is right: a refusal is a failure too.
+static CheckResult check_accepted(CheckResult result, const char* name, FILE* report)
+{
+    if (result == CHECK_REFUSED)
+    {
+        fprintf(report, "%s: both compilers refuse it\n", name);
+    }
+    return result == CHECK_EQUAL ? CHECK_EQUAL : CHECK_DIFFERENT;
+}
+
+static void check_write_file(const char* path, const CheckText* text)
+{
+    FILE* const file = fopen(path, "wb");
+    if (file == NULL || fwrite(text->bytes, 1u, text->count, file) != text->count || fclose(file) != 0)
+    {
+        check_die("a unit can't be written");
+    }
+}
+
+// Compares a generated unit, whose text it prints too when the compilers differ, and removes its file.
+static CheckResult check_generated(const CheckContext* context, const char* name, const CheckText* text, uint32_t dialect, FILE* report)
+{
+    char path[1024];
+    (void)snprintf(path, sizeof(path), "%s/%s-%s.cpp", context->directory, name, check_dialects[dialect]);
+    check_write_file(path, text);
+    const CheckArgs none = { 0 };
+    uint32_t count = 0u;
+    const CheckResult result = check_unit(context->cxx, context->clang, path, &none, dialect, false, report, &count, NULL);
+    if (result != CHECK_DIFFERENT)
+    {
+        (void)unlink(path);
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// --fixtures
+// ---------------------------------------------------------------------------
+
+typedef struct CheckFixture CheckFixture;
+struct CheckFixture
+{
+    char path[1024];
+    uint32_t dialect;
+};
+
+static CheckFixture check_fixture_list[4096];
+
+static int check_by_place(const void* a, const void* b)
+{
+    const char* const la = *(const char* const*)a;
+    const char* const lb = *(const char* const*)b;
+    const unsigned long pa = strtoul(la, NULL, 10);
+    const unsigned long pb = strtoul(lb, NULL, 10);
+    return pa != pb ? (pa < pb ? -1 : 1) : strcmp(la, lb);
+}
+
+// Cuts the text into its lines, in the order of their places.
+static uint32_t check_sorted_lines(CheckText* text, const char** lines, uint32_t capacity)
+{
+    uint32_t count = 0u;
+    for (char* line = text->bytes != NULL ? strtok(text->bytes, "\n") : NULL; line != NULL; line = strtok(NULL, "\n"))
+    {
+        if (count == capacity)
+        {
+            check_die("too many declarations");
+        }
+        lines[count] = line;
+        count += 1u;
+    }
+    qsort(lines, count, sizeof(lines[0]), check_by_place);
+    return count;
+}
+
+// Compares --declarations of a fixture with FIXTURE.decls, the lines that clang's syntax tree gave for it. A fixture
+// without that file passes.
+static bool check_declarations(const CheckContext* context, const CheckFixture* fixture, FILE* report)
+{
+    static const char* ours[4096];
+    static const char* theirs[4096];
+    char path[1100];
+    (void)snprintf(path, sizeof(path), "%.*s.decls", (int)(strlen(fixture->path) - 4u), fixture->path);
+    FILE* const file = fopen(path, "rb");
+    bool same = true;
+    if (file != NULL)
+    {
+        CheckText want = { 0 };
+        CheckText got = { 0 };
+        check_reserve(&want, 1u << 20);
+        want.count = fread(want.bytes, 1u, 1u << 20, file);
+        check_reserve(&want, 0u);
+        (void)fclose(file);
+        char standard[32];
+        (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[fixture->dialect]);
+        const char* const args[] = { context->cxx, standard, "--declarations", fixture->path, NULL };
+        const int status = check_run(args, &got, false);
+        const uint32_t n = check_sorted_lines(&got, ours, BUSTER_CHECK_COUNT(ours));
+        const uint32_t m = check_sorted_lines(&want, theirs, BUSTER_CHECK_COUNT(theirs));
+        uint32_t i = 0u;
+        while (i < n && i < m && strcmp(ours[i], theirs[i]) == 0)
+        {
+            i += 1u;
+        }
+        same = status == 0 && m != 0u && i == n && i == m;
+        if (!same)
+        {
+            fprintf(report, "%s: exit %d, %u declarations of %u; the first that differs:\n  ours  %s\n  clang %s\n", path, status, n, m, i < n ? ours[i] : "", i < m ? theirs[i] : "");
+        }
+        free(want.bytes);
+        free(got.bytes);
+    }
+    return same;
+}
+
+static CheckResult check_fixture(const CheckContext* context, uint32_t item, FILE* report)
+{
+    const CheckFixture* const fixture = &check_fixture_list[item];
+    const CheckArgs none = { 0 };
+    uint32_t count = 0u;
+    CheckResult result = check_unit(context->cxx, context->clang, fixture->path, &none, fixture->dialect, false, report, &count, NULL);
+    result = check_declarations(context, fixture, report) ? result : CHECK_DIFFERENT;
+    const bool refused = strstr(fixture->path, "/refused-") != NULL;
+    if (refused && result == CHECK_EQUAL)
+    {
+        fprintf(report, "%s: neither compiler refuses it\n", fixture->path);
+    }
+    return refused ? (result == CHECK_REFUSED ? CHECK_REFUSED : CHECK_DIFFERENT) : check_accepted(result, fixture->path, report);
+}
+
+static int check_by_path(const void* a, const void* b)
+{
+    return strcmp(((const CheckFixture*)a)->path, ((const CheckFixture*)b)->path);
+}
+
+// Every .cpp file of the directory, in the dialects that its first line names behind `// std:`: its tokens, and with a
+// .decls file beside it its declarations. Both compilers have to refuse the ones whose names start with `refused-`.
+static int check_fixtures(const CheckContext* context)
+{
+    uint32_t count = 0u;
+    DIR* const directory = opendir(context->directory);
+    for (struct dirent* entry = directory != NULL ? readdir(directory) : NULL; entry != NULL; entry = readdir(directory))
+    {
+        const size_t n = strlen(entry->d_name);
+        if (n > 4u && strcmp(entry->d_name + n - 4u, ".cpp") == 0)
+        {
+            char path[1024];
+            char line[1024] = { 0 };
+            (void)snprintf(path, sizeof(path), "%s/%s", context->directory, entry->d_name);
+            FILE* const file = fopen(path, "rb");
+            const bool read = file != NULL && fgets(line, sizeof(line), file) != NULL && strncmp(line, "// std:", 7u) == 0;
+            if (file != NULL)
+            {
+                (void)fclose(file);
+            }
+            uint32_t named = 0u;
+            for (char* word = read ? strtok(line + 7, " \n") : NULL; word != NULL; word = strtok(NULL, " \n"))
+            {
+                for (uint32_t d = 0u; d < CXX_DIALECT_COUNT; d += 1u)
+                {
+                    if ((strcmp(word, check_dialects[d]) == 0 || strcmp(word, "all") == 0) && count < BUSTER_CHECK_COUNT(check_fixture_list))
+                    {
+                        (void)snprintf(check_fixture_list[count].path, sizeof(check_fixture_list[count].path), "%s", path);
+                        check_fixture_list[count].dialect = d;
+                        count += 1u;
+                        named += 1u;
+                    }
+                }
+            }
+            if (named == 0u)
+            {
+                fprintf(stderr, "%s: its first line names no dialect behind `// std:`\n", path);
+                exit(2);
+            }
+        }
+    }
+    if (directory != NULL)
+    {
+        (void)closedir(directory);
+    }
+    qsort(check_fixture_list, count, sizeof(check_fixture_list[0]), check_by_path);
+    const CheckTotals totals = check_all(context, count, check_fixture);
+    printf("cxx fixtures: %u units, %u of them refused by both, %u failed\n", count, totals.refused, totals.failed);
+    return totals.failed == 0u && count != 0u ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// --places
+// ---------------------------------------------------------------------------
+
+// Spellings of one token, or of a few that a lexer could join or split. Not here, as C's preprocessor has them wrong too
+// (#6198): a name with a `$` inside a macro's body.
+static const char* const cxx_spellings[] = {
+    // Raw strings.
+    "R\"(a)\"", "R\"()\"", "R\"(a\"b)\"", "R\"(a\\b\\n)\"", "R\"(a//b)\"", "R\"(a/*b)\"", "R\"(a*/b)\"", "R\"(a,b)\"", "R\"(a)b)\"", "R\"((a)\"", "R\"('a)\"",
+    "R\"x(a)\"b)x\"", "R\"--(a)-)--\"", "R\"(a\nb)\"", "R\"(a\\\nb)\"", "R\"(\n#if 0\n)\"", "R\"(\n#define T 1\n\n)\"", "u8R\"(a\"b)\"", "uR\"(a\\b)\"", "UR\"(a\\b)\"", "LR\"(a\\b)\"",
+    "R\"(a)\"_s", "R\"(a)\"s", "R\"(a\"b)\"_long_suffix", "R\"abcdefghijklmnop(x)abcdefghijklmnop\"", "R\"(\t)\"", "R\"(\xc3\xa9)\"", "R\"(#)\" R\"(\")\"", "xR\"(a)\"", "R \"(a)\"",
+    "\"R\"", "\"a R\"", "\"\\\"R\"", "R\"(R\"x(a)x\")\"",
+    // Strings and characters, with and without suffixes.
+    "\"a\"", "\"a\"_s", "\"a\"s", "\"a\"sv", "\"a\"q", "\"a\" _s", "\"a\"\"b\"", "\"a\"_s\"b\"_s", "\"\\\"\"_s", "u8\"a\"", "u8\"a\"_s", "L\"a\"sv", "U\"a\"_x1", "\"\\\\\"_s",
+    "'a'", "'a'_c", "'a'c", "'\\n'", "'\\0'", "'\\''", "'\"'", "'\\\\'_c", "'ab'", "'\\377'", "'\\x41'", "u'a'", "U'a'", "L'a'", "L'a'_w", "u'\\u00e9'", "'\\101'", "'\\?'",
+    // Numbers.
+    "0", "1", "0x1.8p3", "12_km", "12_e", "0x1F_h", "100ms", "1h", "1.5_km", "1.5h", "1e5_x", ".5_x", "1.5s", "12.5min", "3il", "0b11_b", "0x1p3_x", "1.e3", "1.", ".5", "1.5f", "1.5L", "0.1q",
+    "2147483647", "2147483648", "4294967296", "0xffffffff", "0x80000000", "0x7fffffff", "0xffffffffffffffff", "18446744073709551615u", "9223372036854775807", "1l", "1ll", "1ul", "1llu", "0777", "0b101",
+    // Operators.
+    "::", ": :", ":::", "::::", ".*", ". *", "->*", "-> *", "->* *", "<=>", "<= >", "<=>=", "<=>>", "<=>>=", "...", "....", ". . .", "<::", "<::a", ">>", ">>=", ">>>",
+    "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
+    // Words.
+    "and", "or", "not", "xor", "bitand", "bitor", "compl", "and_eq", "or_eq", "xor_eq", "not_eq", "a and b", "not a", "true", "false", "nullptr", "this", "class", "constexpr", "concept",
+    "requires", "consteval", "co_await", "char8_t", "typeof", "asm", "restrict", "_Bool", "__restrict", "__is_same", "__remove_cv", "alignof", "decltype", "x", "$a", "_", "u8", "R", "LR",
+};
+
+// Digit separators: from C++14 on.
+static const char* const cxx_separated[] = {
+    "1'000", "1'000'000", "0x1'0000", "0xdead'beef", "0b1010'1010", "01'7", "1'0u", "1'000ull", "1'0.5", "1.5'5", "1'0e1'0", "1e1'0", "0x1'0p1'0", "1'000.0f", "1'2_km", "0'0", "0x1'a",
+};
+
+// Digraphs: only where they stay tokens, since `#` misplaces the blanks around one in C too (#6198).
+static const char* const cxx_digraphs[] = { "<::>", "<:a:>", "<:::a:>", "<:<:0:>:>", "<%%>", "<%a;%>", "a<:1:>" };
+
+// Places where the token is only text: it may be anything that a lexer can pass over.
+static const char cxx_text_places[] =
+    "#define T(x) #x\n#define X(x) T(x)\n#define TV(...) #__VA_ARGS__\n#define D(x) dropped\n#define I(x) x\n"
+    "T(@) T( @ ) T(a @) T(@ b) T(a@) T(@b) T((@)) T([ @ ]) T(@ @) T(@@) T(+@-)\nX(@) X(I(@)) TV(@, z) TV(z, @) TV(@,@)\n"
+    "#define B1 @\nX(B1) T(B1) X(B1 B1) X(I(B1))\n#define B2(x) x @ x\nX(B2(q)) X(B2())\n#define B3(x) #x @ #x\nX(B3(@))\n"
+    "D(@) D(I(@)) D(a @ b) I(D)(@) D(D(@))\n"
+    "#define U1 @\n#define U2(x) x @\n#define U3 a @ // @\n#define U4 /* @ */ a\n"
+    "#if 0\n@\n#define Q @\n@ @\n#else\nafter\n#endif\n#if 1\nin\n#elif @\n#else\n@\n#endif\n"
+    "#pragma whatever @\nT(\n@\n)\n__LINE__\n// @\n__LINE__\nend\n";
+
+// Places where it stays a token.
+static const char cxx_live_places[] =
+    "#define I(x) x\n#define TW(x) x x\n#define F1(x) [x @ x]\n#define V(...) { __VA_ARGS__ }\n#define VO(x, ...) x __VA_OPT__(@ ,) __VA_ARGS__\n#define E\n#define O @\n#define N(x) O x O\n"
+    "@\n__LINE__\n@ @\n@@\nI(@) I(I(@)) I( @ )\nO I(O) O O\nTW(@) TW(O)\nF1(+) F1(@) F1()\nV(@, @) V() V(@)\nVO(@) VO(@, @)\nN(@) N() N(+)\n"
+    "a @ b\n(@)(@)\nE @ E\nE@E\nI(E)@I(E)\n__LINE__ @ __LINE__\nend\n";
+
+static const uint32_t cxx_place_dialects[] = { CXX_DIALECT_GNU11, CXX_DIALECT_17, CXX_DIALECT_GNU20, CXX_DIALECT_GNU23 };
+
+// Appends a token, behind a blank where the one in front of it would make other tokens of it:
+//   - R"(a"b)" or 1'000 behind a word opens other literals.
+//   - Behind a1, `#` puts a blank before `.5s`, in C as well (#6198).
+//   - `...5`, `<<==`, `>>==` and `<<<=` are cut wrongly, in C as well (#6198), and only `A...5` is right in a program.
+//   - A sign behind a number's second `e` or `p` is part of the number, but not to the engine (#5913).
+//   - `<:`, `:>`, `<%`, `%>` and `%:` are digraphs, whose brackets and signs would match nothing.
+static void check_put_token(CheckText* out, const char* token)
+{
+    const char last = out->count != 0u ? out->bytes[out->count - 1u] : ' ';
+    const char first = token[0];
+    const bool literal = strpbrk(token, "\"'") != NULL && (check_word_char(first) || first == '"' || first == '\'');
+    const bool number = strchr(token, '.') != NULL && (check_digit(first) || check_digit(token[1]));
+    const bool shift = (last == '=' || last == '<' || last == '>') && (first == '=' || first == '<' || first == '>');
+    const bool digraph = strchr("<:%", last) != NULL && strchr(":%>", first) != NULL && last != first;
+    const bool exponent = strchr("eEpP", last) != NULL && (first == '+' || first == '-');
+    if ((check_word_char(last) && (literal || number)) || exponent || (last == '.' && (check_word_char(first) || first == '\'')) || shift || digraph)
+    {
+        check_put(out, " ", 1u);
+    }
+    check_put(out, token, strlen(token));
+}
+
+// Writes the places with the spelling at each `@`, but at none in a comment that the spelling would end, nor one of several
+// lines in a #pragma, whose lines check_lex skips one by one.
+static void check_fill(CheckText* out, const char* places, const char* spelling)
+{
+    const bool lines = strchr(spelling, '\n') != NULL;
+    const bool closes = strstr(spelling, "*/") != NULL;
+    bool comment = false;
+    bool block = false;
+    for (const char* p = places; *p != '\0'; p += 1)
+    {
+        block = (block || (p[0] == '/' && p[1] == '*')) && !(p[0] == '*' && p[1] == '/');
+        comment = *p != '\n' && (comment || (p[0] == '/' && p[1] == '/') || strncmp(p, "#pragma", 7u) == 0);
+        if (*p != '@')
+        {
+            check_put(out, p, 1u);
+        }
+        else if (!(lines && comment) && !(closes && block))
+        {
+            check_put_token(out, spelling);
+        }
+    }
+}
+
+typedef struct CheckPlace CheckPlace;
+struct CheckPlace
+{
+    const char* spelling;
+    uint32_t dialect;
+    bool live;
+};
+
+static CheckPlace check_place_list[4096];
+
+static CheckResult check_place(const CheckContext* context, uint32_t item, FILE* report)
+{
+    const CheckPlace* const place = &check_place_list[item];
+    char name[64];
+    (void)snprintf(name, sizeof(name), "place-%u-%s", item, place->live ? "live" : "text");
+    CheckText text = { 0 };
+    check_fill(&text, place->live ? cxx_live_places : cxx_text_places, place->spelling);
+    const CheckResult result = check_accepted(check_generated(context, name, &text, place->dialect, report), name, report);
+    if (result != CHECK_EQUAL)
+    {
+        fprintf(report, "  its spelling is %s\n\n", place->spelling);
+    }
+    free(text.bytes);
+    return result;
+}
+
+static uint32_t check_add_places(uint32_t count, const char* const* spellings, uint32_t spelling_count, uint32_t first_dialect, bool text)
+{
+    for (uint32_t i = 0u; i < spelling_count; i += 1u)
+    {
+        for (uint32_t d = 0u; d < BUSTER_CHECK_COUNT(cxx_place_dialects); d += 1u)
+        {
+            const uint32_t dialect = cxx_place_dialects[d];
+            const uint32_t kinds = dialect < first_dialect ? 0u : (text ? 2u : 1u);
+            for (uint32_t k = 0u; k < kinds && count < BUSTER_CHECK_COUNT(check_place_list); k += 1u)
+            {
+                check_place_list[count] = (CheckPlace){ .spelling = spellings[i], .dialect = dialect, .live = k == 0u };
+                count += 1u;
+            }
+        }
+    }
+    return count;
+}
+
+// Conditions whose value is read from the group that they pick.
+static const char* const cxx_conditions[] = {
+    "true", "false", "not true", "not false", "true and false", "true or false", "1 xor 1", "6 bitand 3", "4 bitor 1", "compl 0 == -1", "1 not_eq 2", "defined(__cplusplus) and defined(X)", "not defined X",
+    "defined(__cplusplus) and not defined(X)", "1'000 == 1000", "0x1'0 == 16", "0b1'1 == 3", "1'0u == 10", "1'0ull - 11 > 0", "'a' == 97", "'\\377' < 0", "L'a' == 97", "u'a' == 97", "U'a' == 97", "u8'a' == 97",
+    "'\\n' == 10", "'ab' == 24930", "__cplusplus > 201103L", "__cplusplus >= 2017'03L", "__has_cpp_attribute(nodiscard)", "__has_cpp_attribute(nodiscard) >= 201603L", "__has_cpp_attribute(gnu::unused)",
+    "__has_cpp_attribute(__gnu__::__unused__)", "__has_cpp_attribute(clang::fallthrough)", "__has_cpp_attribute(no_such)", "__has_builtin(__builtin_addressof) >= 0", "__has_builtin(__is_same)", "__has_builtin(__builtin_no_such)",
+    "__has_feature(cxx_exceptions)", "__has_feature(cxx_rtti)", "__has_extension(cxx_exceptions)", "__has_feature(__cxx_exceptions__)", "__has_attribute(__always_inline__)", "__has_attribute(no_such)",
+    "__has_include(<vector>)", "__has_include(<no/such>)", "__has_include_next(<no/such>)", "defined(__has_cpp_attribute)", "defined __has_warning", "__has_warning(\"-Wall\") >= 0", "__has_warning(\"-Wno-such-thing-at-all\")",
+    "HAS(__is_same)", "HAS(no_such)", "ATTR(nodiscard)", "YES", "BOTH", "SEP == 1000", "EITHER", "NOT 0", "(true)", "(YES and BOTH)", "true ? 0 : 1", "class", "class + 1", "nullptr", "SAME(true, 1)", "-1 < 0u",
+};
+
+static CheckResult check_condition(const CheckContext* context, uint32_t item, FILE* report)
+{
+    const uint32_t dialect = cxx_place_dialects[item % BUSTER_CHECK_COUNT(cxx_place_dialects)];
+    const char* const condition = cxx_conditions[item / BUSTER_CHECK_COUNT(cxx_place_dialects)];
+    CheckText text = { 0 };
+    check_printf(&text, "#define HAS(x) __has_builtin(x)\n#define ATTR(x) __has_cpp_attribute(x)\n#define YES true\n#define BOTH (defined(__cplusplus) and true)\n#define EITHER (false or true)\n#define NOT not\n#define SAME(a, b) a == b\n");
+    check_printf(&text, "%s", dialect >= CXX_DIALECT_14 ? "#define SEP 1'000\n" : "");
+    check_printf(&text, "#if %s\nyes\n#else\nno\n#endif\n#if 0\n#elif %s\nyes\n#else\nno\n#endif\n#if (%s) && 1\nyes\n#else\nno\n#endif\n", condition, condition, condition);
+    char name[64];
+    (void)snprintf(name, sizeof(name), "condition-%u", item / BUSTER_CHECK_COUNT(cxx_place_dialects));
+    const CheckResult result = check_generated(context, name, &text, dialect, report);
+    if (result == CHECK_DIFFERENT)
+    {
+        fprintf(report, "  its condition is %s\n\n", condition);
+    }
+    free(text.bytes);
+    return result;
+}
+
+static int check_places(const CheckContext* context)
+{
+    static const char* const utf8[] = { "u8'a'", "u8'a'_x", "u8'\\n'" };
+    uint32_t cells = check_add_places(0u, cxx_spellings, BUSTER_CHECK_COUNT(cxx_spellings), CXX_DIALECT_11, true);
+    cells = check_add_places(cells, cxx_separated, BUSTER_CHECK_COUNT(cxx_separated), CXX_DIALECT_14, true);
+    cells = check_add_places(cells, utf8, BUSTER_CHECK_COUNT(utf8), CXX_DIALECT_17, true);
+    cells = check_add_places(cells, cxx_digraphs, BUSTER_CHECK_COUNT(cxx_digraphs), CXX_DIALECT_11, false);
+    const uint32_t spellings = BUSTER_CHECK_COUNT(cxx_spellings) + BUSTER_CHECK_COUNT(cxx_separated) + BUSTER_CHECK_COUNT(utf8) + BUSTER_CHECK_COUNT(cxx_digraphs);
+    const uint32_t failed = check_all(context, cells, check_place).failed;
+    const uint32_t conditions = BUSTER_CHECK_COUNT(cxx_conditions) * BUSTER_CHECK_COUNT(cxx_place_dialects);
+    const CheckTotals totals = check_all(context, conditions, check_condition);
+    printf("cxx places: %u spellings in %u units, %u failed; %u conditions in %u units, %u of them refused by both, %u failed\n", spellings, cells, failed, BUSTER_CHECK_COUNT(cxx_conditions), conditions, totals.refused, totals.failed);
+    return failed + totals.failed == 0u ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// --generate
+// ---------------------------------------------------------------------------
+
+typedef struct CheckRandom CheckRandom;
+struct CheckRandom
+{
+    uint64_t state;
+};
+
+static uint32_t check_random(CheckRandom* r, uint32_t below)
+{
+    r->state = r->state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    const uint64_t x = (r->state >> 33) ^ (r->state >> 14);
+    return (uint32_t)((x & UINT32_MAX) % below);
+}
+
+// Writes a random token, or a few, to t. Quotes, comment marks and directive signs are common inside literals and comments,
+// where a scanner that loses its place would take them for real ones.
+static void check_random_token(CheckRandom* r, CheckText* t, bool in_macro, bool raw)
+{
+    static const char* const inside[] = { "a", " ", "\"", "'", "\\\\", "//", "/*", "*/", "#", ")", "(", ",", "R\"(", ")\"", "1'0", "\t", "::", "x)\"", "#endif", "%" };
+    static const char* const words[] = { "a", "b", "M0", "M1", "M2", "F0", "F1", "F2", "R", "LR", "u8", "and", "not", "class", "this", "x1", "_s", "ERR", "template", "operator" };
+    static const char* const operators[] = { "::", "<", ">", "<<", "->", "*", ".", "...", ":", "?", "=", "==", "&&", "<=", "&", "+", "-", ";", "!", "~" };
+    const uint32_t drawn = check_random(r, 20u);
+    const uint32_t pick = !raw && (drawn == 15u || drawn == 16u) ? 12u : drawn;
+    if (pick < 6u)
+    {
+        check_printf(t, "%s", words[check_random(r, BUSTER_CHECK_COUNT(words))]);
+    }
+    else if (pick < 10u)
+    {
+        check_printf(t, "%s", operators[check_random(r, BUSTER_CHECK_COUNT(operators))]);
+    }
+    else if (pick < 12u)
+    {
+        static const char* const numbers[] = { "0", "17", "1'000", "0xa'bUL", "1.5", "1'0.2'5e1'0", "12_km", "0b1'0", "1e5", ".5f", "100ms", "07'7" };
+        check_printf(t, "%s", numbers[check_random(r, BUSTER_CHECK_COUNT(numbers))]);
+    }
+    else if (pick < 14u)
+    {
+        static const char* const prefixes[] = { "", "", "", "L", "u8", "u", "U" };
+        check_printf(t, "%s\"", prefixes[check_random(r, BUSTER_CHECK_COUNT(prefixes))]);
+        for (uint32_t n = check_random(r, 5u); n != 0u; n -= 1u)
+        {
+            const char* const piece = inside[check_random(r, BUSTER_CHECK_COUNT(inside))];
+            for (const char* p = piece; *p != '\0'; p += 1)
+            {
+                check_printf(t, *p == '"' ? "\\%c" : "%c", *p);
+            }
+        }
+        check_printf(t, "\"%s", check_random(r, 4u) == 0u ? "_s" : "");
+    }
+    else if (pick < 15u)
+    {
+        static const char* const characters[] = { "'a'", "'\\''", "'\"'", "'\\\\'", "L'x'", "'/'", "'#'", "'a'_c", "u8'b'", "'\\n'" };
+        check_printf(t, "%s", characters[check_random(r, BUSTER_CHECK_COUNT(characters))]);
+    }
+    else if (pick < 17u)
+    {
+        static const char* const prefixes[] = { "R", "R", "LR", "u8R", "uR", "UR" };
+        static const char* const marks[] = { "", "", "x", "=-", "abc" };
+        const char* const mark = marks[check_random(r, BUSTER_CHECK_COUNT(marks))];
+        check_printf(t, "%s\"%s(", prefixes[check_random(r, BUSTER_CHECK_COUNT(prefixes))], mark);
+        for (uint32_t n = check_random(r, 6u); n != 0u; n -= 1u)
+        {
+            const char* const piece = inside[check_random(r, BUSTER_CHECK_COUNT(inside))];
+            check_printf(t, "%s", mark[0] == '\0' && strstr(piece, "\"") != NULL ? "\\" : piece); // no early end
+            if (check_random(r, 5u) == 0u)
+            {
+                check_printf(t, "%s", in_macro ? " " : "\n");
+            }
+        }
+        check_printf(t, "z)%s\"", mark);
+    }
+    else if (pick < 18u && !in_macro)
+    {
+        check_printf(t, "/* %s %s */", check_random(r, 2u) == 0u ? "don't \"" : "R\"(", check_random(r, 2u) == 0u ? "2's" : "//");
+    }
+    else
+    {
+        // F0 has one parameter, F1 any number and F2 one or more.
+        const uint32_t function = check_random(r, 3u);
+        check_printf(t, "F%u(", function);
+        for (uint32_t n = 1u + (function == 0u ? 0u : check_random(r, 2u)); n != 0u; n -= 1u)
+        {
+            CheckText argument = { 0 };
+            check_printf(&argument, "%s", words[check_random(r, BUSTER_CHECK_COUNT(words))]);
+            if (check_random(r, 2u) == 0u)
+            {
+                argument.count = 0u;
+                check_random_token(r, &argument, true, raw);
+            }
+            const bool plain = memchr(argument.bytes, ',', argument.count) == NULL && memchr(argument.bytes, '(', argument.count) == NULL;
+            check_printf(t, "%s", plain ? argument.bytes : "b");
+            check_printf(t, "%s", n > 1u ? ", " : "");
+            free(argument.bytes);
+        }
+        check_printf(t, ")");
+    }
+}
+
+static CheckResult check_random_unit(const CheckContext* context, uint32_t item, FILE* report)
+{
+    CheckRandom r = { .state = context->seed + (uint64_t)item * UINT64_C(0x9e3779b97f4a7c15) };
+    (void)check_random(&r, 2u);
+    CheckText plain = { 0 };
+    const bool splices = check_random(&r, 2u) == 0u; // in a raw string they would be its text
+    check_printf(&plain, "#define F0(x) x\n#define F1(...) #__VA_ARGS__\n#define F2(x, ...) x __VA_ARGS__\n");
+    for (uint32_t line = 5u + check_random(&r, 40u); line != 0u; line -= 1u)
+    {
+        const uint32_t kind = check_random(&r, 16u);
+        const uint32_t tokens = 1u + check_random(&r, 8u);
+        const bool directive = kind < 3u;
+        const bool skipped = kind == 3u;
+        if (directive)
+        {
+            check_printf(&plain, "#undef M%u\n#define M%u ", kind, kind);
+        }
+        else if (skipped)
+        {
+            check_printf(&plain, "#if 0\n");
+        }
+        for (uint32_t i = 0u; i < tokens; i += 1u)
+        {
+            CheckText token = { 0 };
+            check_random_token(&r, &token, directive, !splices);
+            check_put_token(&plain, token.bytes);
+            check_printf(&plain, "%s", check_random(&r, 3u) == 0u ? "" : " ");
+            free(token.bytes);
+        }
+        if (check_random(&r, 6u) == 0u)
+        {
+            check_printf(&plain, "// 2's R\"( don't \"%s", check_random(&r, 2u) == 0u ? "/*" : "");
+        }
+        check_printf(&plain, "\n");
+        if (skipped)
+        {
+            check_printf(&plain, "#endif\n");
+        }
+        if (check_random(&r, 4u) == 0u)
+        {
+            check_printf(&plain, "__LINE__\n");
+        }
+    }
+    // Splices, but none beside a digit separator (cxx_source.c), and none that a #define's body has inside an operator, where
+    // the tape can't tell that its parts touch. C has two more places wrong: in front of a #define's name (#5968), and
+    // between a comment's `*` and `/` (#5969). __LINE__ has none, since both compilers may take either of its lines.
+    CheckText text = { 0 };
+    uint32_t head = 0u; // of a directive: until the blank behind its first argument
+    bool directive = false;
+    for (size_t i = 0u; i < plain.count; i += 1u)
+    {
+        const char c = plain.bytes[i];
+        const char before = i != 0u ? plain.bytes[i - 1u] : '\n';
+        directive = before == '\n' ? c == '#' : directive;
+        const bool operator = directive && strchr(".:<>=-*", before) != NULL && strchr(".:<>=-*", c) != NULL;
+        const bool separator = before == '\'' || c == '\'';
+        head = before == '\n' ? (c == '#' ? 2u : 0u) : (before == ' ' && head != 0u ? head - 1u : head);
+        if (splices && !operator && !separator && head == 0u && !(before == '*' && c == '/') && !(before == '_' || c == '_') && check_random(&r, 24u) == 0u)
+        {
+            check_put(&text, "\\\n", 2u);
+        }
+        check_put(&text, &c, 1u);
+    }
+    static const uint32_t dialects[] = { CXX_DIALECT_GNU17, CXX_DIALECT_GNU20, CXX_DIALECT_GNU23 };
+    char name[64];
+    (void)snprintf(name, sizeof(name), "random-%u", item);
+    const CheckResult result = check_generated(context, name, &text, dialects[item % BUSTER_CHECK_COUNT(dialects)], report);
+    free(plain.bytes);
+    free(text.bytes);
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// --facts
+// ---------------------------------------------------------------------------
+
+// The words of cxx_words.h that clang takes for keywords in the dialect must be the ones that the table says.
+static uint32_t check_words(const CheckContext* context, uint32_t dialect, FILE* report)
+{
+    CheckText text = { 0 };
+    for (uint32_t i = 0u; i < BUSTER_CXX_WORD_COUNT; i += 1u)
+    {
+        check_printf(&text, "%s\n", cxx_words[i].text);
+    }
+    char path[1024];
+    (void)snprintf(path, sizeof(path), "%s/words-%s.cpp", context->directory, check_dialects[dialect]);
+    check_write_file(path, &text);
+    char standard[32];
+    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[dialect]);
+    const char* const args[] = { context->clang, "--driver-mode=g++", standard, "-x", "c++", "-fsyntax-only", "-w", "-Xclang", "-dump-tokens", path, NULL };
+    CheckText tokens = { 0 };
+    (void)check_run(args, &tokens, true);
+    uint32_t wrong = 0u;
+    const char* line = tokens.bytes;
+    for (uint32_t i = 0u; i < BUSTER_CXX_WORD_COUNT; i += 1u)
+    {
+        char quoted[128];
+        (void)snprintf(quoted, sizeof(quoted), "'%s'", cxx_words[i].text);
+        const char* const end = strchr(line, '\n');
+        const bool there = end != NULL && memmem(line, (size_t)(end - line), quoted, strlen(quoted)) != NULL;
+        const bool keyword = there && strncmp(line, "identifier ", 11u) != 0;
+        const bool expected = ((cxx_words[i].dialects >> dialect) & 1u) != 0u;
+        if (!there || keyword != expected)
+        {
+            fprintf(report, "%s: %s is %s for clang\n", check_dialects[dialect], cxx_words[i].text, !there ? "missing" : (keyword ? "a keyword" : "no keyword"));
+            wrong += 1u;
+        }
+        line = end != NULL ? end + 1 : line;
+    }
+    (void)unlink(path);
+    free(text.bytes);
+    free(tokens.bytes);
+    return wrong;
+}
+
+// The name in a line "#define NAME..." and its length.
+static const char* check_define_name(const char* line, size_t* out_length)
+{
+    const char* const name = line + 8;
+    *out_length = check_word_length(name);
+    return name;
+}
+
+// A unit that uses every macro that clang predefines in the dialect and every one of the table, and asks every query of
+// the table for its answer.
+static CheckResult check_fact(const CheckContext* context, uint32_t dialect, FILE* report)
+{
+    CheckText text = { 0 };
+    char standard[32];
+    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[dialect]);
+    const char* const args[] = { context->clang, "--driver-mode=g++", standard, "-x", "c++", "-dM", "-E", "/dev/null", NULL };
+    CheckText macros = { 0 };
+    bool ok = check_run(args, &macros, false) == 0;
+    check_put(&macros, cxx_predefines, sizeof(cxx_predefines) - 1u);
+    for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(cxx_dialect_predefines); i += 1u)
+    {
+        check_put(&macros, cxx_dialect_predefines[i].line, strlen(cxx_dialect_predefines[i].line));
+    }
+    uint32_t names = 0u;
+    for (const char* line = macros.bytes; line != NULL && *line != '\0';)
+    {
+        size_t n = 0u;
+        const char* const name = check_define_name(line, &n);
+        {
+            check_printf(&text, "#ifdef %.*s\n\"%.*s\" %.*s %.*s(x)\n#else\n\"%.*s\" is not defined\n#endif\n", (int)n, name, (int)n, name, (int)n, name, (int)n, name, (int)n, name);
+            names += 1u;
+        }
+        const char* const end = strchr(line, '\n');
+        line = end != NULL ? end + 1 : NULL;
+    }
+    // Which macros that clang makes up on use are defined, and what those give that are the same on every day.
+    static const char* const made_up[] = {
+        "__LINE__", "__FILE__", "__DATE__", "__TIME__", "__TIMESTAMP__", "__COUNTER__", "__BASE_FILE__", "__FILE_NAME__", "__INCLUDE_LEVEL__", "__FLT_EVAL_METHOD__", "__has_feature", "__has_extension", "__has_builtin",
+        "__has_constexpr_builtin", "__has_attribute", "__has_c_attribute", "__has_cpp_attribute", "__has_declspec_attribute", "__has_warning", "__has_include", "__has_include_next", "__has_embed", "__is_identifier",
+        "__is_target_arch", "__is_target_vendor", "__is_target_os", "__is_target_environment", "__is_target_variant_os", "__is_target_variant_environment", "__building_module", "__pragma", "__identifier", "defined",
+    };
+    for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(made_up); i += 1u)
+    {
+        check_printf(&text, "#ifdef %s\n\"%s\"\n#endif\n", made_up[i], made_up[i]);
+    }
+    check_printf(&text, "__INCLUDE_LEVEL__ __FILE_NAME__ __FLT_EVAL_METHOD__ __TIMESTAMP__ __BASE_FILE__\n");
+    for (uint32_t i = 0u; i < BUSTER_CXX_WORD_COUNT; i += 1u)
+    {
+        check_printf(&text, "#if __is_identifier(%s)\n%u\n#endif\n", cxx_words[i].text, i);
+    }
+    for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(cxx_answers); i += 1u)
+    {
+        static const char letters[] = "abcefwxtvon";
+        static const char* const queries[] = { "__has_attribute", "__has_builtin", "__has_cpp_attribute", "__has_extension", "__has_feature", "__has_warning", "__has_constexpr_builtin", "__is_target_arch", "__is_target_vendor", "__is_target_os", "__is_target_environment" };
+        const char letter = cxx_answers[i].query[0];
+        const char* const query = queries[strchr(letters, letter) - letters];
+        const char* const mark = letter == 'w' ? "\"" : "";
+        check_printf(&text, "#if %s(%s%s%s) == %u\n%u yes\n#elif %s(%s%s%s)\n%u other\n#else\n%u no\n#endif\n", query, mark, cxx_answers[i].query + 1, mark, cxx_answers[i].value, i, query, mark, cxx_answers[i].query + 1, mark, i, i);
+    }
+    ok = ok && names > 400u;
+    const CheckResult result = check_accepted(check_generated(context, "facts", &text, dialect, report), "facts", report);
+    const uint32_t wrong = check_words(context, dialect, report);
+    free(text.bytes);
+    free(macros.bytes);
+    return ok && wrong == 0u ? result : CHECK_DIFFERENT;
+}
+
+// ---------------------------------------------------------------------------
+// --self-test and main
+// ---------------------------------------------------------------------------
+
+static bool check_expect(bool condition, const char* what)
+{
+    if (!condition)
+    {
+        fprintf(stderr, "wf_cxx_check: self-test: %s\n", what);
+    }
+    return condition;
+}
+
+static bool check_compares(const char* ours, const char* theirs)
+{
+    CheckText a = { 0 };
+    CheckText b = { 0 };
+    check_put(&a, ours, strlen(ours));
+    check_put(&b, theirs, strlen(theirs));
+    char* text = NULL;
+    size_t size = 0u;
+    FILE* const report = open_memstream(&text, &size);
+    uint32_t count = 0u;
+    const bool same = check_compare("self-test", &a, &b, report, &count, NULL);
+    (void)fclose(report);
+    const bool reported = size != 0u;
+    free(text);
+    free(a.bytes);
+    free(b.bytes);
+    return same && !reported;
+}
+
+static bool check_lexes(const char* text, uint32_t dialect, const char* expected)
+{
+    CheckText in = { 0 };
+    CheckText out = { 0 };
+    check_put(&in, text, strlen(text));
+    const bool ok = check_lex(&in, dialect, &out);
+    CheckText want = { 0 };
+    check_put(&want, expected, strlen(expected));
+    char* sink = NULL;
+    size_t size = 0u;
+    FILE* const report = open_memstream(&sink, &size);
+    uint32_t count = 0u;
+    const bool same = ok && check_compare("self-test", &want, &out, report, &count, NULL);
+    (void)fclose(report);
+    if (!same)
+    {
+        fprintf(stderr, "%s", sink);
+    }
+    free(sink);
+    free(in.bytes);
+    free(out.bytes);
+    free(want.bytes);
+    return same;
+}
+
+static int check_self_test(void)
+{
+    bool ok = true;
+    ok = check_expect(check_compares("name a\nint 1 int\n", "name a\nint 1 int\n"), "equal tokens must be equal") && ok;
+    ok = check_expect(!check_compares("name a\n", "name a\nname b\n"), "a missing token must be found") && ok;
+    ok = check_expect(!check_compares("name a\nname b\n", "name a\n"), "a token too many must be found") && ok;
+    ok = check_expect(!check_compares("name a\n", "word a\n"), "a keyword that is a name must be found") && ok;
+    ok = check_expect(!check_compares("int 1 int\n", "int 1 long\n"), "another type must be found") && ok;
+    ok = check_expect(!check_compares("char 97\n", "int 97 int\n"), "a character that is an integer must be found") && ok;
+    ok = check_expect(check_compares("punct ( 1\npunct ) 0\n", "punct ( 0000000001\npunct ) 0000000000\n"), "equal partners must be equal") && ok;
+    ok = check_expect(!check_compares("punct ( 2\npunct ) 0\n", "punct ( 0000000001\npunct ) 0000000000\n"), "a wrong partner must be found") && ok;
+    ok = check_expect(check_compares("pragma 7\nname a\n", "name a\n"), "a pragma must be passed over") && ok;
+    ok = check_expect(check_lexes("a<::b>x<:1:>", CXX_DIALECT_17, "name a\npunct <\npunct ::\nname b\npunct >\nname x\npunct [ 8\nint 1 int\npunct ] 6\n"), "the lexer must know <::") && ok;
+    ok = check_expect(check_lexes("1'000 0xffffffff 2147483648 1.5f 12_km 'a' '\\n' 'ab' u8'x'", CXX_DIALECT_17, "int 1000 int\nint 4294967295 unsigned int\nint 2147483648 long\nfloat 3fc00000 float\nnumber 12_km\nchar 97\nchar 10\nchars 'ab'\nchars u8'x'\n"), "the lexer must read constants") && ok;
+    ok = check_expect(check_lexes("R\"x(a)\"\n)x\"_s \"b\"sv \"c\"z", CXX_DIALECT_17, "string R\"x(a)\"\\x0a)x\"_s\nstring \"b\"sv\nstring \"c\"\nname z\n"), "the lexer must read strings") && ok;
+    ok = check_expect(check_lexes("a<=>b->*c.*d", CXX_DIALECT_17, "name a\npunct <=\npunct >\nname b\npunct ->*\nname c\npunct .*\nname d\n"), "C++17 has no <=>") && ok;
+    ok = check_expect(check_lexes("a<=>b concept not", CXX_DIALECT_20, "name a\npunct <=>\nname b\nword concept\npunct !\n"), "C++20 has <=>") && ok;
+    ok = check_expect(check_line_number("int 7 int\n", "int 9 int\n") && !check_line_number("int 9 int\n", "int 7 int\n") && !check_line_number("int 7 int\n", "int 9 long\n") && !check_line_number("int 7 int\n", "int 7 int\n"), "a line number must be told from others") && ok;
+    ok = check_expect(check_line_number("name a_545\n", "name a_548\n") && check_line_number("name a9\n", "name a10\n") && !check_line_number("name a5\n", "name b8\n") && !check_line_number("name a5\n", "name a8b\n") && !check_line_number("name a\n", "name a8\n"), "a name's line number must be told from others") && ok;
+    CheckText dump = { 0 };
+    CheckText plain = { 0 };
+    const char* const dumped = "identifier       'a'      Loc=<a:1:1> [UnClean='\\\na']\nstring_literal   'R\\\"(' [\\n)\\\"'     Loc=<a:2:5>\neof              ''                              Loc=<a:5:11>   \n";
+    check_put(&dump, dumped, strlen(dumped));
+    ok = check_expect(check_undump(&dump, &plain) && strcmp(plain.bytes, "a\nR\"(' [\n)\"\n\n") == 0, "a dump must be read") && ok;
+    free(dump.bytes);
+    free(plain.bytes);
+    CheckText open = { 0 };
+    CheckText out = { 0 };
+    check_put(&open, "({)}", 4u);
+    ok = check_expect(!check_lex(&open, CXX_DIALECT_17, &out), "crossed brackets must be found") && ok;
+    free(open.bytes);
+    free(out.bytes);
+    printf("cxx check: self-test %s\n", ok ? "passed" : "FAILED");
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char** argv)
+{
+    int result = 2;
+    const char* const mode = argc > 1 ? argv[1] : "";
+    CheckContext context = { .cxx = argc > 2 ? argv[2] : NULL, .clang = argc > 3 ? argv[3] : NULL };
+    char directory[] = "/tmp/wf_cxx_check.XXXXXX";
+    if (strcmp(mode, "--self-test") == 0 && argc == 2)
+    {
+        result = check_self_test();
+    }
+    else if (strcmp(mode, "--unit") == 0 && argc > 4)
+    {
+        CheckArgs flags = { 0 };
+        uint32_t dialect = CXX_DIALECT_GNU17;
+        for (int i = 4; i + 1 < argc; i += 1)
+        {
+            bool named = false;
+            for (uint32_t d = 0u; d < CXX_DIALECT_COUNT && strncmp(argv[i], "-std=", 5u) == 0; d += 1u)
+            {
+                dialect = strcmp(argv[i] + 5, check_dialects[d]) == 0 ? d : dialect;
+                named = true;
+            }
+            if (!named)
+            {
+                check_arg(&flags, argv[i]);
+            }
+        }
+        uint32_t count = 0u;
+        uint32_t lines = 0u;
+        const CheckResult compared = check_unit(context.cxx, context.clang, argv[argc - 1], &flags, dialect, true, stdout, &count, &lines);
+        printf("%s: %u tokens, %s", argv[argc - 1], count, compared == CHECK_EQUAL ? "equal" : (compared == CHECK_REFUSED ? "REFUSED by both" : "DIFFERENT"));
+        printf(lines != 0u ? " but for %u line numbers\n" : "\n", lines);
+        result = compared == CHECK_EQUAL ? 0 : 1;
+    }
+    else if (strcmp(mode, "--fixtures") == 0 && argc == 5)
+    {
+        context.directory = argv[4];
+        result = check_fixtures(&context);
+    }
+    else if ((strcmp(mode, "--places") == 0 || strcmp(mode, "--facts") == 0) && argc == 4 && mkdtemp(directory) != NULL)
+    {
+        context.directory = directory;
+        if (strcmp(mode, "--places") == 0)
+        {
+            result = check_places(&context);
+        }
+        else
+        {
+            const uint32_t failed = check_all(&context, CXX_DIALECT_COUNT, check_fact).failed;
+            printf("cxx facts: %u words, %u answers and the predefined macros in %u dialects, %u failed\n", BUSTER_CXX_WORD_COUNT, BUSTER_CHECK_COUNT(cxx_answers), CXX_DIALECT_COUNT, failed);
+            result = failed == 0u ? 0 : 1;
+        }
+        (void)rmdir(directory); // stays with the units that differ
+    }
+    else if (strcmp(mode, "--generate") == 0 && argc == 6 && mkdtemp(directory) != NULL)
+    {
+        context.directory = directory;
+        context.seed = strtoull(argv[4], NULL, 10);
+        const uint32_t count = (uint32_t)strtoul(argv[5], NULL, 10);
+        const CheckTotals totals = check_all(&context, count, check_random_unit);
+        printf("cxx generated: %u units from seed %llu, %u of them refused by both, %u failed\n", count, (unsigned long long)context.seed, totals.refused, totals.failed);
+        (void)rmdir(directory);
+        result = totals.failed == 0u ? 0 : 1;
+    }
+    else
+    {
+        fprintf(stderr, "usage: wf_cxx_check --unit CXX CLANG [FLAG...] FILE | --fixtures CXX CLANG DIR | --places CXX CLANG | --generate CXX CLANG SEED COUNT | --facts CXX CLANG | --self-test\n");
+    }
+    return result;
+}
