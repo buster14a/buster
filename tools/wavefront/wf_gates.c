@@ -1802,7 +1802,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[18][k++] = "-o";
     av[18][k++] = (char*)cfg->wf_opt_corpus_test_san_bin;
     av[18][k] = NULL;
-    // The scalar encoder's (#5829), as the two before.
+    // The encoder's (#5829), as the two before.
     for (uint32_t i = 9u; i < 11u; i += 1u)
     {
         k = 0u;
@@ -2729,7 +2729,7 @@ static bool wf_gate_replay_mops(const WfGateCfg* cfg, const char* gate, const ch
     return ok;
 }
 
-// The scalar encoder over the B2 stream of a WFIRBIN1 dump, against LLVM (#5829).
+// The encoder over the B2 stream of a WFIRBIN1 dump, against LLVM (#5829).
 static bool wf_gate_encode(const WfGateCfg* cfg, const char* gate, const char* wfir)
 {
     char log[PATH_MAX];
@@ -5196,7 +5196,7 @@ static pid_t wf_gate_opt_ctest_start(const WfGateCfg* cfg, const char* log)
 }
 
 // One corpus unit through B1 and B2: B1's IR of AV_B1's unit in WFIR, B2's verified operations and their encodings in the
-// stream beside it, B2's seeded faults, with SHAPES every shape of operation run (#5833), and the scalar encoder against LLVM.
+// stream beside it, B2's seeded faults, with SHAPES every shape of operation run (#5833), and the encoder against LLVM.
 static bool wf_gate_opt_unit(const WfGateCfg* cfg, const char* unit, char* const* av_b1, const char* wfir, bool shapes)
 {
     char log[PATH_MAX], fault_log[PATH_MAX], exec_log[PATH_MAX], wfenc[PATH_MAX], gate[64];
@@ -5283,7 +5283,7 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         { 11u, "self-opt-b1-test.log", "wf_opt_b1_test --op-families --run-b2 --t1-self-test", "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes" },
         { 15u, "self-opt-enc-wide-test.log", "wf_opt_enc_wide_test", "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates)" },
         { 17u, "self-opt-corpus.log", "wf_opt_corpus_test --self-test", "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not" },
-        { 9u, "self-opt-enc-test.log", "wf_opt_enc_test --self-test", "scalar encoder and branch relaxation (#5829: every op's operand edges, branch chains, refusals, page ends) against LLVM MC" },
+        { 9u, "self-opt-enc-test.log", "wf_opt_enc_test --self-test", "encoder and branch relaxation (#5829, #6125: every op's and vector instruction's operand edges, branch chains, refusals, page ends) against LLVM MC, features against GNU as" },
         { 13u, "self-opt-b2-exec.log", "wf_opt_b2_test --exec", "B2's machine operations against the IR (#5833: each selection pattern over boundary values, random functions, seeded faults)" },
     };
     char wide_asm[PATH_MAX], wide_obj[PATH_MAX], ctest_log[PATH_MAX];

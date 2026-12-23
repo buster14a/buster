@@ -9,7 +9,8 @@
 //   - padding is gone, so that ordinals do not move with it, and nothing else that has an effect is: xchg %eax, %eax is
 //     not a no-op, and xor %eax, %eax, which sets the flags, is not mov $0, %eax;
 //   - a constant is its value at the operation's width, and the encodings of one operation read alike: moves of a constant
-//     to a 64-bit register, shifts by one and exchanges of two registers.
+//     to a 64-bit register, shifts by one, exchanges of two registers, and vector instructions whose name has the size of a
+//     lane only for a mask, in EVEX, when there is no mask.
 // The jump tables that both paths put in .text are data, compared by the instructions they name. The other sections
 // are compared byte for byte, their relocations by what they refer to, and so are the symbols that a linker sees.
 // .eh_frame and debug information, which follow from the code, are left out.
@@ -688,12 +689,36 @@ static void wf_obj_wide_reg(const char* name, char out[8])
     }
 }
 
+// The name in VEX of an EVEX instruction that neither masks a lane nor repeats an element, or MNEMONIC. A move between
+// registers may be the aligned or the unaligned one.
+static const char* wf_obj_vex_name(const char* mnemonic, const char* operands)
+{
+    static const char* const names[][2] = {
+        { "vpandd", "vpand" },          { "vpandq", "vpand" },          { "vpandnd", "vpandn" },
+        { "vpandnq", "vpandn" },        { "vpord", "vpor" },            { "vporq", "vpor" },
+        { "vpxord", "vpxor" },          { "vpxorq", "vpxor" },          { "vmovdqa32", "vmovdqa" },
+        { "vmovdqa64", "vmovdqa" },     { "vmovdqu8", "vmovdqu" },      { "vmovdqu16", "vmovdqu" },
+        { "vmovdqu32", "vmovdqu" },     { "vmovdqu64", "vmovdqu" },     { "vextracti32x4", "vextracti128" },
+        { "vinserti32x4", "vinserti128" },
+    };
+    const char* name = mnemonic;
+    if (mnemonic[0] == 'v' && strchr(operands, '{') == NULL)
+    {
+        for (uint32_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+        {
+            name = strcmp(mnemonic, names[i][0]) == 0 ? names[i][1] : name;
+        }
+        name = strcmp(name, "vmovdqu") == 0 && strchr(operands, '(') == NULL ? "vmovdqa" : name;
+    }
+    return name;
+}
+
 // Writes the instruction's line, its operands' constants reduced to the operation's width and its references resolved.
 static void wf_obj_print_insn(WfObj* o, const WfObjInsn* in)
 {
     const uint64_t end = in->addr + in->size;
     const WfObjRel* const rels = (const WfObjRel*)o->rels.data + in->rel_first;
-    const char* mnemonic = in->mnemonic;
+    const char* mnemonic = wf_obj_vex_name(in->mnemonic, in->operands);
     const char* ops = in->operands;
     const size_t mlen = strlen(mnemonic);
     const char suffix = mlen != 0u ? mnemonic[mlen - 1u] : '\0';
