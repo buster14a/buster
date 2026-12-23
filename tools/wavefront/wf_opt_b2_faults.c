@@ -268,8 +268,20 @@ static void b2_fault_step(const B2Faults* f, const WfOptPhysMop* pm, const WfOpt
         {
             st->reg[pm->dst_reg] = BUSTER_WF_IR_VAL_NONE;
         }
-        if (dst < f->fn->inst_count)
+        if (dst < f->out->val_count)
         {
+            if (dst >= f->fn->inst_count)
+            {
+                const uint32_t slots = f->out->spill_slot_count + BUSTER_B2_FAULT_SAVED_SLOTS;
+                for (uint32_t r = 0u; r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
+                {
+                    st->reg[r] = st->reg[r] == dst ? BUSTER_WF_IR_VAL_NONE : st->reg[r];
+                }
+                for (uint32_t s = 0u; s < slots; s += 1u)
+                {
+                    st->slot[s] = st->slot[s] == dst ? BUSTER_WF_IR_VAL_NONE : st->slot[s];
+                }
+            }
             *(pm->dst_reg != BUSTER_WF_B2_REG_NONE ? &st->reg[pm->dst_reg] : &st->slot[pc->slot]) = dst;
         }
     }
@@ -352,18 +364,35 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     const WfOptPhysMop pm0 = *pm;
     const uint8_t op = pm0.op;
     const bool selected = certs[k].vmop != BUSTER_WF_B2_VMOP_NONE;
+    const bool in_blk_edge = !selected && (pm0.flags & BUSTER_WF_PMOP_F_EDGE_MOVE) != 0u;
     if (selected)
     {
         b2_fault_operand(f, B2_FAULT_RA_SRC0, b, k, &pm->src0_reg, st);
         b2_fault_operand(f, B2_FAULT_RA_SRC1, b, k, &pm->src1_reg, st);
         b2_fault_operand(f, B2_FAULT_RA_SRC2, b, k, &pm->idx_reg, st);
     }
+    if (in_blk_edge)
+    {
+        const WfOptBlock* const blk = &f->fn->blocks[b];
+        bool back = false;
+        for (uint32_t s = 0u; s < blk->succ_count && !back; s += 1u)
+        {
+            back = out->rpo_num[f->fn->succs[blk->succ_off + s]] <= out->rpo_num[b];
+        }
+        const uint32_t c = back ? B2_FAULT_RA_DROP_BACK_MOVE : B2_FAULT_RA_DROP_FORWARD_MOVE;
+        if (b2_fault_take(f, c))
+        {
+            uint32_t v = 0u;
+            const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);
+            b2_fault_drop(f, c, b, list, certs, k, count, *to == v || b2_fault_borrows(f, list, certs, k, *count));
+        }
+    }
     if (op == WF_MOP2_RELOAD_LOAD || op == WF_MOP2_SPILL_STORE)
     {
         const bool reload = op == WF_MOP2_RELOAD_LOAD;
         const uint32_t drop = reload ? B2_FAULT_RA_DROP_RELOAD : B2_FAULT_RA_DROP_SPILL;
         const uint32_t offset = reload ? B2_FAULT_RA_RELOAD_OFFSET : B2_FAULT_RA_SPILL_OFFSET;
-        if (b2_fault_take(f, drop))
+        if (!in_blk_edge && b2_fault_take(f, drop))
         {
             uint32_t v = 0u;
             const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);

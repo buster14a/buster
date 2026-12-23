@@ -49,6 +49,19 @@ long loops(long* restrict to, const long* from, long n, long step)
     return sum + a - b;
 }
 
+// Loop-carried parallel swap directly on the back-edge block (Homes IR back-edge move site).
+long swap_back(long a, long b, long n)
+{
+    while (n > 0)
+    {
+        const long t = a;
+        a = b;
+        b = t;
+        n -= 1;
+    }
+    return a - b;
+}
+
 // More live values than registers: reloads, spill stores, folded spills and register-saved moves.
 long pressure(long a, long b, long c, long d, long e, long f, long g, long h)
 {

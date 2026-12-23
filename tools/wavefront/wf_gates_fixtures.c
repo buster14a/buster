@@ -3,9 +3,9 @@
 // The fixture suites of tests/wavefront that compile units and judge the refusal, the object or the program's output
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required (EXTRA: the driver's
-// level, -O2), pptok, or preamble, options or driver (EXTRA: a buster-wf),
-// or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
+// SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// the driver's level, -O2), errors, names or references (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
+// buster-wf), or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
 #include <ftw.h>
@@ -119,6 +119,39 @@ static bool wf_fx_need(WfFx* fx, int rc, const char* what)
         }
     }
     return rc == 0;
+}
+
+// Does every WORKERS-th item of some work, beginning with item WORKER. FX is its own, with its own log.
+typedef void WfFxWork(WfFx* fx, const void* data, uint32_t worker, uint32_t workers);
+
+// WORK in a process for each CPU. One that finds failures prints them, and counts as one failure here.
+static void wf_fx_split(WfFx* fx, const char* what, WfFxWork* work, const void* data)
+{
+    const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    const uint32_t workers = cpus > 0 && cpus < 64 ? (uint32_t)cpus : 64u;
+    pid_t pids[64];
+    fflush(stdout);
+    for (uint32_t w = 0u; w < workers; w += 1u)
+    {
+        pids[w] = fork();
+        if (pids[w] == 0)
+        {
+            WfFx own = *fx;
+            own.bad = 0u;
+            wf_fx_out(&own, own.log, "worker-%u.txt", w);
+            work(&own, data, w, workers);
+            fflush(stdout);
+            _exit(own.bad == 0u ? 0 : 1);
+        }
+    }
+    for (uint32_t w = 0u; w < workers; w += 1u)
+    {
+        int status = 1;
+        if (pids[w] < 0 || waitpid(pids[w], &status, 0) != pids[w] || status != 0)
+        {
+            wf_fx_fail(fx, "%s: worker %u of %u found failures", what, w + 1u, workers);
+        }
+    }
 }
 
 // Whether a line of the log holds FIRST and, after it, SECOND.
@@ -1416,8 +1449,8 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "block_brace_ok", NULL, "struct s { int a; };\nint f(int);\nint main(void) { int x = ({ int f(int); int y = f(1); y; }); struct s v = (struct s){ x }; int *p = (int[]){ 1, 2 }, (*q)[2] = &(int[2]){ 3, 4 }; int a[2] = { 1, 2 }; { int b = 3; x += b; } return v.a + p[1] + (*q)[0] + a[1] + x; }" },
 };
 
-// LEVEL is the driver's optimization option, or empty.
-static void wf_fx_required(WfFx* fx, const char* level)
+// The errors suite has buster-wf-opt say the same as buster-wf-cc.
+static void wf_fx_required(WfFx* fx)
 {
     uint32_t refused = 0u;
     const uint32_t before = fx->bad;
@@ -1437,7 +1470,7 @@ static void wf_fx_required(WfFx* fx, const char* level)
             wf_fx_fail(fx, "%s: clang %s the %s unit (exit %d):", unit->name, unit->message != NULL ? "doesn't refuse" : "refuses", unit->message != NULL ? "invalid" : "valid", clang_rc);
             wf_fx_print_file(fx->log);
         }
-        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", src, "-o", obj, level[0] != '\0' ? level : NULL);
+        const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", src, "-o", obj);
         if (unit->message == NULL)
         {
             wf_fx_need(fx, rc, unit->name);
@@ -1458,16 +1491,26 @@ static void wf_fx_required(WfFx* fx, const char* level)
 
 // Tokens that a reader could step over (#5836): each unit of tests/wavefront/diag/tokens-bad.txt, a line of NAME|UNIT with \n
 // for a newline, must be refused with exit 1, a message and no object, and each of tokens-ok.txt, its valid neighbours, must
-// compile. clang must judge each the same way. One process a CPU takes every CPU-th unit.
-static uint32_t wf_fx_tokens_worker(WfFx* fx, char* text, bool valid, uint32_t worker, uint32_t workers)
+// compile. clang must judge each the same way.
+typedef struct WfFxTokens WfFxTokens;
+struct WfFxTokens
 {
+    // Each worker rewrites its units in place, in the copy that fork gives it.
+    char* text;
+    uint32_t units;
+    bool valid;
+};
+
+static void wf_fx_tokens_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
+{
+    const WfFxTokens* const tokens = (const WfFxTokens*)data;
+    const bool valid = tokens->valid;
     uint32_t units = 0u;
     char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
-    wf_fx_out(fx, fx->log, "tokens-%u.txt", worker);
     wf_fx_out(fx, src, "tokens-%u.c", worker);
     wf_fx_out(fx, obj, "tokens-%u.o", worker);
     char* rest = NULL;
-    for (char* line = strtok_r(text, "\n", &rest); line != NULL; line = strtok_r(NULL, "\n", &rest))
+    for (char* line = strtok_r(tokens->text, "\n", &rest); line != NULL; line = strtok_r(NULL, "\n", &rest))
     {
         char* const unit = line[0] != '#' ? strchr(line, '|') : NULL;
         if (unit != NULL && units++ % workers == worker)
@@ -1497,7 +1540,10 @@ static uint32_t wf_fx_tokens_worker(WfFx* fx, char* text, bool valid, uint32_t w
             }
         }
     }
-    return units;
+    if (units != tokens->units)
+    {
+        wf_fx_fail(fx, "tokens: %u units read, not %u", units, tokens->units);
+    }
 }
 
 static uint32_t wf_fx_tokens_file(WfFx* fx, const char* name, bool valid)
@@ -1506,7 +1552,6 @@ static uint32_t wf_fx_tokens_file(WfFx* fx, const char* name, bool valid)
     uint32_t units = 0u;
     wf_fx_in(fx, path, name);
     FILE* const fp = fopen(path, "rb");
-    // Each worker rewrites its units in place, in the copy that fork gives it.
     static char text[1u << 20];
     const size_t n = fp != NULL ? fread(text, 1u, sizeof(text) - 1u, fp) : 0u;
     if (fp != NULL)
@@ -1524,30 +1569,8 @@ static uint32_t wf_fx_tokens_file(WfFx* fx, const char* name, bool valid)
         {
             units += line[0] != '#' && line[0] != '\0' ? 1u : 0u;
         }
-        const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        const uint32_t workers = cpus > 0 && cpus < 64 ? (uint32_t)cpus : 64u;
-        pid_t pids[64];
-        fflush(stdout);
-        for (uint32_t w = 0u; w < workers; w += 1u)
-        {
-            pids[w] = fork();
-            if (pids[w] == 0)
-            {
-                WfFx own = *fx;
-                own.bad = 0u;
-                const uint32_t read = wf_fx_tokens_worker(&own, text, valid, w, workers);
-                fflush(stdout);
-                _exit(own.bad == 0u && read == units ? 0 : 1);
-            }
-        }
-        for (uint32_t w = 0u; w < workers; w += 1u)
-        {
-            int status = 1;
-            if (pids[w] < 0 || waitpid(pids[w], &status, 0) != pids[w] || status != 0)
-            {
-                wf_fx_fail(fx, "%s: worker %u of %u found failures", name, w + 1u, workers);
-            }
-        }
+        const WfFxTokens tokens = { .text = text, .units = units, .valid = valid };
+        wf_fx_split(fx, name, wf_fx_tokens_worker, &tokens);
     }
     return units;
 }
@@ -1598,7 +1621,7 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_print_file(fx->log);
         wf_fx_checker(fx, "check_pairs", (const char* const[]){ exe, shard, work, fx->clang, fx->cc, fx->extra[0] != '\0' ? fx->extra : NULL, NULL });
     }
-    wf_fx_required(fx, "");
+    wf_fx_required(fx);
     wf_fx_tokens(fx);
 }
 
@@ -1625,7 +1648,41 @@ static void wf_fx_pptok(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 9. preamble: the preamble pool's fixtures (#5992)
+// 9. sema: types and constant expressions, form by form and place by place (#4961)
+// ---------------------------------------------------------------------------
+
+// wf_sema compiles each form in each place with the driver, and compares the refusal, the value or what the program prints
+// with expected.tsv, which clang and gcc wrote; picks.tsv says whose answer counts where they differ. known.tsv lists the
+// cells known to be wrong, by issue, with their wrong answer; a new one fails, and so does a listed one that is right or
+// wrong in another way. At LEVEL, buster-wf-opt's, known-opt.tsv has where it differs from buster-wf-cc. clang builds the
+// tool and links the programs. To add a form or a place, edit the tables in wf_sema_cells.c and write the answers again:
+//   wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv
+static void wf_fx_sema(WfFx* fx, const char* level)
+{
+    char exe[BUSTER_WF_FX_PATH], expected[BUSTER_WF_FX_PATH], picks[BUSTER_WF_FX_PATH], known[BUSTER_WF_FX_PATH], over[BUSTER_WF_FX_PATH];
+    char both[2 * BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, exe, "wf_sema");
+    wf_fx_in(fx, expected, "sema/expected.tsv");
+    wf_fx_in(fx, picks, "sema/picks.tsv");
+    wf_fx_in(fx, known, "sema/known.tsv");
+    wf_fx_in(fx, over, "sema/known-opt.tsv");
+    snprintf(both, sizeof(both), "%s,%s", known, over);
+    if (wf_fx_build_checker(fx, "tools/wavefront/wf_sema.c", exe))
+    {
+        if (level[0] == '\0')
+        {
+            wf_fx_checker(fx, "wf_sema --self-test", (const char* const[]){ exe, "--self-test", fx->clang, NULL });
+            wf_fx_checker(fx, "wf_sema --check", (const char* const[]){ exe, "--check", fx->cc, expected, picks, known, fx->clang, NULL });
+        }
+        else
+        {
+            wf_fx_checker(fx, "wf_sema --check", (const char* const[]){ exe, "--check", fx->cc, expected, picks, both, fx->clang, "--", level, NULL });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. preamble: the preamble pool's fixtures (#5992)
 // ---------------------------------------------------------------------------
 // A unit's object is the same from any batch as compiled alone. BUSTER_WF_CC is the production driver, or the msan gate's
 // build, and EXTRA buster-wf (that build again).
@@ -2053,28 +2110,31 @@ static void wf_fx_preamble(WfFx* fx)
 // The drivers' command line, options and driver; and values.
 #include "wf_gates_driver.c"
 #include "wf_gates_values.c"
+#include "wf_gates_errors.c"
 
 // ---------------------------------------------------------------------------
-// 10. The command
+// 11. The command
 // ---------------------------------------------------------------------------
 
 // wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]], from the repository's root: 0 where every check passes, 2 for a wrong
 // command line.
 static int wf_fx_main(int argc, char** argv)
 {
-    static const char* const names[10] = { "pragma", "cond", "attributes", "diag", "required", "pptok", "preamble", "options", "driver", "values" };
+    static const char* const names[] = {
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "values",
+    };
     int result = 2;
     uint32_t suite = 0u;
     WfFx fx = { 0 };
     const char* const suite_name = argc >= 4 ? argv[2] : "";
-    while (suite < 10u && strcmp(names[suite], suite_name) != 0)
+    while (suite < BUSTER_WF_FX_COUNT(names) && strcmp(names[suite], suite_name) != 0)
     {
         suite += 1u;
     }
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
-    if (suite == 10u || argc > 6)
+    if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|preamble|options|driver|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -2094,11 +2154,15 @@ static int wf_fx_main(int argc, char** argv)
             case 1u: wf_fx_cond(&fx); break;
             case 2u: wf_fx_attributes(&fx); break;
             case 3u: wf_fx_diag(&fx); break;
-            case 4u: wf_fx_required(&fx, fx.extra); break;
+            case 4u: wf_fx_required(&fx); break;
             case 5u: wf_fx_pptok(&fx); break;
-            case 6u: wf_fx_preamble(&fx); break;
-            case 7u: wf_dr_options(&fx); break;
-            case 8u: wf_dr_driver(&fx); break;
+            case 6u: wf_fx_sema(&fx, fx.extra); break;
+            case 7u: wf_fx_preamble(&fx); break;
+            case 8u: wf_dr_options(&fx); break;
+            case 9u: wf_dr_driver(&fx); break;
+            case 10u: wf_er_errors(&fx); break;
+            case 11u: wf_er_names(&fx); break;
+            case 12u: wf_er_references(&fx); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);

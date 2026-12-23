@@ -975,7 +975,7 @@ static const B2nRefusal b2n_refusals[] = {
     { "a shift narrower than 32 bits", 2u },
     { "a local aligned to more than 16 bytes", 1u },
     { "a long double operation the scalar path doesn't expand", 1u },
-    { "a switch on an index narrower than 32 bits", 1u },
+    { "a switch on an index narrower than 32 bits", 3u }, // one, and its twins
 };
 #define BUSTER_B2N_REFUSALS ((uint32_t)(sizeof(b2n_refusals) / sizeof(b2n_refusals[0])))
 

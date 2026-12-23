@@ -151,6 +151,13 @@ Part of [the wavefront guide](wavefront.md).
 - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
   `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
   `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
+- `declared_scope.c` ([#5601](https://github.com/buster14a/buster/issues/5601)): variables that only their declaration
+  defines, which are one value in every block (`wf_opt_ssa_var_is_value`), but not where a `case` or a `goto` label
+  enters their scope behind it. The program reads those only when they have a value, which the compiler can't see.
+- `homes_start.c` ([#5601](https://github.com/buster14a/buster/issues/5601)): loops over more variables than there are
+  registers, which one block writes together: pairs from one constant, copies, and addresses of local arrays. The register
+  that brings a constant to a home's spill slot must not be one that another home of the same block has just got. Also a
+  `switch` on a constant, which finds no register free and has no spill slot either.
 - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
   value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
   for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
@@ -192,6 +199,9 @@ Part of [the wavefront guide](wavefront.md).
   there everything waits in the frame: values by `wf_spill_vtop_cold`, the address of an assignment's target or of a
   struct operand as a `BUSTER_WF_VAL_ADDR_WAITS` value, which only cold code reads. An operator down there runs in
   `rsi` and `rdi`, saved around it (`wf_expr_deep_binop_cold`), as it would at slot 3; `wf_eval_expr` has no code for this.
+- `elvis_wide.c` ([#6111](https://github.com/buster14a/buster/issues/6111)): GNU `a ?: b` with an `__int128`,
+  `long double`, `__float128` or complex `a`, whose result is an address. `wf_lower_cond_gnu_cold` reads `a` once into a
+  slot, tests that copy and gives its address to the join of `c ? a : b`.
 - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
   another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
   is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),
