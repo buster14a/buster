@@ -298,6 +298,8 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
   member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
   declarator declares a type and no member.
+- **Kept out of the member loop**: a plain member takes only its type's alignment (`wf_place_member`). Requests, packing, bit-fields
+  and nested bodies are functions of their own, because their state in the loop spilled its registers, 25 instructions a member.
 
 ## Explicit hard-limit failures
 
