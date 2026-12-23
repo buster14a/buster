@@ -21002,7 +21002,20 @@ static bool wf_float_reduce_op(WfEngine* eng, WfFloatOp op, WfFloatVal* vals, ui
     return ok;
 }
 
-static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end);
+// The operands and the operators that wait in a floating initializer. One pair of stacks serves the expression and every
+// parenthesized one in it, each from where the one around it has got to. C17 5.2.4.1 asks for 63 levels, and this is 16 for
+// each; an expression with more waiting is refused (#6101).
+#define BUSTER_WF_FLOAT_STACK 1024u
+typedef struct WfFloatStacks WfFloatStacks;
+struct WfFloatStacks
+{
+    uint32_t vused; // by the expressions around the one being read
+    uint32_t oused;
+    WfFloatOp ops[BUSTER_WF_FLOAT_STACK];
+    WfFloatVal vals[BUSTER_WF_FLOAT_STACK];
+};
+
+static WfFloatVal wf_float_init_level_cold(WfEngine* eng, WfFloatStacks* stacks, uint32_t p, uint32_t end);
 static const char* wf_ac_fold_int_cold(WfEngine* eng, uint32_t p, uint32_t end, int64_t* out_v, uint32_t* out_cls);
 static uint32_t wf_ac_operand_type_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
@@ -21103,9 +21116,9 @@ static WfFloatVal wf_float_operand_cold(WfEngine* eng, uint32_t p, uint32_t end)
 // apply innermost first: one to an integer type converts the value to it as C does, truncating a floating value
 // toward zero and then keeping the type's bits (C17 6.3.1.4, 6.3.1.3), `_Bool` tests against zero, and one to
 // `float` rounds to it. The operand is a literal, a parenthesized expression (the terms
-// wf_float_init_group_cold's operators combine), or another token wf_eval_const_expr_cold evaluates.
+// wf_float_init_level_cold's operators combine), or another token wf_eval_const_expr_cold evaluates.
 BUSTER_WF_COLD
-static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
+static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, WfFloatStacks* stacks, uint32_t* pos_io, uint32_t limit)
 {
     enum
     {
@@ -21350,7 +21363,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
             }
             if (depth == 0u && open + 1u < p - 1u)
             {
-                const WfFloatVal av = wf_float_init_group_cold(eng, open + 1u, p - 1u);
+                const WfFloatVal av = wf_float_init_level_cold(eng, stacks, open + 1u, p - 1u);
                 if (av.bad != NULL)
                 {
                     val.bad = av.bad;
@@ -21398,7 +21411,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
             q += 1u;
         }
         const uint32_t inner_end = depth == 0u ? q - 1u : q;
-        val = wf_float_init_group_cold(eng, p + 1u, inner_end);
+        val = wf_float_init_level_cold(eng, stacks, p + 1u, inner_end);
         p = q;
     }
     else if (kinds[p] == WF_TOK_KW_GENERIC)
@@ -21408,7 +21421,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         uint32_t next = p + 1u;
         if (wf_generic_const_pick_cold(eng, p, limit, &pick_s, &pick_e, &next))
         {
-            val = wf_float_init_group_cold(eng, pick_s, pick_e);
+            val = wf_float_init_level_cold(eng, stacks, pick_s, pick_e);
         }
         else
         {
@@ -21484,7 +21497,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
 // of the span is consumed by the shunting-yard evaluator; the typing, comparisons and conditional operator complete
 // an expression before its result is converted to the destination object.
 BUSTER_WF_COLD
-static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end)
+static WfFloatVal wf_float_init_level_cold(WfEngine* eng, WfFloatStacks* stacks, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     WfFloatVal result = wf_float_val_int(0, 0u);
@@ -21532,10 +21545,13 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
         }
     }
     bool parse_ok = false;
+    bool too_deep = false;
     if (!unsupported)
     {
-        WfFloatVal vals[32];
-        WfFloatOp ops[32];
+        WfFloatVal* const vals = stacks->vals + stacks->vused;
+        WfFloatOp* const ops = stacks->ops + stacks->oused;
+        const uint32_t vcap = BUSTER_WF_FLOAT_STACK - stacks->vused;
+        const uint32_t ocap = BUSTER_WF_FLOAT_STACK - stacks->oused;
         uint32_t vsp = 0u;
         uint32_t osp = 0u;
         uint32_t q = p;
@@ -21547,8 +21563,13 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
             if (expect_term)
             {
                 const uint32_t term_p = q;
-                const WfFloatVal term = wf_float_init_cast_term_cold(eng, &q, end);
-                if (q == term_p || vsp >= 32u)
+                stacks->vused += vsp;
+                stacks->oused += osp;
+                const WfFloatVal term = wf_float_init_cast_term_cold(eng, stacks, &q, end);
+                stacks->vused -= vsp;
+                stacks->oused -= osp;
+                too_deep = vsp >= vcap;
+                if (q == term_p || too_deep)
                 {
                     failed = true;
                 }
@@ -21570,11 +21591,19 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         osp -= 1u;
                         failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
-                    if (!failed && osp < 32u)
+                    const bool elvis = q + 1u < end && kinds[q + 1u] == WF_TOK_COLON;
+                    too_deep = osp >= ocap || (elvis && vsp >= vcap);
+                    if (!failed && !too_deep && (!elvis || vsp > 0u))
                     {
-                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)WF_FLOAT_OP_Q, .prec = 0u };
+                        if (elvis)
+                        {
+                            // GNU C's `c ?: b` is `c ? c : b` (#6101).
+                            vals[vsp] = vals[vsp - 1u];
+                            vsp += 1u;
+                        }
+                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)(elvis ? WF_FLOAT_OP_C : WF_FLOAT_OP_Q), .prec = 0u };
                         osp += 1u;
-                        q += 1u;
+                        q += elvis ? 2u : 1u;
                         expect_term = true;
                     }
                     else
@@ -21589,7 +21618,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         osp -= 1u;
                         failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
-                    if (!failed && osp > 0u && ops[osp - 1u].kind == WF_FLOAT_OP_Q && vsp >= 2u && osp < 32u)
+                    if (!failed && osp > 0u && ops[osp - 1u].kind == WF_FLOAT_OP_Q && vsp >= 2u)
                     {
                         osp -= 1u;
                         ops[osp] = (WfFloatOp){ .kind = (uint8_t)WF_FLOAT_OP_C, .prec = 0u };
@@ -21616,7 +21645,8 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                             osp -= 1u;
                             failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                         }
-                        if (!failed && osp < 32u)
+                        too_deep = osp >= ocap;
+                        if (!failed && !too_deep)
                         {
                             ops[osp] = (WfFloatOp){ .kind = k, .prec = (uint8_t)prec };
                             osp += 1u;
@@ -21655,7 +21685,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
     }
     if (!parse_ok && has_float)
     {
-        wf_fail_cold(eng, "unsupported floating constant initializer expression");
+        wf_fail_cold(eng, too_deep ? "initializer element nested too deeply" : "unsupported floating constant initializer expression");
     }
     else if (!parse_ok || (result.bad != NULL && !has_float))
     {
@@ -21668,6 +21698,16 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
         result.bad = bad;
     }
     return result;
+}
+
+// The value of the floating initializer [p, end).
+BUSTER_WF_COLD
+static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    WfFloatStacks stacks;
+    stacks.vused = 0u;
+    stacks.oused = 0u;
+    return wf_float_init_level_cold(eng, &stacks, p, end);
 }
 
 // The end of a floating initializer at p: the first `,`, `}` or `;` outside its parentheses, or the `)` that closes one
@@ -21849,6 +21889,7 @@ typedef struct WfAcCtx
     bool ptr_target;
     bool saw_addr;
     bool bad;
+    bool too_deep; // more values or operators than the stacks hold
 } WfAcCtx;
 
 static inline WfAcVal wf_ac_int(int64_t v, uint32_t cls)
@@ -22288,7 +22329,7 @@ enum
 };
 
 // Stack capacity of wf_eval_global_addr_cold; a deeper initializer fails the unit.
-#define BUSTER_WF_AC_STACK 64u
+#define BUSTER_WF_AC_STACK 256u
 // Precedence of `?:` and of prefix operators.
 #define BUSTER_WF_AC_PREC_TERN 1u
 #define BUSTER_WF_AC_PREC_UNARY 12u
@@ -22346,6 +22387,7 @@ static void wf_ac_push_val_cold(WfAcCtx* c, WfAcStacks* s, WfAcVal v)
     }
     else
     {
+        c->too_deep = true;
         wf_ac_syntax_cold(c, "initializer element nested too deeply");
     }
 }
@@ -22381,6 +22423,7 @@ static void wf_ac_push_op_cold(WfAcCtx* c, WfAcStacks* s, uint32_t kind, uint32_
     }
     else
     {
+        c->too_deep = true;
         wf_ac_syntax_cold(c, "initializer element nested too deeply");
     }
 }
@@ -22806,8 +22849,14 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
         {
             wf_ac_reduce_above_cold(eng, c, &s, BUSTER_WF_AC_PREC_TERN);
             const bool take = s.vsp > 0u && wf_ac_truth_cold(c, wf_ac_rvalue_cold(eng, c, s.vals[s.vsp - 1u]));
-            wf_ac_push_op_cold(c, &s, WF_AC_OP_QUESTION, take ? 1u : 0u, BUSTER_WF_AC_PREC_TERN, !take);
-            c->p += 1u;
+            const bool elvis = c->p + 1u < c->limit && kinds[c->p + 1u] == WF_TOK_COLON;
+            if (elvis && s.vsp > 0u)
+            {
+                // GNU C's `c ?: b` is `c ? c : b` (#6101).
+                wf_ac_push_val_cold(c, &s, s.vals[s.vsp - 1u]);
+            }
+            wf_ac_push_op_cold(c, &s, elvis ? WF_AC_OP_COLON : WF_AC_OP_QUESTION, take ? 1u : 0u, BUSTER_WF_AC_PREC_TERN, elvis ? take : !take);
+            c->p += elvis ? 2u : 1u;
             expect = true;
         }
         else if (k == WF_TOK_COLON)
@@ -23013,7 +23062,8 @@ static bool wf_eval_global_addr_cold(
     }
     // An integer expression this evaluator folds whole is stored here too, saving the integer path a second parse.
     // One with a string literal and a floating operand is the floating path's.
-    const bool handled = c.saw_addr || !c.bad ||
+    // One nested too deeply here is refused, since what was not read may be an address, which that path would read as 0.
+    const bool handled = c.saw_addr || !c.bad || c.too_deep ||
                          (c.str_e != 0u && !wf_expr_has_float_cold(eng, saved_p, wf_float_init_expr_end_cold(eng, saved_p, limit)));
     wf_ac_drop_strings_cold(eng, &c, r);
     if (handled)
@@ -23394,8 +23444,8 @@ static bool wf_eval_global_scalar_cold(
                         }
                         else
                         {
-                            // The integer evaluator takes what the address evaluator above declines: a cast to
-                            // __int128 and deeper nesting. A value it did not read the whole expression for is what
+                            // The integer evaluator takes what the address evaluator above declines, as a cast to
+                            // __int128. A value it did not read the whole expression for is what
                             // came before the token it can't read, or 0 (#5979).
                             uint8_t cls = 0u;
                             const int64_t val = wf_eval_const_expr_typed_cold(eng, saved_p, end, &p, &cls);
