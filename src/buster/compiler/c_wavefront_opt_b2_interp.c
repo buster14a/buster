@@ -333,6 +333,12 @@ static WfB2iVal wf_b2i_low(WfB2iVal x, uint32_t bytes)
     return (WfB2iVal){ .v = x.v & mask, .undef = x.undef & mask };
 }
 
+// A long double as an x87 instruction leaves it: 10 bytes, and 6 of padding that nothing defines.
+static WfB2iVal wf_b2i_x87(WfB2iVal x)
+{
+    return (WfB2iVal){ .v = x.v, .undef = x.undef | ~wf_b2i_mask(10u) };
+}
+
 static WfB2iVal wf_b2i_sext(WfB2iVal x, uint32_t from, uint32_t to)
 {
     const uint32_t sh = 128u - 8u * from;
@@ -1104,7 +1110,7 @@ static void wf_b2i_scalar_result(WfB2iVal* result, WfB2iVal x, uint8_t ty)
 {
     if (ty == WF_IR_TY_F80)
     {
-        result[WF_B2I_ST0] = x;
+        result[WF_B2I_ST0] = wf_b2i_x87(x);
     }
     else if (ty == WF_IR_TY_I128)
     {
@@ -1310,7 +1316,7 @@ static void wf_b2i_return_aggregate(WfB2iMachine* m, const WfOptPhysMop* pm, WfB
             }
         }
         result[WF_B2I_XMM0] = cls == WF_IR_ABI_VEC16 ? x : result[WF_B2I_XMM0];
-        result[WF_B2I_ST0] = cls == WF_IR_ABI_X87 ? x : result[WF_B2I_ST0];
+        result[WF_B2I_ST0] = cls == WF_IR_ABI_X87 ? wf_b2i_x87(x) : result[WF_B2I_ST0];
     }
     else if (has_value && size > 16u)
     {
@@ -1857,12 +1863,11 @@ static long double wf_b2i_f80(WfB2iVal x)
     return f;
 }
 
-// The padding above the ten bytes is 0, as it is in the IR interpreter's memory; C says nothing of it.
 static WfB2iVal wf_b2i_from_f80(long double f, bool undef)
 {
     WfB2iVal x = wf_b2i_const(0u);
     memcpy(&x.v, &f, 10u);
-    return undef ? wf_b2i_undef() : x;
+    return undef ? wf_b2i_undef() : wf_b2i_x87(x);
 }
 
 static long double wf_b2i_real(WfB2iVal x, uint8_t ty)
@@ -1956,8 +1961,9 @@ static void wf_b2i_wide_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     const uint8_t from = (uint8_t)(what >> 16);
     const uint8_t to = (uint8_t)(what >> 24);
     const uint32_t bytes = wf_ir_type_bytes(from);
-    const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
-    const WfB2iVal b = pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src1_reg, bytes) : wf_b2i_const(0u);
+    const uint32_t read = from == WF_IR_TY_F80 ? 10u : bytes; // what an x87 instruction reads
+    const WfB2iVal a = wf_b2i_low(wf_b2i_reg(m, pm->src0_reg, bytes), read);
+    const WfB2iVal b = pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_low(wf_b2i_reg(m, pm->src1_reg, bytes), read) : wf_b2i_const(0u);
     const __int128_t sa = (__int128_t)a.v;
     const __int128_t sb = (__int128_t)b.v;
     const bool undef = (a.undef | b.undef) != 0u;
@@ -2009,7 +2015,7 @@ static void wf_b2i_wide_op(WfB2iMachine* m, const WfOptPhysMop* pm)
         case WF_IR_OP_FNEG: r = wf_b2i_from_f80(-x, undef); break;
         case WF_IR_OP_FMA:
         {
-            const WfB2iVal c = wf_b2i_reg(m, pm->idx_reg, bytes);
+            const WfB2iVal c = wf_b2i_low(wf_b2i_reg(m, pm->idx_reg, bytes), read);
             r = wf_b2i_from_f80(fmal(x, y, wf_b2i_f80(c)), undef || c.undef != 0u);
             break;
         }
@@ -2878,11 +2884,11 @@ static void wf_b2i_layout(WfB2iMachine* m)
 
 // A machine for MOD, whose function K's output is OUTS[K] with its certificates; one without operations is refused when
 // it is called.
-static void wf_b2i_open(WfB2iMachine* m, const WfOptModule* mod, const WfOptB2FuncOut* outs, uint64_t max_steps,
+static void wf_b2i_open(WfB2iMachine* m, const WfOptModule* mod, const WfOptB2FuncOut* outs, uint64_t first, uint64_t max_steps,
                         WfOptInterpResult* out_res)
 {
     memset(m, 0, sizeof(*m));
-    wf_interp_open(&m->st, mod, max_steps, out_res);
+    wf_interp_open(&m->st, mod, first, max_steps, out_res);
     m->outs = outs;
     uint32_t allocas = 1u;
     uint32_t most = 1u;

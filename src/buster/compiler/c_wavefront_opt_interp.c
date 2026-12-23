@@ -723,6 +723,13 @@ static bool wf_interp_require_defined(WfInterpState* st, const WfInterpVal* v, c
     return defined;
 }
 
+// The last 6 of a long double's 16 bytes are padding (psABI 3.1.2): an x87 store writes the other 10, and a result in st0 has
+// no more.
+static void wf_interp_undefine_padding(uint8_t* sh)
+{
+    memset(sh + 10u, 0xFF, 6u);
+}
+
 // Byte image of VAL into DST and, when DST_SH is not NULL, its shadow into DST_SH.
 static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* val, uint8_t* dst, uint8_t* dst_sh,
                                    uint32_t* out_n)
@@ -790,6 +797,10 @@ static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* v
         else
         {
             memcpy(dst_sh, sh_src, n);
+        }
+        if (val->ty == WF_IR_TY_F80)
+        {
+            wf_interp_undefine_padding(dst_sh);
         }
     }
     if (out_n != NULL)
@@ -2261,7 +2272,7 @@ static void wf_interp_pop_frame(WfInterpState* st)
 static void wf_interp_set_result(WfOptInterpResult* res, const WfInterpVal* rval)
 {
     res->ret_u64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[0] : rval->v.u64;
-    res->ret_hi64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[1] : 0u;
+    res->ret_hi64 = rval->ty == WF_IR_TY_I128 || rval->ty == WF_IR_TY_V128 ? rval->v.u128[1] : 0u;
     res->ret_f64 = rval->ty == WF_IR_TY_F64 ? rval->v.f64 : (rval->ty == WF_IR_TY_F32 ? (double)rval->v.f32 : (double)rval->v.f80);
     res->exit_code = (int32_t)wf_interp_sext_i64(rval->ty, rval->v.u64);
 }
@@ -2886,9 +2897,11 @@ static void wf_opt_interp_result_destroy(WfOptInterpResult* res)
     memset(res, 0, sizeof(*res));
 }
 
-// A state for MOD's functions: its globals laid out and relocated, and empty stacks. The machine-operation interpreter
-// (c_wavefront_opt_b2_interp.c, #5833) opens one too, so both runs start from the same addresses.
-static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64_t max_steps, WfOptInterpResult* out_res)
+// A state for MOD's functions: its globals laid out from address FIRST on, which is a page's, and relocated, and empty stacks.
+// The machine-operation interpreter (c_wavefront_opt_b2_interp.c, #5833) opens one too, so both runs start from the same
+// addresses. They are BUSTER_WF_INTERP_VA_OBJ_BASE on, where nothing real can be, or those of memory that native code uses
+// (tools/wavefront/wf_opt_b2_native.c, #6125).
+static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64_t first, uint64_t max_steps, WfOptInterpResult* out_res)
 {
     memset(out_res, 0, sizeof(*out_res));
     out_res->ok = true;
@@ -2900,7 +2913,7 @@ static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64
     memset(&st, 0, sizeof(st));
     st.mod = mod;
     st.max_steps = max_steps == 0u ? UINT64_C(10000000) : max_steps;
-    st.next_page_va = BUSTER_WF_INTERP_VA_OBJ_BASE;
+    st.next_page_va = first;
     st.res = out_res;
     st.obj_cap = BUSTER_WF_INTERP_MAX_OBJS;
     st.sym_cap = mod->sym_count == 0u ? 1u : mod->sym_count;
@@ -4385,14 +4398,16 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
             case WF_IR_OP_BR_TABLE:
             {
                 advance_pc = false;
-                const int64_t idx = wf_interp_sext_i64(vals[inst->op0].ty, vals[inst->op0].v.u64);
+                // An unsigned index's cases are unsigned numbers and a signed one's are signed: the index's bits decide.
+                const uint8_t idx_ty = vals[inst->op0].ty;
+                const uint64_t idx = wf_interp_mask_u64(idx_ty, vals[inst->op0].v.u64);
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
                 uint32_t tbb = inst->op1;
                 uint32_t ord = inst->op2;
                 for (uint32_t k = 0u; k < cnt; k += 1u)
                 {
-                    if (fn->switch_cases[off + k].value == idx)
+                    if (wf_interp_mask_u64(idx_ty, (uint64_t)fn->switch_cases[off + k].value) == idx)
                     {
                         tbb = fn->switch_cases[off + k].target_bb;
                         ord = fn->switch_cases[off + k].edge_ord;
@@ -4451,6 +4466,10 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
                     rval = vals[inst->op0];
+                    if (rval.ty == WF_IR_TY_AGG && (fn->aux[inst - fn->insts].meta >> BUSTER_WF_IR_ABI_SHIFT) == WF_IR_ABI_X87)
+                    {
+                        wf_interp_undefine_padding(rval.sh);
+                    }
                 }
                 // The entry function's result is what the oracle compares: it must be defined (#5568).
                 if (st.depth == 1u && wf_interp_val_undef(&st, &rval))
@@ -4520,7 +4539,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                               uint32_t entry_argc, uint64_t max_steps, WfOptInterpResult* out_res)
 {
     WfInterpState st;
-    wf_interp_open(&st, mod, max_steps, out_res);
+    wf_interp_open(&st, mod, BUSTER_WF_INTERP_VA_OBJ_BASE, max_steps, out_res);
     wf_interp_call(&st, wf_opt_mod_find_sym(mod, entry_name, (uint32_t)strlen(entry_name)), entry_args, entry_argc);
     wf_interp_close(&st);
     return out_res->ok;

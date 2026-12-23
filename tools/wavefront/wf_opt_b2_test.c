@@ -9,7 +9,8 @@
 //     certificate check + record_certs=false vs true bit-identity, loop-depth-weighted
 //     (10^min(depth, 4)) static spill & instruction counts, and deterministic WFMOP1
 //     export; --dump-enc writes the final code that #5525's encoder arms read (wf_opt_finalize.c).
-//   - --exec runs what B2 makes of generated functions and compares it with the IR interpreter (#5833, wf_opt_b2_exec.c).
+//   - --exec runs what B2 makes of generated functions and compares it with the IR interpreter: its operations in an
+//     interpreter of their own (#5833, wf_opt_b2_exec.c), and the native code that comes of them (#6125, wf_opt_b2_native.c).
 #define _GNU_SOURCE
 
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <buster/base.h>
 #include <buster/compiler/c_wavefront_opt_b2.h>
 #include <buster/compiler/c_wavefront_opt_b2_score.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
@@ -24,6 +26,7 @@
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include "wf_opt_finalize.c"
 #include "wf_opt_b2_exec.c"
+#include "wf_opt_b2_native.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -1108,12 +1111,14 @@ int main(int argc, char** argv)
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
-        rc = b2x_show(only_fn) ? 0 : 1;
+        const bool interpreted = b2x_show(only_fn);
+        rc = b2n_show(only_fn) && interpreted ? 0 : 1;
     }
     else if (arg_ok && do_exec && dump_path == NULL)
     {
         // Fewer inputs may miss a fault.
-        rc = b2x_run_suite(NULL, exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP) ? 0 : 1;
+        const bool interpreted = b2x_run_suite(NULL, exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP);
+        rc = b2n_run_suite(exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP) && interpreted ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {

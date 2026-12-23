@@ -5284,7 +5284,7 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         { 15u, "self-opt-enc-wide-test.log", "wf_opt_enc_wide_test", "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates)" },
         { 17u, "self-opt-corpus.log", "wf_opt_corpus_test --self-test", "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not" },
         { 9u, "self-opt-enc-test.log", "wf_opt_enc_test --self-test", "encoder and branch relaxation (#5829, #6125: every op's and vector instruction's operand edges, branch chains, refusals, page ends) against LLVM MC, features against GNU as" },
-        { 13u, "self-opt-b2-exec.log", "wf_opt_b2_test --exec", "B2's machine operations against the IR (#5833: each selection pattern over boundary values, random functions, seeded faults)" },
+        { 13u, "self-opt-b2-exec.log", "wf_opt_b2_test --exec", "B2's machine operations and their native code against the IR (#5833, #6125: each selection pattern over boundary values, random functions, seeded faults)" },
     };
     char wide_asm[PATH_MAX], wide_obj[PATH_MAX], ctest_log[PATH_MAX];
     snprintf(wide_asm, sizeof(wide_asm), "%s/enc_wide.s", cfg->tmp_dir);
