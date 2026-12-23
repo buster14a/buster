@@ -1245,7 +1245,7 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> i64 [auto] {\n"
         "bb0:\n  %0:i64 = call @g() variadic\n  ret %0\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
-    // 28-33. Homes IR verifier negative controls (#5601)
+    // 28-35. Homes IR verifier negative controls (#5601)
     ok = wf_test_expect_verify_err("home_void_type",
         "fn @f() -> void [auto] {\n"
         "homes [void]\n"
@@ -1281,10 +1281,23 @@ static bool test_verifier_negative_suite(void)
         "homes [i64]\n"
         "bb0:\n  %0:i32 = param 0\n  %1:i64 = add.wrap %h0, %0\n  ret %1\n}\n",
         WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    // The home's number in memory, which no row of the text has, and a home that isn't there.
+    ok = wf_test_expect_verify_err("home_by_number",
+        "fn @f(i64) -> i64 [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i64 = param 0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %3\n}\n",
+        WF_VERIFY_ERR_OPERAND_RANGE) && ok;
+    ok = wf_test_expect_verify_err("home_missing_in_void_ret",
+        "fn @f(i64) -> void [auto] {\n"
+        "homes [i64]\n"
+        "bb0:\n  %0:i64 = param 0\n  home_write %h0 = %0\n  br bb1\n"
+        "bb1:\n  ret %h1\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (77/77 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (79/79 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
     }
     return ok;
 }
