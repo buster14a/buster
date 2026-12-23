@@ -902,6 +902,66 @@ static inline uint32_t wf_b2_soa_count_live_insts(const uint64_t* live_bits, uin
     return live_cnt;
 }
 
+static inline uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc* fn, uint32_t pi, uint32_t ord)
+{
+    uint32_t v = BUSTER_WF_IR_VAL_NONE;
+    if (__builtin_expect(sf->op[pi] == WF_IR_OP_PHI2, 1))
+    {
+        v = ord == 0u ? sf->op0[pi] : sf->op1[pi];
+    }
+    else
+    {
+        const uint32_t off = wf_ir_aux_lo(sf->imm_u64[pi]);
+        const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[pi]);
+        if (ord < cnt)
+        {
+            v = fn->phi_args[off + ord];
+        }
+    }
+    return v;
+}
+
+// Whether a phi takes a home. B1's never do: it copies the home first.
+static BUSTER_B2_COLD bool wf_b2_soa_phis_take_homes(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfB2SoaCtx* ctx)
+{
+    bool takes = false;
+    for (uint32_t k = 0u; k < ctx->phi_bb_count; k += 1u)
+    {
+        const WfOptBlock* const blk = &fn->blocks[ctx->phi_rpo_blocks[k]];
+        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
+        {
+            for (uint32_t a = 0u; a < blk->pred_count; a += 1u)
+            {
+                const uint32_t v = wf_b2_soa_phi_arg(sf, fn, i, a);
+                takes = takes || (v >= sf->inst_count && v < sf->val_count);
+            }
+        }
+    }
+    return takes;
+}
+
+// Marks in BEHIND, for each block, the homes that live phis take from it. They read them behind its writes, so those are live.
+static BUSTER_B2_COLD void wf_b2_soa_homes_behind(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, const WfB2SoaCtx* ctx,
+                                                  uint64_t* restrict behind, uint32_t hwords)
+{
+    for (uint32_t k = 0u; k < ctx->phi_bb_count; k += 1u)
+    {
+        const WfOptBlock* const blk = &fn->blocks[ctx->phi_rpo_blocks[k]];
+        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
+        {
+            for (uint32_t a = 0u; a < blk->pred_count && wf_b2_bit_get(out->live_bits, i); a += 1u)
+            {
+                const uint32_t v = wf_b2_soa_phi_arg(sf, fn, i, a);
+                if (v >= sf->inst_count && v < sf->val_count)
+                {
+                    const uint32_t h = v - sf->inst_count;
+                    behind[(size_t)fn->preds[blk->pred_off + a] * (size_t)hwords + (h >> 6)] |= UINT64_C(1) << (h & 63u);
+                }
+            }
+        }
+    }
+}
+
 // Coupled home liveness + dead home-write elimination fixpoint (#5601, only called when fn->home_count > 0).
 static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena, const WfOptSoAFunc* sf,
                                                             const WfOptFunc* fn, const WfOptB2FuncOut* out,
@@ -923,9 +983,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
 
     const size_t sz_mat = ((size_t)(nb + 1u) * (size_t)hwords * sizeof(uint64_t) + 63u) & ~(size_t)63u;
     const size_t sz_out = ((size_t)hwords * sizeof(uint64_t) + 63u) & ~(size_t)63u;
-    uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_zalloc(arena, sz_mat * 3u + sz_out, 64u);
+    const bool behind = wf_b2_soa_phis_take_homes(sf, fn, ctx);
+    uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_zalloc(arena, sz_mat * (behind ? 4u : 3u) + sz_out, 64u);
     if (slab != NULL)
     {
+        uint64_t* const h_behind = behind ? (uint64_t*)(slab + sz_mat * 3u + sz_out) : NULL;
         uint64_t* const restrict h_gen = (uint64_t*)(slab + 0u);
         uint64_t* const restrict h_kill = (uint64_t*)(slab + sz_mat);
         uint64_t* const restrict h_in = (uint64_t*)(slab + sz_mat * 2u);
@@ -1029,6 +1091,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                 }
             }
 
+            if (BUSTER_UNLIKELY(behind))
+            {
+                wf_b2_soa_homes_behind(sf, fn, out, ctx, h_behind, hwords);
+            }
             uint32_t wl_top = 0u;
             bool activated = false;
             for (uint32_t ri = 0u; ri < rpo_cnt; ri += 1u)
@@ -1061,6 +1127,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                             h_out_tmp[w] |= srow[w];
                         }
                     }
+                }
+                for (uint32_t w = 0u; BUSTER_UNLIKELY(behind) && w < hwords; w += 1u)
+                {
+                    h_out_tmp[w] |= h_behind[(size_t)b * (size_t)hwords + w];
                 }
                 for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
                 {
@@ -3957,25 +4027,6 @@ static inline bool wf_b2_soa_is_remat(const WfOptSoAFunc* sf, uint32_t v)
 {
     const uint8_t tag = wf_b2_soa_op_remat_lut[sf->op[v]];
     return tag == 1u || (__builtin_expect(tag == 2u, 0) && sf->op0[v] == BUSTER_WF_IR_VAL_NONE);
-}
-
-static inline uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc* fn, uint32_t pi, uint32_t ord)
-{
-    uint32_t v = BUSTER_WF_IR_VAL_NONE;
-    if (__builtin_expect(sf->op[pi] == WF_IR_OP_PHI2, 1))
-    {
-        v = ord == 0u ? sf->op0[pi] : sf->op1[pi];
-    }
-    else
-    {
-        const uint32_t off = wf_ir_aux_lo(sf->imm_u64[pi]);
-        const uint32_t cnt = wf_ir_aux_hi(sf->imm_u64[pi]);
-        if (ord < cnt)
-        {
-            v = fn->phi_args[off + ord];
-        }
-    }
-    return v;
 }
 
 // Lazily build bitset of xbb values allocated to physical registers (<= 40 bits set out of hundreds!).

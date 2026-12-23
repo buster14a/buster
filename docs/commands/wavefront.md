@@ -1152,6 +1152,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
     `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
     `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
+  - `homes_start.c` ([#5601](https://github.com/buster14a/buster/issues/5601)): loops over more variables than there are
+    registers, which one block starts, in pairs from one constant and as copies of a parameter. The register that brings a
+    constant to a home's spill slot must not be one that another home of the same block has just got.
   - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
     functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [below](#pragmas-in-a-captured-body).
   - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The

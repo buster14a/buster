@@ -410,9 +410,13 @@ static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_
     uint64_t* const h_in =
         nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
                 : NULL;
+    uint64_t* const h_behind =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
+                : NULL;
     uint64_t* const h_out =
         nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)hwords * sizeof(uint64_t), 64u) : NULL;
-    const bool ok = wl != NULL && (nh == 0u || (h_gen != NULL && h_kill != NULL && h_in != NULL && h_out != NULL));
+    const bool ok =
+        wl != NULL && (nh == 0u || (h_gen != NULL && h_kill != NULL && h_in != NULL && h_behind != NULL && h_out != NULL));
     if (ok)
     {
         if (nh > 0u)
@@ -472,7 +476,11 @@ static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_
                             const uint32_t h = v - ni;
                             if (ubb < nb)
                             {
-                                h_gen[(size_t)ubb * (size_t)hwords + (h >> 6)] |= (UINT64_C(1) << (h & 63u));
+                                // A phi reads the home behind its edge's block's writes, any other row before them.
+                                const size_t at = (size_t)ubb * (size_t)hwords + (h >> 6);
+                                const uint64_t bit = UINT64_C(1) << (h & 63u);
+                                uint64_t* const read = is_phi && (h_kill[at] & bit) != 0u ? h_behind : h_gen;
+                                read[at] |= bit;
                             }
                         }
                     }
@@ -517,7 +525,7 @@ static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_
                     const WfOptBlock* const blk = &fn->blocks[b];
                     if (c->reach[b] != 0u && blk->hw_count > 0u && blk->succ_count > 0u)
                     {
-                        memset(h_out, 0, (size_t)hwords * sizeof(uint64_t));
+                        memcpy(h_out, h_behind + (size_t)b * (size_t)hwords, (size_t)hwords * sizeof(uint64_t));
                         for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
                         {
                             const uint32_t succ = wf_opt_term_succ_at(fn, b, s, NULL);
