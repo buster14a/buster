@@ -2227,7 +2227,8 @@ build/wf_gen self-test
   automatic object differs between clang and gcc.
 - **A failure is judged again alone**, since one wrong case can damage its neighbours. One that is right alone is `beside`: it fails the
   run too, and its report has the unit's `--cases` range and what was wrong there. A program under test that answers every case and
-  then doesn't end with 0 fails its last case; a reference program that does stops the run.
+  then doesn't end with 0 fails its last case, or, where that case fails already, the run itself, which no list can allow; a reference
+  program that does stops the run.
 - **`--known FILE`** has `MODE TAB CASE TAB RESULT TAB #ISSUE`, and `-` for the issue of each case that clang and gcc leave out (`invalid`,
   `disagree`), so with a list a case that stops being compared fails the run. A failure that isn't listed fails it, and so does a listed one that is
   right, fails in another way or isn't in the run. A fix removes its lines; `replay` or a run without `--known` shows a case's
