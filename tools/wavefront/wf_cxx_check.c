@@ -32,6 +32,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// What cxx_clang_facts.h was written for. LLVM's own builds have `unknown` for the vendor unless they are told.
+#define BUSTER_CHECK_TARGET "--target=x86_64-pc-linux-gnu"
 #define BUSTER_CHECK_MAX_ARGS 1024u
 #define BUSTER_CHECK_MAX_JOBS 64u
 #define BUSTER_CHECK_CONTEXT 6u
@@ -678,6 +680,7 @@ static CheckResult check_unit(const char* cxx, const char* clang, const char* fi
     CheckArgs theirs = { 0 };
     check_arg(&theirs, clang);
     check_arg(&theirs, "--driver-mode=g++");
+    check_arg(&theirs, BUSTER_CHECK_TARGET);
     check_arg(&theirs, standard);
     check_arg(&theirs, "-x");
     check_arg(&theirs, "c++");
@@ -1424,7 +1427,7 @@ static uint32_t check_words(const CheckContext* context, uint32_t dialect, FILE*
     check_write_file(path, &text);
     char standard[32];
     (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[dialect]);
-    const char* const args[] = { context->clang, "--driver-mode=g++", standard, "-x", "c++", "-fsyntax-only", "-w", "-Xclang", "-dump-tokens", path, NULL };
+    const char* const args[] = { context->clang, "--driver-mode=g++", BUSTER_CHECK_TARGET, standard, "-x", "c++", "-fsyntax-only", "-w", "-Xclang", "-dump-tokens", path, NULL };
     CheckText tokens = { 0 };
     (void)check_run(args, &tokens, true);
     uint32_t wrong = 0u;
@@ -1465,7 +1468,7 @@ static CheckResult check_fact(const CheckContext* context, uint32_t dialect, FIL
     CheckText text = { 0 };
     char standard[32];
     (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[dialect]);
-    const char* const args[] = { context->clang, "--driver-mode=g++", standard, "-x", "c++", "-dM", "-E", "/dev/null", NULL };
+    const char* const args[] = { context->clang, "--driver-mode=g++", BUSTER_CHECK_TARGET, standard, "-x", "c++", "-dM", "-E", "/dev/null", NULL };
     CheckText macros = { 0 };
     bool ok = check_run(args, &macros, false) == 0;
     check_put(&macros, cxx_predefines, sizeof(cxx_predefines) - 1u);
