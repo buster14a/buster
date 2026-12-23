@@ -110,8 +110,12 @@ static void complexes(void)
 
 static void floats(void)
 {
+    // Values wait in rsi and rdi in the first rows, so a conversion that changes those gives a wrong value.
+    R(0, W4((long)(__int128)vd)); R(0, W4((long)(__int128)g_f)); R(0, W4((vj | 1) * (long)(__int128)vd));
+    DEPTHS(0, (long)(__int128)vd); DEPTHS(0, (long)(__int128)g_f);
     FLOATS(g_d); FLOATS(*p_d); FLOATS(g_f); FLOATS(g_ld);
     RIGHT(g_b, =); RIGHT(*p_b, +=); DEPTHS(g_b, (long)(g_b = vd)); DEPTHS(bits.x, (long)(bits.x = vi / vj));
+    DEPTHS(g_q, (long)(g_q = vd)); DEPTHS(g_q, (long)(g_q = g_f)); DEPTHS(g_q, (long)(g_q = -vd * 9));
     DEPTHS(g_q, (long)(g_q += vd)); DEPTHS(*p_q, (long)(*p_q -= vld));
 }
 
