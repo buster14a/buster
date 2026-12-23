@@ -385,6 +385,19 @@ static void b2x_gen_loop_ends(B2xGen* g)
                     b2x_loop_close(g, b2x_loop_result(g, t, 61u, 100u), 1u, crowd);
                 }
             }
+            // The low bits, compared with another value than 0.
+            if (t >= 2u)
+            {
+                snprintf(name, sizeof(name), "old_low_bits_%s", ty);
+                b2x_loop_open(g, name, "i64, i64, i64", "", crowd);
+                b2x_put(g, t == 3u ? "  %%44:%s = bitcast %%43\n" : "  %%44:%s = trunc %%43\n", ty);
+                b2x_put(g, "  %%45:%s = iconst 1\n  %%46:%s = iconst 2\n  %%47:%s = iconst 7\n  %%48:%s = add %%44, %%46\n", ty, ty, ty, ty);
+                b2x_loop_phis(g, crowd);
+                b2x_put(g, "  %%61:%s = phi2 %%48, %%62\n  %%62:%s = sub %%61, %%45\n", ty, ty);
+                b2x_loop_step(g, crowd);
+                b2x_put(g, "  %%65:%s = and %%61, %%47\n  %%60:i1 = icmp ne %%65, %%46\n  cond_br %%60, bb1, bb2\nbb2:\n", ty);
+                b2x_loop_close(g, b2x_loop_result(g, t, 61u, 100u), 1u, crowd);
+            }
             // Bits in common, of a value that moves down and one that fills up, compared with 0 from either side.
             for (uint32_t side = 0u; side < 2u && t >= 2u; side += 1u)
             {
@@ -513,7 +526,8 @@ static void b2x_gen_unread_homes(B2xGen* g)
 }
 
 // Homes that a loop reads above their only write, in each turn but the first: %h0 is alive into blocks in front of that write,
-// where one to ten other values are too: they may take its register if its interval starts too late.
+// where one to ten other values are too: they may take its register if its interval starts too late. Every second one is written an
+// undefined value first.
 static void b2x_gen_late_homes(B2xGen* g)
 {
     enum
@@ -535,6 +549,10 @@ static void b2x_gen_late_homes(B2xGen* g)
         c->inputs = B2X_ANY;
         b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [%s, i64, %s]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name, ty, ty);
         b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n  %%7:%s = %s %%0\n  %%8:%s = %s %%1\n", ty, make, ty, make);
+        if (others % 2u == 0u)
+        {
+            b2x_put(g, "  %%14:%s = undef\n  home_write %%h0 = %%14\n", ty);
+        }
         b2x_put(g, "  home_write %%h1 = %%3\n  home_write %%h2 = %%7\n  br bb1\nbb1:\n  %%19:%s = %s %%h2, %%7\n  %%20:%s = %s %%h2, %%8\n", ty, add, ty, mix);
         for (uint32_t k = 1u; k < others; k += 1u)
         {
@@ -551,16 +569,20 @@ static void b2x_gen_late_homes(B2xGen* g)
     }
 }
 
-// Loops over 70 and 150 variables, more than a word of a set has bits, with a call in one block or with none.
+// Loops over a few variables and over more than a word of a set has bits, without a call, with one in one of two blocks, or with one
+// in the block that leads back, behind which only the loop's phis take the new values.
 static void b2x_gen_many_variables(B2xGen* g)
 {
-    for (uint32_t n = 0u; n < 4u; n += 1u)
+    static const uint32_t counts[3] = { 6u, 70u, 150u };
+    static const char* const kinds[3] = { "", "_call", "_call_back" };
+    for (uint32_t n = 0u; n < 9u; n += 1u)
     {
-        const uint32_t count = n < 2u ? 70u : 150u;
-        const bool calls = n % 2u != 0u;
+        const uint32_t count = counts[n / 3u];
+        const bool calls = n % 3u == 1u;
+        const bool back = n % 3u == 2u;
         B2xCase* const c = &g->cases[g->count];
         g->count += 1u;
-        snprintf(c->name, sizeof(c->name), "loop_many_%u%s", count, calls ? "_call" : "");
+        snprintf(c->name, sizeof(c->name), "loop_over_%u%s", count, kinds[n % 3u]);
         c->inputs = B2X_LOOP;
         b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n", c->name);
         b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n");
@@ -574,19 +596,20 @@ static void b2x_gen_many_variables(B2xGen* g)
             b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 1200u + k, 1000u + k, 1600u + k);
         }
         b2x_put(g, "  %%9:i64 = and %%7, %%4\n  %%10:i1 = icmp ne %%9, %%3\n  cond_br %%10, bb2, bb3\nbb2:\n");
-        b2x_put(g, calls ? "  %%11:i64 = call @h_ints(%%7, %%1200, %%1269, %%0, %%1264, %%1, %%1201, %%2, %%1210)\n" : "  %%11:i64 = sub %%1264, %%1269\n");
-        b2x_put(g, "  br bb4\nbb3:\n  %%12:i64 = xor %%1265, %%0\n  br bb4\nbb4:\n  %%13:i64 = phi2 %%11, %%12\n");
+        b2x_put(g, calls ? "  %%11:i64 = call @h_ints(%%7, %%1200, %%%u, %%0, %%1204, %%1, %%1201, %%2, %%1202)\n" : "  %%11:i64 = sub %%1204, %%%u\n", 1199u + count);
+        b2x_put(g, "  br bb4\nbb3:\n  %%12:i64 = xor %%1205, %%0\n  br bb4\nbb4:\n  %%13:i64 = phi2 %%11, %%12\n");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
             b2x_put(g, "  %%%u:i64 = add %%%u, %%%u\n", 1400u + k, 1200u + k, 1200u + (k + 7u) % count);
-            b2x_put(g, "  %%%u:i64 = xor %%%u, %%%u\n", 1600u + k, 1400u + k, k == 9u ? 13u : 1200u + (k + 3u) % count);
+            b2x_put(g, "  %%%u:i64 = xor %%%u, %%%u\n", 1600u + k, 1400u + k, k == 3u ? 13u : 1200u + (k + 3u) % count);
         }
-        b2x_put(g, "  %%8:i64 = add %%7, %%4\n  %%14:i1 = icmp ult %%7, %%6\n  cond_br %%14, bb1, bb5\nbb5:\n  %%15:i64 = iconst 31\n  %%1800:i64 = not %%13\n");
+        b2x_put(g, "  %%8:i64 = add %%7, %%4\n  %%14:i1 = icmp ult %%7, %%6\n  cond_br %%14, %s, bb5\nbb5:\n  %%15:i64 = iconst 31\n  %%1800:i64 = not %%13\n", back ? "bb6" : "bb1");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
             b2x_put(g, "  %%%u:i64 = mul %%%u, %%15\n  %%%u:i64 = add %%%u, %%%u\n", 2000u + k, 1800u + k, 1801u + k, 2000u + k, 1600u + k);
         }
-        b2x_put(g, "  ret %%%u\n}\n", 1800u + count);
+        b2x_put(g, "  ret %%%u\n", 1800u + count);
+        b2x_put(g, back ? "bb6:\n  %%16:i64 = call @h_ints(%%8, %%0, %%1, %%2, %%8, %%13, %%0, %%1, %%2)\n  br bb1\n}\n" : "}\n");
     }
 }
 

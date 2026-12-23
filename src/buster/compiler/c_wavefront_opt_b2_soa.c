@@ -2951,21 +2951,16 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_cond_reads_written_home(const WfOptSoAF
                 wf_b2_soa_is_written_home(cb, ni, home_end, hw_written_bb);
         if (!reads && sf->op[cond] == WF_IR_OP_ICMP)
         {
-            if (ca < ni && sf->op[ca] == WF_IR_OP_AND)
+            // What else the branch can take in: an AND that is compared with 0, and a load on the right.
+            const bool a_zero = ca < ni && sf->op[ca] == WF_IR_OP_ICONST && sf->imm_u64[ca] == 0u;
+            const bool b_zero = cb < ni && sf->op[cb] == WF_IR_OP_ICONST && sf->imm_u64[cb] == 0u;
+            const uint32_t bits = b_zero ? ca : a_zero ? cb : BUSTER_WF_IR_VAL_NONE;
+            if (bits < ni && sf->op[bits] == WF_IR_OP_AND)
             {
-                reads = wf_b2_soa_is_written_home(sf->op0[ca], ni, home_end, hw_written_bb) ||
-                        wf_b2_soa_is_written_home(sf->op1[ca], ni, home_end, hw_written_bb);
+                reads = wf_b2_soa_is_written_home(sf->op0[bits], ni, home_end, hw_written_bb) ||
+                        wf_b2_soa_is_written_home(sf->op1[bits], ni, home_end, hw_written_bb);
             }
-            if (!reads && cb < ni && sf->op[cb] == WF_IR_OP_AND)
-            {
-                reads = wf_b2_soa_is_written_home(sf->op0[cb], ni, home_end, hw_written_bb) ||
-                        wf_b2_soa_is_written_home(sf->op1[cb], ni, home_end, hw_written_bb);
-            }
-            if (!reads && ca < ni && sf->op[ca] == WF_IR_OP_LOAD)
-            {
-                reads = wf_b2_soa_ptr_reads_written_home(sf, ni, home_end, sf->op0[ca], hw_written_bb);
-            }
-            if (!reads && cb < ni && sf->op[cb] == WF_IR_OP_LOAD)
+            else if (cb < ni && sf->op[cb] == WF_IR_OP_LOAD)
             {
                 reads = wf_b2_soa_ptr_reads_written_home(sf, ni, home_end, sf->op0[cb], hw_written_bb);
             }
