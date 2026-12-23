@@ -390,7 +390,7 @@ language. I1 has to measure what stays scalar.
 | Element type | Belongs to the row, not to the value, in the form of [#5994](https://github.com/buster14a/buster/issues/5994)'s rows: the operation in the low byte of the low aux word, its immediate in the second, the lane's size from the operation's table and the number of lanes from the row's type. On wide rows the next two bytes hold alignment and "every lane is active" |
 | `flags` | Stays as it is: its 16 bits are all used |
 | Rows shared with #5994 | `vec.un` and `vec.bin`, at 32 and 64 bytes. Comparisons differ, since at 64 bytes they give a mask |
-| New rows | About 16: load, store, gather, scatter, compress, expand, blend, compare, fused multiply-add, shift by a count for each lane, permutes of one and of two tables, conversions, operations on masks, a test of a mask, and moves between masks and integers. 87 of 128 opcodes are used |
+| New rows | About 16 kinds, in [six opcodes](wavefront-vectors.md#rows-in-the-ir) by their operands: load, store, gather, scatter, compress, expand, blend, compare, fused multiply-add, shift by a count for each lane, permutes of one and of two tables, conversions, operations on masks, a test of a mask, and moves between masks and integers |
 | Gather | Three operands: base, index, mask. Lanes that aren't there read 0, and a blend follows where another value is wanted |
 | Scatter | Four operands, so it uses the `call_args` list. Every pass asks one trait, "has a list", in place of the test for `CALL` |
 
@@ -414,23 +414,27 @@ Each row is of one of three kinds. The IR verifier knows which, and refuses a ro
 
 **The floating-point environment** in a region is C's default: round to nearest, every exception masked, no flushing of
 subnormals. A region may raise flags that the serial loop wouldn't. C allows both while `FENV_ACCESS` is off, and makes
-running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error, which is the
-only check there is. Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
+running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
+verifier also refuses [widened rows](wavefront-vectors.md#the-floating-point-environment) in a function that has it.
+Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
 
 The interpreter that runs per-lane IR marks every result of a lane that isn't there as undefined, so a use of one is
 found.
 
 ### Machine operations, registers and the frame
 
+[Vectors and masks in `buster-wf-opt`](wavefront-vectors.md) has this design, with its reasons, worked cases and the
+places in the code that it touches. In short:
+
 | Question | Decision |
 | --- | --- |
-| Numbers | 0 to 127 are all used since #5994, and 128 to 191 are the encoder's. Vector operations take 192 to 255. Functions with wide rows get their own loops in K-Emit and the encoder, so every other function runs today's code |
-| Encoding | EVEX's four prefix bytes fit bytes 0 to 3 of the encoder's 16-byte lane, so branch relaxation and packing don't change |
-| More than three sources | Only scatters, and masked stores whose address has an index. A second record right after the first has the rest, and the spill code keeps the registers of both apart. A fused multiply-add and a permute of two tables take a memory operand only without an index |
-| Gather and scatter | Both clear their mask, so K-Emit copies it to `k7` first, 1 µop beside 40 or more. `k7` never holds a value between instructions, and the allocator has `k1` to `k6`. A gather writes its result before it has read its index, so the two need different registers. The allocator and the spill code already keep an untied result apart from its sources, and B2's checker will require it |
-| Registers | 32 vector registers, in functions with wide rows alone. Masks need eviction, expiry and saves of 8 bytes. #5994's 64-byte builtins use `zmm16` and up and `k1` inside one operation, so in such functions those count as changed by it |
-| Stack | 64-byte slots in functions with wide rows. The prologue stays `-O0`'s up to `sub rsp`, since `.eh_frame` is read from those bytes, and `and rsp, -64` follows. Slots, and objects aligned to more than 16 bytes, lie above the outgoing arguments, which round up to 64. `rsp` doesn't move in the body |
-| Upper halves | A function that wrote a `ymm` or `zmm` register runs `vzeroupper` before a call that leaves the code K-Gang made, and before its return. It does not where an argument or the result is itself in a `ymm` or `zmm` register, once [#5849](https://github.com/buster14a/buster/issues/5849) passes any so. Nothing else is alive in a vector register at a call: System V lets a callee change all of them, so live values are in their slots by then |
+| Numbers | B2's stay below 128: today's vector operation, and two that were never used, for memory and for the move into `k7`. K-Emit turns them into the encoder's 192 to 255 |
+| Encoding | EVEX's four prefix bytes fit bytes 0 to 3 of the encoder's 16-byte lane, so branch relaxation and packing don't change. A batch with a vector record gets a second step. Every other one runs today's code |
+| At most three sources | For every record, the mask included. A masked store whose address has an index gets an `lea` first. A fused multiply-add and a permute of two tables take a memory operand only without an index |
+| Gather and scatter | Both clear their mask, so a record of its own moves it to `k7` right before. `k7` never holds a value otherwise, and the allocator has `k1` to `k6`. The result of a gather is cleared first, and is never the index's register |
+| Registers | `zmm16` to `zmm31` first for wide values, in functions with AVX-512. Masks need eviction, expiry and saves of 8 bytes. #5994's 64-byte builtins count as calls |
+| Stack | 16-byte slots stay where they are. Wide ones, all of the function's widest size, lie above the outgoing arguments, aligned. With `alloca` or a variable length array they lie below the 16-byte ones, unaligned |
+| Upper halves | A function that wrote a wide value to `zmm0` to `zmm15` runs `vzeroupper` before a call, unless it passes one in a register, and before its return, unless it returns one. Its scalar instructions take their VEX forms |
 | Checkers | The IR verifier, both interpreters and B2's checker learn each row in the pull request that adds it |
 | Allowed instructions | The gate disassembles each object and assembles it again with GNU `as`, given exactly the target's features. GNU `as` refuses `vpermb` and `vpcompressb` for `x86-64-v4`; LLVM's assembler takes them |
 
