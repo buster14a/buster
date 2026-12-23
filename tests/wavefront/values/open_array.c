@@ -131,7 +131,10 @@ uint32_t oa_small(int64_t* out)
     out[n++] = oa_before;
     out[n++] = oa_after;
     n += oa_ints(oa_ptrs, 6u, out + n);
-    n += oa_ints(oa_elided[0], sizeof(oa_elided) / sizeof(int32_t*), out + n);
+    for (uint32_t i = 0u; i < sizeof(oa_elided) / sizeof(oa_elided[0]); i += 1u)
+    {
+        n += oa_ints(oa_elided[i], 2u, out + n);
+    }
     n += oa_ints(oa_designated, sizeof(oa_designated) / sizeof(oa_designated[0]), out + n);
     n += oa_ints(oa_nested[0], 2u, out + n);
     n += oa_ints(oa_nested[1], 3u, out + n);
@@ -180,7 +183,7 @@ uint32_t oa_long(int64_t* out)
         wrong[2] += oa_long_rows[i].key != i || *oa_long_rows[i].value != i * 3;
         wrong[3] += oa_long_wide[i]->x != i || *oa_long_wide[i]->p != i * 5 || (uintptr_t)oa_long_wide[i] % 64u != 0u;
         wrong[4] += *oa_long_flex.v[i] != i;
-        wrong[5] += oa_long_plain[0][i] != i || oa_long_plain[0][i + 8192] != i;
+        wrong[5] += oa_long_plain[i / 3][i % 3] != i || oa_long_plain[(i + 8192) / 3][(i + 8192) % 3] != i;
     }
     for (int32_t i = 0; i < 256; i += 1)
     {

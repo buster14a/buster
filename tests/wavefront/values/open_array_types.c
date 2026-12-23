@@ -3,9 +3,12 @@
 // Types, tags and enumerators first declared inside an initializer that is read twice (#5851), and used again in it and
 // after it: the second reading must leave the same types, symbols and constants. With OA_SIZED the arrays have their
 // sizes, so each initializer is read once, and the object must be the same.
+// ot_objects[7] keeps a function's address in a void*, and ot_values calls it from there. That isn't standard C: it is
+// an extension (C17 J.5.7) that the x86-64 System V ABI and POSIX allow, as clang and gcc do.
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef OA_SIZED
 #define OA_COUNT(n) n
@@ -65,7 +68,10 @@ uint32_t ot_values(int64_t* out)
     out[n++] = ((int32_t*)ot_objects[6])[1];
     out[n++] = ((int32_t(*)(int32_t))ot_objects[7])(1);
     out[n++] = ((char*)ot_objects[8])[3];
-    out[n++] = ((int32_t*)ot_objects[9])[1];
+    // The struct has no name to read it by, so its second element's bytes are copied.
+    int32_t second = 0;
+    memcpy(&second, (const char*)ot_objects[9] + sizeof(second), sizeof(second));
+    out[n++] = second;
     out[n++] = ot_after.x;
     out[n++] = ot_after.in.y[1];
     out[n++] = ot_after.in.y[2];
