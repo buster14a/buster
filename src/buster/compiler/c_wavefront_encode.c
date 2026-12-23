@@ -1545,6 +1545,12 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     {
         for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            if (BUSTER_UNLIKELY(eng->census != NULL))
+            {
+                eng->census->data_reloc_seen += 1u;
+            }
+#endif
             if (eng->data_relocs[i - 1u].offset == data_off)
             {
                 eng->data_relocs[i - 1u].sym_idx = sym_idx;
@@ -1594,6 +1600,12 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
     {
         for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            if (BUSTER_UNLIKELY(eng->census != NULL))
+            {
+                eng->census->data_reloc_seen += 1u;
+            }
+#endif
             if (eng->data_relocs[i - 1u].offset == data_off)
             {
                 eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];

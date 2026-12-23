@@ -1,0 +1,323 @@
+# Wavefront: types, attributes and pragmas
+
+The types beyond the plain ones, the attributes and pragmas that change an object, and the size limits. Part of
+[the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+
+## Type extras: qualifiers, `signed char` and `long long` (#5959, #6008)
+
+A type word (24 bits) says neither how a type is qualified nor whether `char` was written `signed char` or `long`
+`long long`. `WfTyEx` (`BUSTER_WF_TYEX_*`) does, for `_Generic`, `__typeof__`, `__auto_type` and the few places
+that ask whether an object is `const` or `volatile`.
+
+- **Levels:** level 0 is the type itself, level 1 what it points to, and so on, with a bit each for `volatile` and
+  `const` (eight levels) and `restrict` (seven), and one bit for `signed char` or `long long`, which the type word tells
+  apart. An array is on its elements' level, and a pointer to a function on its return type's. So a declarator's `*` and
+  the operator `&` shift the levels up (`wf_tyex_ptr`), `*` and `[]` shift them down (`wf_tyex_deref`), a qualifier's
+  token sets level 0's bit (`wf_tyex_qual`), and two types match when their words and extras are equal
+  (`wf_generic_types_match_cold`).
+- **Where they are:** as a 13-bit code (`WfTyExCode`; `wf_tyex_code` makes it, `wf_tyex_of` and `wf_ident_ex` read it) in
+  `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier word
+  (`wf_param_pack`), and in full in `last_ty_extra` for the type just parsed. A type of up to three pointers is its own
+  code. A deeper qualifier makes the code a number in the engine's `tyex_deep`, whose 1,024 entries stay for the engine's
+  life, as preambles and phrases keep codes; one more fails the compile. A new way to declare something has to set the
+  extras. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the outer
+  name's code back.
+- **Functions** ([#6008](https://github.com/buster14a/buster/issues/6008)): a signature keeps a word for each parameter
+  (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its type word with the extras from level 1 on in the
+  type word's array bit, which no adjusted parameter's type has, and the eight bits above it. Those nine bits hold the
+  qualifiers of up to three pointers. For a type with more, or one that points to an array or a function
+  (`BUSTER_WF_PARAM_WORD_FAR`), they are a number in the engine's `tyex_far`, whose 511 entries stay as `tyex_deep`'s do. A
+  parameter's own qualifiers are left out, as they aren't part of the function's type (C17 6.7.6.3p15). Read a
+  parameter's type with `wf_fn_sig_param_type` or `wf_param_word_type`, and compare two parameters by their words. The
+  result's qualifiers are in the extras of the function's name or pointer, without its own (C17 6.7.6.3p5: `const int
+  f(void)` returns `int`; gcc agrees, clang keeps the `const`).
+- **Full tables:** `wf_test_qualified_type_tables` (`buster-wf --test`) fills `tyex_deep`, `tyex_far` and the function types'
+  table, and goes one past each, which has to fail the compile.
+- **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 280 types from every kind of declaration, call and
+  expression, functions included, against clang, at every tile target.
+
+## Complex types (#5562)
+
+The `-O0` engine compiles `float`, `double` and `long double _Complex` and leaves C17 6.10.8.3's
+`__STDC_NO_COMPLEX__` undefined. With `--wf-opt` a function that has a complex value takes this code (#5956). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
+two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
+24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
+(`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_emit_cx_part_cold`, `wf_cx_convert_cold`,
+`wf_cx_to_real_cold` in `c_wavefront_c17_cold.c`) reads its operands' parts from memory, computes in
+`xmm0`-`xmm3` or on the x87 stack and writes a fresh frame slot, clobbering no general register but R11 (and those a
+real operand's conversion or a library call uses, which save and restore them). Semantics follow clang -O0:
+
+- **ABI:** `float _Complex` is one SSE eightbyte (`xmm0` packed), `double _Complex` two (`xmm0:xmm1`), `long double
+  _Complex` the class `WF_SYSV_X87_PAIR`: in memory as an argument, in `st(0)` (real) and `st(1)` (imaginary) as a
+  return value. A complex member of a struct marks the eightbytes it touches SSE.
+- **Arithmetic:** the usual arithmetic conversions give the complex type of the operands' common real type. `+` and
+  `-` work by parts, and a real operand contributes no imaginary part (`a - z` negates `z`'s imaginary part, keeping
+  signed zeros). `*` and `/` by a real operand work by parts. Two complex operands multiply and divide through
+  libgcc's `__mulsc3`/`__muldc3`/`__mulxc3` and `__divsc3`/`__divdc3`/`__divxc3`, as do a real dividend and a complex
+  divisor, so Annex G's infinities and NaNs match. `==` and `!=` compare both parts, unary `-` flips both signs, `~`
+  (GNU) conjugates, `!` and conditions test either part against zero, and `++`/`--` add or subtract 1 from the
+  real part. GNU `__real__`/`__imag__` are in `wf_emit_cx_part_cold`.
+- **Parts and operators:** GNU's `__real__` and `__imag__` (also spelled without the final `__`,
+  `__real`/`__imag`) are keyword token kinds recognized when interned (`wf_kw_kind_for_eng`), kept in the keyword
+  range so the preprocessor keeps treating them as identifiers for stringizing, pasting and macros, and given
+  `BUSTER_WF_ROLE_UNARY` so expressions parse them like unary `-`. On a complex value they yield the addressed part
+  as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
+  arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
+  those, constant initializers fold them in `wf_float_init_cast_term_cold` and `wf_float_init_group_cold`, integer
+  constant expressions in `wf_eval_const_expr_typed_cold`, and their addresses in `wf_eval_global_addr_cold`;
+  pointers and other aggregates fail with a diagnostic.
+- **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
+  x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
+  Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
+- **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
+  real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
+  expressions in `wf_float_init_group_cold` (`WfFloatVal`'s imaginary part); braces around a complex initializer give
+  its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
+  makes a value from two real floating operands of one type.
+
+GNU's `__complex__` and `__complex` alternate spellings of `_Complex` are recognized as the same keyword token in
+`wf_kw_kind_for_eng`, so they compile the supported element types and refuse integer ones identically. Integer complex
+types (`_Complex int`, GNU, and its `__complex__`/`__complex` spelling), integer imaginary constants (`1i`, including
+in unevaluated `sizeof`, `_Alignof`, `_Generic` and `__typeof__` operands) and imaginary constants in a `#if`
+expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
+still compile. The `values` suite runs `complex.c` against clang at every tile target and checks the
+refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
+series.
+
+## GNU `__auto_type` (#5576)
+
+`__auto_type` is a built-in typedef name at the fixed identifier id `BUSTER_WF_AUTO_TYPE_KW_ID` (368, after the baked
+predef names; `wf_pp_seed_auto_type_cold`, and `--dump-baked-predefs` adds it to tables that lack it), so every
+statement and declaration dispatcher already takes it as a declaration's type without a new test on the hot paths. Its
+typedef type is a void-array marker the fast type parsers refuse; the general specifier parsers replace it with
+`wf_parse_auto_type_cold`'s deduction: the initializer's type after `_Generic`'s lvalue, array and function
+conversions. A statement-expression initializer is typed with its block's declarations bound for the moment
+(`wf_stmt_expr_declare_cold`, with their qualifier bits, put back afterwards), so the
+temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro and block-local arrays resolve. A
+declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
+fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
+against clang, at every tile target too, and the `values` suite the refusals.
+
+## IEEE binary128 (`__float128`, `_Float128`, #5600)
+
+`__float128` and `_Float128` are one keyword token (`WF_TOK_KW_FLOAT128`, recognized when an identifier is interned)
+and one type: long double's encoding with the `UNSIGNED` bit (`wf_ty_float128`), which no floating type otherwise sets.
+Every path that only stores, copies, lays out, addresses or initializes to zero serves it as a 16-byte, 16-aligned
+long double (`wf_ty_is_ldouble` is true for both), and a pointer to it keeps the bit as `PUNSIGNED`, so `*p` and `p[i]`
+give binary128 back. The paths that compute test `wf_ty_is_float128` first (`wf_ty_is_x87` is the 80-bit format
+alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
+
+- **Operations** (`c_wavefront_c17_cold.c`, `wf_emit_f128_*`). A binary128 value lives in memory like a long double.
+  An operation loads its binary128 operands into `xmm0`/`xmm1` before it saves the nine caller-saved general
+  registers, calls libgcc (`__addtf3`, `__subtf3`, `__multf3`, `__divtf3`; `__eqtf2`, `__netf2`, `__lttf2`,
+  `__letf2`, `__gttf2`, `__getf2`, each relation one signed test of the int result, so NaN compares as C requires;
+  `__floatsitf`, `__floatunsitf`, `__floatditf`, `__floatunditf`, `__floattitf`, `__floatuntitf`, `__fixtfsi`,
+  `__fixunstfsi`, `__fixtfdi`, `__fixunstfdi`, `__fixtfti`, `__fixunstfti`, `__extendsftf2`, `__extenddftf2`,
+  `__trunctfsf2`, `__trunctfdf2`, and `__extendxftf2`/`__trunctfxf2` for long double), and leaves the result in a
+  fresh 16-byte frame slot, or an integer or `float`/`double` result in a slot read back past the restore. Negation
+  flips the sign bit of a copy; truth is `__netf2(x, 0)`. Floating values live in general registers between
+  operations, so no XMM register is live across these calls. A binary operator with a binary128 operand converts the
+  other one to binary128, long double included, as gcc and clang order the formats.
+- **Calls.** `wf_sysv_struct_class` gives binary128 `WF_SYSV_VEC16`, the class of a 16-byte vector, and a struct field
+  of it is SSE then SSEUP, so arguments, results, the stack slots past `xmm7`, the callee's parameters and `va_arg`
+  use the vector paths: one XMM register each, or a 16-aligned stack slot. The variadic prologue saves each of
+  `xmm0`-`xmm7` whole (`movupd`, the same 8 bytes as the `movsd` it replaces), since `va_arg` reads all 16 bytes of
+  a binary128 or 16-byte vector slot.
+- **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read with glibc's
+  `strtof128` (gated like `strtod`); its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
+  the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
+  spelled as an exact hexadecimal constant. The constant evaluator has a binary128 class (`WF_FVAL_Q`, exact value in
+  `qv`) and folds file-scope and static initializers in binary128 with the host's `__float128`, so `1.0q / 3` and
+  `0.1q` are gcc's bits. The host arithmetic links libgcc's routines into the drivers; `tools/wavefront/wf_cc_glibc.allow`
+  lists them beside `strtof128`, since they use no glibc state.
+- **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
+  arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
+  initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
+  `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
+  double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
+  `float128_gnu.c` checks against gcc.
+- **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
+  binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
+  lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
+  program result through the fallback-enabled driver cannot tell B1 support from fallback.
+
+The same work fixed three long double paths binary128 shares: an `int` or `double` compound-assigned a long double
+(`d += ld`) read the long double's first bytes as an integer (`wf_emit_assign_wide_cold` now does the operation in the
+wide format and converts back), `++`/`--` on a long double loaded it as a 2-byte integer (`wf_emit_ldouble_incdec_cold`),
+and the value of `a || b` or `a && b` with a long double or `__int128` last operand tested its first bytes.
+
+## Pragmas that change the object (#5303)
+
+`#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma
+(`wf_pp_pragma_object_cold`); pragmas that only affect diagnostics stay ignored.
+
+- **`weak NAME`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering
+  takes it in token order wherever it takes a pack, and its declaration dispatch keeps its code. `wf_apply_pragma_pack`
+  sends it to `wf_lower_pragma_weak_cold`. Clang's result for a name it has already seen depends on what it had
+  emitted: a declaration not yet used becomes weak, while a definition or a use stays global. So the name must have no
+  declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
+  `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
+  one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
+  `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
+  inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
+- <a id="pragmas-in-a-captured-body"></a>**In a body that the optimizer captures (#6124),** each pragma takes effect at the
+  capture, where it stands in the file (`wf_opt_capture_pragmas_cold`). A `pack`, `visibility` or `weak` holds for the
+  code after the function too, as in clang. `STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`, as directives or by
+  `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
+  a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
+  B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
+  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
+  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
+- **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
+  the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
+  unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
+  trailing tokens (its ignored-pragmas warnings), leaving the stack unchanged; `wf_pp_pragma_object_cold` validates the
+  whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
+  `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
+  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
+  first non-default visibility a declaration gives an identifier sticks in bits 13-14 of `ident_ty_extra` (a later
+  default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
+  explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
+  `wf_ident_vis_get`). `WfObjSym.type` keeps
+  STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
+  `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
+  `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
+  function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
+  snapshots carry the visibility stack in `WfPreScalars`.
+- **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
+- **Fixtures:** `wf_gates --fixture pragma BUSTER_WF_CC [CLANG]` ([suites](wavefront-checks.md#fixture-suites-5992)), run by `wf_gates`' `self` gate.
+  - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
+    macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
+    prints clang's value.
+  - `visibility.c`: hidden, protected and default objects and functions, nested `push`/`pop` including `push(default)`
+    inside hidden, `_Pragma` and macro forms, hidden declarations whose definition or reference comes later, a
+    function referenced before a later hidden prototype (the undefined symbol stays `STV_DEFAULT`, as clang's),
+    tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
+    and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
+    `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
+  - 12 refused units each fail with a diagnostic and leave no object.
+
+## Attributes that change the object (#5572)
+
+`__attribute__((...))` lists are walked item by item (`wf_skip_attr_cold`, `wf_apply_attr_item_cold`); a name may be
+spelled `__name__`. Attributes that only advise (`cold`, `pure`, `nonnull`, `format`, `unused`, `deprecated`,
+`warn_unused_result`, ...) stay ignored. Those that change linkage, layout, the calling convention or control flow give
+clang's object or stop the compile with a diagnostic naming them:
+
+- **`weak` and `visibility` on any declaration.** A file-scope declarator's attributes reach a hook once its name and
+  trailing attributes are known (`wf_note_decl_link`, one predicted test of `decl_link_attrs` for every other
+  declaration). `weak` sets bit 15 of `ident_ty_extra` (`BUSTER_WF_IDENT_WEAK_BIT`); `wf_build_elf` then binds every
+  global symbol of the name `STB_WEAK`, defined or undefined, as clang does when any declaration is weak
+  (`wf_apply_attr_weak_cold`, run only when a unit had one); a weak static fails, as in clang. `visibility("hidden"
+  | "internal" | "protected" | "default")` goes through #5303's per-identifier visibility bits, the attribute taking
+  precedence over `#pragma GCC visibility` (`wf_decl_vis`), so `visibility("default")` exports a declaration inside
+  `push(hidden)`.
+- **`constructor` and `destructor`, with or without a priority**, register the function (`init_fns`); `wf_build_elf`
+  writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
+  `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
+  a negative one fails.
+- **`aligned` on functions** (#5861), on the declaration, the definition or both: each declaration that raises a
+  function's alignment appends its name and value (`wf_note_fn_align_cold`), and the largest one counts, as in gcc and
+  clang. The loops that call `wf_lower_function` test the list's count for each function; for a listed one
+  `wf_place_aligned_fn_cold` flushes what is encoded and pads `.text` with `int3` before the prologue, so labels, the
+  symbol, the `.eh_frame` record and relocations take the aligned place without being moved. `.text`'s `sh_addralign`
+  is the largest alignment of its functions (at least 16), and `__alignof__` of the name gives the recorded value
+  (8 without the attribute, as before). An aligned typedef of a function type aligns what it declares. When the object
+  is written, a listed function whose address does not meet its request fails the unit: a declaration after the
+  definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
+  functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
+  one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
+- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
+  out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
+  else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
+  objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
+  index `BUSTER_WF_SH_EXTRA | n`) and so do the `.rela.data` entries inside it, to `.relaNAME`; the bytes left in
+  `.data` are not referenced. Flags follow clang: `A` for a const object without relocations unless the name is
+  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
+  (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
+  a thread-local object fails.
+- **`alias("target")` on objects** (#5855; global or static target, scalar, array, struct or thread-local): the name
+  is bound with its own declared type and gets a symbol only when something names it, so an alias that nothing uses
+  leaves the symbol order as it was. `wf_build_elf` then defines the symbol at its target
+  (`wf_object_alias_target_cold`), which may be defined later in the unit or be an alias itself. Refused with a
+  message: a target the unit does not define under that assembler name (a target with an `asm` label included, which
+  clang accepts by its label), a cycle, a function as the target, a thread-local mismatch, a name that is also defined
+  or initialized, and one name with two targets. `extern __typeof(f) g __attribute__((alias("f")))` (musl's
+  `weak_alias`) declares a function, as a function typedef does, and the name takes its target's signature
+  (`wf_bind_fn_typedef_decl_cold`). On a block-scope
+  declaration `alias` is ignored, as in clang.
+- **`ifunc("resolver")`** is an alias entry (`WfSymAlias.is_ifunc`) materialized as an `STT_GNU_IFUNC` symbol at the
+  resolver's address; the object then says `ELFOSABI_GNU`, as LLVM's does. A resolver not defined in the unit fails.
+- **`cleanup(fn)`** on automatic locals: `fn(&var)` runs, innermost variable first, on every way out of the scope
+  (`wf_cleanup_*_cold`): the block's closing brace, `return` (after the value is computed; rax, rdx, xmm0 and xmm1, or
+  st(0), are kept in a 48-byte frame slot across the calls), `break` and `continue` (the variables in braced blocks
+  inside the loop or switch), `goto` (those whose scope the label is outside of, found by scanning the function body
+  for the label: a brace depth below the variable's between the goto and the label, or a label before its
+  declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
+  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
+  extern, in a `for` initializer or a statement expression, more than 512 in scope at once (arrays of variable length, whose
+  scopes end the same way, included), a computed `goto` in a
+  cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
+  with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
+  that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
+  declaration other than a typedef fail.
+- **Refused:** `ms_abi`, `vectorcall`, `naked`, `overloadable`, `weakref`, `interrupt`, `ms_struct`, `target_clones`,
+  `no_caller_saved_registers`, `preserve_most`, `preserve_all`, `preserve_none`, `ext_vector_type` and
+  `address_space` fail with `'NAME' attribute is not supported`. `regparm`, `stdcall`, `fastcall` and `thiscall` do
+  nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
+  (glibc's `__SOCKADDR_ARG` under `_GNU_SOURCE`) stays ignored too, a union of pointers being passed as one pointer
+  either way.
+- **Fixtures:** `wf_gates --fixture attributes BUSTER_WF_CC [CLANG [BUSTER_LD]]`, run by `wf_gates`' `self` gate:
+  `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
+  with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
+  values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and
+  print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
+  aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
+  function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
+  eight tile targets, and batches whose units ask for different alignments; 32 refused units fail naming the attribute
+  and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
+  and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
+  `mode` typedefs, an ifunc) print clang's values at every tile target.
+
+## Record layout (#6117, #6118, #6119)
+
+`wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):
+
+- **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
+  typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
+  scalars, for a struct or union defined inside the record and for an anonymous one.
+- **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
+  `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
+  doesn't align the record. A union grows by the bytes that the bits need, not by the unit.
+- **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
+- **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
+  kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
+- **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
+  member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
+  declarator declares a type and no member.
+
+## Explicit hard-limit failures
+
+Every fixed capacity across `c_wavefront_{base.h,lex.c,intern.c,pp.c,c17_cold.c,lower.c,encode.c}` (floating and integer literal pools, macros, hide-set pool, header cache, pragma-pack stack, string pool, structs/unions, struct fields, arrays, function signatures and `BUSTER_WF_MAX_PARAMS`, undo log, control frames, goto labels, switch cases, label data fixups, symbol aliases, section buffers, `label_off`, `patches`, `relocs`, `syms`, and dynamic `__LINE__` slots) sets `eng->failed = true` and `eng->fail_reason` via `wf_fail_cold` instead of silently dropping or clamping data.
+
+### Type, object, frame and `.bss` size limits (#5311)
+
+Sizes and offsets live in 32-bit records (`WfStructInfo.size`, `WfStructField.byte_off`, `WfArrayInfo.total_bytes`,
+`WfObjSym.value` and `.size`), so layout computes them in 64 bits and refuses what the records cannot hold. Below
+these limits `sizeof`, `offsetof`, member offsets, symbol sizes and `.bss`/`.tbss` placement match clang; at a limit
+the compile stops with exit 1, a `fatal error: wavefront compile failed` message and no object:
+
+| What | Accepted | Message |
+| --- | --- | --- |
+| A type or object (struct, union, array, member offset) | below 2^31 bytes (largest `char[0x7fffffff]`) | `type or object size reaches 2^31 bytes` |
+| An array dimension | below 2^31 | `array dimension reaches 2^31` |
+| A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
+| `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
+
+C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
+exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
+`wf_section_end` in `c_wavefront_base.h`; struct layout keeps its running bit offset in 64 bits. `.data`, `.tdata`
+and `.rodata` are bounded by their buffers first. Constant-subscript and pointer-arithmetic displacements are #5310.

@@ -169,6 +169,7 @@ struct WfVlUnit
 // its diagnostic while clang compiles the unit.
 // stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 // after one stops inside them must start at the braces still open, not at depth 0 (#5453).
+// stream_self.c's initializers, longer than a tile, name the object that they initialize (#6178).
 // Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 // does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 // adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -202,6 +203,8 @@ struct WfVlUnit
 // newline over a 64-byte block edge.
 // splice_comment.c (LF and CRLF, #5968, #5969, #5970) puts splices in comment ends and openers, before a #define's name and
 // in pragmas; at every tile target too. A sweep moves them over the edges of a 64-byte block.
+// splice_digraph.c (#5937) cuts digraphs. A unit named X_blank is X.c with blanks behind each splice's backslash, which clang
+// and gcc accept (#5980), and uses X_main.c. The splice_5308 rows hold block comments that never close too (#6185).
 // The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 // exit status and global symbols with clang's and gcc's, LF and CRLF.
 // lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -320,8 +323,11 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
+// static_int128.c has static initializers with a 128-bit operand or object (#6011).
+// ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -454,6 +460,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "char_residual", true },
     { "cl_elide", true },
     { "compact_encode", true },
+    { "compound_wide", false },
     { "cond", false },
     { "decl_list", true },
     { "decl_phrase", true },
@@ -534,20 +541,31 @@ static const WfVlUnit wf_vl_units[] = {
     { "spell_batch", true },
     { "splice_skip", true },
     { "splice_skip_crlf", true },
+    { "splice_skip_blank", true },
     { "open_array", true },
     { "open_array_types", true },
     { "open_string", true },
     { "open_string_crlf", true },
+    { "open_string_blank", true },
     { "splice_comment", true },
     { "splice_comment_crlf", true },
+    { "splice_comment_blank", true },
+    { "splice_digraph", true },
+    { "splice_digraph_crlf", true },
+    { "splice_digraph_blank", true },
     { "splice_escape", true },
     { "splice_escape_crlf", true },
+    { "splice_escape_blank", true },
     { "splice_stringize", true },
     { "splice_stringize_crlf", true },
+    { "splice_stringize_blank", true },
     { "hash_line", true },
     { "hash_line_crlf", true },
+    { "hash_line_blank", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
+    { "splice_token_blank", true },
+    { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },
     { "stmt_expr_goto", true },
@@ -561,10 +579,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "str_subscript", true },
     { "stray", true },
     { "stream_depth", true },
+    { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
     { "t1l_pp", true },
     { "tag_scope", true },
+    { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
     { "tls_label", true },
@@ -683,12 +703,19 @@ static void wf_vl_run(WfFx* fx, const char* stage, uint32_t count, WfVlJob* job)
     }
 }
 
-// Where the unit's source is: with CR LF line ends it was written to the shared directory.
-static const char* wf_vl_unit_source(const WfFx* fx, const char* name)
+// The length of the unit's name without its _crlf or _blank, which names a copy that the suite writes.
+static size_t wf_vl_stem(const char* name)
 {
     const size_t n = strlen(name);
     const bool crlf = n > 5u && strcmp(name + n - 5u, "_crlf") == 0;
-    return crlf ? BUSTER_WF_VL_SHARED("%s.c", name) : BUSTER_WF_VL_SOURCE(fx, "%s.c", name);
+    const bool blank = n > 6u && strcmp(name + n - 6u, "_blank") == 0;
+    return n - (crlf ? 5u : (blank ? 6u : 0u));
+}
+
+// Where the unit's source is: with CR LF line ends, or blanks behind its splices' backslashes, it was written to the shared directory.
+static const char* wf_vl_unit_source(const WfFx* fx, const char* name)
+{
+    return wf_vl_stem(name) != strlen(name) ? BUSTER_WF_VL_SHARED("%s.c", name) : BUSTER_WF_VL_SOURCE(fx, "%s.c", name);
 }
 
 // ---------------------------------------------------------------------------
@@ -1201,6 +1228,31 @@ static const char* const wf_vl_splices[] = {
     "#define M 1 /\\\n/ x /* y\nint a[M];\nint b;",
     "#define M 1 /\\\n* x\n y */ + 2\nint a[M];\nint b;",
     "#if 0 /* x *\\\n/\nint bad;\n#else /* x *\\\n/\nint good;\n#endif /* x *\\\n/",
+    "int f(void) <\\\n% return 1; %\\\n>",
+    "%\\\n:define Q 5\nint q<\\\n:Q:\\\n>;",
+    "%\\\n:if 0\nint bad;\n%\\\n:else\nint good;\n%\\\n:endif",
+    "int ab\\ \nc;",
+    "#define M 1 + \\ \n 2\nint a[M];\nint b;",
+    "#def\\ \nine M\\ \nN 2\nint a[MN];",
+    "#include \"splice.\\ \nh\"\nint b;",
+    "// x \\ \nint a;\nint b;",
+    "// x \\\t\nint a; \\ \nint c;\nint b;",
+    "int a; /\\ \n* int b; */ int c;",
+    "int a; /\\ \n/ int b; \\ \n int d;\nint c;",
+    "int a; /* x *\\ \n/ int b;",
+    "int t = 2; \\ \n#define Q 7\nint a;",
+    "const void *p = L\\ \n\"x\";",
+    "#if 0\nx \\ \n#endif\nint bad;\n#endif\nint good;",
+    "#if 0\nx /\\ \n* y\n#endif\n*/\n#endif\nint good;",
+    "int a; /* x\nint b;\n",
+    "int a;/*",
+    "int a; /*/",
+    "int a; /* x */",
+    "int a; // /* x",
+    "#define M 1 /* x\nint b;\n",
+    "#undef M /* x\nint b;\n",
+    "#pragma x /* x\nint b;\n",
+    "#include \"splice_open.h\"\nint b; /* x */",
 };
 
 static const WfVlRow wf_vl_open_string[] = {
@@ -1926,8 +1978,7 @@ static void wf_vl_group(WfFx* fx, uint32_t index)
 static void wf_vl_unit(WfFx* fx, uint32_t index)
 {
     const char* const name = wf_vl_units[index].name;
-    const size_t n = strlen(name);
-    const int stem = (int)(n > 5u && strcmp(name + n - 5u, "_crlf") == 0 ? n - 5u : n);
+    const int stem = (int)wf_vl_stem(name);
     const char* const src = wf_vl_unit_source(fx, name);
     const char* const main_c = BUSTER_WF_VL_SOURCE(fx, "%.*s_main.c", stem, name);
     const char* const main_o = BUSTER_WF_VL_SHARED("%s-main.o", name);
@@ -1999,16 +2050,44 @@ static bool wf_vl_write_crlf(const char* from, const char* to)
     return ok;
 }
 
-// The sources of the units with CR LF line ends: NAME.c as NAME_crlf.c, and its headers, NAME*.h, by their names.
+// Writes FROM's text to TO with blanks between each splice's backslash and its newline (#5980).
+static bool wf_vl_write_blanks(const char* from, const char* to)
+{
+    char* const text = wf_vl_read(from);
+    FILE* const fp = text != NULL ? fopen(to, "wb") : NULL;
+    bool ok = fp != NULL;
+    for (const char* c = text; ok && *c != '\0'; c += 1)
+    {
+        fputc(*c, fp);
+        if (*c == '\\' && c[1] == '\n')
+        {
+            fputs(" \t", fp);
+        }
+    }
+    if (fp != NULL)
+    {
+        ok = fclose(fp) == 0;
+    }
+    free(text);
+    return ok;
+}
+
+// The sources of the units with CR LF line ends: NAME.c as NAME_crlf.c, and its headers, NAME*.h, by their names. Those of the
+// units with blanks behind their backslashes: NAME.c as NAME_blank.c, which takes the headers with CR LF.
 static void wf_vl_write_units(WfFx* fx)
 {
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
     {
         const char* const name = wf_vl_units[i].name;
         const size_t n = strlen(name);
-        if (n > 5u && strcmp(name + n - 5u, "_crlf") == 0)
+        if (n > 6u && strcmp(name + n - 6u, "_blank") == 0)
         {
-            const int stem = (int)n - 5;
+            const bool ok = wf_vl_write_blanks(BUSTER_WF_VL_SOURCE(fx, "%.*s.c", (int)wf_vl_stem(name), name), BUSTER_WF_VL_SHARED("%s.c", name));
+            wf_fx_need(fx, ok ? 0 : 1, name);
+        }
+        else if (wf_vl_stem(name) != n)
+        {
+            const int stem = (int)wf_vl_stem(name);
             bool ok = wf_vl_write_crlf(BUSTER_WF_VL_SOURCE(fx, "%.*s.c", stem, name), BUSTER_WF_VL_SHARED("%s.c", name));
             DIR* const dir = opendir(BUSTER_WF_VL_SOURCE(fx, "."));
             ok = ok && dir != NULL;
@@ -2187,6 +2266,8 @@ static void wf_vl_spliced(WfFx* fx)
     {
         printf("gcc is not installed: the splices are compared with clang's alone\n");
     }
+    wf_dr_write(fx, "splice.h", "int in_header;\n");
+    wf_dr_write(fx, "splice_open.h", "int in_header; /* x\n");
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_splices) * 2u; i += 1u)
     {
         const char* const src = wf_dr_at(fx, i % 2u == 0u ? "splice.c" : "splice_crlf.c");
@@ -2243,6 +2324,10 @@ static void wf_vl_splice_edges(WfFx* fx)
         "#if 0\n/*%1$*3$s*\\\n/\n#else\nint a%2$u;\n#endif /* y */\n",
         "#pragma %1$*3$spa\\\nck(1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
         "#pragma pack(%1$*3$s\\\n1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+        "int a%2$u; //%1$*3$s\\ \n int x;\nchar b%2$u;\n",
+        "int a%2$u; %1$*3$s\\ \n char b\\\t\n%2$u;\n",
+        "#define M%2$u 1 %1$*3$s\\  \n + 2\nchar a%2$u[M%2$u];\n",
+        "#if 0\nx %1$*3$s\\ \n#else\n /\\ \n* %1$*3$s*\\ \n/\n#else\nint a%2$u;\n#endif\n",
         "_Pragma(\"%1$*3$spa\\\nck(1)\")\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
     };
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms) * 2u; i += 1u)
@@ -2271,6 +2356,41 @@ static void wf_vl_splice_edges(WfFx* fx)
         {
             wf_fx_same_view(fx, label, wf_dr_at(fx, "clang.o"), wf_dr_at(fx, "edge.o"), WF_FX_SIZES, "symbols and sizes");
         }
+    }
+}
+
+// A block comment that its file leaves open (#6185) is refused for that, LF and CR LF, also inside a skipped group, whose missing
+// #endif would refuse the unit by itself: clang names only the #endif there, and gcc both. One that closes, and a group that
+// lacks only its #endif, keep their own answers.
+static void wf_vl_unclosed_comments(WfFx* fx)
+{
+    static const char open[] = "unterminated comment";
+    static const WfVlRow rows[] = {
+        { "int a; /* x\nint b;\n", open, false },
+        { "int a; /* *\\\n", open, false },
+        { "#if 0\n/* x\n#endif\nint a;\n", open, false },
+        { "#if 0\nint b; /* x\n", open, false },
+        { "#if 0\n#if 1\nx /\\ \n* y\n#endif\n#endif\nint a;\n", open, false },
+        { "#if 0 /* x\nint b;\n#endif\n", open, false },
+        { "#if 1\nint a;\n#else\n/* x\n#endif\nint c;\n", open, false },
+        { "#if 1\nint a;\n#else /* x\n#endif\nint c;\n", open, false },
+        { "#if 0\n#elif 1 /* x\nint c;\n#endif\n", open, false },
+        { "#if 0\n/* x */ // /* y\n\"/*\"\n", "unterminated conditional directive", false },
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(rows) * 2u; i += 1u)
+    {
+        const WfVlRow* const row = &rows[i / 2u];
+        const char* const src = wf_dr_at(fx, i % 2u == 0u ? "unclosed.c" : "unclosed_crlf.c");
+        if (i % 2u == 0u)
+        {
+            wf_dr_write(fx, "unclosed.c", row->text);
+        }
+        else
+        {
+            wf_fx_need(fx, wf_vl_write_crlf(wf_dr_at(fx, "unclosed.c"), src) ? 0 : 1, row->text);
+        }
+        wf_vl_clang(fx, row->text, src, "-std=c17", false);
+        wf_vl_refuse(fx, row->text, src, "-std=c17", NULL, row->message, NULL, 0u);
     }
 }
 
@@ -3481,6 +3601,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_open_strings,
     wf_vl_spliced,
     wf_vl_splice_edges,
+    wf_vl_unclosed_comments,
     wf_vl_growth,
     wf_vl_depths,
     wf_vl_braces,

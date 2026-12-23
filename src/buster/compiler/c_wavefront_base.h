@@ -2276,6 +2276,7 @@ struct WfGlobalLit
     uint32_t target_ty;
     uint32_t expr_p;
     uint32_t lbrace;
+    uint32_t outer_reloc_max; // data_reloc_max_off of the object that names it, put back when the literal ends
     bool in_tls; // ptr_off is in .tdata
 };
 
@@ -5760,6 +5761,7 @@ struct WfCensus
     uint32_t seed_skip;
     uint8_t seeded_kind;
 
+    uint64_t data_reloc_seen; // the relocations looked at for an earlier one at an offset (#6179)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;
