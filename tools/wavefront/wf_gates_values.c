@@ -24,7 +24,7 @@ struct WfVlUnit
 // Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 // with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
 // unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c, hash_line.c
-// and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+// splice_comment.c and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
 // target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
 // be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
 // within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
@@ -195,6 +195,8 @@ struct WfVlUnit
 // with a splice that has blanks before its newline; at every tile target too. The open_string rows below must be refused
 // with clang's diagnostic or compile to clang's symbols, LF and CRLF, and a sweep moves an open string's quote and
 // newline over a 64-byte block edge.
+// splice_comment.c (LF and CRLF, #5968, #5969, #5970) puts splices in comment ends and openers, before a #define's name and
+// in pragmas; at every tile target too. A sweep moves them over the edges of a 64-byte block.
 // The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 // exit status and global symbols with clang's and gcc's, LF and CRLF.
 // lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -529,6 +531,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_array_types", true },
     { "open_string", true },
     { "open_string_crlf", true },
+    { "splice_comment", true },
+    { "splice_comment_crlf", true },
     { "splice_escape", true },
     { "splice_escape_crlf", true },
     { "splice_stringize", true },
@@ -1181,6 +1185,15 @@ static const char* const wf_vl_splices[] = {
     "const char s[] = \"p\\\\\n\\\"q\"; const char t[] = \"x\";\nint after = 2;\n",
     "const int s[] = L\"p\\\\\n\\\"q\";\nint after = 2;\n",
     "const char s[] = \"p\\\\\nq;\nconst char t[] = \"x\";\n",
+    "#define \\\nM 5\n#ifdef M\nint good;\n#endif\n",
+    "#define\\\n M 5\n#ifdef M\nint good;\n#endif\n",
+    "int a; /* x *\\\n/ int b;\n/* y */ int c;",
+    "int a; /* x *\\\n/ int b;",
+    "int a; /* x *\\\n\\\n/ int b;",
+    "#define M 1 /* x *\\\n/ + 2\nint a[M];\nint b;",
+    "#define M 1 /\\\n/ x /* y\nint a[M];\nint b;",
+    "#define M 1 /\\\n* x\n y */ + 2\nint a[M];\nint b;",
+    "#if 0 /* x *\\\n/\nint bad;\n#else /* x *\\\n/\nint good;\n#endif /* x *\\\n/",
 };
 
 static const WfVlRow wf_vl_open_string[] = {
@@ -2204,6 +2217,52 @@ static void wf_vl_spliced(WfFx* fx)
         for (uint32_t c = 0u; c < 3u; c += 1u)
         {
             wf_fx_free(&symbols[c]);
+        }
+    }
+}
+
+// Splices in a comment's end, before a #define's name and in pragmas (#5968, #5969, #5970) behind 0 to 139 bytes, so that
+// each stands in every place of a 64-byte block and of the two blocks after the one that opens the comment, LF and CR LF:
+// clang's symbols, with their sizes. One unit holds every place of a form, since a lost comment end hides what follows it.
+static void wf_vl_splice_edges(WfFx* fx)
+{
+    // Each has the width of its blanks once, then the record's number.
+    static const char* const forms[] = {
+        "int a%2$u; /*%1$*3$s*\\\n/ char b%2$u;\n/* y */ short c%2$u;\n",
+        "int a%2$u; /*%1$*3$s*\\\n\\\n/ char b%2$u; /* y */ short c%2$u;\n",
+        "#define M%2$u 1 /*%1$*3$s*\\\n/ + 2\nchar a%2$u[M%2$u];\n",
+        "#define %1$*3$s\\\nM%2$u 3\n#ifdef M%2$u\nchar a%2$u[M%2$u];\n#endif\n",
+        "#define\\\n %1$*3$sM%2$u 3\n#ifdef M%2$u\nchar a%2$u[M%2$u];\n#endif\n",
+        "#if 0\n/*%1$*3$s*\\\n/\n#else\nint a%2$u;\n#endif /* y */\n",
+        "#pragma %1$*3$spa\\\nck(1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+        "#pragma pack(%1$*3$s\\\n1)\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+        "_Pragma(\"%1$*3$spa\\\nck(1)\")\nstruct s%2$u { char a; int b; };\nchar a%2$u[sizeof(struct s%2$u)];\n#pragma pack()\n",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms) * 2u; i += 1u)
+    {
+        const char* const src = wf_dr_at(fx, i % 2u == 0u ? "edge.c" : "edge_crlf.c");
+        char label[64];
+        snprintf(label, sizeof(label), "splice edges, form %u%s", i / 2u + 1u, i % 2u == 0u ? "" : " (CR LF)");
+        if (i % 2u == 0u)
+        {
+            FILE* const fp = fopen(src, "wb");
+            if (wf_fx_need(fx, fp != NULL ? 0 : 1, label))
+            {
+                for (uint32_t pad = 0u; pad < 140u; pad += 1u)
+                {
+                    fprintf(fp, forms[i / 2u], "", pad, (int)pad);
+                }
+                wf_fx_need(fx, fclose(fp), label);
+            }
+        }
+        else
+        {
+            wf_fx_need(fx, wf_vl_write_crlf(wf_dr_at(fx, "edge.c"), src) ? 0 : 1, label);
+        }
+        wf_vl_clang(fx, label, src, "-std=c17", true);
+        if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-c", src, "-o", wf_dr_at(fx, "edge.o")), label))
+        {
+            wf_fx_same_view(fx, label, wf_dr_at(fx, "clang.o"), wf_dr_at(fx, "edge.o"), WF_FX_SIZES, "symbols and sizes");
         }
     }
 }
@@ -3414,6 +3473,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,
+    wf_vl_splice_edges,
     wf_vl_growth,
     wf_vl_depths,
     wf_vl_braces,
