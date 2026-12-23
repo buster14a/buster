@@ -672,12 +672,13 @@ static void b2x_gen_late_homes(B2xGen* g)
 }
 
 // Loops over a few variables and over more than a word of a set has bits, without a call, with one in one of two blocks, or with one
-// in the block that leads back, behind which only the loop's phis take the new values.
+// in the block that leads back, behind which only the loop's phis take the new values. The last one's homes fill one vector of
+// eight words.
 static void b2x_gen_many_variables(B2xGen* g)
 {
-    static const uint32_t counts[3] = { 6u, 70u, 150u };
+    static const uint32_t counts[4] = { 6u, 70u, 150u, 480u };
     static const char* const kinds[3] = { "", "_call", "_call_back" };
-    for (uint32_t n = 0u; n < 9u; n += 1u)
+    for (uint32_t n = 0u; n < 10u; n += 1u)
     {
         const uint32_t count = counts[n / 3u];
         const bool calls = n % 3u == 1u;
@@ -690,27 +691,27 @@ static void b2x_gen_many_variables(B2xGen* g)
         b2x_put(g, "  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n  %%6:i64 = and %%2, %%5\n");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
-            b2x_put(g, k % 2u != 0u ? "  %%%u:i64 = iconst %u\n" : "  %%%u:i64 = add %%%u, %%%u\n", 1000u + k, k % 2u != 0u ? 1000u * k : k < 4u ? k / 2u : 998u + k, 1u);
+            b2x_put(g, k % 2u != 0u ? "  %%%u:i64 = iconst %u\n" : "  %%%u:i64 = add %%%u, %%%u\n", 3000u + k, k % 2u != 0u ? 1000u * k : k < 4u ? k / 2u : 2998u + k, 1u);
         }
         b2x_put(g, "  br bb1\nbb1:\n  %%7:i64 = phi2 %%3, %%8\n");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
-            b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 1200u + k, 1000u + k, 1600u + k);
+            b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 3500u + k, 3000u + k, 4500u + k);
         }
         b2x_put(g, "  %%9:i64 = and %%7, %%4\n  %%10:i1 = icmp ne %%9, %%3\n  cond_br %%10, bb2, bb3\nbb2:\n");
-        b2x_put(g, calls ? "  %%11:i64 = call @h_ints(%%7, %%1200, %%%u, %%0, %%1204, %%1, %%1201, %%2, %%1202)\n" : "  %%11:i64 = sub %%1204, %%%u\n", 1199u + count);
-        b2x_put(g, "  br bb4\nbb3:\n  %%12:i64 = xor %%1205, %%0\n  br bb4\nbb4:\n  %%13:i64 = phi2 %%11, %%12\n");
+        b2x_put(g, calls ? "  %%11:i64 = call @h_ints(%%7, %%3500, %%%u, %%0, %%3504, %%1, %%3501, %%2, %%3502)\n" : "  %%11:i64 = sub %%3504, %%%u\n", 3499u + count);
+        b2x_put(g, "  br bb4\nbb3:\n  %%12:i64 = xor %%3505, %%0\n  br bb4\nbb4:\n  %%13:i64 = phi2 %%11, %%12\n");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
-            b2x_put(g, "  %%%u:i64 = add %%%u, %%%u\n", 1400u + k, 1200u + k, 1200u + (k + 7u) % count);
-            b2x_put(g, "  %%%u:i64 = xor %%%u, %%%u\n", 1600u + k, 1400u + k, k == 3u ? 13u : 1200u + (k + 3u) % count);
+            b2x_put(g, "  %%%u:i64 = add %%%u, %%%u\n", 4000u + k, 3500u + k, 3500u + (k + 7u) % count);
+            b2x_put(g, "  %%%u:i64 = xor %%%u, %%%u\n", 4500u + k, 4000u + k, k == 3u ? 13u : 3500u + (k + 3u) % count);
         }
-        b2x_put(g, "  %%8:i64 = add %%7, %%4\n  %%14:i1 = icmp ult %%7, %%6\n  cond_br %%14, %s, bb5\nbb5:\n  %%15:i64 = iconst 31\n  %%1800:i64 = not %%13\n", back ? "bb6" : "bb1");
+        b2x_put(g, "  %%8:i64 = add %%7, %%4\n  %%14:i1 = icmp ult %%7, %%6\n  cond_br %%14, %s, bb5\nbb5:\n  %%15:i64 = iconst 31\n  %%5000:i64 = not %%13\n", back ? "bb6" : "bb1");
         for (uint32_t k = 0u; k < count; k += 1u)
         {
-            b2x_put(g, "  %%%u:i64 = mul %%%u, %%15\n  %%%u:i64 = add %%%u, %%%u\n", 2000u + k, 1800u + k, 1801u + k, 2000u + k, 1600u + k);
+            b2x_put(g, "  %%%u:i64 = mul %%%u, %%15\n  %%%u:i64 = add %%%u, %%%u\n", 5500u + k, 5000u + k, 5001u + k, 5500u + k, 4500u + k);
         }
-        b2x_put(g, "  ret %%%u\n", 1800u + count);
+        b2x_put(g, "  ret %%%u\n", 5000u + count);
         b2x_put(g, back ? "bb6:\n  %%16:i64 = call @h_ints(%%8, %%0, %%1, %%2, %%8, %%13, %%0, %%1, %%2)\n  br bb1\n}\n" : "}\n");
     }
 }
