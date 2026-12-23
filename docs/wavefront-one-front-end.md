@@ -99,7 +99,9 @@ and the rest.
 **The limits on code size stay.** `.text.wf_hot_be` and `.text.wf_warm_be` can't change, since `wf_cc.o` doesn't.
 `.text.wf_opt_b1` stays within 24 KiB and without `vzeroupper`, as
 [#5601](https://github.com/buster14a/buster/issues/5601) asks. #6103 brings it to 22.01 KiB, so the checks have about 2
-KiB of room there, and their messages belong in cold code.
+KiB of room there, and their messages belong in cold code. Hot lines cost time even when they save instructions: the
+lowerer of [#5822](https://github.com/buster14a/buster/issues/5822) needed 163 hot cache lines where `wf_eval_expr`
+needs 75, and took 3.6% more cycles with 5% fewer instructions.
 
 ## Typed operations
 
@@ -135,8 +137,8 @@ the alignment.
 | space at run time: a variable length array, `alloca` | size, alignment, its end | `wf_sink_local_decl` | `wf_declare_vla_cold`, `wf_release_vlas_cold` |
 | zero memory | address, size | `wf_sink_zero_mem` | in the initializers |
 
-- **What B1 refuses today:** complex values, `cleanup`, and parameters with a variably modified type. They have no row. The
-  reader still reads and checks them, and `-O0`'s copy makes the code.
+- **What B1 refuses today:** complex values, `cleanup`, and parameters with a variably modified type. They have no row.
+  The reader still reads and checks them, and `-O0`'s copy makes the code.
 - **The conversions are explicit.** The reader has promoted and converted the operands of a binary operator before the
   emitter sees them. Where C does an operation in one type and stores it in another, as in `b -= w`
   ([#6060](https://github.com/buster14a/buster/issues/6060)), the operation names both kinds.
@@ -335,8 +337,8 @@ stays a fallback.
 ## What would show it wrong
 
 A prototype on #6103's merge, which is never merged itself, is timed against that merge, against the fixed baseline, and
-against the merge without the first lowering. The difference to the last one is the design's whole overhead. The design
-fails if
+against the merge without the first lowering. The difference to the last one is the design's whole overhead. L1I and
+op-cache misses are reported with the cycles. The design fails if
 
 - the overhead comes within 2.5 M cycles (1% of the baseline) of what the first lowering costs;
 - `.text.wf_opt_b1` can't stay within 24 KiB;
