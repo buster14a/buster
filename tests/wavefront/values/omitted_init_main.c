@@ -22,6 +22,11 @@ extern double* oi_literal;
 extern int* oi_deep_or;
 extern int* oi_deep_else;
 extern double oi_deep_double;
+extern double oi_flat_double;
+extern double oi_flat_first;
+extern double oi_flat_else;
+extern int oi_flat_int;
+extern double oi_mixed_double;
 double oi_statics(int i);
 
 #define PRINT(format, array, ...) \
@@ -48,5 +53,6 @@ int main(void)
     printf("thread, literal: %a %a %a\n", oi_thread, oi_literal[0], oi_literal[1]);
     printf("statics: %a %a %a %a %a\n", oi_statics(0), oi_statics(1), oi_statics(2), oi_statics(3), oi_statics(4));
     printf("deep: %d %d %a\n", oi_deep_or ? *oi_deep_or : -1, oi_deep_else ? *oi_deep_else : -1, oi_deep_double);
+    printf("flat: %a %a %a %d, mixed: %a\n", oi_flat_double, oi_flat_first, oi_flat_else, oi_flat_int, oi_mixed_double);
     return 0;
 }

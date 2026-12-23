@@ -863,12 +863,16 @@ static const WfVlRow wf_vl_deep_constant[] = {
     { "int f(int i) { switch (i) { case 0 ?: OR_64(OR_64(5)): return 1; } return 0; }", NULL, false },
 };
 
-static const WfVlRow wf_vl_deep_address[] = {
+static const WfVlRow wf_vl_deep_initializer[] = {
     { "int* p = OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: a)))))));", NULL, true },
     { "int* p = OR_64(OR_64(a));", NULL, false },
     { "int* p = OR_64(OR_64(OR_64(OR_64(a))));", NULL, false },
     { "long v = OR_64(OR_64((long)a));", NULL, false },
     { "int* p = 1 ? OR_64(OR_64(a)) : 0;", NULL, false },
+    { "double p = 1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5)))))))))));", NULL, true },
+    { "double p = OR_256(OR_256(2.5));", NULL, false },
+    { "double p = 1.0 + (1.0 + (OR_256(OR_64(OR_64(OR_64(OR_16(OR_16(OR_16(OR_4(OR_4(OR_4(0 ?: 0 ?: 0 ?: 2.5))))))))))));", NULL, false },
+    { "int v = OR_256(OR_256(2.5));", NULL, false },
 };
 
 static const WfVlRow wf_vl_computed_goto[] = {
@@ -1666,8 +1670,9 @@ static const WfVlGroup wf_vl_groups[] = {
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
-    // An address with more waiting operands than its evaluator keeps (#6101), which was a null pointer.
-    { "deep address", BUSTER_WF_VL_ROWS(wf_vl_deep_address), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
+    // An address or a floating initializer with more waiting operands than its evaluator keeps (#6101): the last that fits, and
+    // more. The address was a null pointer.
+    { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
     // A computed goto pops what is pushed around its statement expression (#6051), so all the labels that it can reach must be
     // under the same bytes; the rows that compile have one depth for them, or nothing pushed.
     { "computed goto", BUSTER_WF_VL_ROWS(wf_vl_computed_goto), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "computed goto in a statement expression", .prefix = "int id(int);\n", .defines = "f:T" },

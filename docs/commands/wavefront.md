@@ -1109,8 +1109,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     A `return` at the end of the text being lowered falls into the epilogue without a jump, which is right only for a
     whole body: `fn_return_jumps` makes it jump in a statement expression and in `main`, whose `return 0` follows.
   - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
-    initializers. Their evaluators, `wf_float_init_group_cold` and `wf_ac_expr_cold`, push the condition's value again as
-    the middle operand. An address nested too deeply is refused: the integer evaluator reads a name as 0.
+    initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
+    the middle operand. Both refuse an initializer with more than `BUSTER_WF_FLOAT_STACK` or `BUSTER_WF_AC_STACK` operands
+    or operators waiting; an address too deep is not left to the integer evaluator, which reads a name as 0.
   - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
     value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
     for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`

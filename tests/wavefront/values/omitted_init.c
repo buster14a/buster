@@ -129,3 +129,16 @@ double oi_statics(int i)
 int* oi_deep_or = OR_21(OR_21(OR_21(oi_array)));
 int* oi_deep_else = ELSE_21(ELSE_21(ELSE_21(oi_array)));
 double oi_deep_double = OR_21(OR_21(OR_21(2.5)));
+
+// The same without parentheses, and with several operands waiting at each level.
+#define FLAT_7(x) 0.0 ?: 0.0 ?: 0.0 ?: 0.0 ?: 0.0 ?: 0.0 ?: 0.0 ?: x
+#define FLAT_21(x) FLAT_7(FLAT_7(FLAT_7(x)))
+#define MIXED_7(x) \
+    1.0 + (0 ? 2.5 : 0.0 ?: 1.0 + (0 ? 2.5 : 0.0 ?: 1.0 + (0 ? 2.5 : 0.0 ?: 1.0 + (0 ? 2.5 : 0.0 ?: 1.0 + (0 ? 2.5 : 0.0 ?: \
+    1.0 + (0 ? 2.5 : 0.0 ?: 1.0 + (0 ? 2.5 : 0.0 ?: x)))))))
+#define MIXED_21(x) MIXED_7(MIXED_7(MIXED_7(x)))
+double oi_flat_double = FLAT_21(FLAT_21(FLAT_21(2.5)));
+double oi_flat_first = 1.5 ?: FLAT_21(FLAT_21(FLAT_21(2.5)));
+double oi_flat_else = ELSE_21(ELSE_21(ELSE_21(0.0 ?: 4.5)));
+int oi_flat_int = FLAT_21(FLAT_21(FLAT_21(6.5)));
+double oi_mixed_double = MIXED_21(MIXED_21(MIXED_21(0.25)));
