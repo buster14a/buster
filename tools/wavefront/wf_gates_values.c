@@ -1313,6 +1313,7 @@ static const WfVlRow wf_vl_i128_bit_field[] = {
     { "typedef __int128 T; union U { int k; const T a : 1; } u;", NULL, false },
     { "typedef unsigned __int128 T; struct __attribute__((packed)) A { char c; T a : 128; } a;", NULL, false },
     { "int f(void) { struct { int k : 3; __typeof__((__int128)1) a : 64; } s = { 1, 2 }; return s.k; }", NULL, false },
+    { "int f(int a) { struct S { __int128 b : 100; }; struct S s; s.b = a; return (int)s.b; }", NULL, false },
     { "struct A { char c; __int128 : 70; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 10, \"d\");", NULL, true },
     { "struct A { char c; unsigned __int128 : 0; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 16, \"d\");", NULL, true },
     { "struct A { __int128 a; long b : 40; }; __int128 f(struct A* p) { return p->a + p->b; }", NULL, true },
