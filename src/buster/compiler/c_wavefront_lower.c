@@ -5127,6 +5127,12 @@ static void wf_parse_struct_body_cold(
                     // the rest of the unit, lowered before the failure stops it, never sees an impossible field.
                     wf_fail_cold(eng, "width of bit-field exceeds the width of its type");
                 }
+                if (BUSTER_UNLIKELY(fid != 0u && wf_ty_is_i128(dty)))
+                {
+                    // A field's type word has no room for __int128, nor for a bit offset or a width above 64: the field
+                    // would be a long (#6221). One without a name is only layout.
+                    wf_fail_cold(eng, "a named bit-field of type __int128 is not supported");
+                }
                 const uint32_t bw = bw_s > 0 ? (bw_s > (int64_t)ubits ? ubits : (uint32_t)bw_s) : 0u;
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, dty);
                 if (fr->pack != 0u && fr->pack < falign)
