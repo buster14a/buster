@@ -94,8 +94,8 @@ the edit also ([#5884](https://github.com/buster14a/buster/issues/5884)):
 A link with `-Map` or `--print-map` is relinked for every change of a size, and
 one with `--gc-sections` for every edit.
 
-**A link that merges** (`--dedup-unwind`, `--merge-strings`) is patched where a
-fresh link would merge the same (`buster_ld_merged.c`,
+**A link that merges**, as every link does but one with `--no-dedup-unwind` and
+`--no-merge-strings` (#5841), is patched where a fresh link would merge the same (`buster_ld_merged.c`,
 [#5900](https://github.com/buster14a/buster/issues/5900)). The daemon keeps what
 the merges left: the CIEs of each `.eh_frame` section that lost one, with where
 its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
@@ -112,6 +112,9 @@ its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
 - a string changes in a link that keeps a section whole after its pool
   ([foreign string merging](../foreign-string-merging.md)), or whose pool has
   32 MB or more.
+
+Without the two merges the daemon patches such an edit too, where the change
+keeps its sections' sizes or fits `--incremental`'s slack.
 
 A reference to another string or constant of the object is patched. Every changed
 `.eh_frame` section's entries in `.eh_frame_hdr` are rewritten, for one object or

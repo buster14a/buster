@@ -36,7 +36,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-inflate, test-zstd` | `inflate.c`, `zstd_decompress.c` | [foreign-debug](foreign-debug.md) |
 | `link-foreign` | `foreign_driver.c` | [foreign-driver](foreign-driver.md) |
 | `foreign-gc` (section GC) | `foreign_gc.c` | [foreign-gc](foreign-gc.md) |
-| `link-foreign --merge-strings` | `foreign_literals.c` | [foreign-literals](foreign-literals.md) |
+| `--merge-strings` (string literals, constants) | `foreign_literals.c` | [foreign-literals](foreign-literals.md) |
 | `foreign-unwind` (COMDAT unwind pruning) | `foreign_unwind.c` | [foreign-unwind](foreign-unwind.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |

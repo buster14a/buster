@@ -20,11 +20,12 @@ build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-sh
 Defaults are a static executable (or a dynamic position-dependent executable
 when the command line names a dynamic linker or a shared library, with neither
 `-static` nor `-pie`, #5050) named `a.out`, entry `_start`, the lanes
-its objects pay for (below), and all optional transformations disabled but the
-debug sections' strings' merge ("Merged debug strings";
-`--no-merge-debug-strings` concatenates them). `--merge-strings` keeps each
-string literal and mergeable constant once, in every kind of output
-([foreign string merging](foreign-string-merging.md)). `-pie` makes a dynamic PIE,
+its objects pay for (below), and three merges, which the other linkers do by
+default too (#5841): the debug sections' strings' ("Merged debug strings";
+`--no-merge-debug-strings` concatenates them), string literals' and mergeable
+constants', each kept once in every kind of output but `-r`'s
+([foreign string merging](foreign-string-merging.md); `--no-merge-strings`), and
+the CIEs' of `.eh_frame` (`--no-dedup-unwind`). Section GC is off. `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of
@@ -89,7 +90,7 @@ start), the interpreter's discovery, the first inputs' opening, with their
 objects' bytes when they chose the lanes, the resolution with each of its phases on the
 slowest lane, the conversion, the optional passes, the write with each of the
 writer's phases on lane 0, and the release), as wild's `--time` and mold's
-`--perf` report theirs. `--dedup-unwind` has no stage of its own since #5897:
+`--perf` report theirs. The CIEs' pooling has no stage of its own since #5897:
 its cost is in the write's `count`, `layout` and `chunks`, and is the
 difference to the same link without the option. `--startup-applies-irelative` says that a static link's own startup
 applies its `IRELATIVE` relocations (below, "What a static executable and a
@@ -374,11 +375,11 @@ explicit, constructor/destructor, retained and dynamic-export roots. Its
 deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
-Optional literal pooling follows GC. Unsupported pooling inputs leave the
+Literal pooling follows GC. Unsupported pooling inputs leave the
 prior link intact; malformed input, memory and capacity failures stop the
 command. Literal pooling does not authorize replay of original relocations or
 unwind offsets. No such pass runs after it. The final writer uses the selected
-lane count, and with `--dedup-unwind` pools the CIEs as it lays `.eh_frame`
+lane count, and without `--no-dedup-unwind` pools the CIEs as it lays `.eh_frame`
 out ("Pooling CIEs" in `docs/object-writer-and-linker.md`): in executables and
 shared libraries, after literal pooling and with or without `.eh_frame_hdr`,
 but not with a linker script, in a 32-bit output or with `--emit-relocs`, which

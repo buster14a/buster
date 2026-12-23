@@ -57,6 +57,7 @@ struct ForeignDriver
     bool relink;
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
     bool elf32;
+    // --merge-strings and, below, --dedup-unwind: on, but for -r.
     bool merge_strings;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
@@ -805,7 +806,7 @@ static void foreign_driver_usage(void)
                     "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N|--threads N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
                     "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N,\n"
-                    "--threads N at most N, and either at most one per CPU); GC, string merging and unwind deduplication off.\n"
+                    "--threads N at most N, and either at most one per CPU); string merging and unwind deduplication on, GC off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
                     "a shared library (its entry is _start's, when it defines one); the last of -pie and -no-pie counts.\n"
@@ -1289,6 +1290,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         // GNU ld and lld refuse a needed library's unsatisfiable references for executables by default
         // (#4947); --allow-shlib-undefined and -z undefs turn the check off, as they turn it on explicitly.
         .refuse_shlib_undefined = true,
+        // As the other linkers do (#5841). -r turns both off below: a partial link's sections stay for the last link to merge.
+        .merge_strings = true,
+        .dedup_unwind = true,
         .linker = { .path_capacity = (uint32_t)argc + 1 },
     };
     char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
@@ -1301,6 +1305,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     uint32_t state_depth = 0;
     bool shared = false;
     bool no_interpreter = false;
+    // Whether the line's last word on each is --merge-strings and --dedup-unwind, which -r refuses, and not the default.
+    bool merge_asked = false;
+    bool dedup_asked = false;
     for (int i = 0; valid && i < argc; i += 1)
     {
         // GNU ld's getopt_long_only (#5023): -export-dynamic and friends reach here as their -- forms, with the
@@ -1782,7 +1789,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (strcmp(argument, "--merge-strings") == 0 || strcmp(argument, "--no-merge-strings") == 0)
         {
-            driver->merge_strings = strcmp(argument, "--merge-strings") == 0;
+            merge_asked = strcmp(argument, "--merge-strings") == 0;
+            driver->merge_strings = merge_asked;
         }
         else if (strcmp(argument, "--merge-debug-strings") == 0 || strcmp(argument, "--no-merge-debug-strings") == 0)
         {
@@ -1790,7 +1798,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (strcmp(argument, "--dedup-unwind") == 0 || strcmp(argument, "--no-dedup-unwind") == 0)
         {
-            driver->dedup_unwind = strcmp(argument, "--dedup-unwind") == 0;
+            dedup_asked = strcmp(argument, "--dedup-unwind") == 0;
+            driver->dedup_unwind = dedup_asked;
         }
         else if (strcmp(argument, "--incremental") == 0 || strcmp(argument, "--no-incremental") == 0)
         {
@@ -1941,10 +1950,15 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         valid = false;
     }
     if (valid && driver->relink &&
-        (driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental || driver->strip_all || driver->strip_debug))
+        (driver->gc || dedup_asked || merge_asked || driver->incremental || driver->strip_all || driver->strip_debug))
     {
         fprintf(stderr, "link-foreign: -r is not taken with --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
         valid = false;
+    }
+    if (driver->relink)
+    {
+        driver->merge_strings = false;
+        driver->dedup_unwind = false;
     }
     if (valid && driver->script != NULL && driver->gc)
     {

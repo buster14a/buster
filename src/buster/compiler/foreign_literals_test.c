@@ -525,7 +525,8 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
         }
         char name[80];
         snprintf(name, sizeof(name), "literals_%s_plain", fixture->name);
-        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena) : (String8){ 0 };
+        arguments[count] = (char*)"--no-merge-strings";
+        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 1, true, 42, arena) : (String8){ 0 };
         const ExecutableTestImage before = executable_test_image_of(plain, type);
         foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(plain, &before, fixture->texts), "debug information has its literals' addresses", name);
         String8 first = { 0 };
@@ -537,12 +538,13 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
             char lanes[16];
             snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
             snprintf(name, sizeof(name), "literals_%s_lanes%u", fixture->name, foreign_test_lanes[l]);
-            arguments[count] = (char*)"--merge-strings";
-            arguments[count + 1] = (char*)"--lanes";
-            arguments[count + 2] = lanes;
-            arguments[count + 3] = (char*)"-Map";
-            arguments[count + 4] = map;
-            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 5, true, 42, arena);
+            arguments[count] = (char*)"--lanes";
+            arguments[count + 1] = lanes;
+            arguments[count + 2] = (char*)"-Map";
+            arguments[count + 3] = map;
+            arguments[count + 4] = (char*)"--merge-strings";
+            // The first by the option, and the others, which must have its bytes, by default.
+            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (l == 0 ? 5 : 4), true, 42, arena);
             const String8 listed = foreign_test_read(arena, map);
             if (l == 0)
             {
@@ -741,7 +743,8 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
         arguments[count + 2] = (char*)"/lib64/ld-linux-x86-64.so.2";
         count += 3;
         snprintf(name, sizeof(name), "entries%s_%u_%s", row->section, row->alignment, kept ? "kept" : "merged");
-        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena) : (String8){ 0 };
+        arguments[count] = (char*)"--no-merge-strings";
+        const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + 1, true, 42, arena) : (String8){ 0 };
         String8 first = { 0 };
         ForeignTestPath map;
         char pool[64];
@@ -755,13 +758,13 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
             char lanes[16];
             snprintf(lanes, sizeof(lanes), "%u", lane_count);
             snprintf(name, sizeof(name), "entries%s_%u_%s_%s%u", row->section, row->alignment, kept ? "kept" : "merged", collected ? "gc" : "lanes", lane_count);
-            arguments[count] = (char*)"--merge-strings";
-            arguments[count + 1] = (char*)"--lanes";
-            arguments[count + 2] = lanes;
-            arguments[count + 3] = (char*)"-Map";
-            arguments[count + 4] = map;
-            arguments[count + 5] = (char*)"--gc-sections";
-            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (collected ? 6 : 5), true, 42, arena);
+            arguments[count] = (char*)"--lanes";
+            arguments[count + 1] = lanes;
+            arguments[count + 2] = (char*)"-Map";
+            arguments[count + 3] = map;
+            arguments[count + 4] = (char*)(collected ? "--gc-sections" : "--merge-strings");
+            // The first by the option, and the others by default.
+            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (l == 0 || collected ? 5 : 4), true, 42, arena);
             if (l == 0 || collected)
             {
                 first = merged;
@@ -901,14 +904,15 @@ static void foreign_literals_test_mixed(ForeignTestTally* tally, const char* dir
     arguments[count + 2] = (char*)"/lib64/ld-linux-x86-64.so.2";
     arguments[count + 3] = (char*)"--lanes";
     arguments[count + 4] = lanes;
-    arguments[count + 5] = (char*)"--merge-strings";
-    arguments[count + 6] = (char*)"-Map";
-    arguments[count + 7] = map;
+    arguments[count + 5] = (char*)"--no-merge-strings";
     snprintf(lanes, sizeof(lanes), "1");
     if (ready)
     {
-        foreign_driver_test_invoke(tally, directory, "literals_mixed_plain", "-o", arguments, count + 5, true, 42, arena);
+        foreign_driver_test_invoke(tally, directory, "literals_mixed_plain", "-o", arguments, count + 6, true, 42, arena);
     }
+    arguments[count + 5] = (char*)"--merge-strings";
+    arguments[count + 6] = (char*)"-Map";
+    arguments[count + 7] = map;
     String8 first = { 0 };
     for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
     {

@@ -75,7 +75,7 @@ the others, its measurements are informational. Most of it times other
 programs on the machine, the same for every pull request: the job runs every
 linker on the daily and dispatched runs and on pull requests that change
 `link_benchmark.c` or `floors_benchmark.c` (`c027`), and link-foreign alone
-(`--linkers link-foreign,link-foreign-merging`, `c028`) on the other pull
-requests whose changes reach the benchmark. `link-foreign-merging` is
-link-foreign with `--merge-strings` and `--dedup-unwind`, which the other
-linkers do by default.
+(`--linkers link-foreign,link-foreign-plain`, `c028`) on the other pull
+requests whose changes reach the benchmark. `link-foreign-plain` is
+link-foreign with `--no-merge-strings` and `--no-dedup-unwind`: by default it
+merges, as the other linkers do.
