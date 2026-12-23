@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// File-scope objects that their own initializers name, longer than a tile (#6178): of unknown and known size, with and
+// without external linkage, a struct, and a list whose elements also name compound literals. ss_replaced's later
+// elements replace addresses in the object and in its literals, whose relocations are looked up in their own object
+// alone (#6179).
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define OA_R16(e, n) e(n), e(n + 1), e(n + 2), e(n + 3), e(n + 4), e(n + 5), e(n + 6), e(n + 7), \
+    e(n + 8), e(n + 9), e(n + 10), e(n + 11), e(n + 12), e(n + 13), e(n + 14), e(n + 15)
+#define OA_R256(e, n) OA_R16(e, n), OA_R16(e, n + 16), OA_R16(e, n + 32), OA_R16(e, n + 48), OA_R16(e, n + 64), OA_R16(e, n + 80), \
+    OA_R16(e, n + 96), OA_R16(e, n + 112), OA_R16(e, n + 128), OA_R16(e, n + 144), OA_R16(e, n + 160), OA_R16(e, n + 176), \
+    OA_R16(e, n + 192), OA_R16(e, n + 208), OA_R16(e, n + 224), OA_R16(e, n + 240)
+
+// open_array_rows.h gives OA_ELEMENT(0) to OA_ELEMENT(8191).
+#define OA_ELEMENT(i) &ss_open[i]
+static void* ss_open[] = {
+#include "open_array_rows.h"
+    ss_open + 1
+};
+#undef OA_ELEMENT
+
+#define OA_ELEMENT(i) &ss_sized[8191 - (i)]
+void* ss_sized[8192] = {
+#include "open_array_rows.h"
+};
+#undef OA_ELEMENT
+
+typedef struct SsNode
+{
+    struct SsNode* next;
+    int32_t* value;
+    uint32_t size;
+} SsNode;
+
+#define OA_ELEMENT(i) { &ss_list[(i) + 1], &(int32_t){ i }, sizeof(ss_list[0]) }
+SsNode ss_list[] = {
+#include "open_array_rows.h"
+    { NULL, &(int32_t){ 8192 }, 1 }
+};
+#undef OA_ELEMENT
+
+#define OA_ELEMENT(i) &ss_struct.items[i]
+struct SsStruct
+{
+    struct SsStruct* self;
+    void* items[8192];
+} ss_struct = { &ss_struct, {
+#include "open_array_rows.h"
+} };
+
+int32_t ss_x = 1;
+int32_t ss_y = 2;
+
+typedef struct SsPair
+{
+    int32_t* a;
+    int32_t* b;
+} SsPair;
+
+SsPair* ss_replaced[] = {
+    &(SsPair){ &ss_x, &ss_y, .a = &ss_y },
+    [2] = &(SsPair){ .b = &ss_x, .b = &(int32_t){ 7 }, .a = &ss_x, .a = 0 },
+    [0] = &(SsPair){ &ss_y, &ss_x },
+    [1] = &(SsPair){ &ss_x },
+    [1] = 0,
+};
+
+// How many elements of the long objects are wrong, then ss_replaced's values.
+uint32_t ss_values(int64_t* out)
+{
+    int64_t wrong[4] = { 0 };
+    uint32_t count = 0u;
+    for (int32_t i = 0; i < 8192; i += 1)
+    {
+        wrong[0] += ss_open[i] != &ss_open[i];
+        wrong[1] += ss_sized[i] != &ss_sized[8191 - i];
+        wrong[2] += ss_list[i].next != &ss_list[i + 1] || *ss_list[i].value != i || ss_list[i].size != sizeof(SsNode);
+        wrong[3] += ss_struct.items[i] != &ss_struct.items[i];
+    }
+    for (; count < 4u; count += 1u)
+    {
+        out[count] = wrong[count];
+    }
+    out[count++] = ss_open[8192] == &ss_open[1];
+    out[count++] = sizeof(ss_open) / sizeof(ss_open[0]);
+    out[count++] = ss_list[8192].next == NULL && *ss_list[8192].value == 8192;
+    out[count++] = ss_struct.self == &ss_struct;
+    out[count++] = *ss_replaced[0]->a;
+    out[count++] = *ss_replaced[0]->b;
+    out[count++] = ss_replaced[1] == NULL;
+    out[count++] = ss_replaced[2]->a == NULL;
+    out[count++] = *ss_replaced[2]->b;
+    return count;
+}

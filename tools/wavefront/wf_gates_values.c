@@ -164,6 +164,7 @@ struct WfVlUnit
 // its diagnostic while clang compiles the unit.
 // stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 // after one stops inside them must start at the braces still open, not at depth 0 (#5453).
+// stream_self.c's initializers, longer than a tile, name the object that they initialize (#6178).
 // Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 // does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 // adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -550,6 +551,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "str_subscript", true },
     { "stray", true },
     { "stream_depth", true },
+    { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
     { "t1l_pp", true },

@@ -2251,6 +2251,7 @@ struct WfGlobalLit
     uint32_t target_ty;
     uint32_t expr_p;
     uint32_t lbrace;
+    uint32_t outer_reloc_max; // data_reloc_max_off of the object that names it, put back when the literal ends
     bool in_tls; // ptr_off is in .tdata
 };
 

@@ -23573,8 +23573,12 @@ static void wf_reserve_global_lit_cold(
         .target_ty = target_ty,
         .expr_p = saved_p,
         .lbrace = lbrace,
+        .outer_reloc_max = eng->data_reloc_max_off,
         .in_tls = in_tls,
     };
+    // Only a later element of the same object replaces a relocation, and the literal has none yet, so none of its
+    // relocations searches the table for an earlier one at its offset (#6179).
+    eng->data_reloc_max_off = 0u;
 }
 
 // Evaluates one global/static constant scalar initializer (int, float/double, bitfield, &sym+off, func, "str", (Type){...}) into eng->data_sec + data_off.
@@ -23839,6 +23843,7 @@ static void wf_eval_global_lit_finish_cold(WfEngine* eng, const WfGlobalLit* lit
     {
         eng->data_used = lit->aoff + wr;
     }
+    eng->data_reloc_max_off = lit->outer_reloc_max;
     if (BUSTER_UNLIKELY(lit->in_tls))
     {
         wf_tls_init_swap_cold(eng);
@@ -34510,7 +34515,13 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         lv->written = si->written;
         lv->root_unbounded = si->root_unbounded;
         lv->state = WF_GINIT_FRAMES;
+        // The initializer may name the object, by its symbol: where it lies isn't known yet (#6178).
+        eng->init_self_id = si->cur_name;
+        eng->init_self_ty = si->gty;
+        eng->init_self_off = si->data_off;
+        eng->init_self_local = false;
         p = wf_init_global_run_cold(eng, base, p, stop_at, count);
+        eng->init_self_id = 0u;
         memcpy(si->st, lv->st, sizeof(si->st));
         si->sp = lv->sp;
         si->written = lv->written;
@@ -34837,6 +34848,11 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
+                        if (eng->binds[cur_name] == 0u)
+                        {
+                            // As in wf_lower_global_decl_slow: the object is in scope in its own initializer.
+                            wf_set_bind(eng, cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
+                        }
                         eng->stream_init_lead = 0u;
                         result = wf_stream_init_continue_cold(eng, p, false);
                     }
