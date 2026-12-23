@@ -113,6 +113,8 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
+// bitfield_bounds.c reads and writes bit-fields of packed structs whose bits need one to seven bytes, fewer than their
+// type's unit has, right before a PROT_NONE page: no access may leave the struct (#6006). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -431,6 +433,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_rmw", false },
     { "auto_type", true },
     { "baseline_isa", true },
+    { "bitfield_bounds", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
