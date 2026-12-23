@@ -1959,6 +1959,8 @@ code. The driver says so only when asked:
 - **`--bisect-fn=FIRST..LAST`** optimizes only the functions with these indexes. [`wf_opt_diff`](#differential-runs-wf_opt_diff-5524)
   searches with it.
 
+Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md). It isn't built yet.
+
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
