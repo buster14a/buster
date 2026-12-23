@@ -313,6 +313,7 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
@@ -446,6 +447,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "char_residual", true },
     { "cl_elide", true },
     { "compact_encode", true },
+    { "compound_wide", false },
     { "cond", false },
     { "decl_list", true },
     { "decl_phrase", true },
