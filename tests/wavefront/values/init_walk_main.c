@@ -10,6 +10,7 @@ uint32_t iw_bytes(uint32_t index, uint8_t* out);
 uint32_t iw_sizes(uint64_t* out);
 uint32_t iw_histories(uint64_t* out);
 uint32_t iw_inner(uint64_t* out, int32_t v);
+int32_t iw_mixed(int32_t n);
 
 int main(void)
 {
@@ -39,6 +40,10 @@ int main(void)
     for (uint32_t i = 0u; i < inner; i += 1u)
     {
         printf("inner %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    for (int32_t n = 2; n < 7; n += 1)
+    {
+        printf("mixed %d: %d\n", n, iw_mixed(n));
     }
     return 0;
 }

@@ -543,6 +543,25 @@ uint32_t iw_inner(uint64_t* out, int32_t v)
     return 2u;
 }
 
+// Ranges, unions, a static that names itself and variable length arrays in one function.
+int32_t iw_mixed(int32_t n)
+{
+    int32_t v[n][n + 1];
+    static uint64_t self[8] = { sizeof(self), [2 ... 4] = sizeof(self[0]) };
+    IwTagged l[2] = { [0 ... 1] = { .d = n }, [1].a = (int32_t)(sizeof(v) / sizeof(v[0])) };
+    for (int32_t i = 0; i < n; i += 1)
+    {
+        for (int32_t j = 0; j <= n; j += 1)
+        {
+            v[i][j] = i * 10 + j + l[1].a;
+        }
+    }
+    IwTagged m = { .k = ((IwTagged[4]){ [0 ... 3] = { .d = v[n - 1][n] } })[2].d, .c = n, .b = v[0][1], .z = (int32_t)sizeof(v) };
+    int32_t (*rows)[n + 1] = v;
+    return (int32_t)(self[0] + self[3]) + l[0].d * 3 + l[1].a * 5 + l[1].b * 7 + m.z + m.k + m.a * 11 + m.b * 13 +
+           rows[1][2] + (int32_t)sizeof(*rows);
+}
+
 uint64_t iw_shadowed = 1;
 
 // The type of a block-scope static object in its own initializer (#6205), also where it hides another object.

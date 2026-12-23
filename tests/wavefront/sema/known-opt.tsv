@@ -10,11 +10,6 @@
 #6196	O2	const	1 || x	8	static-extent	extern-extent
 #6168	O2	init	struct S @ = (struct S){ { 4, 5 }, 6 }	{ 0400000000000000 00000000 }	block
 #6168	O2	init	int @[2] = (int[]){ 7, 8 }	7 (8 bytes)	block
-#6114	C5	local	struct S @ = { { 1, 2 }, 3, .a = { 9 } }	right	bytes
-#6114	C5	local	struct S @[2] = { { { 1, 2 }, 3 }, [0] = { { 9 } } }	right	bytes
-#6113	C5	local	struct S @[2] = { [0 ... 1] = { { 1, 2 }, 3 } }	right	bytes
-#6113	C5	local	struct S @[3] = { [0 ... 2] = { { 1, 2 }, 3 }, [1].b = 9 }	right	bytes
-#6113	C5	local	short @[2][4] = { [0 ... 1] = { [0 ... 1] = 7, 8 } }	right	bytes
 #5607	C5	local	struct N17 @ = { 7 }	right	bytes
 #5607	C5	local	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	right	bytes
 #5607	C5	local	struct N19 @ = { 7 }	right	bytes
