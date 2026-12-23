@@ -7231,6 +7231,25 @@ static WfBind wf_init_ident_bind_cold(WfEngine* eng, uint32_t id, uint32_t p)
 
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, WfTyEx ae, uint32_t b, WfTyEx be, uint32_t* out_ty, WfTyEx* out_ex);
 
+// Joins `c ? t : f` of an __int128 arm and a float or double arm, whose common type is the floating one (#6181): the
+// result is a value in treg on both paths. The floating arm already has that type; an __int128 true arm, whose address
+// is in treg, converts in a stub the false arm jumps over.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_tern_reduce_i128_fp_cold(WfEngine* eng, uint32_t lbl_end, uint8_t treg, uint32_t tty, WfVal fv, uint32_t rty)
+{
+    const bool f_wide = wf_ty_is_i128(wf_val_type(fv));
+    wf_emit_load_lval(eng, f_wide ? wf_emit_i128_cast_cold(eng, fv, rty, treg) : fv, treg);
+    const uint32_t lbl_join = f_wide ? lbl_end : eng->label_count++;
+    if (!f_wide)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        wf_emit_load_lval(eng, wf_emit_i128_cast_cold(eng, wf_val_pack(treg, BUSTER_WF_VAL_LVAL, tty, 0), rty, treg), treg);
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+    return wf_val_pack(treg, 0u, rty, 0);
+}
+
 // Reduces `c ? t : f` when an arm is passed by address (wf_ty_tern_in_memory). saved holds the end label, the true
 // arm's type and its register, which holds its address or, for a scalar arm, its value. The result's address ends in
 // that register on both paths; a true arm not in the result's form is converted in a stub the false arm jumps over.
@@ -7254,30 +7273,45 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
         wf_expr_usual_arith(eng, tty, 0u, fty, 0u, &ct, &cex);
         rty = ct;
     }
-    WfVal v = fv;
-    if ((wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(fty, rty)) || (cx && fty != rty))
+    else if ((wf_ty_is_i128(tty) || wf_ty_is_i128(fty)) && !wf_ty_is_ldouble(rty) &&
+             ((tty | fty) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == 0u)
     {
-        v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
+        // An __int128 arm meets a floating arm in the floating type, and an unsigned __int128 arm in that type (#6181).
+        rty = wf_ty_common(wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty));
     }
-    else if (wf_ty_is_i128(rty) && !wf_ty_is_i128(fty))
+    WfVal result;
+    if (wf_ty_is_float(rty))
     {
-        v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
-    }
-    wf_emit_tern_addr(eng, v, treg);
-    if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(tty, rty)) || (cx && tty != rty))
-    {
-        const uint32_t lbl_join = eng->label_count++;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
-        const WfVal tv = wf_emit_cast_cold(eng, wf_val_pack(treg, t_agg ? BUSTER_WF_VAL_LVAL : 0u, tty, 0), rty, WF_REG_RAX);
-        wf_emit_tern_addr(eng, tv, treg);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+        result = wf_tern_reduce_i128_fp_cold(eng, lbl_end, treg, tty, fv, rty);
     }
     else
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        WfVal v = fv;
+        if ((wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(fty, rty)) || (cx && fty != rty))
+        {
+            v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
+        }
+        else if (wf_ty_is_i128(rty) && !wf_ty_is_i128(fty))
+        {
+            v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
+        }
+        wf_emit_tern_addr(eng, v, treg);
+        if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(tty, rty)) || (cx && tty != rty))
+        {
+            const uint32_t lbl_join = eng->label_count++;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+            const WfVal tv = wf_emit_cast_cold(eng, wf_val_pack(treg, t_agg ? BUSTER_WF_VAL_LVAL : 0u, tty, 0), rty, WF_REG_RAX);
+            wf_emit_tern_addr(eng, tv, treg);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        }
+        result = wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
     }
-    return wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
+    return result;
 }
 
 // The value of the hex digits of a \u or \U escape at sp[*i_io], at most max_digits of them; advances *i_io past them.
@@ -9405,6 +9439,17 @@ static void wf_emit_wide_addr_cold(WfEngine* eng, uint8_t dst, uint8_t base, uin
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, dst, base != dst ? base : tmp, 0u, 0u, 0));
 }
 
+// Whether `lhs op= rhs` with an __int128 rhs needs the whole of it: a quotient and a remainder do, and a _Bool object of
+// type lty, which keeps whether the result is nonzero. Other integers keep low bits, which +, -, *, &, | and ^ take
+// from the operands' low bits. A shift's count is in them too, and pointers and floating objects have their own code.
+static inline bool wf_cassign_needs_i128(uint8_t kind, uint32_t lty)
+{
+    const bool divides = kind == WF_TOK_DIV_ASSIGN || kind == WF_TOK_MOD_ASSIGN;
+    const bool shifts = kind == WF_TOK_SHL_ASSIGN || kind == WF_TOK_SHR_ASSIGN;
+    return (lty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_float(lty) &&
+           (divides || (wf_ty_is_bool(lty) && kind != WF_TOK_ASSIGN && !shifts));
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -9443,8 +9488,18 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     }
     else
     {
+        if (BUSTER_UNLIKELY(wf_ty_is_i128(wf_val_type(rhs)) && wf_cassign_needs_i128(kind, lty)))
+        {
+            // The low bits of the operands don't give this result (#6060): the operation is done in 128 bits.
+            rhs = wf_emit_i128_cassign_value_cold(eng, kind, lhs, rhs);
+            kind = WF_TOK_ASSIGN;
+        }
         const uint32_t lsz = wf_ty_size_log2(lty);
-        const uint32_t rsz = lsz < 2u ? 2u : lsz;
+        // A _Bool object keeps whether the result is nonzero, so a 64-bit operand needs a 64-bit operation (#6060); the
+        // object's own 0 or 1 is zero-extended to 64 bits wherever it is.
+        const bool wide_bool = kind != WF_TOK_ASSIGN && wf_ty_is_bool(lty) && kind != WF_TOK_SHL_ASSIGN && kind != WF_TOK_SHR_ASSIGN &&
+                               wf_ty_size_log2(wf_ty_promote_bitfield(wf_val_type(rhs))) == 3u;
+        const uint32_t rsz = wide_bool ? 3u : (lsz < 2u ? 2u : lsz);
         const uint32_t rty = wf_ty_promote_bitfield(wf_val_type(rhs));
         uint8_t val_reg = dst_reg;
         if (lhs_lval && !lhs_stack && lhs_reg == val_reg)
@@ -9633,7 +9688,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
             }
             if (wf_ty_is_bool(lty))
             {
-                (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, wf_ty_scalar(2u, false), 0), lty, cur_reg);
+                (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, wf_ty_scalar(wide_bool ? 3u : 2u, false), 0), lty, cur_reg);
             }
             if (!lhs_lval)
             {
@@ -23573,8 +23628,12 @@ static void wf_reserve_global_lit_cold(
         .target_ty = target_ty,
         .expr_p = saved_p,
         .lbrace = lbrace,
+        .outer_reloc_max = eng->data_reloc_max_off,
         .in_tls = in_tls,
     };
+    // Only a later element of the same object replaces a relocation, and the literal has none yet, so none of its
+    // relocations searches the table for an earlier one at its offset (#6179).
+    eng->data_reloc_max_off = 0u;
 }
 
 // Evaluates one global/static constant scalar initializer (int, float/double, bitfield, &sym+off, func, "str", (Type){...}) into eng->data_sec + data_off.
@@ -23839,6 +23898,7 @@ static void wf_eval_global_lit_finish_cold(WfEngine* eng, const WfGlobalLit* lit
     {
         eng->data_used = lit->aoff + wr;
     }
+    eng->data_reloc_max_off = lit->outer_reloc_max;
     if (BUSTER_UNLIKELY(lit->in_tls))
     {
         wf_tls_init_swap_cold(eng);
@@ -32700,6 +32760,23 @@ static uint32_t wf_parse_decl_item_cold(
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* item, uint32_t flags);
 
+// Binds a file-scope object with an initializer before the initializer is read, where the object is in scope (C17
+// 6.2.1p7). An earlier declaration's binding stays, unless it is of an array of unknown size that this one completes:
+// `extern int a[]; int a[4] = { sizeof a };` (6.2.7p4).
+BUSTER_WF_COLD
+static void wf_bind_before_init_cold(WfEngine* eng, uint32_t name_id, uint8_t kind, uint32_t ty)
+{
+    const WfBind before = eng->binds[name_id];
+    const uint32_t before_ty = wf_val_type(before);
+    const bool open = (before_ty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(before_ty) != 0u &&
+                      eng->arr_info[wf_ty_arr_id(before_ty)].elem_count == 0u;
+    const bool complete = (ty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, ty) != 0u;
+    if (before == 0u || (open && complete))
+    {
+        wf_set_bind(eng, name_id, wf_bind_sym(kind, ty));
+    }
+}
+
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, uint32_t name_id, uint32_t first_ty, uint32_t spec_ty, uint32_t flags)
@@ -32842,11 +32919,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             uint32_t sym_off = 0u;
             uint32_t written = 0u;
             const uint8_t stype = is_tls ? STT_TLS : STT_OBJECT;
-            if (eng->binds[cur_name] == 0u)
-            {
-                // A static initializer may take the address (and members) of the object being defined.
-                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
-            }
+            wf_bind_before_init_cold(eng, cur_name, is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty);
             if (is_tls)
             {
                 const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, gty, obj_req, &eng->tdata_align);
@@ -34510,7 +34583,13 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         lv->written = si->written;
         lv->root_unbounded = si->root_unbounded;
         lv->state = WF_GINIT_FRAMES;
+        // The initializer may name the object, by its symbol: where it lies isn't known yet (#6178).
+        eng->init_self_id = si->cur_name;
+        eng->init_self_ty = si->gty;
+        eng->init_self_off = si->data_off;
+        eng->init_self_local = false;
         p = wf_init_global_run_cold(eng, base, p, stop_at, count);
+        eng->init_self_id = 0u;
         memcpy(si->st, lv->st, sizeof(si->st));
         si->sp = lv->sp;
         si->written = lv->written;
@@ -34837,6 +34916,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
+                        wf_bind_before_init_cold(eng, cur_name, WF_SYM_GLOBAL_DATA, gty);
                         eng->stream_init_lead = 0u;
                         result = wf_stream_init_continue_cold(eng, p, false);
                     }
