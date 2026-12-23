@@ -13,6 +13,7 @@
 
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -46,14 +47,16 @@ static bool within(const char* path, long budget, const char* advice, bool quiet
     return fits;
 }
 
-// The guides that `directory` holds, wavefront*.md: how many there are, and in `fit` whether each is within its budget.
-static size_t wavefront_guides(const char* directory, bool quiet, bool* fit)
+// Whether `directory` has wavefront.md, the guides' index, and every wavefront*.md there is within its budget. A directory
+// that can't be read to its end fails.
+static bool wavefront_guides(const char* directory, bool quiet)
 {
     static const char start[] = "wavefront";
     static const char end[] = ".md";
     DIR* stream = opendir(directory);
-    size_t count = 0;
-    *fit = true;
+    bool index = false;
+    bool fit = stream != NULL;
+    errno = 0;
     for (struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
     {
         const char* name = entry->d_name;
@@ -63,15 +66,22 @@ static size_t wavefront_guides(const char* directory, bool quiet, bool* fit)
             char path[PATH_MAX];
             snprintf(path, sizeof(path), "%s/%s", directory, name);
             const bool fits = within(path, BUSTER_GUIDE_WAVEFRONT_BYTES, "Split it by subject, or move what a fixture or a function does into its own comment.", quiet);
-            *fit = *fit && fits;
-            count += 1;
+            fit = fit && fits;
+            index = index || strcmp(name, "wavefront.md") == 0;
         }
+        // What readdir sets at an error, and leaves alone at the end.
+        errno = 0;
     }
+    fit = fit && errno == 0;
     if (stream != NULL)
     {
         closedir(stream);
     }
-    return count;
+    if (!quiet && !index)
+    {
+        fprintf(stderr, "%s/wavefront.md, the wavefront guides' index, is missing.\n", directory);
+    }
+    return fit && index;
 }
 
 static bool imports_guide(const char* path)
@@ -164,29 +174,29 @@ static int self_test(void)
             printf("::error::guide-size's self-test failed on what is no regular file.\n");
         }
     }
-    // The wavefront guides, a file more at each step: none yet, two that fit beside two files that are no guides, and one
-    // over its budget.
+    // The wavefront guides, a file more at each step: no directory, no guide, a guide without the index, the index and it,
+    // a full guide, a file that is no guide, and a guide over its budget.
+    ok = ok && !wavefront_guides(link, true);
     static const struct
     {
         const char* name;
         size_t bytes;
-        size_t count;
-        bool fit;
+        bool pass;
     } guides[] = {
-        { "commands.md", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, 0, true },
-        { "wavefront.md", 1, 1, true },
-        { "wavefront-full.md", BUSTER_GUIDE_WAVEFRONT_BYTES, 2, true },
-        { "wavefront-notes.txt", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, 2, true },
-        { "wavefront-over.md", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, 3, false },
+        { "commands.md", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, false },
+        { "wavefront-timing.md", 1, false },
+        { "wavefront.md", 1, true },
+        { "wavefront-full.md", BUSTER_GUIDE_WAVEFRONT_BYTES, true },
+        { "wavefront-notes.txt", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, true },
+        { "wavefront-over.md", BUSTER_GUIDE_WAVEFRONT_BYTES + 1, false },
     };
     char paths[sizeof(guides) / sizeof(guides[0])][PATH_MAX];
     for (size_t i = 0; i < sizeof(guides) / sizeof(guides[0]); i += 1)
     {
-        bool fit = false;
         snprintf(paths[i], sizeof(paths[i]), "%s/%s", work, guides[i].name);
         if (ok)
         {
-            ok = write_repeated(paths[i], "x", guides[i].bytes) && wavefront_guides(work, true, &fit) == guides[i].count && fit == guides[i].fit;
+            ok = write_repeated(paths[i], "x", guides[i].bytes) && wavefront_guides(work, true) == guides[i].pass;
             if (!ok)
             {
                 printf("::error::guide-size's self-test failed on the wavefront guides with %s.\n", guides[i].name);
@@ -219,8 +229,7 @@ int main(int argc, char** argv)
         const bool guide = within("AGENTS.md", BUSTER_GUIDE_BYTES, "Move detail to docs/commands/.", false);
         const bool wrapper = within("CLAUDE.md", BUSTER_GUIDE_WRAPPER_BYTES, "Move detail to docs/commands/.", false);
         const bool imports = imports_guide("CLAUDE.md");
-        bool fit = false;
-        const size_t guides = wavefront_guides("docs/commands", false, &fit);
+        const bool guides = wavefront_guides("docs/commands", false);
         if (!guide || !wrapper)
         {
             printf("::error::Keep shared rules and a compact index in AGENTS.md; move module and command detail to docs/commands/. Keep CLAUDE.md a small import wrapper.\n");
@@ -229,12 +238,12 @@ int main(int argc, char** argv)
         {
             printf("::error::CLAUDE.md must import the shared AGENTS.md instructions.\n");
         }
-        if (guides == 0 || !fit)
+        if (!guides)
         {
-            printf("::error::Each docs/commands/wavefront*.md holds at most %d bytes, and there is at least one. Split a full guide by subject, and list it in docs/commands/wavefront.md.\n",
+            printf("::error::Each docs/commands/wavefront*.md holds at most %d bytes, and docs/commands/wavefront.md lists them. Split a full guide by subject.\n",
                    BUSTER_GUIDE_WAVEFRONT_BYTES);
         }
-        result = guide && wrapper && imports && guides != 0 && fit ? 0 : 1;
+        result = guide && wrapper && imports && guides ? 0 : 1;
     }
     else
     {
