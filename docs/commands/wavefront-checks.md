@@ -1,7 +1,7 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_fuzz`, the fixture suites and the diagnostic pairs. Part of
-[the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, the fixture suites and the
+diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## The object checker (`wf_objcheck`, #5837)
 
@@ -154,12 +154,46 @@ vectors in expressions, variable length arrays, flexible array members, and the 
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required` (EXTRA: the driver's level), `pptok`, `values`, or `preamble`, `options` or `driver` (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c` and
-`wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names` or `references` (EXTRA: a `buster-wf-opt`), or `preamble`, `options` or `driver`
+(EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`, `wf_gates_errors.c` and `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
 `values` is in `wf_gates_values.c`: a new unit is `NAME.c` and `NAME_main.c` in `tests/wavefront/values` and a line of
 `wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
+
+### Errors, names and references from both drivers (#6089)
+
+`buster-wf-opt` finds most errors in a function's body because `-O0`'s lowering reads the body first, only for its checks.
+[That reading is to go](../wavefront-one-front-end.md). Three suites in `tools/wavefront/wf_gates_errors.c` say what may not go
+with it. They take under 5 s together:
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
+build/wf_gates --fixture errors build/buster-wf-cc clang build/buster-wf-opt
+build/wf_gates --fixture names build/buster-wf-cc clang build/buster-wf-opt
+build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
+```
+
+- **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
+  `diag`, `attributes` and `pragma` suites have `buster-wf-cc` refuse, the `values` suite's `bf_int128` rows, and
+  `tests/wavefront/diag/errors.txt`. The valid units beside them must compile.
+- **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
+  error `buster-wf-opt` would lose without it. Each goes into eight functions (`wf_er_functions`): alone, held back until
+  something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
+  body in each shows that the function is still refused, for the reason that its row gives.
+- **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
+  6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
+- **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
+
+A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
+such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.
+
+`varies` is for a unit that a driver accepts in one run and crashes on in the next, by address randomisation. No unit has it now.
+Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
+refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
+
+**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 90 accesses to `volatile` and `_Atomic` objects, by the width,
+`volatile` and memory order that B1 gives them. 27 rows say what it makes instead today (#6229, #6230).
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
@@ -267,8 +301,8 @@ Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, n
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
 outside initializers, and argument counts of `f()`/`f(void)` declarations.
 
-- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG [LEVEL]]`, which the diagnostic pairs' suite runs
-  after the pairs (`wf_gates`' `self` gate; also with `buster-wf-opt` and `-O2`): each unit with a message
+- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
+  after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-wf-opt` say the same): each unit with a message
   (one per rule above) must be refused by clang and by `buster-wf-cc` with that message and no object; each unit without,
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
@@ -323,6 +357,40 @@ are read only for the attributes that change the object.
 - **Kept out of the hot functions.** `wf_eval_expr` has no refusal of its own: a call there, which valid code never
   makes, costs 0.08-0.25% in register allocation, so a token that starts no operand goes to the rare atom's reader.
   Asking before every statement in the production build would cost another 0.28% of `sqlite3.c`'s instructions.
+
+## Types and constant expressions (`wf_sema`, #4961)
+
+One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
+of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
+`wf_sema` therefore crosses forms with places, 22,548 cells in 19 matrices, and judges each cell for itself. A cell is a
+unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
+unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
+
+- **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
+  both. They take 13 and 24 seconds on four CPUs. clang only links the 394 programs.
+- **The files** are in `tests/wavefront/sema/`:
+
+| File | Holds | Written by |
+| --- | --- | --- |
+| `expected.tsv` | clang's and gcc's answers, `CLANG \|\| GCC` where they differ | `wf_sema --refresh` |
+| `picks.tsv` | whose answer counts where they differ, and why: clang's, unless C17 settles it or GNU C defines the extension | hand |
+| `known.tsv` | the cells that `buster-wf-cc` gets wrong, by issue and by the slice of work that owns the fix (T1 to O2, which the design for shared types and constants defines), with its wrong answer | hand, from `--list` |
+| `known-opt.tsv` | only where `buster-wf-opt -O2` differs from that | hand, from `--list` |
+
+- **The check counts five kinds of failure apart:** a wrong value, a missing refusal, a false refusal, an abnormal end, and a
+  driver that breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails.
+  So does a wrong cell that isn't listed, and a listed one that is right or wrong in another way.
+- **After a fix,** delete the lines of the cells that are right now. `wf_sema --list DRIVER EXPECTED PICKS KNOWN CLANG` prints them
+  with `right` for an answer, and new wrong cells with `?` for the issue and the slice.
+- **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
+- **`wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]`** prints a cell's unit, with the names that a report gives.
+- **To add a form or a place,** edit the tables in `wf_sema_cells.c` and run
+  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four minutes. It
+  fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
+  at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
+- **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does or
+  what was left in memory, the answer is `unsteady`, also where the first one was right. `--refresh` runs the compilers'
+  programs twice too, and freezes no such answer.
 
 ## C17 diagnostic pairs (#5636)
 

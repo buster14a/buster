@@ -13,7 +13,7 @@
 //   wf_opt_enc_test --self-test            every op over its operands' edges, random ops, branch chains around
 //                                          rel8's limits, refusals, guard pages and a control the check must reject
 //   wf_opt_enc_test --dump F.wfir [--iters N] [--check]
-//                                          the encodable ops of B2's stream for a WFIRBIN1 dump: time them, or check
+//                                          the encodable ops of B2's stream for a dump of the binary IR: time them, or check
 //                                          them against LLVM
 //   wf_opt_enc_test --vectors [--iters N] [--check]
 //                                          the same for a stream of vector instructions alone
@@ -1680,7 +1680,7 @@ static bool enc_test_pages(WfOptEncWork* work, bool vectors, bool quiet)
 }
 
 // ---------------------------------------------------------------------------
-// B2's stream for a WFIRBIN1 dump
+// B2's stream for a dump of the binary IR
 // ---------------------------------------------------------------------------
 
 #define BUSTER_WF_ENC_TEST_CHUNK 2048u
@@ -1727,6 +1727,7 @@ static bool enc_load_b2(const char* path, EncStream* s, WfOptEncWork* work, uint
     *out_dropped = 0u;
     size_t len = 0u;
     uint8_t* bin = NULL;
+    char why[160] = "";
     FILE* const f = fopen(path, "rb");
     if (f != NULL)
     {
@@ -1738,7 +1739,7 @@ static bool enc_load_b2(const char* path, EncStream* s, WfOptEncWork* work, uint
         fclose(f);
     }
     ok = ok && wf_opt_mod_init_ex(&mod, 512u * 1024u * 1024u, 65536u, 16384u, 131072u, 4u * 1024u * 1024u, 32u * 1024u * 1024u, 131072u) &&
-         wf_opt_load_bin(bin, len, &mod) && wf_b2_soa_build_from_mod(&mod, &smod, 512u * 1024u * 1024u) &&
+         wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && wf_b2_soa_build_from_mod(&mod, &smod, 512u * 1024u * 1024u) &&
          wf_b2_work_init(&b2, 512u * 1024u * 1024u);
     for (uint32_t fi = 0u; fi < mod.func_count && ok; fi += 1u)
     {
@@ -1813,7 +1814,7 @@ static bool enc_load_b2(const char* path, EncStream* s, WfOptEncWork* work, uint
     free(bin);
     if (!ok)
     {
-        fprintf(stderr, "wf_opt_enc_test: can't load and compile '%s'\n", path);
+        fprintf(stderr, "wf_opt_enc_test: can't load and compile '%s'%s%s\n", path, why[0] != '\0' ? ": " : "", why);
     }
     return ok;
 }

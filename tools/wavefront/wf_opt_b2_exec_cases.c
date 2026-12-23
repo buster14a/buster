@@ -26,17 +26,19 @@ enum B2xInputs
     B2X_FIT_U32,
     B2X_FIT_U64,
     B2X_RANDOM, // a few inputs for a large function
+    B2X_LOOP,   // and for a loop, of which there are many
 };
 
 typedef struct B2xCase B2xCase;
 struct B2xCase
 {
-    char name[56];
+    char name[72];
+    uint32_t of; // the case that this is a twin of (wf_opt_b2_exec_homes.c), counted from 1
     uint8_t inputs;
 };
 
-#define BUSTER_B2X_TEXT_CAP (UINT32_C(8) << 20)
-#define BUSTER_B2X_CASE_CAP 8192u
+#define BUSTER_B2X_TEXT_CAP (UINT32_C(32) << 20)
+#define BUSTER_B2X_CASE_CAP 12288u
 
 typedef struct B2xGen B2xGen;
 struct B2xGen
@@ -1503,6 +1505,8 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
     }
 }
 
+#include "wf_opt_b2_exec_loops.c"
+
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
 
@@ -1538,6 +1542,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_control(g);
     b2x_gen_vectors(g);
     b2x_gen_borrowed_edges(g);
+    b2x_gen_loops(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);

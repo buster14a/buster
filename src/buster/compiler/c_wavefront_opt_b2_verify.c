@@ -54,6 +54,7 @@ struct WfB2vCtx
     WfOptB2VerifyErr* err;
     const char* stage;
     uint32_t fi;
+    uint32_t val_count;   // inst_count + home_count + terminator-home snapshot temps
     uint32_t reach_count;
     uint8_t* reach;       // 1 iff block b is reachable from block 0
     uint32_t* inst_bb;    // the block of row i
@@ -64,6 +65,25 @@ struct WfB2vCtx
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
 };
+
+static uint8_t wf_b2v_val_ty(const WfB2vCtx* c, uint32_t v)
+{
+    const WfOptFunc* const fn = c->fn;
+    uint8_t ty = WF_IR_TY_VOID;
+    if (v < fn->inst_count)
+    {
+        ty = fn->insts[v].ty;
+    }
+    else if (v < fn->inst_count + fn->home_count)
+    {
+        ty = fn->home_tys[v - fn->inst_count];
+    }
+    else if (v < c->val_count)
+    {
+        ty = WF_IR_TY_I64;
+    }
+    return ty;
+}
 
 static void wf_b2v_error(const WfB2vCtx* c, uint32_t bb, uint32_t item, const char* msg)
 {
@@ -186,7 +206,9 @@ static uint32_t wf_b2v_phi_arg_at(const WfOptFunc* fn, uint32_t phi_id, uint32_t
 static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi,
                             const WfOptB2FuncOut* out, WfOptB2VerifyErr* err, const char* stage)
 {
-    const size_t rows = (size_t)fn->inst_count + 1u;
+    const uint32_t ni = fn->inst_count;
+    const uint32_t nh = fn->home_count;
+    const size_t rows = (size_t)ni + 1u;
     const size_t nb = (size_t)fn->block_count + 1u;
     memset(c, 0, sizeof(*c));
     c->fn = fn;
@@ -194,6 +216,24 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->err = err;
     c->stage = stage;
     c->fi = fi;
+    uint32_t nt = 0u;
+    if (nh > 0u && fn->home_write_count > 0u)
+    {
+        for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+        {
+            const WfOptBlock* const blk = &fn->blocks[b];
+            if (blk->hw_count > 0u && blk->inst_count > 0u)
+            {
+                const WfOptInst* const t = &fn->insts[blk->inst_off + blk->inst_count - 1u];
+                if ((t->op == WF_IR_OP_COND_BR || t->op == WF_IR_OP_BR_TABLE || t->op == WF_IR_OP_INDIRECT_BR) &&
+                    t->op0 >= ni && t->op0 < ni + nh)
+                {
+                    nt += 1u;
+                }
+            }
+        }
+    }
+    c->val_count = ni + nh + nt;
     c->reach = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, nb, 64u);
     c->inst_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, rows * sizeof(uint32_t), 64u);
     c->alloca_off = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
@@ -207,6 +247,10 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     if (!ok)
     {
         wf_b2v_error(c, 0u, 0u, "verifier scratch OOM or a function without blocks");
+    }
+    else if (out->val_count != c->val_count)
+    {
+        wf_b2v_error(c, 0u, out->val_count, "val_count disagrees with IR insts, homes and snapshot temps");
     }
     else
     {
@@ -239,7 +283,7 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
             }
         }
         uint64_t frame = 0u;
-        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        for (uint32_t i = 0u; i < ni; i += 1u)
         {
             if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
             {
@@ -260,7 +304,7 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
 }
 
 // The next value live into block B from cursor *POS (0 first), or VAL_NONE after the last. A bad table entry reads as
-// inst_count, a value no caller accepts.
+// val_count, a value no caller accepts.
 static uint32_t wf_b2v_next_live_in(const WfB2vCtx* c, uint32_t b, uint32_t* pos)
 {
     const WfOptB2FuncOut* const out = c->out;
@@ -294,7 +338,7 @@ static uint32_t wf_b2v_next_live_in(const WfB2vCtx* c, uint32_t b, uint32_t* pos
             else
             {
                 const uint32_t hit = x + (uint32_t)__builtin_ctzll(word);
-                v = hit < out->live_in_xbb_count ? out->live_in_xbb_val[hit] : c->fn->inst_count;
+                v = hit < out->live_in_xbb_count ? out->live_in_xbb_val[hit] : c->val_count;
                 *pos = blk->phi_count + hit + 1u;
             }
         }
@@ -346,52 +390,214 @@ static void wf_b2v_check_order(const WfB2vCtx* c)
     }
 }
 
-// Independent least-fixed-point live set reference + live_in verification for K-LiveDCE.
-static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out,
-                                  WfOptB2VerifyErr* err)
+// Independent least-fixed-point live set (instructions, homes, and live home_writes).
+static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_t* live, uint8_t* hw_live)
 {
     const size_t saved = scratch->used;
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t nb = fn->block_count;
     const uint32_t ni = fn->inst_count;
-    const size_t rows = (size_t)ni + 1u;
-    WfB2vCtx ctx;
-    const WfB2vCtx* const c = &ctx;
-    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE");
-    uint8_t* const live = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, rows, 64u);
-    uint32_t* const wl = (uint32_t*)wf_opt_ir_arena_alloc(scratch, rows * sizeof(uint32_t), 64u);
-    uint32_t* const in_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
-    if (!ctx_ok || live == NULL || wl == NULL || in_mark == NULL)
+    const uint32_t nh = fn->home_count;
+    const uint32_t nvals = ni + nh;
+    const uint32_t hwords = nh > 0u ? ((nh + 63u) >> 6) : 0u;
+    uint32_t* const wl = (uint32_t*)wf_opt_ir_arena_alloc(scratch, ((size_t)ni + 1u) * sizeof(uint32_t), 64u);
+    uint64_t* const h_gen =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
+                : NULL;
+    uint64_t* const h_kill =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
+                : NULL;
+    uint64_t* const h_in =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
+                : NULL;
+    uint64_t* const h_behind =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nb + 1u) * (size_t)hwords * sizeof(uint64_t), 64u)
+                : NULL;
+    uint64_t* const h_out =
+        nh > 0u ? (uint64_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)hwords * sizeof(uint64_t), 64u) : NULL;
+    const bool ok =
+        wl != NULL && (nh == 0u || (h_gen != NULL && h_kill != NULL && h_in != NULL && h_behind != NULL && h_out != NULL));
+    if (ok)
     {
-        wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
-    }
-    else
-    {
-        wf_b2v_check_order(c);
+        if (nh > 0u)
+        {
+            for (uint32_t b = 0u; b < nb; b += 1u)
+            {
+                if (c->reach[b] != 0u)
+                {
+                    const WfOptBlock* const blk = &fn->blocks[b];
+                    for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+                    {
+                        const uint32_t h = fn->home_writes[blk->hw_off + k].home;
+                        if (h < nh)
+                        {
+                            h_kill[(size_t)b * (size_t)hwords + (h >> 6)] |= (UINT64_C(1) << (h & 63u));
+                        }
+                    }
+                }
+            }
+        }
         uint32_t top = 0u;
         for (uint32_t i = 0u; i < ni; i += 1u)
         {
             const uint32_t b = c->inst_bb[i];
-            if (b < fn->block_count && c->reach[b] != 0u && wf_b2v_is_root(&fn->insts[i]))
+            if (b < nb && c->reach[b] != 0u && wf_b2v_is_root(&fn->insts[i]))
             {
                 live[i] = 1u;
                 wl[top] = i;
                 top += 1u;
             }
         }
-        while (top > 0u)
+        bool progress = true;
+        while (progress)
         {
-            top -= 1u;
-            const uint32_t i = wl[top];
-            uint32_t v = BUSTER_WF_IR_VAL_NONE;
-            for (uint32_t k = 0u; wf_b2v_operand(fn, i, k, &v); k += 1u)
+            progress = false;
+            while (top > 0u)
             {
-                if (v < ni && live[v] == 0u && wf_b2v_operand_used(c, c->inst_bb[i], i, k))
+                top -= 1u;
+                const uint32_t i = wl[top];
+                const uint32_t ibb = c->inst_bb[i];
+                const bool is_phi = wf_b2v_is_phi(fn->insts[i].op);
+                uint32_t v = BUSTER_WF_IR_VAL_NONE;
+                for (uint32_t k = 0u; wf_b2v_operand(fn, i, k, &v); k += 1u)
                 {
-                    live[v] = 1u;
-                    wl[top] = v;
-                    top += 1u;
+                    if (wf_b2v_operand_used(c, ibb, i, k))
+                    {
+                        if (v < ni && live[v] == 0u)
+                        {
+                            live[v] = 1u;
+                            wl[top] = v;
+                            top += 1u;
+                        }
+                        else if (v >= ni && v < nvals)
+                        {
+                            live[v] = 1u;
+                            const uint32_t ubb = is_phi ? fn->preds[fn->blocks[ibb].pred_off + k] : ibb;
+                            const uint32_t h = v - ni;
+                            if (ubb < nb)
+                            {
+                                // A phi reads the home behind its edge's block's writes, any other row before them.
+                                const size_t at = (size_t)ubb * (size_t)hwords + (h >> 6);
+                                const uint64_t bit = UINT64_C(1) << (h & 63u);
+                                uint64_t* const read = is_phi && (h_kill[at] & bit) != 0u ? h_behind : h_gen;
+                                read[at] |= bit;
+                            }
+                        }
+                    }
+                }
+            }
+            if (nh > 0u)
+            {
+                bool changed = true;
+                while (changed)
+                {
+                    changed = false;
+                    for (uint32_t br = nb; br > 0u; br -= 1u)
+                    {
+                        const uint32_t b = br - 1u;
+                        if (c->reach[b] != 0u)
+                        {
+                            const WfOptBlock* const blk = &fn->blocks[b];
+                            for (uint32_t w = 0u; w < hwords; w += 1u)
+                            {
+                                uint64_t bo = 0u;
+                                for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+                                {
+                                    const uint32_t succ = wf_opt_term_succ_at(fn, b, s, NULL);
+                                    if (succ < nb)
+                                    {
+                                        bo |= h_in[(size_t)succ * (size_t)hwords + w];
+                                    }
+                                }
+                                const size_t idx = (size_t)b * (size_t)hwords + w;
+                                const uint64_t nm = h_gen[idx] | (bo & ~h_kill[idx]);
+                                if (nm != h_in[idx])
+                                {
+                                    h_in[idx] = nm;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                for (uint32_t b = 0u; b < nb; b += 1u)
+                {
+                    const WfOptBlock* const blk = &fn->blocks[b];
+                    if (c->reach[b] != 0u && blk->hw_count > 0u && blk->succ_count > 0u)
+                    {
+                        memcpy(h_out, h_behind + (size_t)b * (size_t)hwords, (size_t)hwords * sizeof(uint64_t));
+                        for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+                        {
+                            const uint32_t succ = wf_opt_term_succ_at(fn, b, s, NULL);
+                            if (succ < nb)
+                            {
+                                const uint64_t* const srow = h_in + (size_t)succ * (size_t)hwords;
+                                for (uint32_t w = 0u; w < hwords; w += 1u)
+                                {
+                                    h_out[w] |= srow[w];
+                                }
+                            }
+                        }
+                        for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+                        {
+                            const uint32_t hwi = blk->hw_off + k;
+                            if (hw_live[hwi] == 0u)
+                            {
+                                const WfOptHomeWrite hw = fn->home_writes[hwi];
+                                if (hw.home < nh && ((h_out[hw.home >> 6] >> (hw.home & 63u)) & UINT64_C(1)) != 0u)
+                                {
+                                    hw_live[hwi] = 1u;
+                                    progress = true;
+                                    if (hw.val < ni && live[hw.val] == 0u)
+                                    {
+                                        live[hw.val] = 1u;
+                                        wl[top] = hw.val;
+                                        top += 1u;
+                                    }
+                                    else if (hw.val >= ni && hw.val < nvals)
+                                    {
+                                        live[hw.val] = 1u;
+                                        const uint32_t sh = hw.val - ni;
+                                        h_gen[(size_t)b * (size_t)hwords + (sh >> 6)] |= (UINT64_C(1) << (sh & 63u));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+// Independent least-fixed-point live set reference + live_in verification for K-LiveDCE.
+static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out,
+                                  WfOptB2VerifyErr* err)
+{
+    const size_t saved = scratch->used;
+    const uint32_t ni = fn->inst_count;
+    const uint32_t nh = fn->home_count;
+    const uint32_t nvals = ni + nh;
+    const size_t vrows = (size_t)nvals + 1u;
+    WfB2vCtx ctx;
+    const WfB2vCtx* const c = &ctx;
+    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE");
+    uint8_t* const live = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, vrows, 64u);
+    uint8_t* const hw_live =
+        nh > 0u ? (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)fn->home_write_count + 1u, 64u) : NULL;
+    uint32_t* const in_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, vrows * sizeof(uint32_t), 64u);
+    uint32_t* const hw_blk_mark =
+        nh > 0u ? (uint32_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nh + 1u) * sizeof(uint32_t), 64u) : NULL;
+    if (!ctx_ok || live == NULL || in_mark == NULL || (nh > 0u && (hw_live == NULL || hw_blk_mark == NULL)) ||
+        !wf_b2v_compute_live(c, scratch, live, hw_live))
+    {
+        wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
+    }
+    else
+    {
+        wf_b2v_check_order(c);
         for (uint32_t i = 0u; i < ni && err->ok; i += 1u)
         {
             if (wf_b2v_bit(out->live_bits, i) != (live[i] != 0u))
@@ -409,7 +615,7 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
             uint32_t v = c->reach[b] != 0u ? wf_b2v_next_live_in(c, b, &pos) : BUSTER_WF_IR_VAL_NONE;
             while (v != BUSTER_WF_IR_VAL_NONE && err->ok)
             {
-                if (v >= ni || live[v] == 0u)
+                if (v >= nvals || live[v] == 0u)
                 {
                     wf_b2v_error(c, b, v, "dead or out-of-range value in live_in");
                 }
@@ -419,7 +625,7 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
                     v = wf_b2v_next_live_in(c, b, &pos);
                 }
             }
-            // Every operand of a live row that another block defines is live in, and so is every live phi.
+            // Every operand of a live row that another block defines (or any home) is live in, and so is every live phi.
             for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count && c->reach[b] != 0u && err->ok; i += 1u)
             {
                 const bool phi = wf_b2v_is_phi(fn->insts[i].op);
@@ -429,9 +635,24 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
                 }
                 for (uint32_t k = 0u; live[i] != 0u && !phi && err->ok && wf_b2v_operand(fn, i, k, &v); k += 1u)
                 {
-                    if (v < ni && c->inst_bb[v] != b && in_mark[v] != stamp)
+                    if (((v < ni && c->inst_bb[v] != b) || (v >= ni && v < nvals)) && in_mark[v] != stamp)
                     {
                         wf_b2v_error(c, b, i, "cross-BB operand missing from live_in");
+                    }
+                }
+            }
+            // Every live home_write's source that is not defined here is live in; mark homes written here.
+            for (uint32_t k = 0u; nh > 0u && k < blk->hw_count && c->reach[b] != 0u && err->ok; k += 1u)
+            {
+                const uint32_t hwi = blk->hw_off + k;
+                if (hw_live[hwi] != 0u)
+                {
+                    const WfOptHomeWrite hw = fn->home_writes[hwi];
+                    hw_blk_mark[hw.home] = stamp;
+                    if (((hw.val < ni && c->inst_bb[hw.val] != b) || (hw.val >= ni && hw.val < nvals)) &&
+                        in_mark[hw.val] != stamp)
+                    {
+                        wf_b2v_error(c, b, hw.val, "live home_write source missing from live_in");
                     }
                 }
             }
@@ -442,13 +663,17 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
                 const uint32_t succ = wf_opt_term_succ_at(fn, b, s, &ord);
                 pos = 0u;
                 v = wf_b2v_next_live_in(c, succ, &pos);
-                while (v < ni && err->ok)
+                while (v < nvals && err->ok)
                 {
-                    const bool phi = c->inst_bb[v] == succ && wf_b2v_is_phi(fn->insts[v].op);
+                    const bool phi = v < ni && c->inst_bb[v] == succ && wf_b2v_is_phi(fn->insts[v].op);
                     const uint32_t need = phi ? wf_b2v_phi_arg_at(fn, v, ord) : v;
                     if (need < ni && c->inst_bb[need] != b && in_mark[need] != stamp)
                     {
                         wf_b2v_error(c, b, need, "edge-required live value missing from predecessor live_in");
+                    }
+                    else if (need >= ni && need < nvals && hw_blk_mark[need - ni] != stamp && in_mark[need] != stamp)
+                    {
+                        wf_b2v_error(c, b, need, "edge-required live home missing from predecessor live_in");
                     }
                     v = wf_b2v_next_live_in(c, succ, &pos);
                 }
@@ -591,14 +816,14 @@ static uint8_t wf_b2v_float_cc(uint32_t pred, bool swapped)
 }
 
 // Whether the row computes on __int128 or long double, for which x86-64 has no one instruction: K-Emit expands it.
-static bool wf_b2v_is_wide_row(const WfOptFunc* fn, uint32_t i)
+static bool wf_b2v_is_wide_row(const WfB2vCtx* c, uint32_t i)
 {
-    const WfOptInst* const ins = &fn->insts[i];
+    const WfOptInst* const ins = &c->fn->insts[i];
     const uint8_t op = ins->op;
     const bool halves = op == WF_IR_OP_I128_MAKE || op == WF_IR_OP_I128_LO || op == WF_IR_OP_I128_HI;
     const bool computes = !halves && ((op >= WF_IR_OP_ADD && op <= WF_IR_OP_FCMP) || (op >= WF_IR_OP_TRUNC && op <= WF_IR_OP_BITCAST));
-    const uint8_t from = computes ? fn->insts[ins->op0].ty : 0u;
-    const bool moves = op == WF_IR_OP_BITCAST && (ins->ty == WF_IR_TY_V128 || from == WF_IR_TY_V128);
+    const uint8_t from = computes ? wf_b2v_val_ty(c, ins->op0) : 0u;
+    const bool moves = op == WF_IR_OP_BITCAST && (ins->ty == from || ins->ty == WF_IR_TY_V128 || from == WF_IR_TY_V128);
     return computes && !moves &&
            (ins->ty == WF_IR_TY_I128 || ins->ty == WF_IR_TY_F80 || from == WF_IR_TY_I128 || from == WF_IR_TY_F80);
 }
@@ -676,10 +901,10 @@ static WfOptMop wf_b2v_want(uint8_t op, uint8_t width, uint32_t dst, uint32_t s0
     return m;
 }
 
-// Operand slots without a value hold inst_count in the stream.
+// Operand slots without a value hold val_count in the stream.
 static uint32_t wf_b2v_val(const WfB2vCtx* c, uint32_t v)
 {
-    return v == c->fn->inst_count ? BUSTER_WF_IR_VAL_NONE : v;
+    return v == c->val_count ? BUSTER_WF_IR_VAL_NONE : v;
 }
 
 // Every field the encoder reads. cc_scale's bit 6 lets it use a one-byte immediate, so it may be set only when the
@@ -787,9 +1012,10 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
         const bool is_base = !split && base_left && x == base && sh == 0u;
         const bool is_index = !split && !is_base && index_left && x == index && sh == scale;
         const bool held = is_base || is_index;
-        const bool known = x < fn->inst_count && step < 4u * BUSTER_WF_B2V_TERMS;
-        const WfOptInst* const ins = known ? &fn->insts[x] : NULL;
-        const bool wide = known && wf_b2_type_width(ins->ty) >= width;
+        const bool is_inst = x < fn->inst_count;
+        const bool known = x < fn->inst_count + fn->home_count && step < 4u * BUSTER_WF_B2V_TERMS;
+        const WfOptInst* const ins = is_inst ? &fn->insts[x] : NULL;
+        const bool wide = known && wf_b2_type_width(wf_b2v_val_ty(c, x)) >= width;
         int32_t by = 0;
         if (!known)
         {
@@ -806,6 +1032,10 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
                 base_left = base_left && !is_base;
                 index_left = index_left && !is_index;
             }
+        }
+        else if (ins == NULL)
+        {
+            s.ok = false;
         }
         else if (ins->op == WF_IR_OP_ICONST)
         {
@@ -950,18 +1180,18 @@ static bool wf_b2v_is_bit_form(const WfB2vCtx* c, uint32_t i, const WfOptMop* m,
 {
     const WfOptFunc* const fn = c->fn;
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
-    const WfOptInst* const o = &fn->insts[other];
+    const WfOptInst* const o = other < fn->inst_count ? &fn->insts[other] : NULL;
     int32_t one = 0;
     bool ok = false;
-    if (o->op == WF_IR_OP_NOT)
+    if (o != NULL && o->op == WF_IR_OP_NOT)
     {
         ok = wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_ANDN, width, i, o->op0, a, none));
     }
-    else if (o->op == WF_IR_OP_NEG && o->op0 == a)
+    else if (o != NULL && o->op == WF_IR_OP_NEG && o->op0 == a)
     {
         ok = wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_BLSI, width, i, a, none, none));
     }
-    else if (o->op == WF_IR_OP_SUB && o->op0 == a && wf_b2v_const_i32(c, o->op1, &one) && one == 1)
+    else if (o != NULL && o->op == WF_IR_OP_SUB && o->op0 == a && wf_b2v_const_i32(c, o->op1, &one) && one == 1)
     {
         ok = wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_BLSR, width, i, a, none, none));
     }
@@ -1010,19 +1240,19 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
 {
     const WfOptFunc* const fn = c->fn;
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
-    const WfOptInst* const ins = &fn->insts[cond];
+    const WfOptInst* const ins = cond < fn->inst_count ? &fn->insts[cond] : NULL;
     bool ok = cond != i && wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_TEST_RR, 1u, none, cond, cond, none));
     *cc = BUSTER_WF_B2V_CC_NE;
-    if (!ok && (ins->op == WF_IR_OP_ICMP || ins->op == WF_IR_OP_FCMP) && !wf_b2v_is_wide_row(fn, cond))
+    if (!ok && ins != NULL && (ins->op == WF_IR_OP_ICMP || ins->op == WF_IR_OP_FCMP) && !wf_b2v_is_wide_row(c, cond))
     {
         const uint32_t pred = wf_ir_aux_lo(fn->aux[cond].imm_u64);
-        const uint8_t w = wf_b2_type_width(fn->insts[ins->op0].ty);
+        const uint8_t w = wf_b2_type_width(wf_b2v_val_ty(c, ins->op0));
         const bool real = ins->op == WF_IR_OP_FCMP;
         for (uint32_t swap = 0u; swap < 2u && !ok; swap += 1u)
         {
             const uint32_t x = swap == 0u ? ins->op0 : ins->op1;
             const uint32_t y = swap == 0u ? ins->op1 : ins->op0;
-            const WfOptInst* const xi = &fn->insts[x];
+            const WfOptInst* const xi = x < fn->inst_count ? &fn->insts[x] : NULL;
             int32_t imm = 0;
             if (m->op == (real ? WF_MOP2_UCOMIS_RR : WF_MOP2_CMP_RR))
             {
@@ -1038,7 +1268,7 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
                 const bool zero = imm == 0 && m->op == WF_MOP2_TEST_RR;
                 ok = wf_b2v_is_reg_imm(c, m, WF_MOP2_CMP_RI, w, none, x, imm) ||
                      (zero && wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_TEST_RR, w, none, x, x, none))) ||
-                     (zero && xi->op == WF_IR_OP_AND &&
+                     (zero && xi != NULL && xi->op == WF_IR_OP_AND &&
                       wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_TEST_RR, w, none, xi->op0, xi->op1, none)));
             }
             *cc = real ? wf_b2v_float_cc(pred, swap != 0u) : wf_b2v_int_cc(pred, swap != 0u);
@@ -1066,14 +1296,14 @@ static bool wf_b2v_store_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
 {
     const WfOptFunc* const fn = c->fn;
     const WfOptInst* const ins = &fn->insts[i];
-    const WfOptInst* const val = &fn->insts[ins->op1];
+    const WfOptInst* const val = ins->op1 < fn->inst_count ? &fn->insts[ins->op1] : NULL;
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
-    const WfB2vArith f = wf_b2v_arith[val->op];
-    const uint8_t w = wf_b2_type_width(val->ty);
+    const WfB2vArith f = val != NULL ? wf_b2v_arith[val->op] : (WfB2vArith){ 0 };
+    const uint8_t w = wf_b2_type_width(wf_b2v_val_ty(c, ins->op1));
     const bool rip = (m->flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u;
     uint32_t stored = ins->op1;
     bool ok = m->op == WF_MOP2_STORE || m->op == WF_MOP2_STORE_MI;
-    if (!ok && f.rmw != WF_MOP2_NOP && m->op == f.rmw && (ins->flags & BUSTER_WF_IR_F_VOLATILE) == 0u)
+    if (!ok && val != NULL && f.rmw != WF_MOP2_NOP && m->op == f.rmw && (ins->flags & BUSTER_WF_IR_F_VOLATILE) == 0u)
     {
         for (uint32_t swap = 0u; swap <= f.commutes && !ok; swap += 1u)
         {
@@ -1172,7 +1402,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
     uint32_t count_next = next;
     for (uint32_t k = 0u; k < args && ok; k += 1u)
     {
-        const uint8_t ty = fn->insts[fn->call_args[off + k]].ty;
+        const uint8_t ty = wf_b2v_val_ty(c, fn->call_args[off + k]);
         const bool agg = ty == WF_IR_TY_AGG;
         ok = !agg || (described != 0u && count_next < fn->const_pool_count);
         const WfOptConst128 d = agg && ok ? fn->const_pool[count_next] : (WfOptConst128){ 0 };
@@ -1203,7 +1433,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, ui
     for (uint32_t k = 0u; k < args && ok; k += 1u)
     {
         const uint32_t v = fn->call_args[off + k];
-        const uint8_t ty = fn->insts[v].ty;
+        const uint8_t ty = wf_b2v_val_ty(c, v);
         const bool agg = ty == WF_IR_TY_AGG;
         const WfOptConst128 d = agg ? fn->const_pool[next] : (WfOptConst128){ 0 };
         const uint8_t cls = agg ? (uint8_t)d.hi : wf_b2v_scalar_class(ty);
@@ -1295,16 +1525,17 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
     {
         const uint32_t count = wf_ir_aux_lo(fn->aux[i].imm_u64);
         const uint32_t load = ins->op1;
-        const bool absorbs = fn->insts[load].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_load(&fn->insts[load]) &&
-                             c->inst_bb[load] == b && load < i && c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
+        const bool absorbs = load < fn->inst_count && fn->insts[load].op == WF_IR_OP_AGG_LOAD &&
+                             !wf_b2v_is_volatile_load(&fn->insts[load]) && c->inst_bb[load] == b && load < i &&
+                             c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
         ok = n == 1u && (wf_b2v_same(c, m, wf_b2v_copy(ins->op0, load, count, 0u, 0u, 0)) ||
                          (absorbs && wf_b2v_same(c, m, wf_b2v_copy(ins->op0, fn->insts[load].op0, count, 0u, 0u, 0))));
     }
     else
     {
         const bool set = ins->op == WF_IR_OP_MEMSET;
-        const WfOptInst* const size = &fn->insts[ins->op2];
-        const bool sized = size->op == WF_IR_OP_ICONST && fn->aux[ins->op2].imm_u64 <= (uint64_t)INT32_MAX;
+        const bool sized = ins->op2 < fn->inst_count && fn->insts[ins->op2].op == WF_IR_OP_ICONST &&
+                           fn->aux[ins->op2].imm_u64 <= (uint64_t)INT32_MAX;
         const uint32_t count = sized ? (uint32_t)fn->aux[ins->op2].imm_u64 : 0u;
         const bool small = sized && count <= BUSTER_WF_B2_SMALL_COPY;
         const uint8_t mop = set ? WF_MOP2_MEMSET : ins->op == WF_IR_OP_MEMMOVE ? WF_MOP2_MEMMOVE : WF_MOP2_MEMCPY;
@@ -1313,7 +1544,7 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
         {
             want.op = WF_MOP2_COPY;
         }
-        else if (set && small && fn->insts[ins->op1].op == WF_IR_OP_ICONST)
+        else if (set && small && ins->op1 < fn->inst_count && fn->insts[ins->op1].op == WF_IR_OP_ICONST)
         {
             want.op = WF_MOP2_FILL;
             want.v_src1 = none;
@@ -1350,9 +1581,9 @@ static WfOptMop wf_b2v_return(const WfB2vCtx* c, uint32_t i)
     const uint32_t v = fn->insts[i].op0;
     const uint32_t meta = fn->aux[i].meta;
     WfOptMop want = wf_b2v_want(WF_MOP2_RET, 0u, BUSTER_WF_IR_VAL_NONE, v, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE);
-    if (v < fn->inst_count)
+    if (v < fn->inst_count + fn->home_count)
     {
-        const uint8_t ty = fn->insts[v].ty;
+        const uint8_t ty = wf_b2v_val_ty(c, v);
         const bool agg = ty == WF_IR_TY_AGG;
         const bool wide = ty == WF_IR_TY_F80 || ty == WF_IR_TY_I128 || ty == WF_IR_TY_V128;
         want.width = wf_b2_type_width(ty);
@@ -1360,7 +1591,7 @@ static WfOptMop wf_b2v_return(const WfB2vCtx* c, uint32_t i)
                         : ty == WF_IR_TY_I128                                     ? BUSTER_WF_B2_RESULT_PAIR
                         : !agg && want.width < 16u && (meta & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED
                                                                                   : 0u;
-        want.v_src0 = (agg || wide) && fn->insts[v].op == WF_IR_OP_UNDEF ? BUSTER_WF_IR_VAL_NONE : v;
+        want.v_src0 = (agg || wide) && v < fn->inst_count && fn->insts[v].op == WF_IR_OP_UNDEF ? BUSTER_WF_IR_VAL_NONE : v;
         want.disp = agg ? (int32_t)(meta >> BUSTER_WF_IR_ABI_SHIFT) : 0;
         want.aux = agg ? fn->ret_agg_size : 0u;
     }
@@ -1392,10 +1623,11 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint32_t s1 = f.operands > 1u ? ins->op1 : none;
     const uint32_t s2 = f.operands > 2u ? ins->op2 : none;
     WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), ins->ty != WF_IR_TY_VOID ? i : none, s0, s1, s2);
-    want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(c->fn->insts[ins->op1].ty) : want.width; // it has no result
-    want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(c->fn->insts[ins->op0].ty) : 0u;
+    want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op1)) : want.width; // it has no result
+    want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op0)) : 0u;
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
     want.op = ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(want.aux) > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
+    want.op = ins->op == WF_IR_OP_BITCAST && ins->ty == wf_b2v_val_ty(c, ins->op0) ? WF_MOP2_MOV_RR : want.op;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
 }
 
@@ -1425,12 +1657,12 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     {
         ok = wf_b2v_param_row(c, i, m, n);
     }
-    else if (wf_b2v_is_wide_row(fn, i))
+    else if (wf_b2v_is_wide_row(c, i))
     {
         const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP;
         const bool two = wf_ir_op_operand_count_tbl[op] > 1u;
         WfOptMop want = wf_b2v_want(WF_MOP2_WIDE, w, i, ins->op0, two ? ins->op1 : none, op == WF_IR_OP_FMA ? ins->op2 : none);
-        want.aux = wf_b2_wide_pack(op, compares ? (uint8_t)wf_ir_aux_lo(imm) : 0u, fn->insts[ins->op0].ty, ins->ty);
+        want.aux = wf_b2_wide_pack(op, compares ? (uint8_t)wf_ir_aux_lo(imm) : 0u, wf_b2v_val_ty(c, ins->op0), ins->ty);
         ok = n == 1u && wf_b2v_same(c, m, want);
     }
     else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP || op == WF_IR_OP_SELECT || op == WF_IR_OP_COND_BR)
@@ -1483,7 +1715,7 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     }
     else if (wf_b2v_extend[op][0] != WF_MOP2_NOP)
     {
-        const uint8_t from = wf_b2_type_width(fn->insts[ins->op0].ty);
+        const uint8_t from = wf_b2_type_width(wf_b2v_val_ty(c, ins->op0));
         WfOptMop want = wf_b2v_want(wf_b2v_extend[op][0], w, i, ins->op0, none, none);
         want.cc_scale = wf_b2_pack_cc_scale(from, 0u, false);
         ok = wf_b2v_same(c, m, want);
@@ -1499,7 +1731,7 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     }
     else if (op == WF_IR_OP_RET)
     {
-        const bool described = ins->op0 >= c->fn->inst_count || c->fn->insts[ins->op0].ty != WF_IR_TY_AGG ||
+        const bool described = ins->op0 >= fn->inst_count + fn->home_count || wf_b2v_val_ty(c, ins->op0) != WF_IR_TY_AGG ||
                                (c->fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) != WF_IR_ABI_NONE;
         ok = described && wf_b2v_same(c, m, wf_b2v_return(c, i));
     }
@@ -1534,25 +1766,50 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     return ok;
 }
 
+// Map a stream operand through the block's symbolic vreg->IR map, preserving the val_count sentinel.
+static uint32_t wf_b2v_map_vreg(uint32_t raw, uint32_t nval, const uint32_t* def_mark, const uint32_t* vreg_ir,
+                                uint32_t stamp)
+{
+    return (raw < nval && def_mark[raw] == stamp) ? vreg_ir[raw] : raw;
+}
+
 // Verify that K-Match's operations compute the IR's rows, in the IR's order, with nothing missing.
 static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out,
                                WfOptB2VerifyErr* err)
 {
     const size_t saved = scratch->used;
     const uint32_t ni = fn->inst_count;
+    const uint32_t nh = fn->home_count;
+    const uint32_t nvals = ni + nh;
     const size_t rows = (size_t)ni + 1u;
     WfB2vCtx ctx;
     const WfB2vCtx* const c = &ctx;
     const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-Match");
-    uint32_t* const def_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
+    const uint32_t nval = c->val_count;
+    const size_t vrows = (size_t)nval + 1u;
+    uint32_t* const def_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, vrows * sizeof(uint32_t), 64u);
+    uint32_t* const vreg_ir = (uint32_t*)wf_opt_ir_arena_alloc(scratch, vrows * sizeof(uint32_t), 64u);
     uint8_t* const emitted = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, rows, 64u);
-    if (!ctx_ok || def_mark == NULL || emitted == NULL)
+    uint8_t* const live = nh > 0u ? (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)nvals + 1u, 64u) : NULL;
+    uint8_t* const hw_live =
+        nh > 0u ? (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)fn->home_write_count + 1u, 64u) : NULL;
+    uint32_t* const hw_val =
+        nh > 0u ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, ((size_t)nh + 1u) * sizeof(uint32_t), 64u) : NULL;
+    uint32_t* const hm_mark =
+        nh > 0u ? (uint32_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nh + 1u) * sizeof(uint32_t), 64u) : NULL;
+    const bool homes_ok = nh == 0u || (live != NULL && hw_live != NULL && hw_val != NULL && hm_mark != NULL &&
+                                       wf_b2v_compute_live(c, scratch, live, hw_live));
+    if (!ctx_ok || def_mark == NULL || vreg_ir == NULL || emitted == NULL || !homes_ok)
     {
         wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
     }
     else
     {
-        // Per-block memory epochs and live use counts.
+        if (nh > 0u)
+        {
+            memset(hw_val, 0xFF, ((size_t)nh + 1u) * sizeof(uint32_t));
+        }
+        // Per-block memory epochs and live use counts (including live home_write uses).
         for (uint32_t b = 0u; b < fn->block_count; b += 1u)
         {
             const WfOptBlock* const blk = &fn->blocks[b];
@@ -1571,6 +1828,14 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                     }
                 }
             }
+            for (uint32_t k = 0u; nh > 0u && c->reach[b] != 0u && k < blk->hw_count; k += 1u)
+            {
+                const uint32_t hwi = blk->hw_off + k;
+                if (hw_live[hwi] != 0u && fn->home_writes[hwi].val < ni)
+                {
+                    ctx.use_cnt[fn->home_writes[hwi].val] += 1u;
+                }
+            }
         }
 
         for (uint32_t b = 0u; b < fn->block_count && err->ok; b += 1u)
@@ -1579,11 +1844,20 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
             const uint32_t stamp = b + 1u;
             const uint32_t first = c->reach[b] != 0u ? out->bb_vmop_off[b] : 0u;
             const uint32_t count = c->reach[b] != 0u ? out->bb_vmop_cnt[b] : 0u;
+            for (uint32_t k = 0u; nh > 0u && c->reach[b] != 0u && k < blk->hw_count; k += 1u)
+            {
+                const uint32_t hwi = blk->hw_off + k;
+                if (hw_live[hwi] != 0u)
+                {
+                    hw_val[fn->home_writes[hwi].home] = fn->home_writes[hwi].val;
+                }
+            }
             uint32_t pos = 0u;
             uint32_t v = c->reach[b] != 0u ? wf_b2v_next_live_in(c, b, &pos) : BUSTER_WF_IR_VAL_NONE;
-            while (v < ni)
+            while (v < nvals)
             {
                 def_mark[v] = stamp;
+                vreg_ir[v] = v;
                 v = wf_b2v_next_live_in(c, b, &pos);
             }
             if (first > out->vmop_count || count > out->vmop_count - first)
@@ -1591,17 +1865,102 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                 wf_b2v_error(c, b, first, "block's operations lie outside the stream");
             }
             uint32_t next_row = blk->inst_off;
+            bool saw_home_mov = false;
             for (uint32_t mi = 0u; mi < count && err->ok;)
             {
                 const WfOptMop* const m = &out->vmops[first + mi];
                 const uint32_t i = m->ir_id;
-                if (i >= ni || c->inst_bb[i] != b || !wf_b2v_bit(out->live_bits, i))
+                if (i == BUSTER_WF_IR_VAL_NONE && m->op == WF_MOP2_MOV_RR)
+                {
+                    const uint32_t vd = wf_b2v_val(c, m->v_dst);
+                    const uint32_t sv = wf_b2v_val(c, m->v_src0);
+                    const bool ok_snap = nh > 0u && !saw_home_mov && vd >= nvals && vd < nval && sv >= ni &&
+                                         sv < nvals && def_mark[sv] == stamp && def_mark[vd] != stamp &&
+                                         m->width == 8u && m->cc_scale == 0u && m->flags == 0u &&
+                                         wf_b2v_val(c, m->v_src1) == BUSTER_WF_IR_VAL_NONE &&
+                                         wf_b2v_val(c, m->v_src2) == BUSTER_WF_IR_VAL_NONE && m->disp == 0 &&
+                                         m->aux == 0u && wf_b2_type_rclass(fn->home_tys[sv - ni]) == WF_B2_RC_GPR;
+                    if (!ok_snap)
+                    {
+                        wf_b2v_error(c, b, mi, "malformed terminator home snapshot MOV_RR");
+                    }
+                    else
+                    {
+                        def_mark[vd] = stamp;
+                        vreg_ir[vd] = vreg_ir[sv];
+                        mi += 1u;
+                    }
+                }
+                else if (i == BUSTER_WF_IR_VAL_NONE && m->op == WF_MOP2_HOME_MOV)
+                {
+                    if (nh == 0u || saw_home_mov)
+                    {
+                        wf_b2v_error(c, b, mi, "unexpected or repeated HOME_MOV batch");
+                    }
+                    else
+                    {
+                        saw_home_mov = true;
+                        uint32_t batch = 1u;
+                        while (mi + batch < count && m[batch].ir_id == BUSTER_WF_IR_VAL_NONE &&
+                               m[batch].op == WF_MOP2_HOME_MOV)
+                        {
+                            batch += 1u;
+                        }
+                        const size_t b_saved = scratch->used;
+                        uint32_t pend_stk[64];
+                        uint32_t* const pend =
+                            batch <= 64u ? pend_stk
+                                         : (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)batch * sizeof(uint32_t), 64u);
+                        if (pend == NULL)
+                        {
+                            wf_b2v_error(c, b, mi, "verifier scratch OOM in HOME_MOV batch");
+                        }
+                        else
+                        {
+                            for (uint32_t q = 0u; q < batch && err->ok; q += 1u)
+                            {
+                                const uint32_t hv = wf_b2v_val(c, m[q].v_dst);
+                                const uint32_t sv = wf_b2v_val(c, m[q].v_src0);
+                                const bool ok_hm =
+                                    hv >= ni && hv < nvals && hw_val[hv - ni] != BUSTER_WF_IR_VAL_NONE &&
+                                    hm_mark[hv - ni] != stamp && m[q].width == wf_b2_type_width(fn->home_tys[hv - ni]) &&
+                                    m[q].cc_scale == 0u && m[q].flags == 0u && m[q].disp == 0 && m[q].aux == 0u &&
+                                    wf_b2v_val(c, m[q].v_src1) == BUSTER_WF_IR_VAL_NONE &&
+                                    wf_b2v_val(c, m[q].v_src2) == BUSTER_WF_IR_VAL_NONE && sv < nvals &&
+                                    (sv >= ni || wf_b2v_bit(out->live_bits, sv)) &&
+                                    (def_mark[sv] == stamp || wf_b2v_is_remat(fn, sv));
+                                if (!ok_hm)
+                                {
+                                    wf_b2v_error(c, b, mi + q, "malformed or invalid HOME_MOV operand");
+                                }
+                                else
+                                {
+                                    hm_mark[hv - ni] = stamp;
+                                    pend[q] = def_mark[sv] == stamp ? vreg_ir[sv] : sv;
+                                }
+                            }
+                            for (uint32_t q = 0u; q < batch && err->ok; q += 1u)
+                            {
+                                const uint32_t hv = m[q].v_dst;
+                                def_mark[hv] = stamp;
+                                vreg_ir[hv] = pend[q];
+                            }
+                        }
+                        scratch->used = b_saved;
+                        mi += batch;
+                    }
+                }
+                else if (i >= ni || c->inst_bb[i] != b || !wf_b2v_bit(out->live_bits, i))
                 {
                     wf_b2v_error(c, b, mi, "MOP ir_id belongs to wrong block or dead op");
                 }
                 else if (i < next_row)
                 {
                     wf_b2v_error(c, b, i, "IR rows reordered");
+                }
+                else if (saw_home_mov && i != blk->inst_off + blk->inst_count - 1u)
+                {
+                    wf_b2v_error(c, b, i, "non-terminator IR row follows HOME_MOV batch");
                 }
                 else
                 {
@@ -1610,41 +1969,71 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                     {
                         n += 1u;
                     }
-                    for (uint32_t q = 0u; q < n && err->ok; q += 1u)
+                    const size_t t_saved = scratch->used;
+                    WfOptMop tmp_stk[64];
+                    WfOptMop* const tmp =
+                        n <= 64u ? tmp_stk : (WfOptMop*)wf_opt_ir_arena_alloc(scratch, (size_t)n * sizeof(WfOptMop), 64u);
+                    if (tmp == NULL)
                     {
-                        const uint32_t srcs[3] = { m[q].v_src0, m[q].v_src1, m[q].v_src2 };
-                        for (uint32_t k = 0u; k < 3u && err->ok; k += 1u)
+                        wf_b2v_error(c, b, i, "verifier scratch OOM for row translation");
+                    }
+                    else
+                    {
+                        uint8_t flags = 0u;
+                        for (uint32_t q = 0u; q < n && err->ok; q += 1u)
                         {
-                            const uint32_t sv = wf_b2v_val(c, srcs[k]);
-                            const bool known = sv < ni && wf_b2v_bit(out->live_bits, sv);
-                            if (sv != BUSTER_WF_IR_VAL_NONE && !known)
+                            const uint32_t srcs[3] = { m[q].v_src0, m[q].v_src1, m[q].v_src2 };
+                            for (uint32_t k = 0u; k < 3u && err->ok; k += 1u)
                             {
-                                wf_b2v_error(c, b, mi + q, "MOP reads dead or out-of-range IR value");
+                                const uint32_t sv = wf_b2v_val(c, srcs[k]);
+                                const bool known = sv < nval && (sv >= ni || wf_b2v_bit(out->live_bits, sv));
+                                if (sv != BUSTER_WF_IR_VAL_NONE && !known)
+                                {
+                                    wf_b2v_error(c, b, mi + q, "MOP reads dead or out-of-range IR value");
+                                }
+                                else if (known && def_mark[sv] != stamp && !wf_b2v_is_remat(fn, sv))
+                                {
+                                    wf_b2v_error(c, b, mi + q, "MOP reads value not defined/live-in before use");
+                                }
                             }
-                            else if (known && def_mark[sv] != stamp && !wf_b2v_is_remat(fn, sv))
+                            tmp[q] = m[q];
+                            tmp[q].v_src0 = wf_b2v_map_vreg(m[q].v_src0, nval, def_mark, vreg_ir, stamp);
+                            tmp[q].v_src1 = wf_b2v_map_vreg(m[q].v_src1, nval, def_mark, vreg_ir, stamp);
+                            tmp[q].v_src2 = wf_b2v_map_vreg(m[q].v_src2, nval, def_mark, vreg_ir, stamp);
+                            const uint32_t vd = wf_b2v_val(c, m[q].v_dst);
+                            if (vd != BUSTER_WF_IR_VAL_NONE && vd >= ni)
                             {
-                                wf_b2v_error(c, b, mi + q, "MOP reads value not defined/live-in before use");
+                                if (nh == 0u || vd >= nvals || hw_val[vd - ni] != i)
+                                {
+                                    wf_b2v_error(c, b, i, "MOP coalesced into wrong or unwritten home");
+                                }
+                                else
+                                {
+                                    tmp[q].v_dst = i;
+                                }
+                            }
+                            flags |= m[q].flags;
+                        }
+                        const bool root = wf_b2v_is_root(&fn->insts[i]);
+                        if (err->ok && !wf_b2v_row(c, b, i, tmp, n))
+                        {
+                            wf_b2v_error(c, b, i, "selected operations do not compute their IR row");
+                        }
+                        else if (err->ok && root && (flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) == 0u)
+                        {
+                            wf_b2v_error(c, b, i, "side-effecting IR row selected without its side-effect flag");
+                        }
+                        for (uint32_t q = 0u; q < n && err->ok; q += 1u)
+                        {
+                            const uint32_t vd = wf_b2v_val(c, m[q].v_dst);
+                            if (vd != BUSTER_WF_IR_VAL_NONE && vd < nval)
+                            {
+                                def_mark[vd] = stamp;
+                                vreg_ir[vd] = i;
                             }
                         }
                     }
-                    const bool root = wf_b2v_is_root(&fn->insts[i]);
-                    uint8_t flags = 0u;
-                    for (uint32_t q = 0u; q < n; q += 1u)
-                    {
-                        flags |= m[q].flags;
-                    }
-                    if (err->ok && !wf_b2v_row(c, b, i, m, n))
-                    {
-                        wf_b2v_error(c, b, i, "selected operations do not compute their IR row");
-                    }
-                    else if (err->ok && root && (flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) == 0u)
-                    {
-                        wf_b2v_error(c, b, i, "side-effecting IR row selected without its side-effect flag");
-                    }
-                    if (fn->insts[i].ty != WF_IR_TY_VOID)
-                    {
-                        def_mark[i] = stamp;
-                    }
+                    scratch->used = t_saved;
                     emitted[i] = 1u;
                     next_row = i + 1u;
                     mi += n;
@@ -1656,7 +2045,8 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                 const WfOptInst* const ins = &fn->insts[i];
                 const uint32_t size = ins->op == WF_IR_OP_AGG_STORE ? wf_ir_aux_lo(fn->aux[i].imm_u64) : 1u;
                 const bool copies = ins->op == WF_IR_OP_MEMCPY || ins->op == WF_IR_OP_MEMMOVE || ins->op == WF_IR_OP_MEMSET;
-                const bool nothing = size == 0u || (copies && fn->insts[ins->op2].op == WF_IR_OP_ICONST && fn->aux[ins->op2].imm_u64 == 0u);
+                const bool nothing = size == 0u || (copies && ins->op2 < ni && fn->insts[ins->op2].op == WF_IR_OP_ICONST &&
+                                                    fn->aux[ins->op2].imm_u64 == 0u);
                 const bool absent = emitted[i] == 0u && !wf_b2v_is_phi(ins->op) && ins->op != WF_IR_OP_NOP && !nothing;
                 if (absent && wf_b2v_bit(out->live_bits, i))
                 {
@@ -1669,6 +2059,21 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                         wf_b2v_error(c, b, i, "side-effecting or param IR op illegally folded away");
                     }
                 }
+            }
+            // Every live home_write of block b must hold its assigned IR value at block exit.
+            for (uint32_t k = 0u; nh > 0u && c->reach[b] != 0u && k < blk->hw_count; k += 1u)
+            {
+                const uint32_t hwi = blk->hw_off + k;
+                const WfOptHomeWrite hw = fn->home_writes[hwi];
+                if (hw_live[hwi] != 0u && err->ok)
+                {
+                    const uint32_t hv = ni + hw.home;
+                    if (def_mark[hv] != stamp || vreg_ir[hv] != hw.val)
+                    {
+                        wf_b2v_error(c, b, hv, "live home_write missing or holds wrong value at block exit");
+                    }
+                }
+                hw_val[hw.home] = BUSTER_WF_IR_VAL_NONE;
             }
         }
     }
@@ -1715,7 +2120,7 @@ static int32_t wf_b2v_slot_disp(const WfB2vCtx* c, uint32_t s)
 // Whether register R may hold value V.
 static bool wf_b2v_fits_reg(const WfB2vCtx* c, uint8_t r, uint32_t v)
 {
-    return wf_b2v_allocatable(r) && v < c->fn->inst_count && wf_b2_reg_rclass(r) == wf_b2_type_rclass(c->fn->insts[v].ty);
+    return wf_b2v_allocatable(r) && v < c->val_count && wf_b2_reg_rclass(r) == wf_b2_type_rclass(wf_b2v_val_ty(c, v));
 }
 
 static void wf_b2v_write(WfB2vState* st, uint8_t r, uint32_t v)
@@ -1784,7 +2189,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         {
             const uint32_t v = st->reg[pm->src0_reg];
             const uint32_t old = st->reg[pm->dst_reg];
-            if (v == BUSTER_WF_IR_VAL_NONE || pm->width < wf_b2_type_width(c->fn->insts[v].ty))
+            if (v == BUSTER_WF_IR_VAL_NONE || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v)))
             {
                 bad = "copy of a register that holds no value, or of part of one";
             }
@@ -1813,7 +2218,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         {
             const uint32_t v = store ? st->reg[r] : st->slot[slot];
             if (v != BUSTER_WF_IR_VAL_NONE &&
-                (!wf_b2v_fits_reg(c, r, v) || pm->width < wf_b2_type_width(c->fn->insts[v].ty)))
+                (!wf_b2v_fits_reg(c, r, v) || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v))))
             {
                 bad = "spill store or reload of part of a value, or in another register class";
             }
@@ -1878,7 +2283,7 @@ static const char* wf_b2v_fixed_regs(const WfB2vCtx* c, const WfOptMop* m, const
     if (m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND)
     {
         const uint32_t v = wf_b2v_val(c, m->v_dst);
-        const bool sse = v < c->fn->inst_count && wf_b2_type_rclass(c->fn->insts[v].ty) == WF_B2_RC_XMM;
+        const bool sse = v < c->val_count && wf_b2_type_rclass(wf_b2v_val_ty(c, v)) == WF_B2_RC_XMM;
         const bool right = pm->dst_reg == (sse ? BUSTER_WF_B2_XMM_BASE : rax);
         bad = v != BUSTER_WF_IR_VAL_NONE && !right ? "call result outside rax or xmm0" : NULL;
     }
@@ -2033,6 +2438,17 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
             st->reg[r] = (call && !kept) || rax || rdx || used ? none : st->reg[r];
             *st->written |= used ? UINT64_C(1) << r : 0u;
         }
+        if (!scratch && dst >= c->fn->inst_count && dst < c->val_count)
+        {
+            for (uint32_t r = 0u; r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
+            {
+                st->reg[r] = st->reg[r] == dst ? none : st->reg[r];
+            }
+            for (uint32_t s = 0u; s < st->slots; s += 1u)
+            {
+                st->slot[s] = st->slot[s] == dst ? none : st->slot[s];
+            }
+        }
         if (scratch)
         {
             const bool table = m->op == WF_MOP2_JMP_TABLE;
@@ -2066,9 +2482,27 @@ static bool wf_b2v_droppable(const WfB2vCtx* c, const WfOptMop* m)
     return wf_b2v_is_remat(c->fn, wf_b2v_val(c, m->v_dst)) && (m->flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) == 0u;
 }
 
+static const char* wf_b2v_record_home_mov(const WfB2vCtx* c, const WfOptMop* m, uint32_t* home_mov_src)
+{
+    const uint32_t ni = c->fn->inst_count;
+    const uint32_t nvals = ni + c->fn->home_count;
+    const uint32_t hv = wf_b2v_val(c, m->v_dst);
+    const uint32_t sv = wf_b2v_val(c, m->v_src0);
+    const char* bad = NULL;
+    if (home_mov_src == NULL || hv < ni || hv >= nvals || sv >= nvals)
+    {
+        bad = "malformed HOME_MOV in RA stream";
+    }
+    else
+    {
+        home_mov_src[hv - ni] = sv;
+    }
+    return bad;
+}
+
 // Run block B's allocated operations from ST: the selected ones in order, none missing, and nothing after the
 // terminator.
-static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
+static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint32_t* home_mov_src)
 {
     const WfOptB2FuncOut* const out = c->out;
     const uint32_t first = out->bb_pmop_off[b];
@@ -2078,7 +2512,8 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
     uint32_t next = v_first;
     bool params_open = b == 0u;
     bool ended = false;
-    bool arguments = false;                          // an ARG_MOV has read its register, and the call is still to come
+    bool arguments = false;                      // an ARG_MOV has read its register, and the call is still to come
+    bool home_mov_open = false;                  // inside the lowered physical moves for a WF_MOP2_HOME_MOV batch
     uint8_t address_reg = BUSTER_WF_B2_REG_NONE; // the register with the address of the aggregate parameter just read
     if (first > out->pmop_count || count > out->pmop_count - first || v_end < v_first || v_end > out->vmop_count)
     {
@@ -2089,8 +2524,38 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
         const WfOptPhysMop* const pm = &out->pmops[first + k];
         const WfOptPhysCert* const pc = &out->pcerts[first + k];
         const char* bad = ended ? "operation after the block's terminator" : NULL;
-        if (bad == NULL && pc->vmop == BUSTER_WF_B2_VMOP_NONE)
+        if (bad == NULL && pc->vmop == BUSTER_WF_B2_VMOP_NONE && (pm->flags & BUSTER_WF_PMOP_F_EDGE_MOVE) != 0u)
         {
+            if (!home_mov_open)
+            {
+                while (next < v_end && wf_b2v_droppable(c, &out->vmops[next]))
+                {
+                    next += 1u;
+                }
+                if (arguments || next >= v_end || out->vmops[next].op != WF_MOP2_HOME_MOV)
+                {
+                    bad = "in-block edge move outside a HOME_MOV batch";
+                }
+                else
+                {
+                    while (next < v_end && out->vmops[next].op == WF_MOP2_HOME_MOV && bad == NULL)
+                    {
+                        bad = wf_b2v_record_home_mov(c, &out->vmops[next], home_mov_src);
+                        next += 1u;
+                    }
+                    home_mov_open = true;
+                    params_open = false;
+                    address_reg = BUSTER_WF_B2_REG_NONE;
+                }
+            }
+            if (bad == NULL)
+            {
+                bad = wf_b2v_step_inserted(c, pm, pc, BUSTER_WF_PMOP_F_EDGE_MOVE, st);
+            }
+        }
+        else if (bad == NULL && pc->vmop == BUSTER_WF_B2_VMOP_NONE)
+        {
+            home_mov_open = false;
             // Among the parameters only the address of an aggregate's copy may go to its slot at once. Among a call's
             // arguments only the callee's address may be made, in r11, which passes nothing.
             const bool address = pm->op == WF_MOP2_SPILL_STORE && address_reg != BUSTER_WF_B2_REG_NONE && pm->src0_reg == address_reg;
@@ -2105,12 +2570,26 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
         }
         else if (bad == NULL)
         {
+            home_mov_open = false;
             const WfOptMop* const m = &out->vmops[pc->vmop];
             for (; next < pc->vmop && bad == NULL; next += 1u)
             {
-                bad = wf_b2v_droppable(c, &out->vmops[next]) ? NULL : "selected operation has no allocated one";
+                if (out->vmops[next].op == WF_MOP2_HOME_MOV)
+                {
+                    bad = wf_b2v_record_home_mov(c, &out->vmops[next], home_mov_src);
+                    params_open = false;
+                    address_reg = BUSTER_WF_B2_REG_NONE;
+                }
+                else
+                {
+                    bad = wf_b2v_droppable(c, &out->vmops[next]) ? NULL : "selected operation has no allocated one";
+                }
             }
             next = pc->vmop + 1u;
+            if (bad == NULL && m->op == WF_MOP2_HOME_MOV)
+            {
+                bad = "HOME_MOV emitted as selected pmop";
+            }
             // Parameters arrive together, so anything before one of them could write over its register.
             const bool copy = m->op == WF_MOP2_LEA_FRAME && pc->vmop > v_first && m[-1].op == WF_MOP2_PARAM_IN && m[-1].ir_id == m->ir_id;
             params_open = params_open && (m->op == WF_MOP2_PARAM_IN || copy);
@@ -2135,7 +2614,15 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
     }
     for (; next < v_end && c->err->ok; next += 1u)
     {
-        if (!wf_b2v_droppable(c, &out->vmops[next]))
+        if (out->vmops[next].op == WF_MOP2_HOME_MOV)
+        {
+            const char* const bad = wf_b2v_record_home_mov(c, &out->vmops[next], home_mov_src);
+            if (bad != NULL)
+            {
+                wf_b2v_error(c, b, next - v_first, bad);
+            }
+        }
+        else if (!wf_b2v_droppable(c, &out->vmops[next]))
         {
             wf_b2v_error(c, b, next - v_first, "selected operation has no allocated one");
         }
@@ -2146,9 +2633,11 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
 static void wf_b2v_check_entry(const WfB2vCtx* c, uint32_t b)
 {
     const WfOptB2FuncOut* const out = c->out;
+    const uint32_t ni = c->fn->inst_count;
+    const uint32_t nvals = ni + c->fn->home_count;
     const uint32_t first = out->bb_entry_off[b];
     const uint32_t count = out->bb_entry_cnt[b];
-    if (count != 0u && (b == 0u || first > out->bb_entry_total || count > out->bb_entry_total - first))
+    if (count != 0u && ((b == 0u && c->fn->home_count == 0u) || first > out->bb_entry_total || count > out->bb_entry_total - first))
     {
         wf_b2v_error(c, b, count, "entry state for the entry block, or outside its table");
     }
@@ -2157,8 +2646,8 @@ static void wf_b2v_check_entry(const WfB2vCtx* c, uint32_t b)
         const WfOptB2EntryLoc* const el = &out->bb_entries[first + k];
         const bool in_reg = el->reg != BUSTER_WF_B2_REG_NONE;
         const bool in_slot = el->slot != BUSTER_WF_B2_SLOT_NONE;
-        if (el->val >= c->fn->inst_count || in_reg == in_slot || (in_reg && !wf_b2v_fits_reg(c, el->reg, el->val)) ||
-            (in_slot && el->slot >= out->spill_slot_count))
+        if (el->val >= nvals || (b == 0u && el->val < ni) || in_reg == in_slot ||
+            (in_reg && !wf_b2v_fits_reg(c, el->reg, el->val)) || (in_slot && el->slot >= out->spill_slot_count))
         {
             wf_b2v_error(c, b, el->val, "entry state places a value nowhere, twice or where it does not fit");
         }
@@ -2166,7 +2655,7 @@ static void wf_b2v_check_entry(const WfB2vCtx* c, uint32_t b)
 }
 
 // Fill ST from block B's entry state. Every edge into B is checked against the same list, so the claim is inductive; the
-// entry block has no edge to check, and so no claim.
+// entry block has no edge to check, and only homes uninitialized on some path may enter there.
 static void wf_b2v_enter_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
 {
     const WfOptB2FuncOut* const out = c->out;
@@ -2186,10 +2675,13 @@ static void wf_b2v_enter_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
 
 // Run edge E's moves from ST and check that every value live into SUCC is where SUCC expects it. A phi's location must
 // hold its operand for this edge: on a back edge the phi's own old value there means its move is missing.
-static void wf_b2v_run_edge(const WfB2vCtx* c, uint32_t b, uint32_t succ, uint32_t e, uint32_t ord, WfB2vState* st)
+static void wf_b2v_run_edge(const WfB2vCtx* c, uint32_t b, uint32_t succ, uint32_t e, uint32_t ord, WfB2vState* st,
+                            const uint32_t* home_mov_src)
 {
     const WfOptFunc* const fn = c->fn;
     const WfOptB2FuncOut* const out = c->out;
+    const uint32_t ni = fn->inst_count;
+    const uint32_t nvals = ni + fn->home_count;
     const uint32_t first = out->edge_mop_off[e];
     const uint32_t count = out->edge_mop_cnt[e];
     if (first > out->edge_mop_count || count > out->edge_mop_count - first)
@@ -2210,11 +2702,16 @@ static void wf_b2v_run_edge(const WfB2vCtx* c, uint32_t b, uint32_t succ, uint32
     for (uint32_t k = 0u; k < out->bb_entry_cnt[succ] && c->err->ok; k += 1u)
     {
         const WfOptB2EntryLoc* const el = &out->bb_entries[out->bb_entry_off[succ] + k];
-        const bool phi = c->inst_bb[el->val] == succ && wf_b2v_is_phi(fn->insts[el->val].op);
-        const uint32_t expected = phi ? wf_b2v_phi_arg_at(fn, el->val, ord) : el->val;
+        const bool phi = el->val < ni && c->inst_bb[el->val] == succ && wf_b2v_is_phi(fn->insts[el->val].op);
+        uint32_t expected = phi ? wf_b2v_phi_arg_at(fn, el->val, ord) : el->val;
+        if (expected >= ni && expected < nvals && home_mov_src != NULL &&
+            home_mov_src[expected - ni] != BUSTER_WF_IR_VAL_NONE)
+        {
+            expected = home_mov_src[expected - ni];
+        }
         const uint32_t held = el->reg != BUSTER_WF_B2_REG_NONE ? st->reg[el->reg] : st->slot[el->slot];
-        const bool any = expected < fn->inst_count && fn->insts[expected].op == WF_IR_OP_UNDEF;
-        if (!any && (expected >= fn->inst_count || held != expected))
+        const bool any = expected < ni && fn->insts[expected].op == WF_IR_OP_UNDEF;
+        if (!any && (expected >= nvals || held != expected))
         {
             char dbuf[200];
             (void)snprintf(dbuf, sizeof(dbuf), "edge %u->%u (ord=%u mcnt=%u): reg=%u slot=%u has %u expected %u (phi/val=%u)",
@@ -2235,6 +2732,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     const uint32_t in_frame = out->frame_bytes > objects ? (out->frame_bytes - objects) / BUSTER_WF_B2V_SLOT_BYTES : 0u;
     const uint32_t least = out->spill_slot_count + BUSTER_WF_B2V_SCRATCH_SLOTS;
     const uint32_t slots = in_frame > least ? in_frame : least;
+    const uint32_t nh = fn->home_count;
     uint64_t written = 0u;
     WfB2vCtx ctx;
     WfB2vCtx* const c = &ctx;
@@ -2243,6 +2741,8 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA");
     st.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)slots * sizeof(uint32_t), 64u);
     at_end.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)slots * sizeof(uint32_t), 64u);
+    uint32_t* const home_mov_src =
+        nh > 0u ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nh * sizeof(uint32_t), 64u) : NULL;
     st.slots = slots;
     st.written = &written;
     at_end.slots = slots;
@@ -2251,7 +2751,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     {
         wf_b2v_error(c, 0u, 0u, "certificate metadata not recorded");
     }
-    else if (!ctx_ok || st.slot == NULL || at_end.slot == NULL)
+    else if (!ctx_ok || st.slot == NULL || at_end.slot == NULL || (nh > 0u && home_mov_src == NULL))
     {
         wf_b2v_error(c, 0u, 0u, "verifier RA scratch OOM");
     }
@@ -2273,9 +2773,13 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
         const WfOptBlock* const blk = &fn->blocks[b];
         if (c->reach[b] != 0u)
         {
+            if (nh > 0u)
+            {
+                memset(home_mov_src, 0xFF, (size_t)nh * sizeof(uint32_t));
+            }
             c->stage = "K-RA-BB";
             wf_b2v_enter_block(c, b, &at_end);
-            wf_b2v_run_block(c, b, &at_end);
+            wf_b2v_run_block(c, b, &at_end, home_mov_src);
             c->stage = "K-RA-Edge";
         }
         for (uint32_t s = 0u; s < blk->succ_count && c->reach[b] != 0u && err->ok; s += 1u)
@@ -2284,7 +2788,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
             const uint32_t succ = wf_opt_term_succ_at(fn, b, s, &ord);
             memcpy(st.reg, at_end.reg, sizeof(st.reg));
             memcpy(st.slot, at_end.slot, (size_t)slots * sizeof(uint32_t));
-            wf_b2v_run_edge(c, b, succ, blk->succ_off + s, ord, &st);
+            wf_b2v_run_edge(c, b, succ, blk->succ_off + s, ord, &st, home_mov_src);
         }
     }
     c->stage = "K-RA";

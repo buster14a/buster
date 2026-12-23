@@ -52,6 +52,9 @@ Part of [the wavefront guide](wavefront.md).
   such a field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
   compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the records right
   before a `PROT_NONE` page too. At every tile target.
+  A named bit-field of type `__int128` is refused, whatever its width: the type word has six bits each for a field's
+  offset and width, over `__int128`'s flag. One without a name is laid out
+  ([#6221](https://github.com/buster14a/buster/issues/6221)).
 - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
   qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
   `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and

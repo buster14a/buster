@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 Sweep 2 & 3 kernel runner & verifier (#5520, #5523 Opt-2.3):
-//   - Consumes frozen WFIRBIN1 dumps directly (zero changes to -O0 buster-wf-cc).
+//   - Consumes frozen dumps of the binary IR directly (zero changes to -O0 buster-wf-cc).
 //   - Runs the B2 winning AVX-512 Data-Parallel SoA engine (c_wavefront_opt_b2_soa.c,
 //     buster-performance@19d1fc8f04) across K-LiveDCE, K-Match, and K-RA.
 //   - Independent semantic validation: exact live-set & CFG fixpoint soundness, K-Match
@@ -489,8 +489,9 @@ static bool b2_run_tie_fixture(bool quiet)
     const bool b_ok = bin_buf != NULL && wf_opt_mod_init(&built, 16u * 1024u * 1024u);
     const bool m_ok = b_ok && wf_opt_mod_init(&mod, 16u * 1024u * 1024u);
     const bool built_ok = m_ok && b2_build_tie_funcs(&built);
+    char why[160];
     const bool dumped = built_ok && wf_opt_dump_bin(&built, bin_buf, 1024u * 1024u, &bin_len);
-    const bool loaded = dumped && wf_opt_load_bin(bin_buf, bin_len, &mod);
+    const bool loaded = dumped && wf_opt_load_bin(bin_buf, bin_len, &mod, why, sizeof(why));
     const bool smod_ok = loaded && wf_b2_soa_build_from_mod(&mod, &smod, 16u * 1024u * 1024u);
     const bool w_ok = smod_ok && wf_b2_work_init(&work, 32u * 1024u * 1024u);
     const bool va_ok = w_ok && wf_opt_ir_arena_init(&v_arena, 32u * 1024u * 1024u);
@@ -713,6 +714,7 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     const bool m_ok = b_ok && wf_opt_mod_init(&mod, 16u * 1024u * 1024u);
     uint8_t* bin_buf = m_ok ? (uint8_t*)malloc(2u * 1024u * 1024u) : NULL;
     size_t bin_len = 0u;
+    char why[160];
     bool smod_ok = false;
     bool w_ok = false;
     bool va_ok = false;
@@ -720,7 +722,7 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     if (bin_buf != NULL && b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_ord01", 2u, 0u, 1u) &&
         b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_ord10", 2u, 1u, 0u) &&
         b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_wide_ord10", 68u, 1u, 0u) &&
-        wf_opt_dump_bin(&built, bin_buf, 2u * 1024u * 1024u, &bin_len) && wf_opt_load_bin(bin_buf, bin_len, &mod))
+        wf_opt_dump_bin(&built, bin_buf, 2u * 1024u * 1024u, &bin_len) && wf_opt_load_bin(bin_buf, bin_len, &mod, why, sizeof(why)))
     {
         smod_ok = wf_b2_soa_build_from_mod(&mod, &smod, 16u * 1024u * 1024u);
         w_ok = smod_ok && wf_b2_work_init(&work, 32u * 1024u * 1024u);
@@ -1122,15 +1124,16 @@ int main(int argc, char** argv)
     }
     else if (bin_buf != NULL)
     {
+        char why[160] = "no memory";
         if (wf_opt_mod_init_ex(&mod, 512u * 1024u * 1024u, 65536u, 16384u, 131072u, 4u * 1024u * 1024u,
                                32u * 1024u * 1024u, 131072u) &&
-            wf_opt_load_bin(bin_buf, bin_len, &mod))
+            wf_opt_load_bin(bin_buf, bin_len, &mod, why, sizeof(why)))
         {
             mod_inited = true;
         }
         else
         {
-            fprintf(stderr, "wf_opt_b2_test: failed to load WFIRBIN1 '%s'\n", dump_path);
+            fprintf(stderr, "wf_opt_b2_test: cannot load '%s': %s\n", dump_path, why);
         }
     }
     else if (arg_ok)

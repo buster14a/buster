@@ -299,6 +299,9 @@ struct WfVlUnit
 // alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
 // edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
 // optimizer borrows on the back edge (#6100).
+// declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
+// homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
+// copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
 // pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
@@ -326,6 +329,7 @@ struct WfVlUnit
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
+// elvis_wide.c has GNU `a ?: b` with an __int128, long double, __float128 or complex `a` (#6111).
 // static_int128.c has static initializers with a 128-bit operand or object (#6011).
 // ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
@@ -469,11 +473,13 @@ static const WfVlUnit wf_vl_units[] = {
     { "def_burst", true },
     { "def_burst_crlf", true },
     { "declarator_types", true },
+    { "declared_scope", false },
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
     { "edge_borrow", false },
     { "elide", true },
+    { "elvis_wide", false },
     { "empty_asm", true },
     { "esc_range", false },
     { "expr_depth", true },
@@ -493,6 +499,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
     { "holes", false },
@@ -1308,6 +1315,19 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
 };
 
+// A named one of any width is refused; one without a name only takes room (#6221).
+static const WfVlRow wf_vl_i128_bit_field[] = {
+    { "struct A { __int128 a : 70; }; long f(struct A* p) { return p->a >> 64; }", NULL, false },
+    { "struct A { int k; unsigned __int128 a : 40; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef __int128 T; union U { int k; const T a : 1; } u;", NULL, false },
+    { "typedef unsigned __int128 T; struct __attribute__((packed)) A { char c; T a : 128; } a;", NULL, false },
+    { "int f(void) { struct { int k : 3; __typeof__((__int128)1) a : 64; } s = { 1, 2 }; return s.k; }", NULL, false },
+    { "int f(int a) { struct S { __int128 b : 100; }; struct S s; s.b = a; return (int)s.b; }", NULL, false },
+    { "struct A { char c; __int128 : 70; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 10, \"d\");", NULL, true },
+    { "struct A { char c; unsigned __int128 : 0; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 16, \"d\");", NULL, true },
+    { "struct A { __int128 a; long b : 40; }; __int128 f(struct A* p) { return p->a + p->b; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_generic_const[] = {
     { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
     { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
@@ -1826,6 +1846,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    { "bf_int128", BUSTER_WF_VL_ROWS(wf_vl_i128_bit_field), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "a named bit-field of type __int128 is not supported" },
     // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
     { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
     // Seventeen selections in each other, one more than generic_const.c's, which clang takes.

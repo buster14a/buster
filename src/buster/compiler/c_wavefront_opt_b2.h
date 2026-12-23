@@ -21,7 +21,10 @@ struct WfOptSoAFunc
     // Metadata mirrored from WfOptFunc (read-only CFG & aux tables)
     const WfOptFunc* base_fn;
     uint32_t inst_count;
-    uint32_t inst_pad; // rounded up to multiple of 64 for tail-free AVX-512 loads
+    uint32_t inst_pad;   // inst_count rounded up to multiple of 64 for tail-free AVX-512 loads
+    uint32_t home_count; // the homes, whose value IDs follow the rows'
+    uint32_t val_count;  // rows, homes, and one for each terminator that may have to read a copy of a home
+    uint32_t val_pad;    // val_count rounded up to multiple of 64
     uint32_t block_count;
 
     // 64B-aligned instruction columns (Arm B's native in-memory IR layout!)
@@ -363,11 +366,35 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
 {
     bool ok = true;
     const uint32_t ni = fn->inst_count;
+    const uint32_t nh = fn->home_count;
+    uint32_t nt = 0u;
+    if (nh > 0u && fn->home_write_count > 0u)
+    {
+        for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+        {
+            const WfOptBlock* const blk = &fn->blocks[b];
+            if (blk->hw_count > 0u && blk->inst_count > 0u)
+            {
+                const WfOptInst* const t = &fn->insts[blk->inst_off + blk->inst_count - 1u];
+                if ((t->op == WF_IR_OP_COND_BR || t->op == WF_IR_OP_BR_TABLE || t->op == WF_IR_OP_INDIRECT_BR) &&
+                    t->op0 >= ni && t->op0 < ni + nh)
+                {
+                    nt += 1u;
+                }
+            }
+        }
+    }
+    const uint32_t nval = ni + nh + nt;
     const uint32_t np = (ni + 63u) & ~63u;
-    const uint32_t alloc_n = np == 0u ? 64u : np;
+    const uint32_t vp = (nval + 63u) & ~63u;
+    const uint32_t inst_alloc = np == 0u ? 64u : np;
+    const uint32_t alloc_n = vp == 0u ? 64u : vp;
     sf->base_fn = fn;
     sf->inst_count = ni;
-    sf->inst_pad = alloc_n;
+    sf->inst_pad = inst_alloc;
+    sf->home_count = nh;
+    sf->val_count = nval;
+    sf->val_pad = alloc_n;
     sf->block_count = fn->block_count;
     sf->op = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
     sf->ty = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
@@ -398,6 +425,14 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
             sf->imm_u64[i] = aux->imm_u64;
             sf->alias_id[i] = aux->alias_id;
             sf->meta[i] = aux->meta;
+        }
+        for (uint32_t h = 0u; h < nh; h += 1u)
+        {
+            sf->ty[ni + h] = fn->home_tys[h];
+        }
+        for (uint32_t t = 0u; t < nt; t += 1u)
+        {
+            sf->ty[ni + nh + t] = WF_IR_TY_I64;
         }
         for (uint32_t i = ni; i < alloc_n; i += 1u)
         {

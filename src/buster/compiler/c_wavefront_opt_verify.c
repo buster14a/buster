@@ -169,20 +169,28 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
     return in_op && typed && vector == WF_IR_TY_V128 && imm <= wf_ir_vec_last_imm(what);
 }
 
+static inline uint8_t wf_verify_val_ty(const WfOptFunc* fn, uint32_t vid)
+{
+    return vid < fn->inst_count ? fn->insts[vid].ty
+                                : (vid < fn->inst_count + fn->home_count ? fn->home_tys[vid - fn->inst_count]
+                                                                         : (uint8_t)WF_IR_TY_VOID);
+}
+
 static void wf_verify_check_use_dom(WfOptVerifyResult* res, const WfOptFunc* fn, const WfOptDomTree* dt,
                                     const uint32_t* inst_bb, uint32_t fi, uint32_t use_bb, uint32_t use_iid, uint32_t val_id)
 {
     if (res->ok)
     {
-        if (val_id >= fn->inst_count)
+        const uint32_t nval = fn->inst_count + fn->home_count;
+        if (val_id >= nval)
         {
             wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, use_bb, use_iid, "operand instruction ID out of range");
         }
-        else if (fn->insts[val_id].ty == WF_IR_TY_VOID)
+        else if (wf_verify_val_ty(fn, val_id) == WF_IR_TY_VOID)
         {
             wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, use_bb, use_iid, "operand references a void instruction");
         }
-        else if (dt->tin[use_bb] != 0u)
+        else if (val_id < fn->inst_count && dt->tin[use_bb] != 0u)
         {
             const uint32_t def_bb = inst_bb[val_id];
             const bool dom_ok = (def_bb == use_bb) ? (val_id < use_iid) : wf_opt_dom_dominates(dt, def_bb, use_bb);
@@ -298,11 +306,12 @@ static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModul
             }
             else if (!unprototyped)
             {
+                const uint32_t nval = fn->inst_count + fn->home_count;
                 for (uint32_t k = 0u; k < callee->param_count && k < cnt && res->ok; k += 1u)
                 {
                     const uint32_t av = fn->call_args[off + k];
                     const uint8_t expected = mod->param_tys[callee->param_off + k];
-                    if (av >= fn->inst_count || fn->insts[av].ty != expected)
+                    if (av >= nval || wf_verify_val_ty(fn, av) != expected)
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                                        "call fixed argument type does not match callee signature");
@@ -331,7 +340,8 @@ static const char* wf_verify_narrow_op(const WfOptFunc* fn, const WfOptInst* ins
 {
     const char* why = NULL;
     const uint8_t op = inst->op;
-    const bool shifts = (op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR) && (ty == WF_IR_TY_I1 || fn->insts[inst->op1].op != WF_IR_OP_ICONST);
+    const bool shifts = (op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR) &&
+                        (ty == WF_IR_TY_I1 || inst->op1 >= fn->inst_count || fn->insts[inst->op1].op != WF_IR_OP_ICONST);
     if ((shifts || wf_verify_op_has_trait(op, WF_IR_TR_DIVREM)) && (ty == WF_IR_TY_I1 || ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16))
     {
         why = "division, remainder and right shifts by a variable need 32 bits or more";
@@ -385,7 +395,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
         for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
         {
             const uint32_t arg = fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k];
-            if (fn->insts[arg].ty == WF_IR_TY_AGG)
+            if (wf_verify_val_ty(fn, arg) == WF_IR_TY_AGG)
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
                 classes = classes && wf_ir_abi_can_be(next->hi, next->lo);
@@ -492,14 +502,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         for (uint32_t k = 0u; k < nops && res->ok; k += 1u)
         {
             const uint8_t orule = (uint8_t)((orules >> (8u * k)) & 0xFFu);
-            const uint8_t oty = fn->insts[vals[k]].ty;
-            const uint8_t op0ty = fn->insts[inst->op0].ty;
+            const uint8_t oty = wf_verify_val_ty(fn, vals[k]);
+            const uint8_t op0ty = wf_verify_val_ty(fn, inst->op0);
             if (!wf_verify_operand_type_ok(orule, oty, ty, op0ty))
             {
                 wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "operand type violates opcode rule");
             }
         }
-        const char* const narrow = res->ok && nops != 0u ? wf_verify_narrow_op(fn, inst, ty, fn->insts[inst->op0].ty) : NULL;
+        const char* const narrow = res->ok && nops != 0u ? wf_verify_narrow_op(fn, inst, ty, wf_verify_val_ty(fn, inst->op0)) : NULL;
         if (narrow != NULL)
         {
             wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, narrow);
@@ -569,7 +579,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
                     wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                    if (res->ok && fn->insts[inst->op0].ty != WF_IR_TY_I64)
+                    if (res->ok && wf_verify_val_ty(fn, inst->op0) != WF_IR_TY_I64)
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "dynamic alloca size must be i64");
                     }
@@ -591,21 +601,22 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 else
                 {
+                    const uint32_t nval = fn->inst_count + fn->home_count;
                     const uint32_t vals[2] = { inst->op0, inst->op1 };
                     for (uint32_t k = 0u; k < 2u && res->ok; k += 1u)
                     {
                         BUSTER_WF_OPT_METRIC_ADD(verify_phi_args_checked, 1u);
                         const uint32_t v = vals[k];
                         const uint32_t p = fn->preds[fn->blocks[bb].pred_off + k];
-                        if (v >= fn->inst_count)
+                        if (v >= nval)
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "phi2 operand out of range");
                         }
-                        else if (fn->insts[v].ty != ty)
+                        else if (wf_verify_val_ty(fn, v) != ty)
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "phi2 operand type mismatch");
                         }
-                        else if (dt->tin[bb] != 0u && p < fn->block_count && dt->tin[p] != 0u)
+                        else if (v < fn->inst_count && dt->tin[bb] != 0u && p < fn->block_count && dt->tin[p] != 0u)
                         {
                             const uint32_t dbb = inst_bb[v];
                             if (!wf_opt_dom_dominates(dt, dbb, p))
@@ -632,20 +643,21 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 else
                 {
+                    const uint32_t nval = fn->inst_count + fn->home_count;
                     for (uint32_t k = 0u; k < cnt && res->ok; k += 1u)
                     {
                         BUSTER_WF_OPT_METRIC_ADD(verify_phi_args_checked, 1u);
                         const uint32_t v = fn->phi_args[off + k];
                         const uint32_t p = fn->preds[fn->blocks[bb].pred_off + k];
-                        if (v >= fn->inst_count)
+                        if (v >= nval)
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "phi operand out of range");
                         }
-                        else if (fn->insts[v].ty != ty)
+                        else if (wf_verify_val_ty(fn, v) != ty)
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "phi operand type mismatch");
                         }
-                        else if (dt->tin[bb] != 0u && p < fn->block_count && dt->tin[p] != 0u)
+                        else if (v < fn->inst_count && dt->tin[bb] != 0u && p < fn->block_count && dt->tin[p] != 0u)
                         {
                             const uint32_t dbb = inst_bb[v];
                             if (!wf_opt_dom_dominates(dt, dbb, p))
@@ -738,7 +750,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 break;
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
-                if (res->ok && !wf_verify_vec(op, ty, fn->insts[inst->op0].ty, wf_ir_aux_lo(aux->imm_u64)))
+                if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_ir_aux_lo(aux->imm_u64)))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector operation on these types");
                 }
@@ -748,7 +760,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 {
                     const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
-                    const uint8_t vty = fn->insts[inst->op0].ty;
+                    const uint8_t vty = wf_verify_val_ty(fn, inst->op0);
                     if (!wf_ir_type_is_vec(vty) || elem == 0u || wf_ir_type_bytes(ty) != elem ||
                         (lane + 1u) * elem > wf_ir_type_bytes(vty))
                     {
@@ -761,7 +773,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 {
                     const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
-                    if (elem == 0u || wf_ir_type_bytes(fn->insts[inst->op1].ty) != elem ||
+                    if (elem == 0u || wf_ir_type_bytes(wf_verify_val_ty(fn, inst->op1)) != elem ||
                         (lane + 1u) * elem > wf_ir_type_bytes(ty))
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "vinsert lane/elem mismatch");
@@ -801,7 +813,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-                if (res->ok && fn->insts[inst->op0].ty != WF_IR_TY_PTR)
+                if (res->ok && wf_verify_val_ty(fn, inst->op0) != WF_IR_TY_PTR)
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "call.ind target must be ptr");
                 }
@@ -827,7 +839,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 {
                     const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-                    if (ty != WF_IR_TY_VOID || fn->insts[inst->op0].ty != WF_IR_TY_PTR || cnt == 0u ||
+                    if (ty != WF_IR_TY_VOID || wf_verify_val_ty(fn, inst->op0) != WF_IR_TY_PTR || cnt == 0u ||
                         off + cnt > fn->ind_target_count)
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_CFG_EDGE, fi, bb, iid, "indirect_br invalid ptr or empty targets");
@@ -858,7 +870,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 else
                 {
                     wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                    if (res->ok && fn->insts[inst->op0].ty != fn->ret_ty)
+                    if (res->ok && wf_verify_val_ty(fn, inst->op0) != fn->ret_ty)
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "ret operand type != function ret_ty");
                     }
@@ -1036,6 +1048,27 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
         else
         {
             BUSTER_WF_OPT_METRIC_MAX(verify_scratch_peak_bytes, scratch->used);
+            uint32_t* hw_seen = NULL;
+            if (fn->home_count > 0u)
+            {
+                hw_seen = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)fn->home_count * sizeof(uint32_t), 64u);
+                if (hw_seen == NULL)
+                {
+                    wf_verify_fail(&res, WF_VERIFY_ERR_OOM, fi, 0u, 0u, "failed to allocate home_write stamp table");
+                }
+                else
+                {
+                    BUSTER_WF_OPT_METRIC_MAX(verify_scratch_peak_bytes, scratch->used);
+                }
+            }
+            for (uint32_t h = 0u; h < fn->home_count && res.ok; h += 1u)
+            {
+                if (fn->home_tys[h] == WF_IR_TY_VOID || fn->home_tys[h] >= WF_IR_TY_COUNT)
+                {
+                    wf_verify_fail(&res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, 0u, h, "home has void or invalid type");
+                }
+            }
+            const uint32_t nval = ni + fn->home_count;
             for (uint32_t b = 0u; b < nb && res.ok; b += 1u)
             {
                 const WfOptBlock* const blk = &fn->blocks[b];
@@ -1043,6 +1076,40 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
                 {
                     BUSTER_WF_OPT_METRIC_ADD(verify_insts_checked, 1u);
                     wf_verify_check_inst_types_and_flags(&res, mod, fn, &dt, inst_bb, fi, b, blk->inst_off + i);
+                }
+                if (res.ok && (blk->hw_off > fn->home_write_count || blk->hw_count > fn->home_write_count - blk->hw_off))
+                {
+                    wf_verify_fail(&res, WF_VERIFY_ERR_OPERAND_RANGE, fi, b, blk->inst_off, "block home_writes out of range");
+                }
+                const uint32_t hw_stamp = b + 1u;
+                for (uint32_t k = 0u; k < blk->hw_count && res.ok; k += 1u)
+                {
+                    BUSTER_WF_OPT_METRIC_ADD(verify_home_writes_checked, 1u);
+                    const WfOptHomeWrite hw = fn->home_writes[blk->hw_off + k];
+                    if (hw.home >= fn->home_count || hw.val >= nval)
+                    {
+                        wf_verify_fail(&res, WF_VERIFY_ERR_OPERAND_RANGE, fi, b, blk->inst_off,
+                                       "home_write home or value out of range");
+                    }
+                    else if (hw_seen[hw.home] == hw_stamp)
+                    {
+                        wf_verify_fail(&res, WF_VERIFY_ERR_OPERAND_RANGE, fi, b, blk->inst_off,
+                                       "duplicate home_write to same home in block");
+                    }
+                    else if (wf_verify_val_ty(fn, hw.val) != fn->home_tys[hw.home])
+                    {
+                        wf_verify_fail(&res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, b, blk->inst_off,
+                                       "home_write value type disagrees with home type");
+                    }
+                    else if (hw.val < ni && dt.tin[b] != 0u && !wf_opt_dom_dominates(&dt, inst_bb[hw.val], b))
+                    {
+                        wf_verify_fail(&res, WF_VERIFY_ERR_DOMINANCE, fi, b, blk->inst_off,
+                                       "home_write value does not dominate block exit");
+                    }
+                    else
+                    {
+                        hw_seen[hw.home] = hw_stamp;
+                    }
                 }
             }
         }
@@ -1135,7 +1202,7 @@ static void wf_verify_module_classes(WfOptVerifyResult* res, const WfOptModule* 
                 }
                 for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
                 {
-                    if (fn->insts[fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]].ty == WF_IR_TY_AGG)
+                    if (wf_verify_val_ty(fn, fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]) == WF_IR_TY_AGG)
                     {
                         const uint8_t cls = k < callee->param_count ? taken[callee->param_off + k] : (uint8_t)WF_IR_ABI_NONE;
                         agree = agree && (cls == WF_IR_ABI_NONE || next->hi == cls);
