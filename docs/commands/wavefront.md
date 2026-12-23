@@ -27,6 +27,11 @@ emitters and the constant evaluator read, and a budget that rests mostly on meas
 for every sub-expression, variables and unwinding that are right at every instruction, and a budget against its limit of 8%
 of a compile ([#6180](https://github.com/buster14a/buster/issues/6180)). It is a design; `buster-wf-cc` ignores `-g`.
 
+[One reader for `-O0` and `buster-wf-opt`](../wavefront-one-front-end.md): the walks over expressions and statements
+become one text with two emitters, so the lowering that only finds errors goes; a function sees the names as they were at
+its definition; and a refusal never hides an error ([#6089](https://github.com/buster14a/buster/issues/6089)). It is a
+design; the engine does not use it.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
@@ -857,6 +862,11 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
     static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
     structs right before a `PROT_NONE` page.
+  - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs whose bits
+    lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
+    field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+    compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+    before a `PROT_NONE` page too. At every tile target.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -1249,6 +1259,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `elvis_wide.c` ([#6111](https://github.com/buster14a/buster/issues/6111)): GNU `a ?: b` with an `__int128`,
     `long double`, `__float128` or complex `a`, whose result is an address. `wf_lower_cond_gnu_cold` reads `a` once into a
     slot, tests that copy and gives its address to the join of `c ? a : b`.
+  - `static_int128.c` ([#6011](https://github.com/buster14a/buster/issues/6011)): a static initializer with an `__int128`
+    operand or object. Both evaluators of initializers, `wf_ac_*` for integers and addresses and `wf_float_val_*` for
+    expressions with a floating operand, hold a 128-bit integer and have the classes `WF_CONST_I128` and
+    `WF_CONST_U128` (`wf_const_binop_wide_cold`). A narrower class keeps its value in 64 bits, as
+    `wf_const_binop_typed_cold` does. Integer constant expressions elsewhere, such as an array bound, are still
+    folded in 64 bits ([#6218](https://github.com/buster14a/buster/issues/6218)).
   - `ternary_wide.c` ([#6181](https://github.com/buster14a/buster/issues/6181)): `c ? a : b` with an `__int128` arm and
     another arithmetic arm. Both arms take their common type (C17 6.5.15p5): with a `float` or `double` arm the result
     is a floating value in a register, not an address like other results with a 16-byte arm (`wf_tern_reduce_i128_fp_cold`),

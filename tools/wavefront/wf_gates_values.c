@@ -113,6 +113,8 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
+// bitfield_bounds.c reads and writes bit-fields of packed structs whose bits need one to seven bytes, fewer than their
+// type's unit has, right before a PROT_NONE page: no access may leave the struct (#6006). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -320,6 +322,7 @@ struct WfVlUnit
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
 // elvis_wide.c has GNU `a ?: b` with an __int128, long double, __float128 or complex `a` (#6111).
+// static_int128.c has static initializers with a 128-bit operand or object (#6011).
 // ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
@@ -432,6 +435,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_rmw", false },
     { "auto_type", true },
     { "baseline_isa", true },
+    { "bitfield_bounds", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
@@ -547,6 +551,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
+    { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },
     { "stmt_expr_goto", true },

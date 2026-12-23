@@ -2762,6 +2762,112 @@ static int64_t wf_const_binop_typed_cold(uint8_t bk, int64_t lv0, uint32_t lty, 
     return wf_const_norm(r, rty);
 }
 
+// The classes of __int128 and unsigned __int128, which only static initializers' evaluators know (#6011). They and the classes
+// of the narrower types have bit 2 clear, and the floating kinds of WfFloatVal have it set.
+enum
+{
+    WF_CONST_I128 = 8,
+    WF_CONST_U128 = 9,
+};
+
+static inline bool wf_const_cls_is_int(uint32_t cls)
+{
+    return (cls & 4u) == 0u;
+}
+
+static inline bool wf_const_cls_is_wide(uint32_t cls)
+{
+    return cls >= WF_CONST_I128;
+}
+
+// The class of an integer type, 128-bit ones included.
+static inline uint32_t wf_const_class_wide(uint32_t ty)
+{
+    return wf_ty_is_i128(ty) ? WF_CONST_I128 | ((ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u) : wf_const_class(ty);
+}
+
+static inline uint32_t wf_const_common_wide(uint32_t a, uint32_t b)
+{
+    return wf_const_cls_is_wide(a | b) ? (a > b ? a : b) : wf_const_common(a, b);
+}
+
+// The value v of class FROM converted to class TO. A value of a 64-bit or narrower class is the int64_t that the evaluators
+// of such classes keep, so an unsigned long is negative from 2^63 on until it becomes a 128-bit one.
+static inline __int128 wf_const_conv_wide(__int128 v, uint32_t from, uint32_t to)
+{
+    const __int128 value = from == 3u ? (__int128)(uint64_t)v : v;
+    return wf_const_cls_is_wide(to) ? value : wf_const_norm((int64_t)value, to);
+}
+
+// wf_const_binop_typed_cold where an operand can have 128 bits.
+BUSTER_WF_PRESERVE_COLD
+static __int128 wf_const_binop_wide_cold(uint8_t bk, __int128 lv0, uint32_t lty, __int128 rv0, uint32_t* vty_io)
+{
+    const bool shift = bk == WF_TOK_SHL || bk == WF_TOK_SHR;
+    const uint32_t cty = shift ? lty : wf_const_common_wide(lty, *vty_io);
+    __int128 r = 0;
+    if (!wf_const_cls_is_wide(cty))
+    {
+        r = wf_const_binop_typed_cold(bk, (int64_t)lv0, lty, (int64_t)rv0, vty_io);
+    }
+    else
+    {
+        const bool uns = (cty & 1u) != 0u;
+        const __int128 lv = wf_const_conv_wide(lv0, lty, cty);
+        const __int128 rv = wf_const_conv_wide(rv0, *vty_io, cty);
+        const unsigned __int128 ul = (unsigned __int128)lv;
+        const unsigned __int128 ur = (unsigned __int128)rv;
+        const uint32_t sh = (uint32_t)rv & 127u;
+        const bool divides = rv != 0 && (uns || rv != -1);
+        const bool less = uns ? ul < ur : lv < rv;
+        bool truth = false;
+        uint32_t rty = cty;
+        switch (bk)
+        {
+            case WF_TOK_PLUS:
+                r = (__int128)(ul + ur);
+                break;
+            case WF_TOK_MINUS:
+                r = (__int128)(ul - ur);
+                break;
+            case WF_TOK_STAR:
+                r = (__int128)(ul * ur);
+                break;
+            case WF_TOK_SLASH:
+                // A quotient by -1 wraps where the 64-bit evaluator gives 0; C has neither.
+                r = divides ? (uns ? (__int128)(ul / ur) : lv / rv) : (rv != 0 ? (__int128)(0u - ul) : 0);
+                break;
+            case WF_TOK_PERCENT:
+                r = divides ? (uns ? (__int128)(ul % ur) : lv % rv) : 0;
+                break;
+            case WF_TOK_SHL:
+                r = (__int128)(ul << sh);
+                break;
+            case WF_TOK_SHR:
+                r = uns ? (__int128)(ul >> sh) : lv >> sh;
+                break;
+            case WF_TOK_AMP:
+                r = lv & rv;
+                break;
+            case WF_TOK_BITOR:
+                r = lv | rv;
+                break;
+            case WF_TOK_BITXOR:
+                r = lv ^ rv;
+                break;
+            default:
+                truth = (bk == WF_TOK_EQ && lv == rv) || (bk == WF_TOK_NE && lv != rv) || (bk == WF_TOK_LT && less) ||
+                        (bk == WF_TOK_LE && (less || lv == rv)) || (bk == WF_TOK_GT && !less && lv != rv) || (bk == WF_TOK_GE && !less) ||
+                        (bk == WF_TOK_LAND && lv != 0 && rv != 0) || (bk == WF_TOK_LOR && (lv != 0 || rv != 0));
+                r = truth ? 1 : 0;
+                rty = 0u;
+                break;
+        }
+        *vty_io = rty;
+    }
+    return r;
+}
+
 // A floating constant converted to int64 by an integer constant expression, saturating outside int64's range
 // instead of invoking the undefined float-to-integer conversion (C17 6.3.1.4).
 static inline int64_t wf_const_float_to_i64(long double value)
@@ -4659,7 +4765,7 @@ static void wf_parse_struct_body_cold(
                             const uint32_t bo = (uint32_t)(cur_bit >> 3);
                             const uint32_t bp = (uint32_t)(cur_bit & 7u);
                             const uint32_t bw = wf_ty_bf_width(sf->field_type);
-                            const uint32_t bty = wf_ty_make_bitfield(sf->field_type, bp, bw);
+                            const uint32_t bty = wf_ty_make_packed_bitfield(sf->field_type, bp, bw);
                             sf->byte_off = bo;
                             sf->field_type = bty;
                             sf->bf_meta = (sf->bf_meta & ~0xffffu) | bp | (bw << 8);
@@ -5042,6 +5148,8 @@ static void wf_parse_struct_body_cold(
                     }
                     uint32_t foff = 0u;
                     uint32_t bpos = 0u;
+                    // Where packing may end the record before a field's unit ends, the field is placed at its first byte.
+                    bool at_byte = false;
                     if (fr->is_union)
                     {
                         if (ubits > fr->bit_off)
@@ -5053,6 +5161,7 @@ static void wf_parse_struct_body_cold(
                     {
                         foff = wf_checked_size(eng, fr->bit_off >> 3);
                         bpos = (uint32_t)(fr->bit_off & 7u);
+                        at_byte = true;
                         fr->bit_off += bw;
                     }
                     else
@@ -5061,14 +5170,16 @@ static void wf_parse_struct_body_cold(
                         {
                             fr->bit_off = ((fr->bit_off + ubits - 1u) / ubits) * ubits;
                         }
-                        const uint64_t foff64 = (fr->bit_off / ubits) * usz;
+                        at_byte = fr->pack != 0u && fr->pack < usz;
+                        const uint64_t foff64 = at_byte ? fr->bit_off >> 3 : (fr->bit_off / ubits) * usz;
                         foff = wf_checked_size(eng, foff64);
                         bpos = (uint32_t)(fr->bit_off - foff64 * 8u);
                         fr->bit_off += bw;
                     }
                     if (fid != 0u)
                     {
-                        wf_member_insert(eng, fr->sid, fid, foff, wf_ty_make_bitfield(dty, bpos, bw), field_ex);
+                        const uint32_t bty = at_byte ? wf_ty_make_packed_bitfield(dty, bpos, bw) : wf_ty_make_bitfield(dty, bpos, bw);
+                        wf_member_insert(eng, fr->sid, fid, foff, bty, field_ex);
                     }
                 }
             }
@@ -9518,7 +9629,8 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         if (kind == WF_TOK_ASSIGN)
         {
             if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
-                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= (8u << (raw_lty & 3u)))
+                wf_ty_bf_bytes(raw_lty) <= 4u && wf_ty_bf_bytes(raw_lty) != 3u &&
+                wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 8u * wf_ty_bf_bytes(raw_lty))
             {
                 result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
                 done = true;
@@ -20665,10 +20777,22 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
     }
 }
 
+// Stores the integer constant v of class cls in the object of type target_ty at data_off (#6011).
+BUSTER_WF_COLD
+static void wf_store_global_const_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, __int128 v, uint32_t cls)
+{
+    const __int128 value = wf_const_conv_wide(v, cls, WF_CONST_I128);
+    wf_store_global_int_inline(eng, data_off, target_ty, wf_ty_is_bool(target_ty) ? (int64_t)(value != 0) : (int64_t)value);
+    if (wf_ty_is_i128(target_ty) && !eng->failed)
+    {
+        memcpy(eng->data_sec + data_off, &value, 16u);
+    }
+}
+
 typedef struct WfFloatVal WfFloatVal;
 struct WfFloatVal
 {
-    int64_t iv;
+    __int128 iv; // of a narrower class, the int64_t that wf_const_norm gives
     long double fv;
     long double im; // the imaginary part of a complex value (#5562)
     // The exact value of a binary128 (WF_FVAL_Q) constant; fv holds it rounded to long double (#5600).
@@ -20682,7 +20806,7 @@ struct WfFloatVal
     const char* bad;
 };
 
-// cls is an integer class (0 int, 1 unsigned int, 2 long, 3 unsigned long) or a floating kind.
+// cls is an integer class (0 int, 1 unsigned int, 2 long, 3 unsigned long, WF_CONST_I128, WF_CONST_U128) or a floating kind.
 enum WfFloatClass
 {
     WF_FVAL_F32 = 4,
@@ -20691,10 +20815,10 @@ enum WfFloatClass
     WF_FVAL_Q = 7,
 };
 
-static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(int64_t iv, uint32_t cls)
+static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(__int128 iv, uint32_t cls)
 {
     WfFloatVal result;
-    result.iv = wf_const_norm(iv, cls);
+    result.iv = wf_const_cls_is_wide(cls) ? iv : wf_const_norm((int64_t)iv, cls);
     result.fv = 0.0L;
     result.im = 0.0L;
     result.qv = 0;
@@ -20708,9 +20832,13 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(int64_t
 static inline __float128 wf_float_val_to_q(const WfFloatVal* v)
 {
     __float128 result;
-    if (v->cls <= 3u)
+    if (wf_const_cls_is_wide(v->cls))
     {
-        result = (v->cls & 1u) != 0u ? (__float128)(uint64_t)v->iv : (__float128)v->iv;
+        result = v->cls == WF_CONST_U128 ? (__float128)(unsigned __int128)v->iv : (__float128)v->iv;
+    }
+    else if (wf_const_cls_is_int(v->cls))
+    {
+        result = (v->cls & 1u) != 0u ? (__float128)(uint64_t)v->iv : (__float128)(int64_t)v->iv;
     }
     else
     {
@@ -20721,16 +20849,57 @@ static inline __float128 wf_float_val_to_q(const WfFloatVal* v)
 
 static inline __attribute__((always_inline)) long double wf_float_val_to_ld(const WfFloatVal* v)
 {
-    const long double result =
-        v->cls <= 3u ? ((v->cls & 1u) != 0u ? (long double)(uint64_t)v->iv : (long double)v->iv) : v->fv;
+    const long double result = wf_const_cls_is_int(v->cls)
+                                   ? ((v->cls & 1u) != 0u ? (long double)(uint64_t)v->iv : (long double)(int64_t)v->iv)
+                                   : v->fv;
+    return result;
+}
+
+// A 128-bit integer as a floating kind other than binary128. long double doesn't hold them all, so each kind rounds once.
+BUSTER_WF_COLD
+static long double wf_float_wide_to_kind_cold(__int128 v, bool uns, uint32_t kind)
+{
+    const unsigned __int128 u = (unsigned __int128)v;
+    long double result;
+    if (kind == WF_FVAL_F32)
+    {
+        result = (long double)(uns ? (float)u : (float)v);
+    }
+    else if (kind == WF_FVAL_F64)
+    {
+        result = (long double)(uns ? (double)u : (double)v);
+    }
+    else
+    {
+        result = uns ? (long double)u : (long double)v;
+    }
+    return result;
+}
+
+// A floating value truncated to an integer of 128 bits, or 0 where the type doesn't hold it (C17 6.3.1.4p1).
+BUSTER_WF_COLD
+static __int128 wf_float_to_wide_cold(const WfFloatVal* v, bool uns)
+{
+    const __float128 half = (__float128)((unsigned __int128)1 << 127);
+    const __float128 q = v->cls == WF_FVAL_Q ? v->qv : (__float128)v->fv;
+    __int128 result = 0;
+    if (uns && q > -1 && q < half * 2)
+    {
+        result = q > 0 ? (__int128)(unsigned __int128)q : 0;
+    }
+    else if (!uns && q >= -half && q < half)
+    {
+        result = (__int128)q;
+    }
     return result;
 }
 
 static inline __attribute__((always_inline)) void wf_float_val_neg(WfFloatVal* v)
 {
-    if (v->cls <= 3u)
+    if (wf_const_cls_is_int(v->cls))
     {
-        v->iv = wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)v->iv), v->cls);
+        const __int128 neg = (__int128)(0u - (unsigned __int128)v->iv);
+        v->iv = wf_const_cls_is_wide(v->cls) ? neg : wf_const_norm((int64_t)neg, v->cls);
         v->fv = 0.0L;
     }
     else
@@ -20747,7 +20916,7 @@ static inline __attribute__((always_inline)) void wf_float_val_neg(WfFloatVal* v
 // Whether a typed constant value is nonzero, as C's logical and conditional operators test it.
 static inline __attribute__((always_inline)) bool wf_float_val_truthy(WfFloatVal v)
 {
-    return v.cls <= 3u ? v.iv != 0 : (v.cls == WF_FVAL_Q ? v.qv != 0 : (v.fv != 0.0L || (v.cx && v.im != 0.0L)));
+    return wf_const_cls_is_int(v.cls) ? v.iv != 0 : (v.cls == WF_FVAL_Q ? v.qv != 0 : (v.fv != 0.0L || (v.cx && v.im != 0.0L)));
 }
 
 // Converts a typed constant value to one of the floating kinds, rounding as C does.
@@ -20782,6 +20951,10 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_as_kind(WfF
         // Round the binary128 value once, straight to the narrower format.
         result.fv = kind == WF_FVAL_F32 ? (long double)(float)v.qv
                                         : (kind == WF_FVAL_F64 ? (long double)(double)v.qv : (long double)v.qv);
+    }
+    else if (wf_const_cls_is_wide(v.cls))
+    {
+        result.fv = wf_float_wide_to_kind_cold(v.iv, v.cls == WF_CONST_U128, kind);
     }
     else
     {
@@ -21031,10 +21204,10 @@ static WfFloatVal wf_float_val_binop_q(uint8_t op, __float128 x, __float128 y)
 static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8_t op, WfFloatVal a, WfFloatVal b)
 {
     WfFloatVal result = wf_float_val_int(0, 0u);
-    if (a.cls <= 3u && b.cls <= 3u)
+    if (wf_const_cls_is_int(a.cls) && wf_const_cls_is_int(b.cls))
     {
         uint32_t rty = b.cls;
-        const int64_t rv = wf_const_binop_typed_cold(op, a.iv, a.cls, b.iv, &rty);
+        const __int128 rv = wf_const_binop_wide_cold(op, a.iv, a.cls, b.iv, &rty);
         result = wf_float_val_int(rv, rty);
     }
     else if (op == WF_TOK_LAND || op == WF_TOK_LOR)
@@ -21192,9 +21365,17 @@ static void wf_float_val_apply_cast_cold(WfEngine* eng, WfFloatVal* v, uint32_t 
         v->cx = false;
         v->im = 0.0L;
     }
-    const bool scalar = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
-                                BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
-    if (scalar)
+    const bool wide = wf_ty_is_i128(cty);
+    const bool scalar = wide || (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
+                                        BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
+    if (wide)
+    {
+        const uint32_t cls = wf_const_class_wide(cty);
+        v->iv = wf_const_cls_is_int(v->cls) ? wf_const_conv_wide(v->iv, v->cls, cls) : wf_float_to_wide_cold(v, cls == WF_CONST_U128);
+        v->fv = 0.0L;
+        v->cls = cls;
+    }
+    else if (scalar)
     {
         if (wf_ty_is_ldouble(cty) || wf_ty_is_float(cty))
         {
@@ -21215,9 +21396,9 @@ static void wf_float_val_apply_cast_cold(WfEngine* eng, WfFloatVal* v, uint32_t 
         else
         {
             int64_t iv = 0;
-            if (v->cls <= 3u)
+            if (wf_const_cls_is_int(v->cls))
             {
-                iv = v->iv;
+                iv = (int64_t)v->iv;
             }
             else if (v->cls == WF_FVAL_Q)
             {
@@ -21251,17 +21432,17 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_conditional
 {
     WfFloatVal result;
     const bool choose_a = wf_float_val_truthy(cond);
-    if (a.cls <= 3u && b.cls <= 3u)
+    if (wf_const_cls_is_int(a.cls) && wf_const_cls_is_int(b.cls))
     {
-        const uint32_t cty = wf_const_common(a.cls, b.cls);
+        const uint32_t cty = wf_const_common_wide(a.cls, b.cls);
         const WfFloatVal selected = choose_a ? a : b;
-        result = wf_float_val_int(selected.iv, cty);
+        result = wf_float_val_int(wf_const_conv_wide(selected.iv, selected.cls, cty), cty);
     }
     else
     {
         uint32_t kind = WF_FVAL_F32;
-        const uint32_t ak = a.cls <= 3u ? 0u : a.cls;
-        const uint32_t bk = b.cls <= 3u ? 0u : b.cls;
+        const uint32_t ak = wf_const_cls_is_int(a.cls) ? 0u : a.cls;
+        const uint32_t bk = wf_const_cls_is_int(b.cls) ? 0u : b.cls;
         if (ak == WF_FVAL_Q || bk == WF_FVAL_Q)
         {
             kind = WF_FVAL_Q;
@@ -21298,9 +21479,9 @@ static inline __attribute__((always_inline)) void wf_float_val_lnot(WfFloatVal* 
 
 static inline __attribute__((always_inline)) void wf_float_val_bnot(WfFloatVal* v)
 {
-    if (v->cls <= 3u)
+    if (wf_const_cls_is_int(v->cls))
     {
-        v->iv = wf_const_norm(~v->iv, v->cls);
+        v->iv = wf_const_cls_is_wide(v->cls) ? ~v->iv : wf_const_norm(~(int64_t)v->iv, v->cls);
         v->fv = 0.0L;
     }
     else if (v->cx)
@@ -21445,7 +21626,7 @@ struct WfFloatStacks
 };
 
 static WfFloatVal wf_float_init_level_cold(WfEngine* eng, WfFloatStacks* stacks, uint32_t p, uint32_t end);
-static const char* wf_ac_fold_int_cold(WfEngine* eng, uint32_t p, uint32_t end, int64_t* out_v, uint32_t* out_cls);
+static const char* wf_ac_fold_int_cold(WfEngine* eng, uint32_t p, uint32_t end, __int128* out_v, uint32_t* out_cls);
 static uint32_t wf_ac_operand_type_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 // The end of the operand at token p of a floating initializer: any `*`, `&`, other unary operators and casts, a primary
@@ -21521,7 +21702,7 @@ static WfFloatVal wf_float_operand_cold(WfEngine* eng, uint32_t p, uint32_t end)
     {
         has_str = has_str || kinds[q] == WF_TOK_STR;
     }
-    int64_t v = 0;
+    __int128 v = 0;
     uint32_t cls = 0u;
     const char* const bad = has_str ? wf_ac_fold_int_cold(eng, p, end, &v, &cls)
                                     : "initializer element is not a compile-time constant: a floating expression reads an object";
@@ -21530,7 +21711,7 @@ static WfFloatVal wf_float_operand_cold(WfEngine* eng, uint32_t p, uint32_t end)
     {
         const uint32_t ty = wf_ac_operand_type_cold(eng, p, end);
         const bool pointer = (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u;
-        const bool arithmetic = !pointer && !wf_ty_is_i128(ty) && ((ty & BUSTER_WF_TY_STRUCT) == 0u || wf_ty_is_complex(eng, ty));
+        const bool arithmetic = !pointer && ((ty & BUSTER_WF_TY_STRUCT) == 0u || wf_ty_is_complex(eng, ty));
         if (arithmetic)
         {
             wf_float_val_apply_cast_cold(eng, &result, ty);
@@ -21797,7 +21978,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, WfFloatStacks* sta
                 {
                     val.bad = av.bad;
                 }
-                else if (BUSTER_UNLIKELY(av.cls <= 3u || av.cx))
+                else if (BUSTER_UNLIKELY(wf_const_cls_is_int(av.cls) || av.cx))
                 {
                     wf_fail_cold(eng, "floating point classification requires argument of floating point type");
                 }
@@ -22120,7 +22301,7 @@ static WfFloatVal wf_float_init_level_cold(WfEngine* eng, WfFloatStacks* stacks,
     else if (!parse_ok || (result.bad != NULL && !has_float))
     {
         // An integer expression that takes addresses, such as `&a[3] - &a[0]`, or one of a form the terms above lack.
-        int64_t v = 0;
+        __int128 v = 0;
         uint32_t cls = 0u;
         const char* const bad = wf_ac_fold_int_cold(eng, p, end, &v, &cls);
         result.untyped = result.untyped || !parse_ok;
@@ -22271,8 +22452,8 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
 // Address constants in static initializers (#5577). A value is an integer (kind INT), a pointer (PTR) or an lvalue
 // designating an object or function (LV). An integer or a pointer with a nonzero sym is that symbol's address plus v
 // bytes; a pointer's ty is its type, which scales the integers added to it, and an lvalue's ty is its object's type.
-// An integer keeps the class wf_const_class() gives its type. Arithmetic on integers without a symbol is
-// wf_const_binop_typed_cold's; an address may be offset, cast to a pointer or a 64-bit integer, subtracted from an
+// An integer keeps the class wf_const_class_wide() gives its type. Arithmetic on integers without a symbol is
+// wf_const_binop_wide_cold's; an address may be offset, cast to a pointer or a 64-bit integer, subtracted from an
 // address in the same symbol, compared with one or with a null pointer, and tested for truth.
 // A GNU `&&label` is a void pointer whose sym is BUSTER_WF_AC_SYM_LABEL plus the label (#5857). The difference of two is
 // an integer with a nonzero sub, the symbol subtracted. As in clang it takes no arithmetic, and only a cast to a 4- or
@@ -22291,7 +22472,7 @@ enum
 
 typedef struct WfAcVal
 {
-    int64_t v;
+    __int128 v; // of a narrower class than 128 bits, and for an address, an int64_t
     uint32_t sym;
     uint32_t sub;
     uint32_t ty;
@@ -22322,7 +22503,7 @@ typedef struct WfAcCtx
     bool too_deep; // more values or operators than the stacks hold
 } WfAcCtx;
 
-static inline WfAcVal wf_ac_int(int64_t v, uint32_t cls)
+static inline WfAcVal wf_ac_int(__int128 v, uint32_t cls)
 {
     return (WfAcVal){
         .v = v,
@@ -22429,8 +22610,8 @@ static WfAcVal wf_ac_rvalue_cold(const WfEngine* eng, WfAcCtx* c, WfAcVal x)
             // In an operand that is not evaluated the value keeps its type, which can be that of the whole expression.
             const uint32_t ty = wf_ty_strip_atomic(wf_ty_promote_bitfield(x.ty));
             wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it reads an object");
-            r = wf_ac_int(0, wf_const_class(ty));
-            if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) != 0u ||
+            r = wf_ac_int(0, wf_const_class_wide(ty));
+            if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) != 0u ||
                 wf_ty_is_ldouble(ty))
             {
                 r.kind = (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? WF_AC_PTR : WF_AC_OTHER;
@@ -22478,11 +22659,18 @@ static WfAcVal wf_ac_cast_cold(WfAcCtx* c, WfAcVal x, uint32_t cty0)
         c->saw_addr = true;
         r.kind = WF_AC_PTR;
         r.ty = cty;
+        r.v = (int64_t)x.v;
+    }
+    else if (wf_ty_is_i128(cty) && x.sym == 0u && x.kind != WF_AC_OTHER)
+    {
+        // A null pointer or another number as an address has no sign.
+        const uint32_t cls = wf_const_class_wide(cty);
+        r = wf_ac_int(wf_const_conv_wide(x.v, x.kind == WF_AC_PTR ? 3u : x.cls, cls), cls);
     }
     else if (is_int && x.sym == 0u)
     {
         uint32_t cls = 0u;
-        const int64_t v = wf_ac_conv_int_cold(x.v, cty, &cls);
+        const int64_t v = wf_ac_conv_int_cold(wf_ty_is_bool(cty) ? (int64_t)(x.v != 0) : (int64_t)x.v, cty, &cls);
         r = wf_ac_int(v, cls);
     }
     else if (is_int && wf_ty_is_bool(cty))
@@ -22532,7 +22720,7 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     else if (lp && rp)
     {
         uint32_t vty = r.cls;
-        const int64_t v = wf_const_binop_typed_cold(bk, l.v, l.cls, r.v, &vty);
+        const __int128 v = wf_const_binop_wide_cold(bk, l.v, l.cls, r.v, &vty);
         res = wf_ac_int(v, vty);
     }
     else if (bk == WF_TOK_LAND || bk == WF_TOK_LOR)
@@ -22580,7 +22768,7 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     {
         // Two addresses in one symbol compare as their offsets do; pointers compare unsigned.
         uint32_t vty = 3u;
-        const int64_t v = wf_const_binop_typed_cold(bk, l.v, 3u, r.v, &vty);
+        const int64_t v = wf_const_binop_typed_cold(bk, (int64_t)l.v, 3u, (int64_t)r.v, &vty);
         res = wf_ac_int(v, 0u);
     }
     else if ((bk == WF_TOK_EQ || bk == WF_TOK_NE) && ((l.sym != 0u && r.sym == 0u && r.v == 0) || (r.sym != 0u && l.sym == 0u && l.v == 0)))
@@ -22884,8 +23072,8 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
         }
         else if (wf_ac_is_plain_int(t) && wf_ac_is_plain_int(f))
         {
-            const uint32_t cls = wf_const_common(t.cls, f.cls);
-            r = wf_ac_int(wf_const_norm(r.v, cls), cls);
+            const uint32_t cls = wf_const_common_wide(t.cls, f.cls);
+            r = wf_ac_int(wf_const_conv_wide(r.v, r.cls, cls), cls);
         }
     }
     else if (op.kind == WF_AC_OP_QUESTION || op.kind == WF_AC_OP_GROUP || op.kind == WF_AC_OP_BRACKET)
@@ -22976,11 +23164,15 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
             }
             else if (op.kind == WF_AC_OP_NEG)
             {
-                r = wf_ac_int(wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)v.v), v.cls), v.cls);
+                uint32_t cls = v.cls;
+                const __int128 neg = wf_const_binop_wide_cold(WF_TOK_MINUS, 0, v.cls, v.v, &cls);
+                r = wf_ac_int(neg, cls);
             }
             else if (op.kind == WF_AC_OP_BNOT)
             {
-                r = wf_ac_int(wf_const_norm(~v.v, v.cls), v.cls);
+                uint32_t cls = v.cls;
+                const __int128 inv = wf_const_binop_wide_cold(WF_TOK_BITXOR, -1, v.cls, v.v, &cls);
+                r = wf_ac_int(inv, cls);
             }
             else
             {
@@ -23339,7 +23531,7 @@ static void wf_store_label_value_cold(WfEngine* eng, uint32_t data_off, uint32_t
                                BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u && !wf_ty_is_bool(ty);
     const uint32_t size = ty & BUSTER_WF_TY_SIZE_MASK;
     WfLabelDataFixup lf = {
-        .add = r.v,
+        .add = (int64_t)r.v,
         .data_off = data_off,
         .data_reloc_idx = UINT32_MAX,
         .label_a = (uint16_t)r.sym,
@@ -23392,7 +23584,7 @@ static void wf_ac_drop_strings_cold(WfEngine* eng, const WfAcCtx* c, WfAcVal r)
 // The integer value of the expression [p, end) of a floating initializer, with its class. Returns NULL, or why it is no
 // integer constant.
 BUSTER_WF_COLD
-static const char* wf_ac_fold_int_cold(WfEngine* eng, uint32_t p, uint32_t end, int64_t* out_v, uint32_t* out_cls)
+static const char* wf_ac_fold_int_cold(WfEngine* eng, uint32_t p, uint32_t end, __int128* out_v, uint32_t* out_cls)
 {
     WfAcCtx c = {
         .why = NULL,
@@ -23430,7 +23622,7 @@ static uint32_t wf_ac_operand_type_cold(WfEngine* eng, uint32_t p, uint32_t end)
     uint32_t result = wf_ty_void();
     if (!c.bad && c.p == end && r.kind == WF_AC_INT && r.sub == 0u)
     {
-        result = wf_ty_scalar(r.cls >= 2u ? 3u : 2u, (r.cls & 1u) != 0u);
+        result = wf_const_cls_is_wide(r.cls) ? wf_ty_i128((r.cls & 1u) != 0u) : wf_ty_scalar(r.cls >= 2u ? 3u : 2u, (r.cls & 1u) != 0u);
     }
     else if (!c.bad && c.p == end && r.kind == WF_AC_OTHER)
     {
@@ -23509,7 +23701,7 @@ static bool wf_eval_global_addr_cold(
         }
         else if (r.sym == 0u)
         {
-            wf_store_global_int_inline(eng, data_off, target_ty, r.v);
+            wf_store_global_const_cold(eng, data_off, target_ty, r.v, r.kind == WF_AC_PTR ? 3u : r.cls);
         }
         else if (r.sub != 0u)
         {
@@ -23874,21 +24066,20 @@ static bool wf_eval_global_scalar_cold(
                                 wf_fail_cold(eng, fval.bad);
                             }
                             wf_float_val_apply_cast_cold(eng, &fval, wf_ty_strip_bitfield(target_ty));
-                            wf_store_global_int_inline(eng, data_off, target_ty, fval.iv);
+                            wf_store_global_const_cold(eng, data_off, target_ty, fval.iv, fval.cls);
                             p = end;
                         }
                         else
                         {
-                            // The integer evaluator takes what the address evaluator above declines, as a cast to
-                            // __int128. A value it did not read the whole expression for is what
-                            // came before the token it can't read, or 0 (#5979).
+                            // The integer evaluator takes what the address evaluator above declines. A value it did not
+                            // read the whole expression for is what came before the token it can't read, or 0 (#5979).
                             uint8_t cls = 0u;
                             const int64_t val = wf_eval_const_expr_typed_cold(eng, saved_p, end, &p, &cls);
                             if (p != end || cls == BUSTER_WF_CONST_CLS_NONE)
                             {
                                 wf_fail_cold(eng, "initializer element is not a compile-time constant: unsupported expression");
                             }
-                            wf_store_global_int_inline(eng, data_off, target_ty, val);
+                            wf_store_global_const_cold(eng, data_off, target_ty, val, cls);
                             p = end;
                         }
                         *pos_io = p;
