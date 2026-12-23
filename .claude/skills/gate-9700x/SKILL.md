@@ -4,7 +4,7 @@ description: Times a change to the wavefront compiler against its merge base on 
 ---
 
 Use `wf_bench --sweep`. Don't write build, gate or summary scripts for this: the command has the placements, copies, arm
-order, lock and repeats that the guide asks for (docs/commands/wavefront.md, "Timing and code placement").
+order, lock and repeats that the guide asks for (docs/commands/wavefront-timing.md, "Timing and code placement").
 
 Run from the repository root, with the change committed. The inputs are the ones `wf_gates --inputs` reads.
 
@@ -27,4 +27,5 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
   pull request alone, with the table and the cause.
 - **A new head** needs a new sweep only if its change can move the compiler's code.
 
-Put `raw/` and the table in a buster-performance record, and remove the directory that `send` named from benchpress.
+Put `results/raw/`, `manifest` and the table in a buster-performance record, and remove the directory that `send` named from
+benchpress.

@@ -15,7 +15,7 @@ the 9,507,037-byte SQLite amalgamation to an object file in **9.823 ms**
 (0.968 GB/s). Each trial started a fresh process, read its input from the page
 cache and wrote the object to tmpfs. The figure is the median of the medians at
 three code placements, with 25 interleaved pairs at each
-([single-threaded throughput](docs/commands/wavefront.md#single-threaded-throughput)).
+([single-threaded throughput](docs/commands/wavefront-throughput.md#single-threaded-throughput)).
 
 A current bug to reproduce in ten minutes:
 [how an unsigned byte became 273](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-call-boundary-2026-12-21).
