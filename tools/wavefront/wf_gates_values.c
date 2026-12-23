@@ -313,6 +313,8 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
+// operands waiting to their left (#5852); at every tile target too.
 // init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 // &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 // subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -452,6 +454,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "def_burst", true },
     { "def_burst_crlf", true },
     { "declarator_types", true },
+    { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
     { "edge_borrow", false },

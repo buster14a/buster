@@ -2130,6 +2130,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;
+    eng->expr_waits = 0u;
     eng->expr_cast_top = 0u;
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
@@ -7241,6 +7242,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;
+    eng->expr_waits = 0u;
     eng->expr_cast_top = 0u;
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
@@ -7792,6 +7794,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->qfn_count = 0u;
                         eng->qfn_pused = 0u;
                         eng->expr_stk_top = 0u;
+                        eng->expr_waits = 0u;
                         eng->expr_cast_top = 0u;
                         eng->expr_outer_live = 0u;
                         eng->expr_ol_top = 0u;
