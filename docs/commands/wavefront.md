@@ -23,6 +23,11 @@ design with a measured prototype; the engine does not use it.
 emitters and the constant evaluator read, the budget with its ranges, and the five measurements (X0) that come before any
 code ([#6135](https://github.com/buster14a/buster/issues/6135)). It is a design; the engine does not use it.
 
+[One reader for `-O0` and `buster-wf-opt`](../wavefront-one-front-end.md): the walks over expressions and statements
+become one text with two emitters, so the lowering that only finds errors goes; a function sees the names as they were at
+its definition; and a refusal never hides an error ([#6089](https://github.com/buster14a/buster/issues/6089)). It is a
+design; the engine does not use it.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
