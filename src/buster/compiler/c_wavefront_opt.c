@@ -438,7 +438,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             { BUSTER_WF_ISA_SSE4_1, "__SSE4_1__ 1" },
             { BUSTER_WF_ISA_SSE4_2, "__SSE4_2__ 1" },
             { BUSTER_WF_ISA_POPCNT, "__POPCNT__ 1" },
-            { BUSTER_WF_ISA_CX16, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1" },
+            // CX16 has no macro: __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 promises a __sync builtin that is refused (#5611).
             { BUSTER_WF_ISA_LAHF_SAHF, "__LAHF_SAHF__ 1" },
             { BUSTER_WF_ISA_CRC32, "__CRC32__ 1" },
             { BUSTER_WF_ISA_AVX, "__AVX__ 1" },

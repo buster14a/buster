@@ -25426,16 +25426,6 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     static const char* const target_predefs[] = {
         "__FLT_DECIMAL_DIG__ 9",
         "__DBL_DECIMAL_DIG__ 17",
-        "__FLT16_MANT_DIG__ 11",
-        "__FLT16_DIG__ 3",
-        "__FLT16_MIN_EXP__ (-13)",
-        "__FLT16_MIN_10_EXP__ (-4)",
-        "__FLT16_MAX_EXP__ 16",
-        "__FLT16_MAX_10_EXP__ 4",
-        "__FLT16_DECIMAL_DIG__ 5",
-        "__FLT16_HAS_DENORM__ 1",
-        "__FLT16_HAS_INFINITY__ 1",
-        "__FLT16_HAS_QUIET_NAN__ 1",
         "__SSE__ 1",
         "__SSE2__ 1",
         "__MMX__ 1",
@@ -25449,14 +25439,9 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__SIG_ATOMIC_MIN__ (-__SIG_ATOMIC_MAX__ - 1)",
         "__GCC_CONSTRUCTIVE_SIZE 64",
         "__GCC_DESTRUCTIVE_SIZE 64",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 1",
         "__GCC_ATOMIC_CHAR16_T_LOCK_FREE 2",
         "__GCC_ATOMIC_CHAR32_T_LOCK_FREE 2",
         "__GCC_ATOMIC_WCHAR_T_LOCK_FREE 2",
-        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
         "__INT_LEAST8_WIDTH__ 8",
         "__INT_LEAST16_WIDTH__ 16",
         "__INT_LEAST32_WIDTH__ 32",
@@ -25468,11 +25453,36 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     {
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
+    // Macros of features that the engine doesn't have, so they stay undefined (#5611): _Float16, and the __sync and
+    // __atomic builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
+    static const char* const absent_predefs[] = {
+        "__FLT16_MANT_DIG__",
+        "__FLT16_DIG__",
+        "__FLT16_MIN_EXP__",
+        "__FLT16_MIN_10_EXP__",
+        "__FLT16_MAX_EXP__",
+        "__FLT16_MAX_10_EXP__",
+        "__FLT16_DECIMAL_DIG__",
+        "__FLT16_HAS_DENORM__",
+        "__FLT16_HAS_INFINITY__",
+        "__FLT16_HAS_QUIET_NAN__",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
+        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(absent_predefs) / sizeof(absent_predefs[0])); i += 1u)
+    {
+        (void)wf_pp_intern_raw(eng, (const uint8_t*)absent_predefs[i], (uint32_t)strlen(absent_predefs[i]));
+    }
     wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_auto_type_cold(eng);
     // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
     // after __auto_type's fixed identifier id.
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
+    // C17 6.10.8.3: <stdatomic.h> needs the __c11_atomic builtins, which are refused until #5565 lowers them.
+    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_ATOMICS__ 1");
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }

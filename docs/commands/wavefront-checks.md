@@ -246,8 +246,8 @@ object. These now stop the compile with exit 1, a message and no object:
   is not seen, since its body is not lowered.
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
   (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
-  `wf_func_name_bind_cold`. The GNU builtin families (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) are left to
-  their own lowering (#5565). In a static initializer the object being declared may name itself
+  `wf_func_name_bind_cold`. An undeclared name of a builtin family (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) that
+  nothing lowers fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
   (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
 - **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
   (`wf_fail_no_member_cold`, on the member table's miss paths).
