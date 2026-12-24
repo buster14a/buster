@@ -2291,6 +2291,18 @@ static inline bool wf_only_checking(const WfEngine* eng)
 #endif
 }
 
+// Whether the undeclared builtin ID is an error: not while this lowering only checks, unless B1 lacks it, too.
+static inline bool wf_builtin_is_missing(const WfEngine* eng, uint32_t id)
+{
+#if BUSTER_WF_OPT
+    return !wf_only_checking(eng) || id == eng->opt->b1_lacks;
+#else
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(id);
+    return true;
+#endif
+}
+
 // Whether a name is in one of the GNU and clang builtin families, whose undeclared names are never user functions.
 static bool wf_is_builtin_family(const char* name, uint32_t len)
 {
@@ -2303,7 +2315,7 @@ static bool wf_is_builtin_family(const char* name, uint32_t len)
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_UNLIKELY(!wf_only_checking(eng) && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
+    if (BUSTER_UNLIKELY(wf_builtin_is_missing(eng, id) && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
     {
         const uint32_t flen = eng->ident_str_len[id];
         const char* const fname = (const char*)wf_ident_ptr(eng, id);
@@ -2313,6 +2325,9 @@ static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
             const int n = snprintf(eng->fail_text, sizeof(eng->fail_text),
                                    "unknown builtin '%.*s' is not supported", (int)keep, fname);
             wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
+#if BUSTER_WF_OPT
+            eng->b1_error = WF_B1_ERROR_STANDS; // -O0's copy says nothing of one that B1's reader comes to
+#endif
         }
     }
 }
@@ -3701,12 +3716,12 @@ static inline void wf_check_sizeof_constant(WfEngine* eng)
     }
 }
 
-// Whether the lowerer diagnoses a constraint it checks itself (#5564): always, but while the B1 IR sink re-walks a
-// function the -O0 pass has already compiled and checked, with its locals bound in the sink rather than in binds.
+// Whether the lowerer diagnoses a constraint it checks itself (#5564): always, but behind something that B1 refused. -O0's copy
+// of the reader reads that function again.
 static inline bool wf_checks_on(const WfEngine* eng)
 {
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-    const bool result = eng->opt == NULL || eng->opt->b1_sink == NULL;
+    const bool result = eng->b1_refused == NULL || *eng->b1_refused == 0u;
 #else
     const bool result = eng != NULL;
 #endif
@@ -3952,6 +3967,9 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
         tag_tok = p;
         tag_id = datas[p++];
     }
+#if BUSTER_WF_OPT
+    wf_expect(eng, tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
+#endif
     uint32_t enum_ty = wf_ty_scalar(2u, false);
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
@@ -5442,6 +5460,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     const bool top_packed = eng->decl_is_packed;
     const bool has_body = p < limit && kinds[p] == WF_TOK_LBRACE;
+#if BUSTER_WF_OPT
+    wf_expect(eng, tid != 0u || has_body, p);
+#endif
     uint32_t body_tag_scope = 0u;
     if (tid != 0u)
     {
@@ -10649,26 +10670,6 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(
 BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
 {
-#if BUSTER_WF_OPT
-    if (eng->opt != NULL && eng->opt->cfg.opt_active &&
-        ((eng->opt->emitting_fallback && !eng->opt->checking) || eng->opt->cfg.opt_level == WF_OPT_O0) &&
-        !eng->failed && fid != 0u && fid <= eng->ident_count)
-    {
-        const uint32_t flen = eng->ident_str_len[fid];
-        const char* const fname = (const char*)wf_ident_ptr(eng, fid);
-        if (wf_is_builtin_family(fname, flen))
-        {
-            const uint32_t keep = flen < 96u ? flen : 96u;
-            const int n = snprintf(eng->opt->fallback_diag, sizeof(eng->opt->fallback_diag),
-                                   "unknown builtin '%.*s' is incompatible with -O0 fallback", (int)keep, fname);
-            if (n < 0)
-            {
-                eng->opt->fallback_diag[0] = '\0';
-            }
-            wf_fail_cold(eng, eng->opt->fallback_diag);
-        }
-    }
-#endif
     if (BUSTER_UNLIKELY(!eng->failed && fid != 0u && fid <= eng->ident_count && eng->binds[fid] == 0u))
     {
         wf_check_unknown_builtin_cold(eng, fid);

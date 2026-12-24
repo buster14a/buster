@@ -256,7 +256,11 @@ static WfB1VecSrc wf_b1_vec_src(WfB1FnCtx* fc, const WfB1VecTy* t, WfB1Val v)
 {
     WfB1VecSrc s = { .id = BUSTER_WF_IR_VAL_NONE, .ptr = BUSTER_WF_IR_VAL_NONE, .flags = 0u };
     const uint32_t wty = wf_ty_strip_bitfield(v.wf_ty);
-    if (!wf_ty_is_vector(fc->eng, wty))
+    if (!wf_ty_is_vector(fc->eng, wty) && wf_b1_cast_invalid(fc, v, t->lane_wty))
+    {
+        // An error.
+    }
+    else if (!wf_ty_is_vector(fc->eng, wty))
     {
         s.id = wf_b1_vec_splat(fc, t, wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, v), wty, t->lane_wty));
     }
@@ -688,7 +692,11 @@ static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint
     const uint32_t size = wf_type_byte_size(eng, dst_wty);
     const WfB1VecTy t = wf_b1_vec_ty(fc, to_vector ? dst_wty : from);
     WfB1Val res = wf_b1_v_none();
-    if (wf_b1_ok(fc) && ((from & BUSTER_WF_TY_ARRAY) != 0u || wf_type_byte_size(eng, from) != size))
+    if (wf_b1_ok(fc) && wf_b1_vec_cast_invalid(fc, from, dst_wty))
+    {
+        // An error.
+    }
+    else if (wf_b1_ok(fc) && ((from & BUSTER_WF_TY_ARRAY) != 0u || wf_type_byte_size(eng, from) != size))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a cast between a vector and a type of another size");
     }
@@ -759,12 +767,17 @@ static WfB1Val wf_b1_vec_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
 {
     const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield(base.wf_ty));
     WfB1Val res = wf_b1_v_none();
+    const uint32_t ity = wf_ty_strip_bitfield(idx.wf_ty);
+    if (wf_b1_v_kind(idx) == WF_B1_V_FN_SYM || (!wf_ty_is_vec_cast_int(ity) && !wf_ty_is_bool(ity)))
+    {
+        wf_b1_invalid(fc->eng, "a vector's index that isn't an integer");
+    }
     if (wf_b1_ok(fc))
     {
         const uint8_t kind = wf_b1_v_kind(base);
         const uint32_t id = wf_b1_v_id(base);
         const bool in_register = t.size == 16u && (kind == WF_B1_V_SSA || (kind == WF_B1_V_VAR && id < fc->ssa->var_count && fc->ssa->vars[id].is_stack_homed == 0u));
-        const uint32_t i = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, idx), wf_ty_strip_bitfield(idx.wf_ty), wf_ty_scalar(3u, false));
+        const uint32_t i = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, idx), ity, wf_ty_scalar(3u, false));
         const uint16_t flags = (uint16_t)(wf_b1_v_mfl(base) & BUSTER_WF_IR_F_VOLATILE);
         uint64_t k = 0u;
         const bool constant = wf_b1_ok(fc) && wf_b1_const_int(fc->ssa, i, &k) && k < t.size / t.lane;
@@ -1136,6 +1149,13 @@ static WfB1Val wf_b1_vec_shufflevector(WfB1FnCtx* fc, WfB1Val a, WfB1Val b, cons
         WfB1VecSrc src[2];
         src[0] = wf_b1_vec_still(fc, &t, wf_b1_vec_src(fc, &t, a));
         src[1] = wf_b1_vec_still(fc, &t, wf_b1_vec_src(fc, &t, b));
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            if (picks[k] >= (int32_t)(2u * t.size / t.lane))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle of a lane that neither vector has");
+            }
+        }
         const uint32_t ptr = wf_b1_vec_open(fc, &to);
         const uint32_t n = to.size < 16u ? to.size : 16u;
         uint32_t r = BUSTER_WF_IR_VAL_NONE;
@@ -1307,6 +1327,10 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
                 const WfB1VecSrc x = wf_b1_vec_still(fc, &t, wf_b1_vec_src(fc, &t, args[0]));
                 const WfB1VecSrc y = wf_b1_vec_still(fc, &t, wf_b1_vec_src(fc, &t, args[1]));
                 const uint32_t words[2] = { x.ptr, y.ptr };
+                if (y.ptr == none)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a comparison of a vector with a scalar in a builtin");
+                }
                 const uint32_t mask = wf_b1_word(fc, args[3], true);
                 uint64_t bits = 0u;
                 uint32_t r = wf_b1_ok(fc) ? wf_b1_word_at(fc, wf_b1_vec_wide(fc, wf_ir_vec_pack(WF_X86_VPCMPUB, imm & 7u), words, 2u), 0u) : none;

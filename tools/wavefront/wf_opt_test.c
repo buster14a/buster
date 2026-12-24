@@ -1243,8 +1243,8 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             }
         }
     }
-    // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
-    // while supported -O0 builtins stay accepted.
+    // Unknown __builtin_* names must be refused before a call of an undefined function is made (#5567), in buster-wf-cc's words,
+    // while -O0's builtins stay accepted.
     {
         const char* const unknown_builtin_cases[2] = {
             "int f(int x) { return __builtin_constant_p(x); }\n",
@@ -1260,9 +1260,9 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             const bool compiled_bad = wf_opt_test_compile_mem(unknown_builtin_cases[bi], &bcfg, 0u);
             if (compiled_bad || t_eng.fail_reason == NULL ||
                 strstr(t_eng.fail_reason, unknown_builtin_names[bi]) == NULL ||
-                strstr(t_eng.fail_reason, "fallback") == NULL)
+                strstr(t_eng.fail_reason, "unknown builtin") == NULL)
             {
-                fprintf(stderr, "FAIL [builtin_fallback %s]: compiled=%d reason='%s'\n",
+                fprintf(stderr, "FAIL [unknown_builtin %s]: compiled=%d reason='%s'\n",
                         unknown_builtin_names[bi], compiled_bad ? 1 : 0,
                         t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
                 ok = false;
@@ -1272,7 +1272,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             "int f(int x) { return __builtin_clz(x) + __builtin_popcount(x) + __builtin_expect(x, 1); }\n";
         if (!wf_opt_test_compile_mem(supported_builtins, &bcfg, 0u))
         {
-            fprintf(stderr, "FAIL [builtin_fallback supported]: compile failed: %s\n",
+            fprintf(stderr, "FAIL [unknown_builtin supported]: compile failed: %s\n",
                     t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
             ok = false;
         }
