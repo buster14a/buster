@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// An `_Atomic` scalar is accessed atomically by whatever expression leads to it (#6229): a member of a nested or an anonymous
+// struct, of a union or of a struct that a body declares, an arm of `?:`, `*&x` or a cast to `__typeof__(x)*`. Threads show a
+// missing lock only by luck, so wf_gates reads them from the object (wf_opt_atomic). A function update_* has an instruction
+// with a `lock`, for which a load and a store don't stand in, fenced or not. A function store_* has an `xchg` with memory or an
+// `mfence`. A function plain_* has none of them, neither for a load nor for an initializer.
+// The harness prints what each function returns and leaves behind. On a `_Bool`, `+=` and `++` have to store 0 or 1 (#6186).
+// The functions *_copied reach the object in an always_inline function, whose body goes into them (#6090). buster-wf-opt doesn't
+// compile the updates that need a loop, so it calls the copied_update_* functions that have them, with -O0's code. A function
+// calls_* calls such a one, or has the `lock` itself, as from buster-wf-cc.
+#include "atomic_paths.h"
+
+#define DEFINE(T, n, path, e)                                                                   \
+    T store_set_##n##_##path ARGUMENTS(T, n) { (void)s, (void)p, (void)v, (void)one; return (e) = x; }   \
+    T update_add_##n##_##path ARGUMENTS(T, n) { (void)s, (void)p, (void)v, (void)one; return (e) += x; } \
+    T update_post_##n##_##path ARGUMENTS(T, n) { (void)s, (void)p, (void)v, (void)one, (void)x; return (e)++; } \
+    T plain_get_##n##_##path ARGUMENTS(T, n) { (void)s, (void)p, (void)v, (void)one, (void)x; return (e); }
+#define DEFINE_INTEGER(T, n, path, e) \
+    T update_or_##n##_##path ARGUMENTS(T, n) { (void)s, (void)p, (void)v, (void)one; return (e) |= x; }
+#define DEFINE_ALL(T, n)                                                  \
+    _Atomic T object_##n;                                                 \
+    PATHS(DEFINE, T, n)                                                   \
+    void plain_start_##n(T x, void (*use)(struct Outer_##n*, _Atomic T*)) \
+    {                                                                     \
+        struct Outer_##n s = { 1, { 2, x }, { x }, { x, x } };            \
+        _Atomic T y = x;                                                  \
+        use(&s, &y);                                                      \
+    }
+#define DEFINE_INTEGERS(T, n) PATHS(DEFINE_INTEGER, T, n)
+TYPES(DEFINE_ALL)
+INTEGERS(DEFINE_INTEGERS)
+
+#define COPIED static inline __attribute__((always_inline))
+#define UNUSED (void)s, (void)v, (void)one, (void)x
+#define DEFINE_COPIED(T, n)                                                                   \
+    COPIED T copied_set_##n(_Atomic T* q, T x) { return *q = x; }                             \
+    COPIED T copied_get_##n(_Atomic T* q) { return *q; }                                      \
+    COPIED T copied_start_##n(T x) { _Atomic T y = x; return y; }                             \
+    COPIED T copied_update_add_##n(_Atomic T* q, T x) { return *q += x; }                     \
+    COPIED T copied_update_post_##n(_Atomic T* q) { return (*q)++; }                          \
+    T store_set_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_set_##n(p, x); }         \
+    T plain_get_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_get_##n(p); }            \
+    T plain_start_##n##_copied(T x) { return copied_start_##n(x); }
+#define DEFINE_ADDED(T, n)                                                                    \
+    T update_add_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_update_add_##n(p, x); } \
+    T update_post_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_update_post_##n(p); }
+#define DEFINE_LOOPED(T, n)                                                                   \
+    T calls_add_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_update_add_##n(p, x); }  \
+    T calls_post_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_update_post_##n(p); }
+#define DEFINE_OR(T, n)                                                                       \
+    COPIED T copied_update_or_##n(_Atomic T* q, T x) { return *q |= x; }                      \
+    T update_or_##n##_copied ARGUMENTS(T, n) { UNUSED; return copied_update_or_##n(p, x); }
+TYPES(DEFINE_COPIED)
+ADDED(DEFINE_ADDED)
+LOOPED(DEFINE_LOOPED)
+INTEGERS(DEFINE_OR)

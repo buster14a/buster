@@ -117,11 +117,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **IR without classes,** such as a dump older than them, is valid and can be interpreted, since the IR interpreter
     passes aggregates by value. It can't become code: B2's checker refuses every aggregate parameter, return value,
     argument, call result and `va_arg` without a class (`--self-test` has one of each).
-  - **Aggregates** are addresses of copies in the frame, but where one can go straight to where it is needed (#6086): the
-    registers of a parameter or a result to the variable that takes it, and a call's arguments and a `return` from where it
-    was loaded. Nothing in between may use that memory. `COPY` and `FILL` are at most 64 bytes, through a scratch register;
-    larger ones are `MEMCPY` and `MEMSET`, which clobber what a call does. `COPY` moves 8 bytes at a time, since a load of 16
-    waits for two stores of 8, and 16 for vectors and beyond 32 bytes (`wf_b2_copy_piece`).
+  - **Aggregates** are addresses of copies in the frame. One goes straight to where it's needed if nothing in between can use
+    that memory (#6086): a parameter's and a result's registers to their variable, arguments and a `return` from where they
+    were loaded. `COPY` and `FILL` are at most 64 bytes; larger ones are `MEMCPY` and `MEMSET`, which clobber what a call
+    does. `COPY` moves 8 bytes at a time, since a load of 16 waits for two stores of 8, and 16 for vectors and long copies.
   - **`__int128` and `long double`** arithmetic is one `WIDE` operation that names the IR's opcode and types.
   - **Floating comparisons (#5832).** `<` and `<=` compare the operands the other way round, so that a NaN makes them
     false. `==` and `!=` have conditions of their own, `BUSTER_WF_B2_CC_OEQ` and `_UNE`, which are two x86 conditions
@@ -470,6 +469,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
+- The locks and fences of `_Atomic` scalars, which threads miss only by luck, read back from `values/atomic_paths.c`'s object at
+  three settings and from `buster-wf-cc` (`wf_opt_atomic`, #6229). Atomic pointers and wider types are still plain (#5754).
 - Every error that `buster-wf-cc` finds in the invalid units of the other suites and of `tests/wavefront/diag/errors.txt`, with
   its message, and what else is held to both drivers
   ([the checks guide](wavefront-checks.md#errors-names-and-references-from-both-drivers-6089)).

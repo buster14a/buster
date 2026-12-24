@@ -1362,6 +1362,7 @@ static bool b1_run_refusals(void)
         "struct P { struct K *k; };\n"
         "_Atomic int at;\n"
         "_Atomic double ad;\n"
+        "_Atomic _Bool ab;\n"
         "void done(int *);\n"
         "int k_near(struct K *k) { return k->a; }\n"
         "int k_straddles(struct K *k) { return k->b; }\n"
@@ -1370,6 +1371,10 @@ static bool b1_run_refusals(void)
         "int r_atomic_mul(void) { return at *= 2; }\n"
         "int r_atomic_shift(void) { return at <<= 2; }\n"
         "double r_atomic_double(void) { return ad += 1; }\n"
+        "int k_atomic_bool(void) { return ab |= 2; }\n"
+        "int r_atomic_bool_add(void) { return ab += 1; }\n"
+        "int r_atomic_bool_and(void) { return ab &= 2; }\n"
+        "int r_atomic_bool_decrement(void) { return ab--; }\n"
         "int k_attribute(void) { int x __attribute__((unused)) = 3; __attribute__((__unused__)) static int y; return x + y; }\n"
         "int k_aligned(void) { int x __attribute__((aligned(64))) = 3; return x; }\n"
         "int k_alignas(void) { _Alignas(64) int x = 3; return x; }\n"
@@ -1418,12 +1423,13 @@ static bool b1_run_refusals(void)
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
+                                           "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin",
                                            "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
-    static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_attribute", "k_aligned", "k_alignas",
+    static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
                                          "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
@@ -1468,7 +1474,8 @@ static bool b1_run_refusals(void)
 
 // Suite 1f: every access to a qualified object has its width, volatile and memory order in the IR (#6089). The machine code
 // can't show that: `return *p;` is the same for int*, volatile int* and _Atomic int*. Each row is a function q_NAME and its
-// memory operations in order, which are clang's at -O0, except that clang reads a bit-field by the byte.
+// memory operations in order, which are clang's at -O0, except that clang reads a bit-field by the byte and has atomic
+// accesses of floating types.
 typedef struct B1QualifierCase B1QualifierCase;
 struct B1QualifierCase
 {
@@ -1483,7 +1490,7 @@ static const char b1_qualifier_objects[] =
     "struct M { int m; short b : 5; int a[3]; volatile char v; _Atomic short t; };\n"
     "struct N { int id; volatile char v; _Atomic short t; };\n"
     "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
-    "struct O { struct M in; struct { _Atomic int n; }; };\n"
+    "struct O { struct M in; struct { _Atomic int n; }; _Atomic double d; };\n"
     "struct P { int m; int a[3]; };\n"
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
@@ -1499,6 +1506,7 @@ static const char b1_qualifier_objects[] =
     "extern _Atomic long al;\n"
     "extern volatile unsigned char vb;\n"
     "extern _Atomic _Bool ab;\n"
+    "extern _Atomic float af;\n"
     "extern _Atomic int aa[4];\n";
 
 static const B1QualifierCase b1_qualifier_cases[] = {
@@ -1561,6 +1569,23 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "volatile_atomic_store", "void @(void) { va = 1; }", "atomic.store i32 volatile seq_cst", NULL },
     { "volatile_atomic_compound", "void @(void) { va += 1; }", "atomic.rmw i32 volatile seq_cst", NULL },
     { "atomic_bool", "int @(void) { return ab; }", "atomic.load i8 seq_cst", NULL },
+    { "atomic_member_of_unparsed", "void @(struct N* p) { p->t += 4; }", "atomic.rmw i16 seq_cst", NULL },
+    { "atomic_anonymous_member", "void @(struct O* p) { p->n += 4; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_member_of_local", "void @(void* p) { struct L { int id; _Atomic int n; }* l = p; l->n += 4; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_address_and_back", "void @(void) { *&ai += 1; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_typeof", "void @(int* p) { *(__typeof__(ai)*)p += 1; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_arm", "int @(int c, _Atomic int* p, _Atomic int* q) { return *(c ? p : q); }", "atomic.load i32 seq_cst", NULL },
+    { "atomic_arm_compound", "void @(int c, _Atomic int* p, _Atomic int* q) { *(c ? p : q) += 1; }", "atomic.rmw i32 seq_cst", NULL },
+    { "atomic_float", "float @(void) { return af; }", "atomic.load i32 seq_cst", NULL },
+    { "atomic_float_store", "void @(float v) { af = v; }", "atomic.store i32 seq_cst", NULL },
+    { "atomic_double_member", "double @(struct O* p) { return p->d; }", "atomic.load i64 seq_cst", NULL },
+    { "atomic_double_member_store", "void @(struct O* p, double v) { p->d = v; }", "atomic.store i64 seq_cst", NULL },
+    { "atomic_local", "int @(int v) { _Atomic int x; x = v; return x; }", "atomic.store i32 seq_cst, atomic.load i32 seq_cst", NULL },
+    { "atomic_local_by_typeof", "int @(int v) { __typeof__(ai) x; x = v; return x; }", "atomic.store i32 seq_cst, atomic.load i32 seq_cst", NULL },
+    { "atomic_parameter", "int @(_Atomic int x) { return x; }", "store i32, atomic.load i32 seq_cst", NULL },
+    { "atomic_initializer", "int @(int v) { _Atomic int x = v; return x; }", "store i32, atomic.load i32 seq_cst", NULL },
+    { "atomic_list_initializer", "int @(int v) { struct { int id; _Atomic int n; } s = { 1, v }; return s.n; }", "store i32, store i32, atomic.load i32 seq_cst", NULL },
+    { "atomic_bool_or", "void @(void) { ab |= 1; }", "atomic.rmw i8 seq_cst", NULL },
     { "builtin_acquire", "int @(int* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }", "atomic.load i32 acquire", NULL },
     { "builtin_release", "void @(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 release", NULL },
     { "builtin_relaxed", "int @(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 relaxed", NULL },
@@ -1583,13 +1608,6 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", "load i32" },
     { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
     { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
-    { "atomic_member_of_unparsed", "void @(struct N* p) { p->t += 4; }", "atomic.rmw i16 seq_cst", "load i16, store i16" },
-    { "atomic_anonymous_member", "void @(struct O* p) { p->n += 4; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
-    { "atomic_member_of_local", "void @(void* p) { struct L { int id; _Atomic int n; }* l = p; l->n += 4; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
-    { "atomic_address_and_back", "void @(void) { *&ai += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
-    { "atomic_typeof", "void @(int* p) { *(__typeof__(ai)*)p += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
-    { "atomic_arm", "int @(int c, _Atomic int* p, _Atomic int* q) { return *(c ? p : q); }", "atomic.load i32 seq_cst", "load i32" },
-    { "atomic_arm_compound", "void @(int c, _Atomic int* p, _Atomic int* q) { *(c ? p : q) += 1; }", "atomic.rmw i32 seq_cst", "load i32, store i32" },
     { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
     // #6230: an object that is a whole statement isn't read.
     { "statement", "void @(void) { vi; }", "load i32 volatile", "" },
