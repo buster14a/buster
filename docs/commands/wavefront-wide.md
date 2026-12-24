@@ -93,7 +93,9 @@ phis and homes, spilled, and in a slot over a call.
 - **An undefined bit** spreads to its own lane or bit. But `mask.to.int` with one gives an undefined integer, and a test is
   undefined if a bit of the active mask is, or the bit of an active lane.
 - **Nothing else takes a mask.** The IR's verifier refuses one in a scalar operation, from `add` to `icmp`, as a parameter, an argument or a
-  result, since C passes masks as integers, and for a target without the AVX-512 of `x86-64-v4`.
+  result, since C passes masks as integers.
+- **A target needs all the AVX-512 of `x86-64-v4`** for any mask, also for a `k8`, whose own instructions need less. [The
+  design](../wavefront-vectors.md#types-and-features) says why. Without a part of it, vectors of 16 and 32 bytes stay as they are.
 - **Registers:** `k1` to `k6`, numbers 33 to 38, given out as the vector registers are (`wf_b2_soa_alloc_non_gpr`): a loop keeps the mask that
   it uses, and one that it doesn't goes to a slot of 16 bytes. An operation that needs one borrows it, saved with all 8 bytes. `k7` stays
   free for gathers and scatters, which clear their mask. `k0` can't be an instruction's mask. It carries masks from slot to slot on an edge.

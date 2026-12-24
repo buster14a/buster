@@ -47,6 +47,11 @@ Being passed in a register and being kept in one are two questions:
 | 64 bytes | AVX-512F | F, BW, DQ, VL and CD, as in `x86-64-v4` |
 | Masks | Never | The same set |
 
+**One set for every mask, `k8` for 2 or 4 lanes included, is stricter than the instructions ask.** `kmovw` and `kandw` need F alone, `kmovb`
+DQ, `kmovd` and `kmovq` BW, and a comparison of 16 or 32 bytes VL. It is strict on purpose. Allocation moves, saves and spills masks at
+sizes that no operation names, as when it saves a borrowed register with all 8 bytes, so no step behind the verifier has to ask which part of
+AVX-512 is there. A target with only a part of the set gets no masks and no 64-byte values, and keeps its vectors of 16 and 32 bytes.
+
 An operation can need more, such as VBMI. The table below says so.
 
 **A function has two sets of features:**

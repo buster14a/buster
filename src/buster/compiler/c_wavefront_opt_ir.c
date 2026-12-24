@@ -455,7 +455,8 @@ static bool wf_ir_type_is_mask(uint8_t ty)
     return ty >= WF_IR_TY_K8 && ty <= WF_IR_TY_K64;
 }
 
-// The features without which no register keeps a value of type TY (docs/wavefront-vectors.md, "Types and features").
+// The features without which no register keeps a value of type TY (docs/wavefront-vectors.md, "Types and features"). A mask asks for all that
+// x86-64-v4 has, a k8 for two lanes too, though many of its instructions need less: K-RA moves, saves and spills masks of any size.
 static uint64_t wf_ir_type_isa(uint8_t ty)
 {
     const uint64_t half = BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2;

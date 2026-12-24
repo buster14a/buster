@@ -325,7 +325,8 @@ static bool test_function_features(void)
     ok = ir_features_come_back(hex, hex, v3 & ~BUSTER_WF_ISA_FMA) && ok;
     ok = ir_features_come_back("isa=0", "isa=0x0000000000000000", 0u) && ok;
 
-    // A value, a parameter or a home needs its register: 32 bytes AVX2, 64 all that x86-64-v4 has of AVX-512.
+    // A value, a parameter or a home needs its register: 32 bytes AVX2, 64 all that x86-64-v4 has of AVX-512, and so does a mask of any size.
+    // Without a part of that, an operation on the vectors that are left is as good as with it.
     static const struct
     {
         uint64_t lacks;
@@ -342,7 +343,7 @@ static bool test_function_features(void)
         { BUSTER_WF_ISA_AVX512VL, "AVX512VL" },
     };
     static const char* const places[3] = {
-        "extern fn @g(ptr) -> void\nfn @f(ptr) -> void [auto, isa=%#llx] {\nbb0:\n  %%0:ptr = param 0\n  %%1:%s = load %%0 align 1 alias 0\n  store %%0, %%1 align 1 alias 0\n  ret\n}\n",
+        "extern fn @g(ptr) -> void\nfn @f(ptr) -> void [auto, isa=%1$#llx] {\nbb0:\n  %%0:ptr = param 0\n  %%1:%2$s = load %%0 align 1 alias 0\n  %%2:%2$s = vec.bin %3$s %%1, %%1 imm 0\n  store %%0, %%2 align 1 alias 0\n  ret\n}\n",
         "fn @f(ptr, %2$s) -> void [auto, isa=%1$#llx] {\nbb0:\n  %%0:ptr = param 0\n  ret\n}\n",
         "fn @f(ptr) -> void [auto, isa=%#llx] {\nhomes [%s]\nbb0:\n  ret\n}\n",
     };
@@ -352,14 +353,15 @@ static bool test_function_features(void)
     {
         for (uint32_t place = 0u; place < 3u; place += 1u)
         {
-            for (uint32_t k = 0u; k < 3u; k += 1u)
+            // A mask is no parameter anywhere.
+            for (uint32_t k = 0u; k < (place == 1u ? 3u : 7u); k += 1u)
             {
-                static const char* const types[3] = { "v128", "v256", "v512" };
+                static const char* const types[7] = { "v128", "v256", "v512", "k8", "k16", "k32", "k64" };
                 char ir[512];
                 char label[64];
                 // 128-bit vectors are SSE2's, and those of 32 bytes ask nothing of AVX-512.
                 const bool fits = k == 0u || i < 2u || (k == 1u && i >= 4u);
-                snprintf(ir, sizeof(ir), places[place], (unsigned long long)(v4 & ~without[i].lacks), types[k]);
+                snprintf(ir, sizeof(ir), places[place], (unsigned long long)(v4 & ~without[i].lacks), types[k], k < 3u ? "pxor" : "mask.xor");
                 snprintf(label, sizeof(label), "%s_without_%s_%u", types[k], without[i].name, place);
                 ok = (fits ? wf_test_parse_verify_and_run(ir, NULL, NULL, 0u, NULL, true) : wf_test_expect_verify_err(label, ir, WF_VERIFY_ERR_FEATURES)) && ok;
                 refused += fits ? 0u : 1u;
@@ -393,7 +395,7 @@ static bool test_function_features(void)
     }
     if (ok)
     {
-        printf("  [function_features] PASS (seven sets come back from text and dump, %u places without a register for their vector or its passing refused, %u neighbours accepted)\n", refused, accepted);
+        printf("  [function_features] PASS (seven sets come back from text and dump, %u places without a register for their vector or mask, or its passing, refused, %u neighbours accepted)\n", refused, accepted);
     }
     return ok;
 }
