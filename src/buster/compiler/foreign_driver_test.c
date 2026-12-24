@@ -9455,11 +9455,13 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
     }
 }
 
-// A -T script's __start_NAME and __stop_NAME (#6309), which the scripted layout defines for each output section whose
-// name is a C identifier, as GNU ld and lld do: an orphan's and one that the script names. An object's definition and a
-// script's assignment come before them, a PROVIDE doesn't, and expressions that read them wait for the orphans, but keep
-// the dot where they stand. Every output's sections and symbols must have their names: the orphans' bounds were left out
-// of the tables' sizes, and .strtab's end was written over .shstrtab.
+// A -T script's __start_NAME and __stop_NAME (#6309), which the scripted layout defines for an output section NAME, a C
+// identifier, that holds the input sections NAME, as GNU ld does: an orphan's and one that the script names. An object's
+// definition, a --defsym and a script's assignment come before them, of 0 too, and a PROVIDE doesn't. Expressions that
+// read them wait until that section is placed, but keep the dot where they stand, and so read the symbols' final
+// values. Every output's sections and symbols must have their names: the orphans' bounds were left out of the tables'
+// sizes, and .strtab's end was written over .shstrtab. The names are the linkers' extension, not C's: the fixtures
+// subtract their addresses as integers, which is defined for an undefined weak one's 0 too.
 #define BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT ".text : { *(.text) } "
 #define BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA ".data : { *(.data) } .bss : { *(.bss) } "
 static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const char* directory, Arena* arena)
@@ -9470,18 +9472,22 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         BOUNDS_WEAK,
         BOUNDS_OWN,
         BOUNDS_EMPTY,
+        BOUNDS_ZERO,
+        BOUNDS_PROVIDED,
         BOUNDS_OBJECTS,
     } BoundsObject;
-    // Each exits with 39 and the number of ints between the bounds, except the one that defines __start_bounds itself.
+    // Each exits with 39 and the number of ints between the bounds, or in the address of fdriver_provided, except the one
+    // that defines __start_bounds as an array.
     static const char* const texts[BOUNDS_OBJECTS] = {
         [BOUNDS_STRONG] = "__attribute__((section(\"bounds\"), used)) int fdriver_bounds_values[3] = { 5, 6, 7 };\n"
+                          "__attribute__((section(\"filler\"), used)) int fdriver_bounds_filler[2] = { 1, 2 };\n"
                           "extern int __start_bounds[], __stop_bounds[];\n"
                           "int fdriver_name_after_the_bounds;\n"
-                          "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"((int)(__stop_bounds - __start_bounds) + 39)); }\n",
+                          "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
         [BOUNDS_WEAK] = "__attribute__((section(\"bounds\"), used)) int fdriver_bounds_values[3] = { 5, 6, 7 };\n"
                         "extern int __start_bounds[] __attribute__((weak)), __stop_bounds[] __attribute__((weak));\n"
                         "int fdriver_name_after_the_bounds;\n"
-                        "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"((int)(__stop_bounds - __start_bounds) + 39)); }\n",
+                        "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
         [BOUNDS_OWN] = "__attribute__((section(\"bounds\"), used)) int fdriver_bounds_values[3] = { 5, 6, 7 };\n"
                        "int __start_bounds[2] = { 42, 1 };\n"
                        "int fdriver_name_after_the_bounds;\n"
@@ -9489,7 +9495,15 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         [BOUNDS_EMPTY] = "__asm__(\".section bounds,\\\"aw\\\",@progbits\\n.previous\\n\");\n"
                          "extern int __start_bounds[], __stop_bounds[];\n"
                          "int fdriver_name_after_the_bounds;\n"
-                         "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"((int)(__stop_bounds - __start_bounds) + 39)); }\n",
+                         "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
+        [BOUNDS_ZERO] = "__asm__(\".globl __start_bounds\\n.set __start_bounds, 0\\n\");\n"
+                        "__attribute__((section(\"bounds\"), used)) int fdriver_bounds_values[3] = { 5, 6, 7 };\n"
+                        "extern int __start_bounds[], __stop_bounds[];\n"
+                        "int fdriver_name_after_the_bounds;\n"
+                        "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
+        [BOUNDS_PROVIDED] = "extern int fdriver_provided[];\n"
+                            "int fdriver_name_after_the_bounds;\n"
+                            "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"((unsigned long)fdriver_provided / 4 + 39)); }\n",
     };
     typedef struct BoundsCase BoundsCase;
     struct BoundsCase
@@ -9503,9 +9517,12 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         const char* refusal;
         // Whether the bounds are the output section's, in it, global and protected.
         bool bounded;
-        // A symbol with a value of its own to check, or null; at .text's end for a value of 0.
+        // A symbol with a value of its own to check, or null, and whether that is .text's end.
         const char* symbol;
         uint64_t value;
+        bool text_end;
+        // An option beside the script, or null.
+        const char* option;
     };
     static const BoundsCase cases[] = {
         {
@@ -9599,6 +9616,73 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
             .exit_status = 42,
             .bounded = true,
             .symbol = "mark",
+            .text_end = true,
+        },
+        // Two output sections of the name: the bounds are of the one with the input sections of the name, for the symbols
+        // and for what the script reads between the two.
+        {
+            .name = "script_bounds_after_data",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { LONG(1) } between = __stop_bounds - __start_bounds; " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA
+                          "ASSERT(__stop_bounds - __start_bounds == 12, \"size\") ",
+            .exit_status = 42,
+            .bounded = true,
+            .symbol = "between",
+            .value = 12,
+        },
+        {
+            .name = "script_bounds_after_others",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } between = __stop_bounds - __start_bounds; bounds : { *(bounds) } "
+                          BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA "ASSERT(between == __stop_bounds - __start_bounds, \"size\") ",
+            .exit_status = 42,
+            .bounded = true,
+            .symbol = "between",
+            .value = 12,
+        },
+        {
+            .name = "script_bounds_before_others",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(bounds) } between = __stop_bounds - __start_bounds; bounds : { *(filler) } "
+                          BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA "ASSERT(between == __stop_bounds - __start_bounds, \"size\") ",
+            .exit_status = 42,
+            .bounded = true,
+            .symbol = "between",
+            .value = 12,
+        },
+        {
+            .name = "script_bounds_others_alone",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } other : { *(bounds) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .refusal = "undefined symbol: __st",
+        },
+        // An absolute 0 is a definition, not a PROVIDE that has no value yet.
+        {
+            .name = "script_bounds_defsym_zero",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA
+                          "PROVIDE(__start_bounds = 0x1000); __stop_bounds = 12; ",
+            .exit_status = 42,
+            .symbol = "__start_bounds",
+            .option = "--defsym=__start_bounds=0",
+        },
+        {
+            .name = "script_bounds_object_zero",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA "PROVIDE(__start_bounds = 0x1000); __stop_bounds = 12; ",
+            .object = BOUNDS_ZERO,
+            .exit_status = 42,
+            .symbol = "__start_bounds",
+        },
+        {
+            .name = "script_provide_defsym_zero",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA "PROVIDE(fdriver_provided = 0x1000); ",
+            .object = BOUNDS_PROVIDED,
+            .exit_status = 39,
+            .symbol = "fdriver_provided",
+            .option = "--defsym=fdriver_provided=0",
+        },
+        {
+            .name = "script_provide_undefined",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA "PROVIDE(fdriver_provided = 12); ",
+            .object = BOUNDS_PROVIDED,
+            .exit_status = 42,
+            .symbol = "fdriver_provided",
+            .value = 12,
         },
     };
     static const char* const flags[3] = { "-O1", "-ffreestanding", "-fno-pic" };
@@ -9620,15 +9704,16 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         const int length = snprintf(text, sizeof(text), "SECTIONS { . = 0x400000; %s}\n", test->statements);
         const bool written = length > 0 && (uint64_t)length < sizeof(text) && foreign_test_write(script, text, (uint64_t)length);
         foreign_test_expect(tally, written, "write script bounds script", test->name);
-        char* arguments[] = { (char*)"-static", (char*)"-T", script, objects[test->object] };
+        char* arguments[] = { (char*)"-static", (char*)"-T", script, objects[test->object], (char*)test->option };
+        const uint32_t argument_count = BUSTER_ARRAY_LENGTH(arguments) - (test->option == 0 ? 1 : 0);
         if (written && test->refusal != 0)
         {
-            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, test->name, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, test->name, arguments, argument_count, arena);
             foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, test->refusal), "a script without the bounds' section is refused by name", test->name);
         }
         else if (written)
         {
-            const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, test->exit_status, arena);
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, argument_count, true, test->exit_status, arena);
             const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
             Elf64_Shdr code = { 0 };
             Elf64_Sym after = { 0 };
@@ -9641,10 +9726,14 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
                 Elf64_Shdr section = { 0 };
                 Elf64_Sym start = { 0 };
                 Elf64_Sym stop = { 0 };
-                const uint32_t index = foreign_driver_symbols_section(&table.image, "bounds", &section);
-                const bool found = index != 0 && index != UINT32_MAX && foreign_driver_symbols_find(&table, "__start_bounds", &start) == 1 &&
-                                   foreign_driver_symbols_find(&table, "__stop_bounds", &stop) == 1;
-                foreign_test_expect(tally, found && start.st_shndx == index && stop.st_shndx == index && start.st_value == section.sh_addr &&
+                const bool found = foreign_driver_symbols_find(&table, "__start_bounds", &start) == 1 && foreign_driver_symbols_find(&table, "__stop_bounds", &stop) == 1 &&
+                                   start.st_shndx != SHN_UNDEF && start.st_shndx < table.image.elf.e_shnum;
+                if (found)
+                {
+                    memcpy(&section, bytes.pointer + table.image.elf.e_shoff + (uint64_t)start.st_shndx * sizeof(section), sizeof(section));
+                }
+                foreign_test_expect(tally, found && strcmp(bytes.pointer + table.image.section_names.sh_offset + section.sh_name, "bounds") == 0 &&
+                                                 stop.st_shndx == start.st_shndx && start.st_value == section.sh_addr &&
                                                  stop.st_value == section.sh_addr + section.sh_size,
                                     "a script's section bounds are its section's start and end", test->name);
                 const uint8_t info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
@@ -9653,7 +9742,7 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
             }
             if (test->symbol != 0)
             {
-                const uint64_t expected = test->value != 0 ? test->value : code.sh_addr + code.sh_size;
+                const uint64_t expected = test->text_end ? code.sh_addr + code.sh_size : test->value;
                 Elf64_Sym symbol = { 0 };
                 foreign_test_expect(tally, foreign_driver_symbols_find(&table, test->symbol, &symbol) == 1 && symbol.st_value == expected,
                                     "a script's assignment has its value", test->name);

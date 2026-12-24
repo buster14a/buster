@@ -5110,14 +5110,40 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
     scratch_end(build->scratch);
 }
 
-// A scripted layout defines a __start_ or __stop_ name only where it has an output section of the name
-// (executable_script_bounds): the script may discard the input's section or rename it. So a name that the bounds plan
-// decided (foreign_link_decide_name) is undefined until then, and one with weak references alone is weak again. The plan
-// itself went with the conversion's scratch arena: the names' resolutions, 64 at a time, and their spellings say which.
-static __attribute__((noinline)) void foreign_link_script_bounds(ForeignLink* output, const Foreign* foreign)
+// Whether the scripted layout is to give `name` its value from a PROVIDE: nothing else defines it, no object, --defsym,
+// plain assignment of the script or assignment of an implicit script (foreign_link_decide_name's order).
+static bool foreign_link_script_provides(const ForeignLink* output, const Foreign* foreign, String8 name, uint8_t resolution)
+{
+    bool result = resolution != FOREIGN_RESOLUTION_STRONG && resolution != FOREIGN_RESOLUTION_WEAK && resolution != FOREIGN_RESOLUTION_COMMON &&
+                  !linker_script_defines(output->script, name) && foreign_link_defsym_of(output, name) == output->defsym_count;
+    for (uint32_t a = 0; result && a < foreign->script_assignment_count; a += 1)
+    {
+        const String8 assigned = foreign->script_assignments[a].name;
+        result = assigned.length != name.length || memcmp(assigned.pointer, name.pointer, name.length) != 0;
+    }
+    return result;
+}
+
+// The names that the scripted layout may define, undefined until it does (executable_script_define), where
+// foreign_link_decide_name decided them:
+// - a PROVIDE's, decided absolute at 0, which a definition of 0 looks like, though that one comes before the PROVIDE;
+// - a __start_ or __stop_ name of the bounds plan. The script may discard the input's section or rename it, and then
+//   nothing defines the name (executable_script_bounds), so one with weak references alone is weak again. The plan
+//   itself went with the conversion's scratch arena: the names' resolutions, 64 at a time, and their spellings say which.
+static __attribute__((noinline)) void foreign_link_script_names(ForeignLink* output, const Foreign* foreign)
 {
     const ForeignNames* names = &foreign->names;
     LinkSymbols* symbols = &output->link.symbols;
+    for (uint32_t i = 0; i < output->script->provided_count; i += 1)
+    {
+        const String8 name = output->script->provided[i];
+        const uint32_t id = foreign_link_name_id(foreign, name);
+        const SymbolId symbol = id != 0 ? output->names[id - 1] : 0;
+        if (symbol != 0 && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE && foreign_link_script_provides(output, foreign, name, names->resolution[id - 1]))
+        {
+            symbols->source[symbol] = BUSTER_LINK_SOURCE_NONE;
+        }
+    }
     for (uint64_t first = 0; first < names->count; first += 64)
     {
         const uint32_t count = names->count - first < 64 ? (uint32_t)(names->count - first) : 64;
@@ -5367,7 +5393,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
     }
     if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->script != NULL)
     {
-        foreign_link_script_bounds(output, foreign);
+        foreign_link_script_names(output, foreign);
         // A scripted layout places atoms by their input section names, which the fixed layout never names.
         for (uint32_t id = 1; id < foreign->object_count; id += 1)
         {

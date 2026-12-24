@@ -13239,21 +13239,13 @@ static bool executable_script_value_set(ExecutableScriptLayout* layout, String8 
 }
 
 // Whether the layout is the one to define the __start_ or __stop_ name `name`, as GNU ld decides it: an object's
-// definition, a --defsym and a script's assignment come first, while a PROVIDE doesn't.
+// definition, a --defsym and a script's assignment come first, an absolute 0 too, while a PROVIDE doesn't.
 static bool executable_script_bound_open(const ExecutableScriptLayout* layout, String8 name)
 {
     const Link* link = layout->link;
-    const LinkerScript* script = layout->options->script;
-    bool result = !linker_script_defines(script, name);
-    const SymbolId symbol = result ? executable_script_find_symbol(link, name) : 0;
-    if (symbol != 0)
-    {
-        const uint8_t source = link->symbols.source[symbol];
-        // The conversion leaves a PROVIDE's name absolute at 0 (executable_script_provide).
-        const bool provided = source == BUSTER_LINK_SOURCE_ABSOLUTE && link->symbols.value[symbol] == 0 && linker_script_provides(script, name);
-        result = provided || (source == BUSTER_LINK_SOURCE_NONE && link->symbols.atom[symbol] == 0);
-    }
-    return result;
+    const SymbolId symbol = executable_script_find_symbol(link, name);
+    const bool undefined = symbol == 0 || (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && link->symbols.atom[symbol] == 0);
+    return undefined && !linker_script_defines(layout->options->script, name);
 }
 
 // Whether `name` is a __start_ or __stop_ name that the layout defines, but hasn't placed the section of yet: an
@@ -13264,10 +13256,11 @@ static bool executable_script_bound_awaited(const ExecutableScriptLayout* layout
     return named && executable_script_value_index(layout, name) == UINT32_MAX && executable_script_bound_open(layout, name);
 }
 
-// Records __start_NAME and __stop_NAME, `start` and `stop`, for the output section NAME, as GNU ld and lld define them
-// for each one whose name is a C identifier. `slot` is the section's, or UINT32_MAX for one that the layout drops as
-// empty. Where two output sections have the name, the last one placed counts: the orphans', which holds the inputs that
-// the script's own section of that name doesn't take.
+// Records __start_NAME and __stop_NAME, `start` and `stop`, for the output section NAME, a C identifier, that holds the
+// input sections NAME. `slot` is the section's, or UINT32_MAX for one that the layout drops as empty. That is GNU ld's
+// rule where several output sections have the name: one of other inputs or of data alone doesn't count (lld takes the
+// first). The first pattern that matches NAME takes every input of that name, or the orphans do, so only one output
+// section holds them, and a bound gets its value once.
 static bool executable_script_bounds(ExecutableScriptLayout* layout, String8 name, uint32_t slot, uint64_t start, uint64_t stop)
 {
     static const String8 prefixes[2] = { { .pointer = (char*)"__start_", .length = 8 }, { .pointer = (char*)"__stop_", .length = 7 } };
@@ -13901,9 +13894,9 @@ static bool executable_script_provide(ExecutableScriptLayout* layout, String8 na
     if (!executable_script_value_get(layout, name, &existing))
     {
         const SymbolId symbol = executable_script_find_symbol(layout->link, name);
-        // An unreferenced PROVIDE defines nothing and its expression is not evaluated, as GNU ld leaves it.
-        const bool defined = symbol == 0 || layout->link->symbols.atom[symbol] != 0 ||
-                             (layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE && layout->link->symbols.value[symbol] != 0);
+        // An unreferenced PROVIDE defines nothing and its expression is not evaluated, as GNU ld leaves it. An absolute
+        // symbol is a definition, of 0 too: the conversion leaves the names that are the PROVIDE's undefined.
+        const bool defined = symbol == 0 || layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
         if (!defined && !layout->late_flushing && executable_script_expr_pending(layout, expr, 0))
         {
             result = executable_script_defer_late(layout, 3, name, false, expr);
@@ -14398,6 +14391,18 @@ static bool executable_script_section_emitted(const ExecutableScriptOutSection* 
     return !section->discarded && (section->size != 0 || section->piece_count != 0 || section->generated);
 }
 
+// Whether an input section of the output section's own name is in it, for its bounds (executable_script_bounds).
+static bool executable_script_holds_its_name(const ExecutableScriptLayout* layout, const ExecutableScriptOutSection* section)
+{
+    bool result = false;
+    for (uint32_t p = 0; !result && p < section->piece_count; p += 1)
+    {
+        const String8 input = section->pieces[p].is_data ? (String8){ 0 } : layout->link->atoms.section[section->pieces[p].atom];
+        result = input.length != 0 && input.length == section->name.length && memcmp(input.pointer, section->name.pointer, input.length) == 0;
+    }
+    return result;
+}
+
 static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
 {
     bool result = !layout->failed;
@@ -14631,7 +14636,7 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
                 out->type = SHT_PROGBITS;
             }
         }
-        if (result && executable_script_section_emitted(out))
+        if (result && executable_script_holds_its_name(layout, out))
         {
             result = executable_script_bounds(layout, out->name, index, out->vma, out->vma + out->size);
         }
@@ -17502,8 +17507,8 @@ static bool executable_script_write_fill(ExecutableScriptLayout* layout, Executa
 }
 
 // Gives the symbols that the script assigns and the sections' bounds their values, once every section is placed. Before
-// the tables: their sizes count the symbols that are defined by then. A bound is defined as GNU ld and lld do, global
-// and protected, whatever its references' binding.
+// the tables: their sizes count the symbols that are defined by then. A definition is global whatever its references'
+// binding, and a section's bound protected, as GNU ld and lld define it.
 static bool executable_script_define(ExecutableScriptLayout* layout, Link* link)
 {
     for (uint32_t i = 0; !layout->failed && i < layout->value_count; i += 1)
@@ -17513,21 +17518,18 @@ static bool executable_script_define(ExecutableScriptLayout* layout, Link* link)
         const uint8_t source = symbol != 0 ? link->symbols.source[symbol] : BUSTER_LINK_SOURCE_NONE;
         if (symbol != 0 && (source == BUSTER_LINK_SOURCE_ABSOLUTE || source == BUSTER_LINK_SOURCE_NONE))
         {
+            uint8_t flags = link->symbols.flags[symbol];
+            if (source == BUSTER_LINK_SOURCE_NONE && (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK)
+            {
+                flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
+            }
+            if (value->bound && (flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT)
+            {
+                flags |= BUSTER_LINK_SYMBOL_PROTECTED;
+            }
             link->symbols.source[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
             link->symbols.value[symbol] = value->value;
-            if (value->bound)
-            {
-                uint8_t flags = link->symbols.flags[symbol];
-                if ((flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK)
-                {
-                    flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
-                }
-                if ((flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT)
-                {
-                    flags |= BUSTER_LINK_SYMBOL_PROTECTED;
-                }
-                link->symbols.flags[symbol] = flags;
-            }
+            link->symbols.flags[symbol] = flags;
         }
     }
     return !layout->failed;
