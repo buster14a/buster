@@ -66,13 +66,15 @@ The 38 are what works lane by lane without a mask:
 - **Not there yet:** comparisons and integer division, which need masks; shifts by a count for each lane, permutes, conversions
   and fused multiply-add; memory operands, so that each load or constant is an instruction of its own.
 
-The inliner copies wide constants too, which no test reaches before C makes one.
+The inliner copies wide constants with all their pieces.
 
 **Tests:**
 
 - **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and
   compares with plain C that works lane by lane. Text and dump must come back, and 46 malformed rows are refused, as is every
   wrong place and number of a constant's pieces.
+- **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2
+  and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations.
 - **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
   agree.
 - **`wf_opt_b2_test --exec`** has `tools/wavefront/wf_opt_b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
