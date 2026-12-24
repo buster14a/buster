@@ -5580,7 +5580,7 @@ static uint32_t wf_pp_lex_stray_cold(WfEngine* eng, const uint8_t* buf, uint32_t
         q += 1u;
     }
     const bool blank_splice = c == '\\' && (q >= len || buf[q] == '\n' || (buf[q] == '\r' && (q + 1u >= len || buf[q + 1u] == '\n')));
-    const bool stray = c == '@' || c == '`' || c >= 0x80u || (c == '\\' && !blank_splice);
+    const bool stray = c == '@' || c == '`' || c >= 0x80u || wf_is_control_stray(c) || (c == '\\' && !blank_splice);
     if (stray && n < out_cap)
     {
         const uint32_t off = wf_src_arena_copy_literal_cold(eng, buf + p, 1u, 0u);
@@ -8659,10 +8659,10 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
     }
 }
 
-// A byte of a used macro's replacement list that begins no token (#5450): '@', '`', a '\' that splices nothing or a
-// non-ASCII byte stays as WF_TOK_STRAY with its byte copied to the source arena, so an argument that discards or
-// stringizes it keeps clang's behavior and one that survives reaches the diagnostic. Other bytes (control characters,
-// a '\' followed by blanks to the end of the line) are skipped as before. Appends the token to the macro body pool
+// A byte of a used macro's replacement list that begins no token (#5450): '@', '`', a '\' that splices nothing, a
+// non-ASCII byte or a control byte (#5914) stays as WF_TOK_STRAY with its byte copied to the source arena, so an argument that discards or
+// stringizes it keeps clang's behavior and one that survives reaches the diagnostic. A '\' followed by blanks to the
+// end of the line, and NUL, are skipped. Appends the token to the macro body pool
 // and advances *io_tw; true when the pool or arena is exhausted and the body parse must abort.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, uint32_t body_bytes, uint32_t* io_tw,
@@ -8675,7 +8675,7 @@ static bool wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, 
         q += 1u;
     }
     const bool blank_splice = c == '\\' && (q >= body_bytes || bp[q] == '\n' || bp[q] == '\r');
-    const bool stray = c == '@' || c == '`' || c >= 0x80u || (c == '\\' && !blank_splice);
+    const bool stray = c == '@' || c == '`' || c >= 0x80u || wf_is_control_stray(c) || (c == '\\' && !blank_splice);
     const uint32_t tw = *io_tw;
     bool aborted = false;
     if (stray)

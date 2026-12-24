@@ -550,6 +550,42 @@ a@b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,
 \x01	str-neighbours	"( \x01 )"
 \x01	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 \x01	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x08	str,str-nested,str-body	"\x08"
+\x08	str-variadic	"\x08, z"
+\x08	str-neighbours	"( \x08 )"
+\x08	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\x08	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x0e	str,str-nested,str-body	"\x0e"
+\x0e	str-variadic	"\x0e, z"
+\x0e	str-neighbours	"( \x0e )"
+\x0e	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\x0e	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x1a	str,str-nested,str-body	"\x1a"
+\x1a	str-variadic	"\x1a, z"
+\x1a	str-neighbours	"( \x1a )"
+\x1a	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\x1a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x1f	str,str-nested,str-body	"\x1f"
+\x1f	str-variadic	"\x1f, z"
+\x1f	str-neighbours	"( \x1f )"
+\x1f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\x1f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x7f	str,str-nested,str-body	"\x7f"
+\x7f	str-variadic	"\x7f, z"
+\x7f	str-neighbours	"( \x7f )"
+\x7f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+\x7f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+a\x7fz	str,str-nested,str-body	"a\x7fz"
+a\x7fz	str-variadic	"a\x7fz, z"
+a\x7fz	str-neighbours	"( a\x7fz )"
+a\x7fz	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a\x7fz	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\x7f'	str,str-nested,str-body	"'\x7f'"
+'\x7f'	str-variadic	"'\x7f', z"
+'\x7f'	str-neighbours	"( '\x7f' )"
+'\x7f'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
+'\x7f'	live,live-argument,live-body,live-list	127
+'\x7f'	live-twice	254
 \\u12	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
 \\u12	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 \\u00e9	str,str-nested,str-body	"\xc3\xa9"
