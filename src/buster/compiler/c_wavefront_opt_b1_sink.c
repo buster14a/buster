@@ -1065,9 +1065,8 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
-                // The calls that take their callee's body go the slow way (wf_b1_emit_call).
                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
-                                    !(opt_sig != NULL && opt_sig->is_kr != 0u) && !wf_inl_may_take(mc, id);
+                                    !(opt_sig != NULL && opt_sig->is_kr != 0u);
                 if (ret_ok && sig_ok)
                 {
                     const uint32_t idx = mc->fn_cache_count;
@@ -1103,6 +1102,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                         df->fixed_params = (uint16_t)fixed_params;
                         df->ret_ir_ty = ret_ir_ty;
                         df->fast_ok = 1u;
+                        df->may_take = wf_inl_may_take(mc, id);
                         mc->fn_cache_count = idx + 1u;
                         out_ci = idx;
                     }
@@ -1140,6 +1140,18 @@ static WfB1Val wf_sink_eval_direct_call_slow_cold(WfB1SinkCtx* sink, uint32_t id
     }
     *p_io = p;
     return res;
+}
+
+// The value of a call of the function that DF describes, with the COUNT arguments ARGS, which takes its body, function FI's rows.
+BUSTER_WF_OPT_B1_WARM
+static WfB1Val wf_sink_take_body(WfB1FnCtx* fc, const WfB1DirectFn* df, uint32_t fi, const uint32_t* args, uint32_t count)
+{
+    uint32_t mine[8]; // the body's own calls go where the arguments may be
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        mine[i] = args[i];
+    }
+    return wf_inl_take(fc, fi, mine, count, df->ret_wty, df->ret_opt_ty);
 }
 
 // Fused 1-cache-line direct call evaluator: avoids 1 KiB WfB1Val args[64], double binds/opt_sig chases, and vk dispatch!
@@ -1366,7 +1378,12 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
             p += 1u;
         }
         *p_io = p;
-        if (BUSTER_LIKELY(wf_b1_ok(fc)))
+        const uint32_t body = BUSTER_UNLIKELY(df->may_take) && wf_b1_ok(fc) ? wf_inl_body(fc, id, cur_dst, NULL, n, df->ret_ir_ty) : UINT32_MAX;
+        if (BUSTER_UNLIKELY(body != UINT32_MAX))
+        {
+            res = wf_sink_take_body(fc, df, body, cur_dst, n);
+        }
+        else if (BUSTER_LIKELY(wf_b1_ok(fc)))
         {
             uint32_t arg_off = fast_off;
             bool cap_ok = true;

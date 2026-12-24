@@ -75,7 +75,8 @@ struct WfB1DirectFn
     uint16_t fixed_params;
     uint8_t ret_ir_ty;
     uint8_t fast_ok; // 1 = direct prototyped non-variadic <= 8 non-agg params & non-agg ret; 2 = slow
-    uint32_t pad[3];
+    bool may_take;   // a call may take the function's body (wf_inl_body)
+    uint8_t pad[11];
 };
 _Static_assert(sizeof(WfB1DirectFn) == 64u, "WfB1DirectFn must fit in one 64-byte cache line");
 
@@ -96,6 +97,7 @@ enum WfInlFlag
     WF_INL_ALWAYS = 16u,  // always_inline: its size and the place of the call don't matter
     WF_INL_FEW = 32u,     // an ordinary one whose calls are so few that those by its name may take it
     WF_INL_LOOPS = 64u,   // an ordinary one that a call in a loop may take
+    WF_INL_NOTED = 128u,  // the last two of its masks have been made
 };
 
 // The masks of a body's rows, one behind the other from WfInlFn.masks on. A body of one block has only the first.
@@ -106,6 +108,7 @@ enum WfInlMask
     WF_INL_CONSTANT, // an integer or a function's address
     WF_INL_ADDRESS,  // the latter
     WF_INL_OBJECT,   // an object in the frame
+    // Made once something is known of a row:
     WF_INL_SHARED,   // an operation that folds, a branch or a home's write in another block uses them
     WF_INL_PINNED,   // a two-way phi's operands, which its predecessors must have
     WF_INL_MASKS,
@@ -116,15 +119,20 @@ typedef struct WfInlFn WfInlFn;
 struct WfInlFn
 {
     uint32_t func;    // its finished rows in the module, or UINT32_MAX
-    uint32_t masks;   // of its rows (enum WfInlMask), in WfInline.masks
+    uint32_t masks;   // of its rows (enum WfInlMask), in WfInline.masks, and behind them its ways (wf_inl_note_ways)
+    uint32_t returning; // WfInlBody's two for a body of which nothing is known
+    uint32_t tail;
     uint32_t lists;   // its vectors made of lanes, in WfInline.lists
     uint32_t list_count;
     uint32_t through; // how many calls through a pointer it has
     uint32_t objects; // and in the frame, the one for its value included
     uint32_t bytes;   // of the frame that they take
     uint32_t uses;    // the calls of it by its name that the unit has
+    uint32_t calls;   // the functions of the unit that it calls by their names, in WfInline.calls
+    uint32_t call_count;
+    uint64_t joined;  // the parameters that a two-way phi has as an operand, and the last bit for those behind the first 63
+    uint16_t flags;   // enum WfInlFlag
     uint8_t state;    // enum WfInlState
-    uint8_t flags;    // enum WfInlFlag
 };
 
 // A vector that B1 made of lanes, which are rows, by the rows [first, end).
@@ -162,7 +170,7 @@ struct WfInlAhead
     uint32_t* into;        // how many ways lead into each
     uint64_t* known;       // the rows with one value whenever they run, and of these the addresses of functions and places in the frame
     uint64_t* address;
-    uint64_t* values;      // the value of each, the function's symbol, or BUSTER_WF_INL_PLACE and the place
+    uint64_t* values;      // the value of each, the function's symbol, or BUSTER_WF_INL_PLACE and the place. NULL if only constants are known
     uint64_t* home_known;  // the same for the homes at each block's beginning: WORDS masks and LANES values a block
     uint64_t* home_address;
     uint64_t* home_values;
@@ -204,6 +212,7 @@ struct WfInlBody
     const WfInlList* lists_end;
     // For several blocks
     uint32_t* homes;         // the variable that each home is, or UINT32_MAX
+    uint32_t* params;        // the caller's variable that each parameter is read from in every block, or UINT32_MAX. NULL if none is
     uint32_t* writes;        // the values that a block's end gives the homes
     uint64_t* often;         // the homes that are written more than once
     uint32_t* held;          // what the map has only for the caller's current block
@@ -218,8 +227,7 @@ struct WfInlBody
     WfInlAhead ahead;
 };
 
-// An object in the frame of the function that is being lowered, which bodies can use one after the other. VALUE is the row of the call's
-// aggregate that may still be read from it, or BUSTER_WF_IR_VAL_NONE.
+// An object in the frame of the function that is being lowered, which bodies can use one after the other.
 typedef struct WfInlObject WfInlObject;
 struct WfInlObject
 {
@@ -244,7 +252,7 @@ typedef struct WfInline WfInline;
 struct WfInline
 {
     WfOptIrArena arena;
-    WfInlFn* fns;  // NULL where no function of the unit is always_inline
+    WfInlFn* fns;  // NULL where no function of the unit may go into others
     uint32_t last; // the function that was lowered last
     WfInlRoom needs; // the one being lowered
     const WfInlRule* rule; // NULL where ordinary functions stay calls
@@ -257,6 +265,9 @@ struct WfInline
     uint32_t* lanes;
     uint32_t lane_count;
     uint32_t lane_cap;
+    uint32_t* calls;     // functions, by their index in FNS
+    uint32_t call_used;
+    uint32_t call_cap;
     uint32_t* fn_of_sym; // by a symbol of the module, its function in FNS plus one, once that goes into its callers
     WfInlBody* bodies;   // those that are being copied, and room for their tables
     uint64_t* room;
@@ -5217,7 +5228,7 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
 static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret);
 static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty);
 
-BUSTER_WF_OPT_B1_COLD_OZ
+BUSTER_WF_OPT_B1_WARM
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
     WfB1Val res = wf_b1_v_none();

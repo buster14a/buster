@@ -290,6 +290,20 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
     }
 }
 
+// Checks FN if it hasn't been. It may be lowered for its callers before its own code, or left without any and needed after all.
+static void wf_opt_codegen_check_once(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    const bool listed = fn->name_id < cg->referred_cap;
+    if (!listed || cg->referred[fn->name_id] != WF_OPT_REFERRED_CHECKED)
+    {
+        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+    }
+    if (listed)
+    {
+        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+    }
+}
+
 // Checks FN, a static or inline function that no code in the object refers to, where -O0's code of another one did and so
 // would have had it lowered. False when it did not, or FN has been checked.
 static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
@@ -297,8 +311,7 @@ static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfO
     const bool left = cg->ready && fn->name_id < cg->referred_cap && cg->referred[fn->name_id] == WF_OPT_REFERRED_TO;
     if (left)
     {
-        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        wf_opt_codegen_check_once(cg, eng, fn, own_kind, own_data);
     }
     return left;
 }
@@ -313,19 +326,13 @@ struct WfOptCheck
     uint32_t* own_data;
 };
 
-// Checks function FI before it is lowered for its callers. Its check comes once: not again for its own code, nor because a
-// caller's -O0 code refers to it.
+// Checks function FI before it is lowered for its callers.
 static void wf_opt_codegen_check_callee(void* data, uint32_t fi)
 {
     const WfOptCheck* const c = (const WfOptCheck*)data;
-    const WfOptFnDesc* const fn = &c->eng->opt->store.fns[fi];
-    wf_opt_codegen_check(c->cg, c->eng, fn, c->own_kind, c->own_data);
+    wf_opt_codegen_check_once(c->cg, c->eng, &c->eng->opt->store.fns[fi], c->own_kind, c->own_data);
     c->eng->tile->kind = c->own_kind;
     c->eng->tile->data = c->own_data;
-    if (fn->name_id < c->cg->referred_cap)
-    {
-        c->cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -798,10 +805,7 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
     {
         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
         const bool inlines = cg->mc.inl.fns != NULL;
-        if (!inlines || cg->mc.inl.fns[fi].state == WF_INL_NEW)
-        {
-            wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
-        }
+        wf_opt_codegen_check_once(cg, eng, fn, own_kind, own_data);
         // B1 writes parameters into the tile, which may still be a body in the store.
         eng->tile->kind = own_kind;
         eng->tile->data = own_data;
@@ -835,10 +839,5 @@ static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* f
     const char* why = NULL;
     bool waits = (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
                  wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
-    waits = waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
-    if (waits && fn->name_id < cg->referred_cap)
-    {
-        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-    }
-    return waits;
+    return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }
