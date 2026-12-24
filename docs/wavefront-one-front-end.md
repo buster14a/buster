@@ -259,7 +259,7 @@ stored as tokens. In `struct B* next;` the tag `B` may get its body later. If no
 later one is meant (`wf_opt_later_tag_cold`).
 
 **The check:** a build that compares what each identifier of each body means when the body is stored and when it is
-read. None of 2,571,630 differs, over SQLite, Lua, c-testsuite, the fixtures and the RAD Debugger. Without the log
+read. None of 1,305,982 differs, over SQLite, Lua, c-testsuite, the fixtures and the RAD Debugger. Without the log
 399 did. The `names` suite has 91 programs, and `orderfuzz.py` in [the prototype's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-reader-prototype-6089-2026-12-24)
 shuffles declarations.
