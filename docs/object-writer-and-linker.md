@@ -1592,7 +1592,10 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   %ax`, the immediate TPOFF for a symbol and 0 for the others; a shared library
   refuses the last and writes a symbol-less
   `R_X86_64_TLSDESC` with addend 0 for `_TLS_MODULE_BASE_` (a local hidden
-  TLS symbol at the TLS segment's start), and names a dynamic symbol.
+  TLS symbol at the TLS segment's start), or with the offset of a symbol of its
+  own that nothing preempts, and names a dynamic symbol. `TLSGD` accesses
+  relax in an executable whether or not a descriptor of its keeps its pair, and
+  a symbol that both dialects reach in a shared library has a pair for each.
 - **Position-dependent executables' canonical PLT entries.** An imported
   function that a `PC32`, `PC64`, `ABS32`, `ABS32S` or non-writable `ABS64`
   fixup reaches gets a PLT stub and is exported in `.gnu.hash` as an undefined

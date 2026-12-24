@@ -35,7 +35,8 @@ struct ExecutablePatch
     // GOT-mediated fixups that can reach them; null when no symbol is far.
     const uint64_t* far_addresses;
     const uint32_t* got_slots;
-    // A shared library's TLSGD pairs, indexed by symbol independently of initial-exec slots; null otherwise.
+    // The TLS pairs' slots (executable_pair_slot), by symbol and independently of initial-exec slots: a shared library's,
+    // and a dynamic executable's for the descriptors that don't relax; null without pairs.
     const uint32_t* tlsgd_slots;
     uint64_t tlsld_slot;
     uint64_t tls_block;
@@ -64,6 +65,17 @@ struct ExecutablePatch
     // Whether every fixup goes through executable_patch_other, which checks each value's range.
     bool checked;
 };
+
+// A symbol that TLSGD and TLSDESC accesses both reach has two pairs, one after the other: the first is __tls_get_addr's,
+// the second the descriptor's. Its slot has this bit.
+#define BUSTER_EXECUTABLE_PAIR_BOTH (1u << 31)
+
+// The first slot of the pair that an access of `kind` reads, from its symbol's ExecutablePatch.tlsgd_slots.
+static uint64_t executable_pair_slot(uint32_t slot, uint8_t kind)
+{
+    const bool second = (slot & BUSTER_EXECUTABLE_PAIR_BOTH) != 0 && kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC;
+    return (uint64_t)(slot & ~BUSTER_EXECUTABLE_PAIR_BOTH) + (second ? 2 : 0);
+}
 
 // S + A - P into each 4-byte field of fixups [begin, end) of an atom at image offset `address` whose bytes are `bytes`,
 // taking every fixup as CALL or PC32.
@@ -351,7 +363,7 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
         case BUSTER_LINK_FIXUP_GOTPC32_TLSDESC:
             // A relaxed descriptor's immediate is its symbol's thread-pointer offset or the module base's 0.
             value = tlsdesc_relaxing ? (uint64_t)patch.reference[target]
-                    : patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : patch.tlsgd_slots[target]) +
+                    : patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : executable_pair_slot(patch.tlsgd_slots[target], kind)) +
                                                    (uint64_t)addend - (uint64_t)place
                                              : 0;
             break;
@@ -365,8 +377,9 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
             width = 0;
             break;
     }
-    // A TLS access's relaxation, and its call, which writes nothing (the access did).
-    const bool tls_access = patch.tlsgd_slots == 0 && (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD);
+    // A TLS access's relaxation, and its call, which writes nothing (the access did): in every executable, whose pairs
+    // are only its descriptors'.
+    const bool tls_access = (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD) && (patch.tlsgd_slots == 0 || patch.imports != 0);
     const bool relaxed_call = !tls_access && patch.relaxed != 0 && target == patch.relaxed && executable_relaxed_call(&patch, begin, fixup);
     width = tls_access || relaxed_call ? 0 : width;
     const bool sequence = tls_access ? executable_relax_tls(&patch, bytes, address, begin, end, fixup) : relaxed_call;
@@ -3971,13 +3984,14 @@ struct ExecutableShared
     // targets of the loads and calls that may relax are each lane's bitset of candidates (relax_marks), which the
     // reduction marks but for the relaxable ones.
     uint64_t* got_marks;
-    // Shared libraries only: each lane marks TLSGD targets, then the word reduction merges row 0. The layout
-    // expands these marks into tlsgd_slots (symbols.count uint32_t values, zero for unmarked symbols). Pairs follow
-    // ordinary GOT slots in symbol order; a single TLSLD pair follows them. No fixup or symbol is reordered, each
-    // lane owns complete words, and the arrays live until executable_write returns. Masked tails use logical counts.
+    // Each lane marks a shared library's TLSGD targets, then the word reduction merges row 0. The layout
+    // expands these marks and the next ones into tlsgd_slots (symbols.count uint32_t values, zero for unmarked symbols).
+    // Pairs follow ordinary GOT slots in symbol order; a single TLSLD pair follows them. No fixup or symbol is reordered,
+    // each lane owns complete words, and the arrays live until executable_write returns. Masked tails use logical counts.
     uint64_t* tlsgd_marks;
-    // The tlsgd-marked symbols a GOTPC32_TLSDESC fixup reaches (#4944): their pairs take one R_X86_64_TLSDESC
-    // relocation each, where a TLSGD pair takes its DTPMOD64 (and TPOFF64 for an import).
+    // The targets of the GOTPC32_TLSDESC fixups that don't relax (#4944), a dynamic executable's too: their pairs take
+    // one R_X86_64_TLSDESC relocation each, where a TLSGD pair takes its DTPMOD64 (and DTPOFF64 for a dynamic symbol). A
+    // symbol in both has two pairs (BUSTER_EXECUTABLE_PAIR_BOTH).
     uint64_t* tlsdesc_marks;
     uint32_t* tlsgd_slots;
     // Each atom's new id, by its old one, where executable_bound_sections reordered the atoms, or null.
@@ -6454,11 +6468,8 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             {
                 const FixupId at = group + (FixupId)__builtin_ctzll(left);
                 const SymbolId target = fixups->target[at];
-                tlsgd_marks[target / 64] |= 1ull << (target % 64);
-                if ((fixups->kind[at] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
-                {
-                    tlsdesc_marks[target / 64] |= 1ull << (target % 64);
-                }
+                uint64_t* row = (fixups->kind[at] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC ? tlsdesc_marks : tlsgd_marks;
+                row[target / 64] |= 1ull << (target % 64);
                 // A hidden undefined weak TLS symbol has neither an image module nor a dynamic lookup. Giving it
                 // this image's module pair would turn an absent definition into an unrelated TLS address. The
                 // linker's module base (#5579) is neither dynamic nor absent.
@@ -6474,26 +6485,15 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         }
         if (shared->tlsgd_marks != 0 && shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED)
         {
-            // A dynamic executable's descriptor pairs (#4944), marked as a shared library's TLSGD pairs are:
-            // unrelaxed, through the loader's resolver.
-            const uint64_t gd = valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSGD)) |
-                                         _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)));
-            for (uint64_t left = gd; left != 0; left &= left - 1)
+            // A dynamic executable's descriptor pairs (#4944), marked as a shared library's are: unrelaxed, through the
+            // loader's resolver. Its TLSGD accesses have none: they relax, as in a link without a descriptor.
+            const uint64_t descriptors = valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32_TLSDESC));
+            for (uint64_t left = descriptors; left != 0; left &= left - 1)
             {
-                const FixupId at = group + (FixupId)__builtin_ctzll(left);
-                const SymbolId target = fixups->target[at];
-                const uint8_t at_kind = fixups->kind[at] & BUSTER_LINK_FIXUP_KIND;
-                if (at_kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && executable_tlsdesc_relaxes(shared, target))
-                {
-                    continue;
-                }
-                tlsgd_marks[target / 64] |= 1ull << (target % 64);
-                if (at_kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
-                {
-                    tlsdesc_marks[target / 64] |= 1ull << (target % 64);
-                }
+                const SymbolId target = fixups->target[group + (FixupId)__builtin_ctzll(left)];
+                tlsdesc_marks[target / 64] |= executable_tlsdesc_relaxes(shared, target) ? 0 : 1ull << (target % 64);
             }
-            pie_direct &= ~gd;
+            pie_direct &= ~descriptors;
         }
         // A TLSDESC access with no descriptor pairs relaxes to local-exec in a static executable, and otherwise (a
         // static image without a relocator that processes R_X86_64_TLSDESC) is refused here so the relocation walk
@@ -6718,11 +6718,11 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
         {
             shared->tlsgd_marks[word] = gd;
             shared->tlsdesc_marks[word] = tlsdesc;
-            const uint64_t pairs = (uint64_t)__builtin_popcountll(gd);
+            const uint64_t pairs = (uint64_t)__builtin_popcountll(gd) + (uint64_t)__builtin_popcountll(tlsdesc);
             const uint64_t symbolic_gd = executable_slots_of_class(link, shared, word, gd, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC);
             tlsgd_pairs += pairs;
-            // A TLSDESC pair takes one relocation; a TLSGD pair its DTPMOD64 and, for an import, TPOFF64 (#4944).
-            tlsgd_relocations += pairs + (uint64_t)__builtin_popcountll(symbolic_gd & ~tlsdesc);
+            // A TLSDESC pair takes one relocation; a TLSGD pair its DTPMOD64 and, for a dynamic symbol, DTPOFF64 (#4944).
+            tlsgd_relocations += pairs + (uint64_t)__builtin_popcountll(symbolic_gd);
         }
         count += (uint64_t)__builtin_popcountll(marks);
         if (stubbed)
@@ -7705,7 +7705,8 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
         // expanded into the marked lanes.
         const uint64_t first = 64 * word;
         const uint64_t marks = shared->got_marks[word];
-        const uint64_t gd_marks = shared->tlsgd_marks != 0 ? shared->tlsgd_marks[word] : 0;
+        const uint64_t gd_marks = shared->tlsgd_marks != 0 ? shared->tlsgd_marks[word] | shared->tlsdesc_marks[word] : 0;
+        const uint64_t both_marks = shared->tlsgd_marks != 0 ? shared->tlsgd_marks[word] & shared->tlsdesc_marks[word] : 0;
         for (uint32_t part = 0; part < 4; part += 1)
         {
             const uint64_t from = first + 16 * part;
@@ -7721,6 +7722,17 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
                 _mm512_mask_storeu_epi32(shared->tlsgd_slots + from, valid, pairs);
                 gd_slot += 2 * (uint32_t)__builtin_popcount(gd_marked);
             }
+        }
+        // A symbol with both pairs, which few links have: its own second one moves the word's later ones on.
+        for (uint64_t left = both_marks; left != 0; left &= left - 1)
+        {
+            const uint32_t bit = (uint32_t)__builtin_ctzll(left);
+            shared->tlsgd_slots[first + bit] |= BUSTER_EXECUTABLE_PAIR_BOTH;
+            for (uint64_t later = gd_marks & ~_bzhi_u64(~0ull, bit + 1); later != 0; later &= later - 1)
+            {
+                shared->tlsgd_slots[first + (uint64_t)__builtin_ctzll(later)] += 2;
+            }
+            gd_slot += 2;
         }
         // The symbols that have stubs, which their stubs stand for; and in an executable that takes IFUNCs, an IFUNC whose
         // stub only calls reach reads the stub's slot through the GOT (executable_reduce_got), its stub's place among the
@@ -8717,23 +8729,32 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
             };
             got_tpoff += 1;
         }
-        for (uint64_t left = shared->tlsgd_marks != 0 ? shared->tlsgd_marks[word] : 0; left != 0; left &= left - 1)
+        const uint64_t descriptors = shared->tlsdesc_marks != 0 ? shared->tlsdesc_marks[word] : 0;
+        const uint64_t general = shared->tlsgd_marks != 0 ? shared->tlsgd_marks[word] : 0;
+        for (uint64_t left = general | descriptors; left != 0; left &= left - 1)
         {
-            const SymbolId symbol = (SymbolId)(word * 64 + (uint64_t)__builtin_ctzll(left));
+            const uint32_t bit = (uint32_t)__builtin_ctzll(left);
+            const SymbolId symbol = (SymbolId)(word * 64 + bit);
             const bool symbolic = executable_bit(shared->dynamic_bits, symbol);
-            const uint64_t slot = shared->tlsgd_slots[symbol];
             const uint32_t index = symbolic ? symbols->dynamic_index[symbol] : 0;
-            if (shared->tlsdesc_marks != 0 && (shared->tlsdesc_marks[word] >> (symbol % 64) & 1) != 0)
+            // The offset in the TLS segment of a symbol that the loader doesn't look up; the module base's is 0.
+            const uint64_t offset = !symbolic && symbols->atom[symbol] != 0 ? (uint64_t)((int64_t)(int32_t)symbols->reference[symbol] + (int64_t)layout->tls_block) : 0;
+            if ((descriptors >> bit & 1) != 0)
             {
-                // A TLSDESC pair takes one R_X86_64_TLSDESC relocation, as GNU ld writes it (#4944).
+                // A TLSDESC pair takes one R_X86_64_TLSDESC relocation, as GNU ld and lld write it (#4944), whose
+                // addend is that offset.
                 rela[got_tlsgd] = (Elf64_Rela){
-                    .r_offset = got + 8 * slot,
+                    .r_offset = got + 8 * executable_pair_slot(shared->tlsgd_slots[symbol], BUSTER_LINK_FIXUP_GOTPC32_TLSDESC),
                     .r_info = ELF64_R_INFO(index, R_X86_64_TLSDESC),
-                    .r_addend = 0,
+                    .r_addend = (int64_t)offset,
                 };
                 got_tlsgd += 1;
+            }
+            if ((general >> bit & 1) == 0)
+            {
                 continue;
             }
+            const uint64_t slot = executable_pair_slot(shared->tlsgd_slots[symbol], BUSTER_LINK_FIXUP_TLSGD);
             rela[got_tlsgd] = (Elf64_Rela){
                 .r_offset = got + 8 * slot,
                 .r_info = ELF64_R_INFO(index, R_X86_64_DTPMOD64),
@@ -8751,7 +8772,6 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
             }
             else
             {
-                const uint64_t offset = (uint64_t)((int64_t)(int32_t)symbols->reference[symbol] + (int64_t)layout->tls_block);
                 memcpy(shared->got + 8 * (slot + 1), &offset, sizeof(offset));
             }
         }
