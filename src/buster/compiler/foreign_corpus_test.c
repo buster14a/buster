@@ -1323,8 +1323,10 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
         char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 80];
         snprintf(output, sizeof(output), "%s/%s.%s", base, name, corpus->linkers[l]);
         snprintf(log, sizeof(log), "%s.link", output);
+        // Only lld's --trace is evidence of what it loaded, and wild takes the option for one with a value.
+        const bool lld = strstr(corpus->linkers[l], "lld") != 0;
         char* arguments[] = {
-            (char*)corpus->linkers[l], response, (char*)"--trace", (char*)"-o", output, 0,
+            (char*)corpus->linkers[l], response, (char*)"-o", output, lld ? (char*)"--trace" : 0, 0,
         };
         const bool linked = foreign_corpus_link_in(folder, arguments, log);
         // A reference that can't link it is no fault of link-foreign's, but then nothing was compared with it.
@@ -1334,19 +1336,23 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
             char trace[BUSTER_FOREIGN_TEST_PATH_BYTES + 112];
             snprintf(trace, sizeof(trace), "%s.out", log);
             const String8 file = foreign_corpus_map(output);
-            ForeignCorpusLoaded files = foreign_corpus_loaded(trace, folder, arena);
+            ForeignCorpusLoaded files = lld ? foreign_corpus_loaded(trace, folder, arena) : (ForeignCorpusLoaded){ 0 };
             foreign_corpus_line(folder, &files, arena);
-            files.wraps_defined = strstr(corpus->linkers[l], "lld") != 0;
+            // lld's, and those of the linkers made from it, auld and bald.
+            const bool redirects = lld || strcmp(corpus->linkers[l], "auld") == 0 || strcmp(corpus->linkers[l], "bald") == 0;
+            files.wraps_defined = redirects;
+            our_files.wraps_defined = redirects;
             const DynamicTestImage theirs = foreign_corpus_image(file);
             // Each linker's garbage collection keeps what it takes for reachable, and mold's differs from lld's: lld's output
             // is the one that is compared symbol by symbol, and every one's contents are checked.
-            if (strstr(corpus->linkers[l], "lld") != 0)
+            if (lld)
             {
                 foreign_corpus_compare(corpus, &image, &our_files, file, &files, corpus->linkers[l], name);
             }
+            // The others are checked against link-foreign's files.
             if (theirs.valid)
             {
-                foreign_corpus_expect_contents(corpus, &theirs, strstr(corpus->linkers[l], "mold") != 0 ? &our_files : &files, corpus->linkers[l], name);
+                foreign_corpus_expect_contents(corpus, &theirs, lld ? &files : &our_files, corpus->linkers[l], name);
             }
             foreign_corpus_unmap(file);
         }

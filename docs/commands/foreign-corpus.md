@@ -108,8 +108,8 @@ each reference linker, then compared and checked as above. Outputs may have any
 size and lie on a disk: a `--directory` in memory is refused. They are deleted
 after their link, but with `--keep`. The corpus runs a suite of one link of its own.
 
-- lld's output is compared symbol by symbol. mold's gets the contents check alone,
-  since its garbage collection keeps other sections.
+- lld's output is compared symbol by symbol. Every other linker's gets the contents check alone,
+  since their garbage collection keeps other sections.
 - A link with `-s` is made once more without it, and has to have the same code.
 - `--wrap` in the response file is heeded. lld also redirects an object's references
   to its own definitions, unlike GNU ld, mold and `buster-ld`.
