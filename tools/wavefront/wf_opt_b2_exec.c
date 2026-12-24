@@ -1841,6 +1841,10 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
         printf("[exec] faults: %llu runs (%.0f ms)\n", (unsigned long long)f.runs, (double)(b2x_now_ns() - t1) / 1e6);
     }
     const bool covers = !ok || covered == NULL || b2x_covers(shapes, covered);
+    if (ok && t.counts[B2X_MATCH] != s->gen.count)
+    {
+        fprintf(stderr, "[exec] FAIL: %u of %u functions match\n", t.counts[B2X_MATCH], s->gen.count);
+    }
     free(shapes);
-    return ok && finished && t.wrong == 0u && seen && covers;
+    return ok && finished && t.wrong == 0u && t.counts[B2X_MATCH] == s->gen.count && seen && covers;
 }

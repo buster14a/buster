@@ -4495,11 +4495,81 @@ static bool test_arena_dirty_top_and_reuse(void)
     return ok;
 }
 
+// The two tables of the text's reader (#6125). A name is one symbol wherever the text has it, before its definition too, and also where another
+// name begins with it. A value's number belongs to one function. Both tables start anew with each text, also behind one that is refused in
+// the middle of a function.
+static bool test_text_tables(void)
+{
+    enum
+    {
+        CHAIN = 60, // the module has room for 64 symbols, so the reader's table for 128, and many names want the same place in it
+        FUNCS = CHAIN + 2,
+        ROOM = 16384,
+    };
+    static const char refused[] = "fn @f7(i64) -> i64 [auto] {\nbb0:\n  %9:i64 = param 0\n  %700:i64 = iconst 1\n  %700:i64 = iconst 2\n  ret %700\n}\n";
+    char* const text = (char*)malloc(ROOM);
+    char* const first = (char*)malloc(ROOM);
+    char* const again = (char*)malloc(ROOM);
+    char err[256] = "no memory";
+    WfOptModule mod[2];
+    WfOptIrArena scratch;
+    size_t used = 0u;
+    size_t len[2] = { 0u, 0u };
+    const bool opened = text != NULL && first != NULL && again != NULL && wf_opt_mod_init_ex(&mod[0], UINT64_C(4) << 20, 64u, 64u, 256u, 4096u, 4096u, 64u) &&
+                        wf_opt_mod_init_ex(&mod[1], UINT64_C(4) << 20, 64u, 64u, 256u, 4096u, 4096u, 64u) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20);
+    for (uint32_t k = 0u; k < CHAIN && opened; k += 1u)
+    {
+        // Each adds its number, from 1 on, and calls the next one, which the text has not defined yet. The last one calls two whose names have the
+        // same place, and the second name is the beginning of the first.
+        used += (size_t)snprintf(text + used, ROOM - used, "fn @f%u(i64) -> i64 [auto] {\nbb0:\n  %%9:i64 = param 0\n  %%700:i64 = iconst %u\n  %%2:i64 = add %%9, %%700\n", k, k + 1u);
+        used += k + 1u < CHAIN ? (size_t)snprintf(text + used, ROOM - used, "  %%40:i64 = call @f%u(%%2)\n  ret %%40\n}\n", k + 1u)
+                               : (size_t)snprintf(text + used, ROOM - used, "  %%40:i64 = call @tail_406(%%2)\n  %%41:i64 = call @tail(%%40)\n  ret %%41\n}\n"
+                                                                            "fn @tail_406(i64) -> i64 [auto] {\nbb0:\n  %%41:i64 = param 0\n  %%2:i64 = iconst 1000\n  %%9:i64 = add %%41, %%2\n  ret %%9\n}\n"
+                                                                            "fn @tail(i64) -> i64 [auto] {\nbb0:\n  %%40:i64 = param 0\n  %%9:i64 = add %%40, %%40\n  ret %%9\n}\n");
+    }
+    bool ok = opened;
+    for (uint32_t turn = 0u; turn < 2u && ok; turn += 1u)
+    {
+        // The second time behind the refused text, in the module that had it.
+        WfOptInterpResult res;
+        const WfInterpVal arg = { .ty = WF_IR_TY_I64 };
+        memset(&res, 0, sizeof(res));
+        ok = wf_opt_parse_ir(text, used, &mod[0], err, sizeof(err)) && mod[0].sym_count == FUNCS && mod[0].func_count == FUNCS && wf_opt_verify_module(&scratch, &mod[0]).ok &&
+             wf_opt_interp_run(&mod[0], "f0", &arg, 1u, UINT64_C(100000), &res) && res.ret_u64 == 2u * (CHAIN * (CHAIN + 1u) / 2u + 1000u);
+        wf_opt_interp_result_destroy(&res);
+        // What is printed reads the same in a module that has read nothing, or this before.
+        ok = ok && wf_opt_print_ir(&mod[0], first, ROOM, &len[0]) && wf_opt_parse_ir(first, len[0], &mod[1], err, sizeof(err)) && wf_opt_print_ir(&mod[1], again, ROOM, &len[1]) &&
+             len[0] == len[1] && memcmp(first, again, len[0]) == 0;
+        ok = ok && !wf_opt_parse_ir(refused, sizeof(refused) - 1u, &mod[0], err, sizeof(err)) && strstr(err, "line 5: duplicate") != NULL;
+    }
+    const uint32_t syms = opened ? mod[0].sym_count : 0u;
+    const uint32_t funcs = opened ? mod[0].func_count : 0u;
+    if (opened)
+    {
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_mod_destroy(&mod[0]);
+        wf_opt_mod_destroy(&mod[1]);
+    }
+    free(text);
+    free(first);
+    free(again);
+    if (ok)
+    {
+        printf("  [text_tables] PASS (%u names, each used before its definition, the same value numbers in every function, again behind a refused text)\n", (uint32_t)FUNCS);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL [text_tables]: %u symbols and %u functions of %u, last message: %s\n", syms, funcs, (uint32_t)FUNCS, err);
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
     bool ok = true;
     ok = test_ir_roundtrip_and_binary() && ok;
+    ok = test_text_tables() && ok;
     ok = test_binary_version() && ok;
     ok = test_function_features() && ok;
     ok = test_opcode_row_consumers() && ok;
@@ -4521,7 +4591,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_arena_dirty_top_and_reuse() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 20 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 21 TEST GROUPS PASS ===\n");
     }
     else
     {

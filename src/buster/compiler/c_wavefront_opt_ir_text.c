@@ -1299,7 +1299,7 @@ static uint32_t* wf_ir_name_place(const WfIrLex* lx, const WfOptModule* mod, con
     {
         hash = (hash ^ (uint8_t)p[k]) * UINT64_C(0x100000001B3);
     }
-    uint32_t at = (uint32_t)(hash >> 32) & lx->name_mask;
+    uint32_t at = (uint32_t)(hash ^ (hash >> 32)) & lx->name_mask; // the last letters are in the low bits alone
     bool found = false;
     while (lx->names[at] != 0u && !found)
     {

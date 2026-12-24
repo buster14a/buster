@@ -1912,8 +1912,13 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
         printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
                n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
+        const uint32_t expected = again[B2N_TARGET_FULL] + again[B2N_TARGET_BASELINE] + again[B2N_TARGET_SWAPPED];
         int status = 0;
-        ok = finished && counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
+        ok = finished && counts[B2N_MATCHES] == expected && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
+        if (counts[B2N_MATCHES] != expected)
+        {
+            fprintf(stderr, "[exec] FAIL: %u of the %u codes that there are match\n", counts[B2N_MATCHES], expected);
+        }
         ok = b2n_check_refusals(n) && ok;
         ok = b2x_ended_well(features, &status) && ok;
         ok = (!faults || b2x_ended_well(planted, &status)) && ok;
