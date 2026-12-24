@@ -7411,8 +7411,8 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
 }
 
 // The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
-// is lowered, since that is what finds the errors in it and what knows a builtin's type, and the program jumps over its code.
-// That code keeps no relocation, and the object doesn't get the undefined symbols that only it named, as in clang.
+// is lowered, since that is what finds the errors in it and what knows a builtin's type, and then its code is taken back, with the
+// branches and relocations in it and the undefined symbols that only it named. Its labels may stay: only that code branches there.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
 {
@@ -7424,19 +7424,20 @@ static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_
     }
     else
     {
-        // The flushes put the relocations of the code before the argument in front of the marks, and its own behind them.
+        // The flushes put what the code before the argument has in front of the marks, and the argument's behind them.
         wf_encode_flush(eng);
         wf_drain_raw_relocs_cold(eng);
+        const uint32_t text = eng->text_used;
+        const uint32_t patches = eng->patch_count;
         const uint32_t relocs = eng->reloc_count;
         const uint32_t tls_relocs = eng->tls_reloc_count;
         const uint32_t syms = eng->sym_count;
         const uint32_t data_relocs = eng->data_reloc_count + eng->init_other.reloc_count;
-        const uint32_t lbl_after = eng->label_count++;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
         ty = wf_val_type(wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_after));
         wf_encode_flush(eng);
         wf_drain_raw_relocs_cold(eng);
+        eng->text_used = text;
+        eng->patch_count = patches;
         eng->reloc_count = relocs;
         eng->tls_reloc_count = tls_relocs;
         // A static object in the argument may refer to a symbol: then all of them stay.
