@@ -63,7 +63,8 @@ typedef enum DaemonRequestKind
 // What decides a client's link beside its arguments (#6312): its working directory and the two variables that GNU ld's
 // search for the DT_NEEDED names off the line reads (foreign_search_offline), empty for one that isn't set. A request has
 // them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL. Its umask, which the
-// output's mode follows, is in the request's header.
+// output's mode follows, is in the request's header, and so is which directory its working directory is: the path may lead
+// to another one for the daemon, or by the time that the daemon goes there.
 typedef enum DaemonClientString
 {
     DAEMON_CLIENT_DIRECTORY,
@@ -77,6 +78,8 @@ struct DaemonClient
 {
     // Each with a NUL after it.
     String8 strings[DAEMON_CLIENT_STRINGS];
+    uint64_t device;
+    uint64_t inode;
     uint32_t mask;
 };
 
@@ -88,6 +91,9 @@ struct DaemonWireRequest
     uint32_t argc;
     uint32_t payload_bytes;
     uint32_t mask;
+    uint32_t reserved;
+    uint64_t device;
+    uint64_t inode;
 };
 
 typedef struct DaemonWireResponse DaemonWireResponse;
@@ -225,7 +231,9 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
         }
         const uint32_t u_argc = argc > 0 ? (uint32_t)argc : 0u;
         // A client whose working directory has no path, as a deleted one, links by itself.
-        bool valid = (cwd != 0 || kind != DAEMON_REQ_LINK) && u_argc <= BUSTER_LD_MAX_ARGC && total_payload <= BUSTER_LD_MAX_PAYLOAD;
+        struct stat directory = { 0 };
+        const bool placed = cwd != 0 && stat(".", &directory) == 0;
+        bool valid = (placed || kind != DAEMON_REQ_LINK) && u_argc <= BUSTER_LD_MAX_ARGC && total_payload <= BUSTER_LD_MAX_PAYLOAD;
         for (uint32_t i = 0; valid && i < u_argc; i += 1)
         {
             const size_t alen = strlen(argv[i]);
@@ -250,6 +258,8 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
                     .argc = u_argc,
                     .payload_bytes = (uint32_t)total_payload,
                     .mask = (uint32_t)mask,
+                    .device = (uint64_t)directory.st_dev,
+                    .inode = (uint64_t)directory.st_ino,
                 };
                 memcpy(wire, &hdr, sizeof(hdr));
                 size_t cursor = sizeof(hdr);
@@ -1459,6 +1469,8 @@ static uint64_t daemon_compute_request_key(const DaemonClient* client, uint32_t 
         h = daemon_hash_bytes_fnv(client->strings[s].pointer, client->strings[s].length, h);
         h = daemon_hash_bytes_fnv("\xff", 1, h);
     }
+    h = daemon_hash_bytes_fnv(&client->device, sizeof(client->device), h);
+    h = daemon_hash_bytes_fnv(&client->inode, sizeof(client->inode), h);
     h = daemon_hash_bytes_fnv(&client->mask, sizeof(client->mask), h);
     for (uint32_t i = 0; i < argc; i += 1)
     {
@@ -1470,7 +1482,8 @@ static uint64_t daemon_compute_request_key(const DaemonClient* client, uint32_t 
 
 static bool daemon_entry_matches_key(const DaemonLinkEntry* entry, uint64_t key_hash, const DaemonClient* client, uint32_t argc, const String8* argv)
 {
-    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc && entry->client.mask == client->mask;
+    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc && entry->client.mask == client->mask &&
+                 entry->client.device == client->device && entry->client.inode == client->inode;
     for (uint32_t s = 0; match && s < DAEMON_CLIENT_STRINGS; s += 1)
     {
         match = daemon_same_string(entry->client.strings[s], client->strings[s]);
@@ -6745,21 +6758,25 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // Request Execution, Server Loop & Lifecycle
 // ---------------------------------------------------------------------------------------------------------------------
 
-// `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry, so the client runs the line itself, as it does where no daemon answers (#5844). The spelling alone decides, so
+// Goes to the client's working directory, for each request: a build directory that was deleted or moved and made again has the
+// path of the old one, in which the daemon would stay (#6312). False where the path doesn't lead the daemon to the
+// directory that the client is in: another took its place meanwhile, or the client sees other file systems.
+static bool daemon_enter(const DaemonClient* client)
+{
+    struct stat directory = { 0 };
+    return chdir(client->strings[DAEMON_CLIENT_DIRECTORY].pointer) == 0 && stat(".", &directory) == 0 && (uint64_t)directory.st_dev == client->device &&
+           (uint64_t)directory.st_ino == client->inode;
+}
+
+// `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
+// does where no daemon answers, and for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
+// carry (#5844). The spelling alone decides, so
 // that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
-    bool prep_valid = true;
-    const char* const req_cwd = client->strings[DAEMON_CLIENT_DIRECTORY].pointer;
-    // For each request, also at the path of the last one: a build directory that was deleted or moved and made again there is
-    // another directory, and the daemon would stay in the old one (#6312).
-    if (chdir(req_cwd) != 0)
-    {
-        fprintf(stderr, "link-foreign: cannot chdir to %s: %s\n", req_cwd, strerror(errno));
-        prep_valid = false;
-    }
+    bool prep_valid = daemon_enter(client);
+    *declined = !prep_valid;
     umask((mode_t)client->mask);
 
     // Build argv[0]="buster-ld" followed by normalized link args, then expand @response files safely.
@@ -6872,7 +6889,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
 
         char** persisted_argv = prep_ok ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, char*, (uint64_t)key_argc + 1) : 0;
         String8* persisted_key = prep_ok && key_argc != 0 ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, String8, key_argc) : 0;
-        DaemonClient persisted_client = { .mask = client->mask };
+        DaemonClient persisted_client = *client;
         prep_ok = prep_ok && persisted_argv != 0 && (key_argc == 0 || persisted_key != 0);
         if (prep_ok)
         {
@@ -7127,7 +7144,7 @@ static void daemon_serve_loop(DaemonState* daemon)
                 {
                     size_t cursor = 0;
                     bool parse_ok = true;
-                    DaemonClient asked_by = { .mask = req.mask };
+                    DaemonClient asked_by = { .device = req.device, .inode = req.inode, .mask = req.mask };
                     for (uint32_t s = 0; parse_ok && s < DAEMON_CLIENT_STRINGS; s += 1)
                     {
                         parse_ok = daemon_wire_take(payload, req.payload_bytes, &cursor, &asked_by.strings[s]);

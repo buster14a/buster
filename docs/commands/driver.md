@@ -71,17 +71,21 @@ that changed, or a place that has a file now, is a full link.
 
 **What a request has of its client**
 ([#6312](https://github.com/buster14a/buster/issues/6312)), beside the
-arguments (`DaemonClient`): its working directory, `LD_RUN_PATH` and
-`LD_LIBRARY_PATH`, which GNU ld's search for the names off the line reads, and
-its umask, for the output's mode. All are in the kept link's key. The daemon goes
-to the directory for each request, since a build directory that was made again has
-the path of the old one, and a client in a directory that is gone links by itself.
+arguments (`DaemonClient`): its working directory, by its path and its identity,
+`LD_RUN_PATH` and `LD_LIBRARY_PATH`, which GNU ld's search for the names off the
+line reads, and its umask, for the output's mode. All are in the kept link's key;
+a variable that isn't set is as good as an empty one. The daemon goes to the path
+for each request, since a build directory that was made again has the path of the
+old one. Where that isn't the client's directory (another took its place
+meanwhile, or the client runs in a container or namespace of its own), the
+request gets no answer, and the client links by itself, as one does whose
+directory is gone.
 A link that comes to read anything else of its process has to get it from there.
 Between links the daemon keeps the interpreter that it looked up on the host, for
 lines without `-dynamic-linker`, never one that a line gave. `buster-ld` and the
 thin client `buster-ldc` (`buster_ld_client.c`) each write the request: change
-both, and `BUSTER_LD_MAGIC` with them, so that a client and a daemon of two
-versions don't misread each other. The test runs these cases through both.
+both, and `BUSTER_LD_MAGIC` with them, so that a daemon of another version gives
+no answer. The test runs these cases through both.
 
 **Times that prove nothing.** Without the finer timestamps of Linux 6.13 and
 later (ext4, XFS, btrfs, tmpfs), the kernel stamps a change with its clock's

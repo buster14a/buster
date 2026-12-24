@@ -21,6 +21,9 @@ struct BldWireRequest
     uint32_t argc;
     uint32_t payload_bytes;
     uint32_t mask;
+    uint32_t reserved;
+    uint64_t device;
+    uint64_t inode;
 };
 
 typedef struct BldWireResponse BldWireResponse;
@@ -190,6 +193,11 @@ static const char* bld_getcwd(char* buf, size_t size)
     return cwd != 0 ? cwd : "";
 }
 
+static bool bld_stat(const char* path, struct stat* status)
+{
+    return stat(path, status) == 0;
+}
+
 // A process reads its umask by setting it.
 static uint32_t bld_umask(void)
 {
@@ -200,6 +208,7 @@ static uint32_t bld_umask(void)
 
 #else // Raw Linux x86-64 syscalls (-nostdlib)
 
+#include <sys/stat.h>
 #include <sys/syscall.h>
 
 #define BUSTER_BLD_AF_UNIX 1
@@ -430,6 +439,12 @@ static const char* bld_getcwd(char* buf, size_t size)
     return r > 0 && buf[0] == '/' ? buf : "";
 }
 
+// The kernel's struct stat is libc's on x86-64.
+static bool bld_stat(const char* path, struct stat* status)
+{
+    return bld_sys2(SYS_stat, (long)path, (long)status) == 0;
+}
+
 // A process reads its umask by setting it.
 static uint32_t bld_umask(void)
 {
@@ -542,7 +557,9 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
             uint64_t payload = strings_bytes;
             uint32_t fwd_argc = 0;
             // A client whose working directory has no path, as a deleted one, links by itself.
-            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD && (strings[0][0] != 0 || kind != 0);
+            struct stat directory = { 0 };
+            const bool placed = strings[0][0] != 0 && bld_stat(".", &directory);
+            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD && (placed || kind != 0);
             const int start_i = argc > 1 && bld_streq(argv[1], "link-foreign") ? 2 : 1;
             for (int i = start_i; ok && i < argc; i += 1)
             {
@@ -577,6 +594,8 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                     .argc = fwd_argc,
                     .payload_bytes = (uint32_t)payload,
                     .mask = bld_umask(),
+                    .device = (uint64_t)directory.st_dev,
+                    .inode = (uint64_t)directory.st_ino,
                 };
                 bld_copy(wire, &req, sizeof(req));
                 size_t cursor = sizeof(req);
