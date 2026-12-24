@@ -258,8 +258,14 @@ build/inventory check
 It also fails on what stands there unrun: a file in `tests/ci`, a test command
 of `build/compiler`, and a workflow that is only called. For the first two it
 reads the commands of the steps, the fixtures and the rows, and the sources of
-the programs that these run. Only a command, a compile call or an `#include`
-counts there, not a comment, a message or a longer name.
+the programs that these run. There a command counts, an `#include`, and a path
+in a call that compiles or opens it (`reach_literal` has the functions). A
+comment, a message or a longer name doesn't. A program that puts the path
+together needs a line of its own, `PROGRAM: FILE`.
+
+**It reads texts and traces nothing.** A step whose condition never holds, or a
+call that is never made, looks to it like any other. The results of a run are
+`qualification.c`'s part.
 
 ## Buster linked by buster (#5848)
 

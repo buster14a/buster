@@ -22,6 +22,8 @@
 #              WORKFLOW.yml JOB                       a job that calls another workflow
 #              ACTION/action.yml: STEP                a step of an action in .github/actions
 #              PATH: OPTION                           a tool and the option that runs it
+#              PROGRAM: FILE                          a program and a file of tests/ci that it runs or reads by a path that
+#                                                     it puts together, which `tools/ci/inventory.c` can't see by itself
 #
 # Issues name entries, not commands. When a command is renamed, replaced or deleted, its entry's `today` changes and the
 # name doesn't.
@@ -607,6 +609,7 @@ ci/vector-probe
   owner    ci
   today    hosted-correctness.yml draw-1: Probe this runner's CPU for the explicit vector target
   today    drawn.yml draw-1: Probe this runner's CPU for the explicit vector target
+  today    tests/ci/vector-draw.c: tests/ci/vector-probe.c
 
 ci/vector-kernels
   proves   A drawn item runs vector code on its CPU
@@ -808,6 +811,7 @@ ci/zen5-qualify
   proves   A bundle for the 9700X is qualified by its behaviour
   owner    ci
   today    9700x.yml glue fixture: zen5-qualify
+  today    tools/ci/zen5-qualify.c: tests/ci/zen5-bundle
 
 ci/native-linker
   proves   The linker's tests pass on the 9700X itself, before anything is timed there

@@ -13,8 +13,11 @@
 //   list at the file's end, which says that it checks nothing. A step that uses one of the actions below needs neither.
 // - A step has a name of its own in its job, and a form that this tool can read; it refuses any other.
 // - What stands there runs. A workflow that is only called has a caller. A file of tests/ci is reached from a workflow or a row:
-//   a command there, or in a program that is reached itself, compiles, runs or reads it. A row runs each test command of
-//   build/compiler. A comment, a message and a name that only contains the other one are no evidence.
+//   a command there, or in a program that is reached itself, compiles, runs or reads it (reach_literal has the functions that
+//   count), or a line of the inventory says which program does. A row runs each test command of build/compiler. A comment, a
+//   message and a name that only contains the other one are no evidence.
+//
+// It reads texts and traces nothing: a step whose condition never holds, or a call that is never made, looks like any other.
 //
 // Exit status: 0 when both agree, 1 when they don't, with a line for each difference, 2 on input that can't be read or a
 // wrong use.
@@ -903,6 +906,12 @@ static bool way_find(Facts* facts, const Way* way)
         kind = KIND_GATE;
         name = job;
     }
+    else if (slice_starts(name, "tests/ci/"))
+    {
+        // check_runs holds the program to it.
+        found = true;
+        name = (Slice){ 0 };
+    }
     else if (!slice_same(before, slice_of("correctness.tests")))
     {
         char path[PATH_MAX];
@@ -969,29 +978,52 @@ struct Reached
     bool read;
 };
 
+// A line of the inventory that says which program runs or reads a file by a path that it puts together.
+typedef struct Reference Reference;
+struct Reference
+{
+    const Way* way;
+    Slice program;
+    Slice file;
+    bool holds; // the program is reached, and has that path
+};
+
 typedef struct Reach Reach;
 struct Reach
 {
     Reached* files;
     size_t count;
     size_t capacity;
-    const char* directory; // of the source that is being read
+    Reference* references;
+    size_t reference_count;
+    size_t reference_capacity;
+    const Reached* source; // that is being read
 };
 
-// A literal reaches a file as a command that runs it, as an #include, or as a path that a function gets, but not one that
-// prints or compares.
+// A literal reaches a file as a command that one of these functions runs, as a path that one of them compiles or opens, or as
+// an #include. In any other call it may be anything, so there the inventory has to have a line for it.
 static void reach_literal(void* context, Literal literal)
 {
-    static const char* const others[] = { "printf", "fprintf", "puts", "fputs", "perror", "strcmp", "strncmp", "strstr", "memcmp" };
+    static const char* const running[] = { "system", "popen", "sh", "start_sh", "must_sh", "must_bash" };
+    static const char* const opening[] = { "compile", "compile_tool", "fopen", "open", "opendir", "test_read_file" };
     Reach* reach = context;
-    const bool command = memchr(literal.text.bytes, ' ', literal.text.length) != NULL;
-    const bool path = !command && literal.call.length != 0 && !is_word_of(literal.call, others, sizeof(others) / sizeof(others[0]));
+    const bool command = is_word_of(literal.call, running, sizeof(running) / sizeof(running[0]));
+    const bool path = is_word_of(literal.call, opening, sizeof(opening) / sizeof(opening[0]));
+    const size_t directory = (size_t)(strrchr(reach->source->path, '/') - reach->source->path) + 1;
     for (size_t i = 0; i < reach->count; i += 1)
     {
         Reached* file = reach->files + i;
-        const char* name = strrchr(file->path, '/') + 1;
-        const bool beside = literal.include && strncmp(file->path, reach->directory, strlen(reach->directory)) == 0 && slice_same(literal.text, slice_of(name));
-        file->reached = file->reached || beside || (path && word_is(literal.text, file->path)) || (command && slice_find(literal.text, file->path) != SIZE_MAX && shell_runs(literal.text, file->path));
+        const bool beside = literal.include && strncmp(file->path, reach->source->path, directory) == 0 && slice_same(literal.text, slice_of(file->path + directory));
+        file->reached = file->reached || beside || (path && word_is(literal.text, file->path)) || (command && shell_runs(literal.text, file->path));
+        for (size_t k = 0; k < reach->reference_count; k += 1)
+        {
+            Reference* reference = reach->references + k;
+            if (slice_same(reference->program, slice_of(reach->source->path)) && slice_same(reference->file, slice_of(file->path)) && word_is(literal.text, file->path))
+            {
+                reference->holds = true;
+                file->reached = true;
+            }
+        }
     }
 }
 
@@ -1032,10 +1064,21 @@ static void command_seen(void* context, Literal literal)
 
 // No test stands there unrun: each file of tests/ci is reached from a workflow or a row, each test command of build/compiler
 // has a row, and each workflow that is only called has a caller.
-static void check_runs(Facts* facts, Problems* problems)
+static void check_runs(Facts* facts, const Inventory* inventory, Problems* problems)
 {
     static const char* const directories[] = { "tests/ci", "tools/ci" };
     Reach reach = { 0 };
+    for (size_t i = 0; i < inventory->way_count; i += 1)
+    {
+        const Way* way = inventory->ways + i;
+        const size_t colon = slice_find(way->text, ": tests/ci/");
+        if (colon != SIZE_MAX)
+        {
+            reach.references = source_grow(reach.references, &reach.reference_capacity, reach.reference_count + 1, sizeof(Reference));
+            reach.references[reach.reference_count] = (Reference){ .way = way, .program = { .bytes = way->text.bytes, .length = colon }, .file = slice_from(way->text, colon + 2) };
+            reach.reference_count += 1;
+        }
+    }
     for (size_t d = 0; d < 2; d += 1)
     {
         char** names = directory_names(facts->root, directories[d], d == 0 ? "" : ".c");
@@ -1065,7 +1108,7 @@ static void check_runs(Facts* facts, Problems* problems)
             {
                 file->read = true;
                 more = true;
-                reach.directory = file->needed ? directories[0] : directories[1];
+                reach.source = file;
                 source_scan_c(facts_file(facts, file->path), reach_literal, &reach);
             }
         }
@@ -1074,11 +1117,23 @@ static void check_runs(Facts* facts, Problems* problems)
     {
         if (reach.files[i].needed && !reach.files[i].reached)
         {
-            problem(problems, "%s: nothing that a workflow or a row runs compiles, runs or reads it", reach.files[i].path);
+            problem(problems, "%s: this tool finds nothing that runs and that compiles, runs or reads it", reach.files[i].path);
         }
+    }
+    for (size_t i = 0; i < reach.reference_count; i += 1)
+    {
+        const Way* way = reach.references[i].way;
+        if (!reach.references[i].holds)
+        {
+            problem(problems, "line %zu: '%.*s', but that program doesn't run or doesn't have that path", way->line, (int)way->text.length, way->text.bytes);
+        }
+    }
+    for (size_t i = 0; i < reach.count; i += 1)
+    {
         free(reach.files[i].path);
     }
     free(reach.files);
+    free(reach.references);
     Commands commands = { .facts = facts, .problems = problems };
     source_scan_c(facts_file(facts, "src/buster/compiler/main.c"), command_seen, &commands);
 }
@@ -1163,7 +1218,7 @@ static void inventory_check(const char* root, Problems* problems, size_t counts[
         }
     }
     check_facts(&facts, problems);
-    check_runs(&facts, problems);
+    check_runs(&facts, &inventory, problems);
     for (size_t i = 0; i < count; i += 1)
     {
         check_called(&facts, slice_of(workflows[i]), texts[i], problems);
@@ -1228,7 +1283,7 @@ static bool self_test(void)
           "  today    correctness.tests: Link one\n  today    checks.yml one: Verify the link of ${{ matrix.y }}\n\n"
           "compiler/two\n  proves   it compiles\n  owner    build\n  today    wf_gates self: what is in it\n\n"
           "compiler/three\n  proves   it refuses\n  owner    runner\n  today    wf_gates --fixture diag\n  today    9700x.yml glue fixture: three\n\n"
-          "ci/four\n  proves   its tool runs\n  owner    ci\n  today    checks.yml own: Verify something in it\n  today    tools/ci/tool.c: --four\n  today    set-up/action.yml: Verify the tools\n\n"
+          "ci/four\n  proves   its tool runs\n  owner    ci\n  today    checks.yml own: Verify something in it\n  today    tools/ci/tool.c: --four\n  today    tools/ci/tool.c: tests/ci/data\n  today    set-up/action.yml: Verify the tools\n\n"
           "- checks.yml one: Verify the host\n- 9700x.yml glue: Run them\n- 9700x.yml call\n" },
         { "tools/ci/correctness.tests", "# rows\n== Link one [2 CPUs]\n# why\n\"$C\" test-one --all\n" },
         { "tools/wavefront/wf_gates.c", "static const X gates[] = {\n    { \"self\", wf_gate_self },\n};\n" },
@@ -1242,7 +1297,7 @@ static bool self_test(void)
           "  two:\n    steps: *steps\n  own:\n    name: A job of its own\n    steps:\n      - name: Verify something in it\n        run: ./something\n" },
         { ".github/actions/set-up/action.yml", "name: Set up\nruns:\n  using: composite\n  steps:\n    - name: Verify the tools\n      shell: bash\n      run: ./verify\n" },
         { "src/buster/compiler/main.c", "if (is(\"test-one\"))\n" },
-        { "tools/ci/tool.c", "if (strcmp(argv[1], \"--four\") == 0) compile(cc, \"tests/ci/data\");\n" },
+        { "tools/ci/tool.c", "if (strcmp(argv[1], \"--four\") == 0) join(path, \"%s/tests/ci/data/one\", root);\n" },
         { "tests/ci/three.c", "#include \"three.h\"\nint main(void) { return system(\"cc \" \"\\\"$root/tests/ci/helper.c\\\" -o helper\"); }\n" },
         { "tests/ci/three.h", "\n" },
         { "tests/ci/helper.c", "int main(void)\n" },
@@ -1295,21 +1350,28 @@ static bool self_test(void)
         { { ".github/workflows/new.yml", "on:\n  workflow_call:\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@1\n" }, "new.yml: no job calls this workflow" },
         // What runs: named by nothing, in a comment, in a message, in a longer name, as another directory's file, by a file that
         // doesn't run itself, or only printed; and in two forms that do run it.
-        { { "tests/ci/four.c", "int main(void)\n" }, "tests/ci/four.c: nothing that a workflow or a row runs" },
+        { { "tests/ci/four.c", "int main(void)\n" }, "tests/ci/four.c: this tool finds nothing" },
         { { "tests/ci/helper.c", "// tests/ci/four.c\n/* compile(\"tests/ci/four.c\") */\n" }, NULL },
-        { { "tests/ci/three.c", "#include \"three.h\"\n// cc tests/ci/helper.c\n" }, "tests/ci/helper.c: nothing" },
-        { { "tests/ci/three.c", "#include \"three.h\"\nfprintf(stderr, \"see tests/ci/helper.c\\n\");\nprintf(\"tests/ci/helper.c\");\n" }, "tests/ci/helper.c: nothing" },
-        { { "tests/ci/three.c", "#include \"three.h\"\ncompile(\"tests/ci/helper.cc\");\ncompile(\"tests/ci/my-helper.c\");\ncompile(\"tools/ci/helper.c\");\n" }, "tests/ci/helper.c: nothing" },
-        { { "tests/ci/three.c", "#include \"three.h\"\nsystem(\"echo tests/ci/helper.c\");\n" }, "tests/ci/helper.c: nothing" },
-        { { "tests/ci/three.c", "#include \"three.h\"\nstatic const char* files = \"tests/ci/helper.c\";\n" }, "tests/ci/helper.c: nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\n// cc tests/ci/helper.c\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\nfprintf(stderr, \"see tests/ci/helper.c\\n\");\nprintf(\"tests/ci/helper.c\");\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\ncompile(\"tests/ci/helper.cc\");\ncompile(\"tests/ci/my-helper.c\");\ncompile(\"tools/ci/helper.c\");\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\nsystem(\"echo tests/ci/helper.c\");\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\nstatic const char* files = \"tests/ci/helper.c\";\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\nprintf(\"cc tests/ci/helper.c -o helper\\n\");\n" }, "tests/ci/helper.c: this tool finds nothing" },
+        { { "tests/ci/three.c", "#include \"three.h\"\nremember(\"tests/ci/helper.c\", 1);\n" }, "tests/ci/helper.c: this tool finds nothing" },
         { { "tests/ci/three.c", "#include \"three.h\"\ncompile(\"tests/ci/helper.c\", out);\n" }, NULL },
         { { "tests/ci/three.c", "#include \"three.h\"\n#include \"helper.c\"\n" }, NULL },
-        { { "tools/ci/tool.c", "strcmp(a, \"--four\");\n" }, "tests/ci/data: nothing" },
+        // A line that says which program reads a file, and the program that doesn't have it, or only in a comment, or doesn't run.
+        { { "tools/ci/tool.c", "strcmp(a, \"--four\"); // tests/ci/data\n" }, "'tools/ci/tool.c: tests/ci/data', but that program doesn't run or doesn't have that path" },
+        { { ".github/workflows/checks.yml",
+            "on: [push]\njobs:\n  one:\n    steps:\n      - name: Verify the host\n        run: x\n      - name: \"Verify the link of ${{ matrix.y }}\"\n        run: x\n  own:\n    steps:\n"
+            "      - name: Verify something in it\n        run: x\n" },
+          "'tools/ci/tool.c: tests/ci/data', but that program doesn't run" },
         // Commands and options, the same way.
         { { "tools/ci/correctness.tests", "== Link one\nnothing\n" }, "test-one: no row" },
         { { "tools/ci/correctness.tests", "== Link one\n# \"$C\" test-one\necho test-one\n\"$C\" test-one-more\n\"$C\" my-test-one\n" }, "test-one: no row" },
         { { "src/buster/compiler/main.c", "if (is(\"test-one\")) // \"test-two\"\n" }, NULL },
-        { { "tools/ci/tool.c", "strcmp(a, \"--five\"); // --four\ncompile(cc, \"tests/ci/data/one\"); puts(\"--four\"); puts(\"[--four]\");\n" }, "names nothing that there is: 'tools/ci/tool.c: --four'" },
+        { { "tools/ci/tool.c", "strcmp(a, \"--five\"); // --four\njoin(\"tests/ci/data/one\"); puts(\"--four\"); puts(\"[--four]\");\n" }, "names nothing that there is: 'tools/ci/tool.c: --four'" },
         // The file itself.
         { { "tests/inventory.txt", "linker/one\n  proves   it links\n  owner    runner\n" }, "" },
         { { "tests/inventory.txt", "linker/one\n  proves   x\n  owner    nobody\n  today    wf_gates self\n" }, "" },
