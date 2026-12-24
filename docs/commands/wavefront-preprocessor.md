@@ -356,7 +356,8 @@ after expansion refuses it.
   isn't a constant such as `1e-5f`, becomes a `WF_TOK_NUMBER_HEAD`; the names behind it are interned with the rest of the
   tile, and then `wf_number_tails_cold` drops the pieces and gives the head its spelling. Every such number is invalid. The hot
   paths pay a test of one byte for each `0xHH` constant; the others already leave a number with a letter to the slow parser.
-  `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole).
+  `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole). A letter
+  in front of a quote is no prefix where it belongs to a number, as in `1.L"a"` (`wf_num_covers_cold`).
 
 `wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.

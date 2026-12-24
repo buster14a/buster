@@ -1044,6 +1044,8 @@ static const char* const cxx_spellings[] = {
     "2147483647", "2147483648", "4294967296", "0xffffffff", "0x80000000", "0x7fffffff", "0xffffffffffffffff", "18446744073709551615u", "9223372036854775807", "1l", "1ll", "1ul", "1llu", "0777", "0b101",
     // Numbers that a sign goes on, none of them a constant, and an addition.
     "0x1e+1", "0xE-1", "0x1e+", "0x1e+x.5", "1e+5e+5", "12_e+1", "0x1F_he-1", "0x1p+1e+1", "1.5e+x", ".5e-x", "0x1e++1", "0x1e->x", "0x1e +1", "0x1f+1", "x1e+1",
+    // Letters in front of a quote that belong to a number.
+    "1.L\"a\"", "1e+u\"a\"", "0x1e+R\"a\"", "1...u8\"a\"", "x.L\"a\"", "x1e+R\"(a)\"",
     // Operators.
     "::", ": :", ":::", "::::", ".*", ". *", "->*", "-> *", "->* *", "<=>", "<= >", "<=>=", "<=>>", "<=>>=", "...", "....", ". . .", "<::", "<::a", ">>", ">>=", ">>>",
     "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<==", ">>==", "<<<=", ">>>=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
@@ -1084,6 +1086,9 @@ static const uint32_t cxx_place_dialects[] = { CXX_DIALECT_GNU11, CXX_DIALECT_17
 
 // Appends a token, behind a blank where the one in front of it would make other tokens of it:
 //   - R"(a"b)" or 1'000 behind a word opens other literals.
+//   - A number's dot joins a literal's prefix to it. Then R"(a"b)" is no raw string, and its text holds signs and brackets that
+//     match nothing. An apostrophe there is a digit separator to clang, and starts a character constant to the engine
+//     (docs/commands/cxx.md). cxx_spellings has the joints that both read alike.
 //   - `<:`, `:>`, `<%`, `%>` and `%:` are digraphs, whose brackets and signs would match nothing.
 static void check_put_token(CheckText* out, const char* token)
 {
@@ -1091,7 +1096,7 @@ static void check_put_token(CheckText* out, const char* token)
     const char first = token[0];
     const bool literal = strpbrk(token, "\"'") != NULL && (check_word_char(first) || first == '"' || first == '\'');
     const bool digraph = strchr("<:%", last) != NULL && strchr(":%>", first) != NULL && last != first;
-    if ((check_word_char(last) && literal) || digraph)
+    if ((check_word_char(last) && literal) || (last == '.' && literal) || digraph)
     {
         check_put(out, " ", 1u);
     }

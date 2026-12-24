@@ -6129,13 +6129,13 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
         if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
         {
             dst[0] = c1;
-            result = 1u;
+            result = wf_num_covers_cold(src, (uint64_t)soff - 1u) ? 0u : 1u; // `1.L"a"`
         }
         else if (c1 == '8' && c2 == 'u' && !id3)
         {
             dst[0] = 'u';
             dst[1] = '8';
-            result = 2u;
+            result = wf_num_covers_cold(src, (uint64_t)soff - 2u) ? 0u : 2u;
         }
     }
     return result;

@@ -26,6 +26,9 @@ const char* const pn_text[] = {
     // Between other tokens.
     T((0x1e+1)), V(0x1e+1,), T(0x1e+1 0x1e-1), T([0x1e+1][1]), T(-0x1e+1), T(- 0x1e+1), T(+0x1e+1+), T(x 0x1e+1 y), T(1 0x1e+1),
     T(0x1e+1;0x1e+x;0x1e+1), T("s"0x1e+1"s"), T('c'0x1e+1 'c'), T(0x1e+1/**/0x1e+1), T({0x1e+1}),
+    // A letter in front of a quote belongs to the number that reaches it, and is no prefix.
+    T(1e+L"a"), T(1e+U'a'), T(1.L"a"), T(1.L'a'), T(1.5e-u8"a"), T(0x1e+u"a"), T(1..L"a"), T(1.x.L"a"), T(1L"a"), T(1e+x.L"a"), T(.5.L"a"), T(1...L"a"), T(5e+u8'b'),
+    T(x.L"a"), T(x1e+L"a"), T(1e +L"a"), T(...L"a"), T(x.5+L"a"), T(1e+ L"a"),
     // A splice joins one, and the token behind it keeps its place.
     T(0x1e\
 +1), T(0x1e+\

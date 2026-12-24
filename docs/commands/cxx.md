@@ -71,6 +71,8 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
 - `_Pragma("push_macro(...)")` is refused, and with it libc++, whose headers all use it.
 - A paste that makes `::`, `.*`, `->*` or `<=>` is refused.
 - A line splice inside a raw string's prefix, or directly beside a digit separator, isn't seen.
+- An apostrophe in a number is a digit separator only between a digit and a hexadecimal one. clang takes it for one before any letter
+  too, and behind a dot (`1.'5`, `1'x`), where the number is invalid.
 - `"a"b` is two tokens. The reader has to refuse it.
 
 ## The tape
@@ -104,7 +106,7 @@ A declaration that it can't read fails the unit, with the count and the first on
 clang -std=gnu17 -O2 -Isrc tools/wavefront/wf_cxx_check.c -o build/wf_cxx_check
 build/wf_cxx_check --self-test
 build/wf_cxx_check --facts build/buster-wf-cxx clang        # keywords, predefined macros and queries in 12 dialects
-build/wf_cxx_check --places build/buster-wf-cxx clang       # 258 spellings in every place a macro can put them, and #if
+build/wf_cxx_check --places build/buster-wf-cxx clang       # 264 spellings in every place a macro can put them, and #if
 build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed, with macro calls over lines
 build/wf_cxx_check --fixtures build/buster-wf-cxx clang tests/wavefront/cxx
 build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
