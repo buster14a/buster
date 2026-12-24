@@ -678,6 +678,10 @@ static bool b2_run_loop_order(bool quiet)
         "bb3:\n  %6:i32 = call @c()\n  br bb4\nbb4:\n  %7:i32 = call @c()\n  %8:i32 = iconst 0x0\n  %9:i1 = icmp ne %7, %8\n"
         "  cond_br %9, bb3, bb5\nbb5:\n  %10:i32 = call @c()\n  br bb1\nbb6:\n  ret\n}\n";
     static const uint32_t wanted[] = { 2u, 1u, 3u, 2u, 0u, 1u };
+    // The blocks of each in the order of its code, worked out by hand, a digit for each. Behind a loop's test comes what follows the
+    // loop, so that one that turns no time or is left at once falls through. K-RA's order is another in all but FOREVER and
+    // TWO_WAYS.
+    static const char* const layouts[] = { "013542", "01324", "0192457836", "01724365", "0123", "0162345" };
     const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
     char why[256] = "out of memory";
     B2xSuite s;
@@ -701,10 +705,20 @@ static bool b2_run_loop_order(bool quiet)
         ok = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[i], i, WF_B2_K_ALL, true, &out);
         const bool valid = ok && wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err);
         const bool together = valid && b2x_loops_together(&s.mod.funcs[i], &out, &header, &loops);
-        if (!ok || !together || !err.ok || loops != wanted[i])
+        const uint32_t blocks = (uint32_t)strlen(layouts[i]);
+        bool laid = valid && out.rpo_count == blocks;
+        bool same = laid;
+        for (uint32_t ri = 0u; ri < blocks && laid; ri += 1u)
+        {
+            laid = out.layout[ri] == (uint32_t)(layouts[i][ri] - '0');
+            same = same && out.layout[ri] == out.rpo_order[ri];
+        }
+        laid = laid && same == (i == 1u || i == 4u);
+        if (!ok || !together || !err.ok || loops != wanted[i] || !laid)
         {
             fprintf(stderr, "SELF-TEST FAIL [loop order]: function %u: %s (header bb%u, %u loops of %u)\n", i,
-                    !ok ? "B2 failed" : !err.ok ? err.msg : !together ? "a loop's blocks are apart" : "another number of loops", header, loops, wanted[i]);
+                    !ok ? "B2 failed" : !err.ok ? err.msg : !together ? "a loop's blocks are apart" : !laid ? "the code is laid out in another order" : "another number of loops",
+                    header, loops, wanted[i]);
             ok = false;
         }
     }
@@ -713,7 +727,7 @@ static bool b2_run_loop_order(bool quiet)
     wf_opt_mod_destroy(&s.mod);
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: the blocks of 9 loops are together, and a cycle with two entries is no loop\n");
+        printf("[SELF-TEST B2-SoA] PASS: the blocks of 9 loops are together, a cycle with two entries is no loop, and the code is laid out as before\n");
     }
     return ok;
 }

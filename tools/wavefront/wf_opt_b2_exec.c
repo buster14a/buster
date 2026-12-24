@@ -749,8 +749,56 @@ static bool b2x_loops_together(const WfOptFunc* fn, const WfOptB2FuncOut* out, u
     return ok;
 }
 
+// Whether a function with a cycle has its code in the order of a plain depth-first search, each block's successors first to last,
+// and not in the one with the loops together that K-RA numbers places in (#6298). In that one, a loop that turns no time would
+// be jumped over. *PLACE is the first that differs.
+static bool b2x_layout_searched(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* place)
+{
+    const uint32_t nb = fn->block_count;
+    const bool cycle = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 1u && fn->inst_count != 0u;
+    uint8_t* const seen = (uint8_t*)calloc((size_t)nb + 1u, 1u);
+    uint32_t* const path = (uint32_t*)malloc(((size_t)nb + 1u) * sizeof(uint32_t));
+    uint32_t* const next = (uint32_t*)calloc((size_t)nb + 1u, sizeof(uint32_t));
+    bool ok = seen != NULL && path != NULL && next != NULL;
+    uint32_t left = out->rpo_count;
+    uint32_t depth = ok && cycle ? 1u : 0u;
+    if (depth != 0u)
+    {
+        path[0] = 0u;
+        seen[0] = 1u;
+    }
+    // The last block of the path that has no successor left is the last of the layout that is still open.
+    while (depth != 0u && ok)
+    {
+        const uint32_t b = path[depth - 1u];
+        const WfOptBlock* const blk = &fn->blocks[b];
+        if (next[b] < blk->succ_count)
+        {
+            const uint32_t to = fn->succs[blk->succ_off + next[b]];
+            next[b] += 1u;
+            if (to < nb && seen[to] == 0u)
+            {
+                seen[to] = 1u;
+                path[depth] = to;
+                depth += 1u;
+            }
+        }
+        else
+        {
+            ok = left != 0u && out->layout[left - 1u] == b;
+            left -= left != 0u ? 1u : 0u;
+            *place = left;
+            depth -= 1u;
+        }
+    }
+    free(seen);
+    free(path);
+    free(next);
+    return ok && (!cycle || left == 0u);
+}
+
 // Whether B2's checker (#5834) accepts function FI's operations as they are in S, a planted fault included, and each loop's
-// blocks are together (#6298); ERR says why not.
+// blocks are together and the code is laid out as before that (#6298); ERR says why not.
 static bool b2x_accepted(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
 {
     const WfOptFunc* const fn = &s->mod.funcs[fi];
@@ -778,6 +826,11 @@ static bool b2x_accepted(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
         if (wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && !b2x_loops_together(fn, &out, &header, &loops))
         {
             wf_b2v_fail(err, fi, header, loops, "loop order", "the blocks of the loop at this header are apart");
+        }
+        uint32_t place = 0u;
+        if (err->ok && !b2x_layout_searched(fn, &out, &place))
+        {
+            wf_b2v_fail(err, fi, out.layout[place], place, "layout", "the code isn't laid out in the search's order");
         }
         (void)(err->ok && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err));
     }
