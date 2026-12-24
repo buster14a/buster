@@ -983,6 +983,44 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
     return ok;
 }
 
+BUSTER_WF_OPT_B1_COLD_OZ
+static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
+{
+    bool ok = false;
+    if (mod->arena.owned && mod->arena.raw_base != NULL && mod->arena_orig_cap >= arena_bytes)
+    {
+        const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
+        const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
+        const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
+        const uint32_t sym_cap = fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u;
+        const uint32_t func_cap = fn_cnt + 32u;
+        const uint32_t param_cap = param_tot + fn_cnt * 2u + 512u;
+        const uint32_t str_cap = eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u;
+        const uint32_t data_cap = eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u;
+        const uint32_t reloc_cap = eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u;
+        const WfOptIrArena saved_arena = mod->arena;
+        const size_t saved_orig_cap = mod->arena_orig_cap;
+        memset(mod, 0, sizeof(*mod));
+        mod->arena = saved_arena;
+        mod->arena_orig_cap = saved_orig_cap;
+        mod->arena.cap = saved_orig_cap;
+        wf_opt_ir_arena_reset(&mod->arena);
+        mod->sym_cap = sym_cap < 64u ? 64u : sym_cap;
+        mod->param_cap = param_cap < 256u ? 256u : param_cap;
+        mod->str_cap = str_cap < 4096u ? 4096u : str_cap;
+        mod->data_cap = data_cap < 4096u ? 4096u : data_cap;
+        mod->reloc_cap = reloc_cap < 64u ? 64u : reloc_cap;
+        mod->func_cap = func_cap < 64u ? 64u : func_cap;
+        ok = wf_opt_mod_setup_pools(mod);
+    }
+    else
+    {
+        wf_opt_mod_destroy(mod);
+        ok = wf_opt_mod_init_for_engine(mod, eng, arena_bytes, all);
+    }
+    return ok;
+}
+
 // Gives back the room of the function that was lowered last. Nothing reads its rows any more.
 static inline void wf_b1_drop_rows(WfB1ModuleCtx* mc)
 {
@@ -1040,6 +1078,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
             mc->map_arena.cap = d_cap;
             mc->map_arena.used = 0u;
             mc->map_arena.high_water = tail_dirty ? d_cap : 0u;
+            mc->map_arena.dirty_top = d_cap;
             mc->map_arena.generation = 1u;
             mc->map_arena.owned = false;
             st->tok_tail_dirty = true;
@@ -1065,6 +1104,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
             ssa->scratch.base = (uint8_t*)k_lo;
             ssa->scratch.cap = k_cap;
             ssa->scratch.high_water = tail_dirty ? k_cap : 0u;
+            ssa->scratch.dirty_top = k_cap;
             ssa->scratch.generation = 1u;
             ssa->scratch.owned = false;
             st->tok_tail_dirty = true;
@@ -1074,7 +1114,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
                                (mod->arena.cap - mod->arena.used) > total_need + (size_t)(UINT64_C(8) << 20);
     const size_t map_need = use_front_thp ? sparse_bytes : total_need;
     if (map_ready || wf_opt_ir_arena_init_sub_top(&mc->map_arena, &mod->arena, map_need, 64u) ||
-        wf_opt_ir_arena_init(&mc->map_arena, map_need))
+        wf_opt_ir_arena_init_ex(&mc->map_arena, map_need, false))
     {
         WfOptIrArena* const dense_ar = use_front_thp ? &mod->arena : &mc->map_arena;
         mc->ident_cap = icap;
