@@ -458,11 +458,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 From `-O1` on, a call of an `always_inline` function takes the function's body. `c_wavefront_opt_inline.c`, which B1's sink includes,
 has all of it. No other call is inlined yet. The next steps are in [#6090](https://github.com/buster14a/buster/issues/6090).
 
-- **What is inlined:** every body of one block, whatever its size. clang and GCC have no limit for these functions either. Where nothing
-  defines the function but inline (C17 6.7.4p7), a call has nothing to call, so there a body with loops, `switch`, `goto` and early returns
-  is inlined too. The tables hold bodies of up to 131,072 rows.
+- **What is inlined:** every body, whatever its size and whatever is in it: loops, `switch`, `goto`, early returns. clang and GCC have no
+  limit for these functions either. The tables hold bodies of up to 131,072 rows and 8,192 blocks, 64 of them in each other.
 - **What stays a call:**
-  - a function with several blocks that has a definition;
   - a function that is `noinline`, weak or variadic, returns twice or calls one that does, or calls itself. What returns twice says its
     declaration or its name, as clang has them, and the symbol keeps it (`BUSTER_WF_IR_SYM_RETURNS_TWICE`): in a caller of such a function
     B2 shares no spill slots either;
@@ -475,12 +473,26 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
 
   A caller that needs such a body takes `-O0`'s code, which [expands the call](wavefront-codegen.md#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)
   within its own limits.
-- **Several blocks, where there is a definition to call,** wait for #6090's third step. clang and GCC inline these as well. Without the
-  cleanup that they do afterwards, it would make RAD's `radlink` 36% larger, mostly its sorting, hashing and compression.
-- **Size:** four of RAD's five programs have 0.3% to 6.6% less code than with calls, and `radlink` has 1.0% more. An operation on 16 bytes
-  has one to four rows. Vectors of 32 bytes live in memory still ([#6125](https://github.com/buster14a/buster/issues/6125)), so
-  `_mm256_xor_si256` has 21. B1 reads and writes them 16 bytes at a time, and aligns their objects to more than that only where the
-  program can see the address (`wf_b1_vec_ident_align`): it would take five instructions for each object.
+- **Bodies with several blocks** are written for the compiler to tidy up, like RAD's sort, which gets the element's size and the comparison
+  as arguments. So before the copy, `wf_inl_look_ahead` follows what the call says through the body: constants, functions' addresses and
+  places in the frame.
+  - **What it leaves out:** a block that nothing leads to, and rows with one value, which are constants where they are used. A branch or
+    `switch` on a known value is a jump. A block with one way in goes on where the one before it ends, so a body with one way left is one
+    block and needs no variables.
+  - **Variables** are known at each block's entry, and where ways meet, eight at a time are compared. So a size that counts down stays
+    known: `while (n >= 64)` with 24 never runs. A block whose entry changes is looked at again. This ends, since a value only goes from
+    known to unknown. A body that needs more than about eight looks for each block is copied as if nothing were known.
+  - **A call through a pointer** that is one function's address is a call of the function, if the number and the types fit, and takes its
+    body where it is `always_inline`. The bodies being copied are a stack, and a function that is on it stays a call. One that is only
+    passed by name is lowered before its user as well (`wf_inl_prepare`'s second scan).
+  - **Objects in the frame** get a row each in the caller's entry, which reserves up to 256: the back end leaves out unused ones one by one.
+  - **`?:` on a constant** has the value of one arm in B1, so what RAD chooses by a size is known (`wf_sink_end_dead_arm`).
+- **Size:** RAD's `radlink` has 39% more code than with calls. Half of that is its 44 sorts, each of which is now one for its own type, as
+  with clang. The other four programs have between 7% less and 4% more.
+- **Vectors:** an operation on 16 bytes has one to four rows. Those of 32 bytes live in memory still
+  ([#6125](https://github.com/buster14a/buster/issues/6125)), so `_mm256_xor_si256` has 21. B1 reads and writes them 16 bytes at a time, and
+  aligns their objects to more than that only where the program can see the address (`wf_b1_vec_ident_align`): it would take five
+  instructions for each object.
 - **Order** (`wf_inl_prepare`): a function is lowered before the first one that it goes into, its own callees first. A vector scan of the
   tokens finds each `name (`, and the name's binding says whether it is `always_inline`. A callee's check, `-O0`'s lowering, comes
   just before and once. Its finished rows stay for its callers and for its own code, which is written only if something refers to it.
@@ -492,17 +504,25 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
   pooled constants have a bit in a mask and go through the builder's own functions, which keep its counts. So do rows that a
   constant argument reaches, which fold again. A vector made of lanes is made anew, since B1 noted its lanes.
 - **Variables:** a block writes its homes together at its end, so all values are read before the first write. What waits on the expression
-  stack, and the arguments, are read before a body of several blocks begins.
-- **Structures:** the body copies an argument at its start, so `f(a, &a)` sees the old `a`. The value of a body's only `return`, at its end, is
+  stack, the arguments, and what the bodies below have are read before a body begins another block.
+- **Structures:** the body copies an argument at its start, so `f(a, &a)` sees the old `a`. The value of a body's only `return` is
   the call's. Where there are several, each copies its value into an object of the caller's. A function whose end is reached without one has
   no value, and no address to copy from.
 - **Why a copy:** lowering the callee's tokens again at each call was built too. It takes 2% to 6% more cycles for RAD's programs, and
   12% to 20% more once small functions are inlined as well ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-inline-methods-6090-2026-12-23)).
 - **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
-  constants, calls, and the functions that stay calls. It runs at each level with `--opt-strict`, against clang's output. The object of
-  `opt_exec/inline_sizes.c` shows what a program's output can't: functions written with intrinsics have the same size as with the operators that they stand
-  for, no intrinsic has code of its own, and calls that must stay calls are among the instructions that `objdump` reads. In a build with two
-  planted ones that aren't, the check has to name exactly these.
+  constants, calls, and the functions that stay calls. `opt_exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,
+  little and nothing of them. Both run at each level with `--opt-strict`, against clang's output. The object of
+  `opt_exec/inline_sizes.c` shows what a program's output can't: functions with calls have the same size as with what is left of the bodies,
+  no intrinsic and no function that is only passed on has code of its own, and calls that must stay calls are among the instructions that
+  `objdump` reads. In a build with two planted ones that aren't, the check has to name exactly these.
+- **A sort to time:** `opt_bench/inline_sort.c` sorts 8-byte integers or 24-byte structures with one body for both. It takes 1.2
+  and 1.35 times the cycles of clang's code, where calls took 1.8 times as many.
+
+  ```sh
+  buster-wf-opt -O2 -c tests/wavefront/opt_bench/inline_sort.c -o sort.o && clang sort.o -o sort
+  build/wf_bench --reps 21 --pair -- base ./sort-base u64 60 ::: head ./sort u64 60
+  ```
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
   take its body, or, with Csmith's odd seeds, may do either.
 

@@ -2635,6 +2635,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->total_direct_phis = 0u;
     b->direct_phi_bb_cnt = 0u;
     b->late_alloca_id = UINT32_MAX;
+    b->late_objects = 0u;
     b->late_frame_size = 0u;
     b->late_frame_align = 1u;
     b->direct_active = false;
@@ -3197,6 +3198,19 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_round_up(WfOptSsaBuilder* b
     return at;
 }
 
+// Reserves as many placeholders behind the last one as late_objects says. One that stays is a constant that nothing uses.
+BUSTER_WF_COLD
+static void wf_opt_ssa_reserve_objects_cold(WfOptSsaBuilder* b)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    uint32_t count = 0u;
+    while (count < b->late_objects && wf_opt_ssa_emit(b, WF_IR_OP_ICONST, WF_IR_TY_I32, 0u, none, none, none, 0u, 0u, 0u) == b->late_alloca_id + 1u + count)
+    {
+        count += 1u;
+    }
+    b->late_objects = count;
+}
+
 // Reserves one placeholder in bb0 right before bb0's branch terminator so late cur_bb > 0 static allocas never shatter bb0.
 static inline void wf_opt_ssa_ensure_late_stack(WfOptSsaBuilder* b)
 {
@@ -3204,6 +3218,10 @@ static inline void wf_opt_ssa_ensure_late_stack(WfOptSsaBuilder* b)
     {
         const uint32_t none = BUSTER_WF_IR_VAL_NONE;
         b->late_alloca_id = wf_opt_ssa_emit(b, WF_IR_OP_ICONST, WF_IR_TY_I32, 0u, none, none, none, 0u, 0u, 0u);
+        if (BUSTER_UNLIKELY(b->late_objects != 0u))
+        {
+            wf_opt_ssa_reserve_objects_cold(b);
+        }
     }
 }
 
@@ -3274,8 +3292,16 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuil
     {
         const uint32_t sz = size == 0u ? 1u : size;
         const uint32_t al = align <= 1u ? 1u : (align <= 2u ? 2u : (align <= 4u ? 4u : (align <= 8u ? 8u : 16u)));
-        const uint32_t aid = b->late_alloca_id;
-        if (b->late_frame_size == 0u)
+        const uint32_t aid = b->late_alloca_id + b->late_objects;
+        if (b->late_objects != 0u)
+        {
+            b->late_objects -= 1u;
+            b->draft_inst[aid].op = WF_IR_OP_ALLOCA;
+            b->draft_inst[aid].ty = WF_IR_TY_PTR;
+            b->draft_aux[aid].imm_u64 = wf_ir_aux_pack(sz, al);
+            b->draft_aux[aid].meta = wf_ir_meta_pack((uint16_t)al, 0u);
+        }
+        else if (b->late_frame_size == 0u)
         {
             b->late_frame_size = sz;
             b->late_frame_align = (uint16_t)al;

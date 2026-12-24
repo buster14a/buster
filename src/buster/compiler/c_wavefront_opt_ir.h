@@ -1034,6 +1034,7 @@ struct WfOptSsaBuilder
     uint32_t direct_phi_bb_cnt;
     uint32_t direct_phi_bbs[64];
     uint32_t late_alloca_id;
+    uint32_t late_objects; // how many rows behind that one are left for objects of their own
     uint32_t late_frame_size;
     uint16_t late_frame_align;
     bool direct_active;
