@@ -30218,6 +30218,34 @@ static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t
     }
 }
 
+// The first part of a `for`, at p, that starts like a declaration. `__extension__` can also stand in front of an expression.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_lower_for_decl_cold(WfEngine* eng, uint32_t p)
+{
+    const WfTile* const tile = eng->tile;
+    uint32_t result;
+    uint32_t first = p;
+    while (tile->kind[first] == WF_TOK_KW_EXTENSION)
+    {
+        first += 1u;
+    }
+    if (wf_can_start_type(eng, tile->kind[first], tile->data[first]))
+    {
+        result = wf_lower_local_decl_cold(eng, p);
+    }
+    else
+    {
+        uint32_t end = wf_next_bit(tile->semi_mask, first, eng->fn_body_end);
+        while (end < eng->fn_body_end && tile->brace_depth[end] != tile->brace_depth[p])
+        {
+            end = wf_next_bit(tile->semi_mask, end + 1u, eng->fn_body_end);
+        }
+        wf_lower_expr_unused(eng, first, end);
+        result = end + 1u;
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t init_e, int32_t next_slot)
 {
@@ -30227,7 +30255,7 @@ static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t i
     eng->fn_next_slot = next_slot;
     if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
     {
-        (void)wf_lower_local_decl_cold(eng, init_s);
+        (void)wf_lower_for_decl_cold(eng, init_s);
     }
     else
     {
@@ -31485,7 +31513,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
         const uint64_t tr = wf_parse_fast_type_warm(eng, q, body_end);
         if (BUSTER_UNLIKELY(tr == UINT64_MAX))
         {
-            result = wf_lower_local_decl_cold(eng, decl_start);
+            result = for_init ? wf_lower_for_decl_cold(eng, decl_start) : wf_lower_local_decl_cold(eng, decl_start);
             done = true;
         }
         else
