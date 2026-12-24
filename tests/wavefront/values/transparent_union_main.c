@@ -36,6 +36,21 @@ long tu_long(Long u, int x, Long v)
     return (u.l >> 9) + x * 3 + (v.l >> 7);
 }
 
+long tu_wide(int x, Wide u, Wide v)
+{
+    return x + u.two.low * 3 + u.two.high * 5 + v.two.low * 7 + v.two.high * 11;
+}
+
+long tu_wide_on_stack(int a, int b, int c, int d, int e, Wide u, int f, Wide v)
+{
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + u.two.low * 7 + u.two.high * 8 + v.two.low * 9 + v.two.high * 10;
+}
+
+long tu_eight(union Eight u, int x, union Eight v)
+{
+    return u.pair.a + u.pair.b * 3L + x * 5 + v.pair.a * 7L + v.pair.b * 11L;
+}
+
 long tu_variadic(Pointer u, ...)
 {
     va_list list;

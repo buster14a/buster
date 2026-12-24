@@ -87,6 +87,36 @@ static long by_pointer(int x, float f, double d, int* p)
     return number(p, x) + (*number)(numbers, 1) * 3 + table[x & 1](x, 4) * 5;
 }
 
+static struct Two two(long x)
+{
+    return (struct Two){ x, x * 5 };
+}
+
+static long wides(int x, float f, double d, int* p)
+{
+    __int128 whole = ((__int128)x << 70) + 11;
+    struct Two pairs[2] = { { x, 6 }, { -9, x } };
+    return tu_wide(x, whole, pairs[1]) + tu_wide(3, pairs[x & 1], (__int128)-5) * 3 + tu_wide(5, two(x), whole * 3) * 5 +
+           tu_wide_on_stack(1, 2, 3, 4, 5, whole, x, pairs[0]) * 7 + tu_wide_on_stack(5, 4, 3, 2, 1, two(8), 9, (__int128)x) * 11;
+}
+
+static long eights(int x, float f, double d, int* p)
+{
+    struct Pair pair = { x, 7 };
+    return tu_eight(pair, 1, (long)x) + tu_eight((struct Pair){ 2, x }, 3, pair) * 3 + tu_eight(1L << 33, x, ({ pair.a += 1; pair; })) * 5;
+}
+
+static int call(union Eight u, int x)
+{
+    return u.function(x);
+}
+
+static long functions(int x, float f, double d, int* p)
+{
+    int (*one)(int) = tu_one;
+    return call(tu_one, x) + call(&tu_one, 5) * 3 + call(one, 7) * 5 + call(*one, x + 1) * 7;
+}
+
 static long unions(int x, float f, double d, int* p)
 {
     Pointer u;
@@ -142,5 +172,5 @@ static long floats_inlined(int x, float f, double d, int* p)
     return always((char*)p, WORD_F(f)) + (long)(floating(WORD_F(f)) * 100) * 11;
 }
 
-long (*const tu_cases[])(int x, float f, double d, int* p) = { address, address_in_loop, address_again, pointers, null_and_void, texts, nested, on_stack, words, longs, by_pointer, unions, variadic, inlined, to_itself, floats, floats_inlined };
+long (*const tu_cases[])(int x, float f, double d, int* p) = { address, address_in_loop, address_again, pointers, null_and_void, texts, nested, on_stack, words, longs, wides, eights, functions, by_pointer, unions, variadic, inlined, to_itself, floats, floats_inlined };
 const int tu_case_count = sizeof(tu_cases) / sizeof(tu_cases[0]);

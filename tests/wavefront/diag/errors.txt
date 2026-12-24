@@ -138,8 +138,21 @@ attribute_for_type|use of undeclared identifier 't'||void f(void) { __attribute_
 attribute_for_type_pointer|use of undeclared identifier 't'||void f(void) { __attribute__((unused)) *t = 1; }
 array_from_wide_string|array initialized from a string literal of another element type||int f(void) { char t[] = (L"ab"); return t[0]; }
 array_from_narrow_string|array initialized from a string literal of another element type||int f(void) { int t[3] = ("ab"); return t[0]; }
-inlined_struct_from_int|an argument's type is incompatible with its structure or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(int t) { return f(t); }
-inlined_struct_from_pointer|an argument's type is incompatible with its structure or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(struct S* t) { return f(t); }
+inlined_struct_from_int|an argument's type is incompatible with its structure, union or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(int t) { return f(t); }
+inlined_struct_from_pointer|an argument's type is incompatible with its structure, union or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(struct S* t) { return f(t); }
+# A parameter of a union takes the union alone, unless transparent_union applies to it, and then a member's type (#6261).
+union_from_member|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(union U u); int g(int* p) { return f(p); }
+union_from_member_inlined|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; static inline __attribute__((always_inline)) long f(union U u) { return u.l; } long g(int* p) { return f(p); }
+union_from_member_by_pointer|an argument's type is incompatible with its structure, union or vector parameter||union U { int i; float f; }; int g(int (*f)(int, union U), int x) { return f(1, x); }
+union_from_member_on_stack|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(int a, int b, int c, int d, int e, int g, union U u); int g(int* p) { return f(1, 2, 3, 4, 5, 6, p); }
+struct_from_member|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; int f(struct S s); int g(int* p) { return f(p); }
+transparent_from_other_pointer|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(char* p) { return f(p); }
+transparent_from_number|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
+transparent_from_other_struct|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(struct S s) { return f(s); }
+transparent_floating_first|an argument's type is incompatible with its structure, union or vector parameter||typedef union { float f; int i; } U __attribute__((transparent_union)); int f(U u); int g(float x) { return f(x); }
+transparent_other_sizes|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int i; long l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
+transparent_struct|an argument's type is incompatible with its structure, union or vector parameter||typedef struct { int* p; } U __attribute__((transparent_union)); int f(U u); int g(int* p) { return f(p); }
+transparent_member_of_union|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long* l __attribute__((transparent_union)); }; int f(union U u); int g(int* p) { return f(p); }
 # One for each place where buster-wf-cc raises an error that lists of 100,000 units reach and no unit above does.
 number_with_two_dots|invalid suffix '.3' on floating constant||int f(void) { return 1.2.3; }
 number_in_sizeof|invalid digit 'a' in decimal constant||int f(void) { return sizeof 12abc; }
