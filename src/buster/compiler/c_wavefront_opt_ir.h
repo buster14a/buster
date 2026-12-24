@@ -247,11 +247,16 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(X86_BIN, "x86.bin", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_SAME_OP0), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_CMP, "vec.cmp", 3u, WF_IR_RT_MASK, BUSTER_WF_IR_OT3(WF_IR_OT_VEC, WF_IR_OT_SAME_OP0, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
+    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_LOAD, "vec.load", 2u, WF_IR_RT_VEC, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
+    BUSTER_WF_IR_OP(VEC_STORE, "vec.store", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
+    BUSTER_WF_IR_OP(VEC_GATHER, "vec.gather", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
+    BUSTER_WF_IR_OP(VEC_MASK, "vec.mask", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(VEC_SCATTER, "vec.scatter", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_VEC), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..88 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..93 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -260,8 +265,8 @@ enum WfOptIrOp
     WF_IR_OP_COUNT,
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
-                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_COUNT == 89,
-               "the binary IR's opcode numbering is append-only; keep the 89 row values (#5679)");
+                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_COUNT == 94,
+               "the binary IR's opcode numbering is append-only; keep the 94 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -303,7 +308,7 @@ enum WfOptX86
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
 };
 
-// The operations of vec.un, vec.bin, vec.cmp and vec.ter (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
+// The operations of the rows on vectors and masks, vec.un and so on (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
 // immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to,
 // and two instructions:
 //   - For v128, a baseline one that writes over its first operand: the prefix, the byte between 0F and the opcode, and the
@@ -341,6 +346,16 @@ enum WfOptX86
 //   KFROM    a mask from the integer of its size, and KTO the other way
 //   KSIZE    a mask of another size: zeros above a smaller one, the low bits of a larger one
 //   KTEST    an i1 from a mask op0 and an active one op1: whether op0 has one of op1's bits, or all of them
+//   PACK     compress: op0's lanes where the mask op1 has a bit, side by side from the lowest on. expand: op0's lowest lanes, in turn to where
+//            it has one. Zeros elsewhere. The two for 8 and 16 bits need VBMI2, which x86-64-v4 doesn't have
+// Those on memory. A lane where the mask has no bit isn't read or written, whatever its address is, and bits above the last lane don't count:
+//   LOAD     vec.load: the vector at op0 in the lanes where the mask op1 has a bit, and zeros elsewhere
+//   STORE    vec.store: op1's lanes where the mask op2 has a bit, to op0
+//   GATHER   vec.gather: where the mask op2 has a bit, the element at op0 plus op1's lane, an index with a sign, times two to the power of
+//            the immediate. Zeros elsewhere. Of the name's two letters the first is the index's size and the second the element's, d for
+//            32 bits and q for 64. wf_ir_vec_gather_lanes says how many lanes there are
+//   SCATTER  vec.scatter: the same the other way, op2's lanes from the lowest on, so that of two for one place the higher one stays. Its
+//            mask is the operand of the vec.mask above it (wf_ir_scatter_mask)
 #define BUSTER_WF_VEC_LIST(X) \
     X(FROM_INT, "from.int", FROM, 0u, 0x66006Eu, NONE) /* an i32 or i64, with zeros above it */ \
     X(FROM_FP, "from.fp", FROM, 0u, 0x000028u, NONE) /* an f32 or f64; what is above it is undefined */ \
@@ -450,7 +465,31 @@ enum WfOptX86
     X(KTO, "mask.to.int", KTO, 0u, 0u, K_TO_G) \
     X(KSIZE, "mask.size", KSIZE, 0u, 0u, K_MOV) \
     X(KANY, "mask.any", KTEST, 0u, 0u, K_TEST) \
-    X(KALL, "mask.all", KTEST, 0u, 0u, K_TEST)
+    X(KALL, "mask.all", KTEST, 0u, 0u, K_TEST) \
+    X(COMPRESSB, "compress.b", PACK, 1u, 0u, COMPRESS_B) \
+    X(COMPRESSW, "compress.w", PACK, 2u, 0u, COMPRESS_W) \
+    X(COMPRESSD, "compress.d", PACK, 4u, 0u, COMPRESS_D) \
+    X(COMPRESSQ, "compress.q", PACK, 8u, 0u, COMPRESS_Q) \
+    X(EXPANDB, "expand.b", PACK, 1u, 0u, EXPAND_B) \
+    X(EXPANDW, "expand.w", PACK, 2u, 0u, EXPAND_W) \
+    X(EXPANDD, "expand.d", PACK, 4u, 0u, EXPAND_D) \
+    X(EXPANDQ, "expand.q", PACK, 8u, 0u, EXPAND_Q) \
+    X(LOADB, "load.b", LOAD, 1u, 0u, LOAD_B) \
+    X(LOADW, "load.w", LOAD, 2u, 0u, LOAD_W) \
+    X(LOADD, "load.d", LOAD, 4u, 0u, LOAD_D) \
+    X(LOADQ, "load.q", LOAD, 8u, 0u, LOAD_Q) \
+    X(STOREB, "store.b", STORE, 1u, 0u, STORE_B) \
+    X(STOREW, "store.w", STORE, 2u, 0u, STORE_W) \
+    X(STORED, "store.d", STORE, 4u, 0u, STORE_D) \
+    X(STOREQ, "store.q", STORE, 8u, 0u, STORE_Q) \
+    X(GATHERDD, "gather.dd", GATHER, 4u, 0u, GATHER_DD) \
+    X(GATHERDQ, "gather.dq", GATHER, 8u, 0u, GATHER_DQ) \
+    X(GATHERQD, "gather.qd", GATHER, 4u, 0u, GATHER_QD) \
+    X(GATHERQQ, "gather.qq", GATHER, 8u, 0u, GATHER_QQ) \
+    X(SCATTERDD, "scatter.dd", SCATTER, 4u, 0u, SCATTER_DD) \
+    X(SCATTERDQ, "scatter.dq", SCATTER, 8u, 0u, SCATTER_DQ) \
+    X(SCATTERQD, "scatter.qd", SCATTER, 4u, 0u, SCATTER_QD) \
+    X(SCATTERQQ, "scatter.qq", SCATTER, 8u, 0u, SCATTER_QQ)
 
 enum WfOptVec
 {
@@ -459,6 +498,7 @@ enum WfOptVec
 #undef BUSTER_WF_VEC
     WF_VEC_COUNT,
 };
+_Static_assert(WF_VEC_COUNT <= 256, "an operation is named by one byte");
 
 enum WfOptVecShape
 {
@@ -486,7 +526,14 @@ enum WfOptVecShape
     WF_VEC_SHAPE_KTO = 21,
     WF_VEC_SHAPE_KSIZE = 22,
     WF_VEC_SHAPE_KTEST = 23,
+    WF_VEC_SHAPE_PACK = 24,
+    WF_VEC_SHAPE_LOAD = 25,
+    WF_VEC_SHAPE_STORE = 26,
+    WF_VEC_SHAPE_GATHER = 27,
+    WF_VEC_SHAPE_SCATTER = 28,
+    WF_VEC_SHAPE_COUNT,
 };
+_Static_assert(WF_VEC_SHAPE_COUNT <= 32, "sets of shapes are words of 32 bits");
 
 // The low aux word of operation WHAT, or of the instruction WHAT of x86.sys, with the immediate IMM, and its two parts.
 static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)
@@ -1199,6 +1246,7 @@ enum WfOptVerifyErr
     WF_VERIFY_ERR_OOM = 21,
     WF_VERIFY_ERR_CALL_SIGNATURE = 22,
     WF_VERIFY_ERR_FEATURES = 23, // the function's target lacks what it takes
+    WF_VERIFY_ERR_SCATTER_PAIR = 24, // a vec.mask or a vec.scatter without the other
 };
 
 typedef struct WfOptVerifyResult WfOptVerifyResult;
