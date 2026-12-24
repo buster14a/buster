@@ -217,7 +217,7 @@ static uint32_t wf_b1_vec_address(WfB1FnCtx* fc, const WfB1VecTy* t, WfB1Val v)
     {
         ptr = wf_b1_vec_temp(fc, t);
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, ptr, wf_b1_v_id(v), BUSTER_WF_IR_VAL_NONE,
-                                 wf_ir_aux_pack(t->size, 0u), 0u, wf_ir_meta_pack(16u, 0u));
+                                 wf_ir_aux_pack(t->size, BUSTER_WF_IR_PIECE), 0u, wf_ir_meta_pack(16u, 0u));
     }
     else
     {

@@ -28,6 +28,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `single_return list, check` (one return per function) | `tools/ci/single_return.c` | [ci](ci.md) |
 | `same-code` (two revisions' machine code) | `tools/ci/same-code.c` | [same-code](same-code.md) |
+| `inventory check` (every test and check has an entry) | `tools/ci/inventory.c`, `tests/inventory.txt` | [ci](ci.md#the-inventory) |
 | `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `main_response.c` | [driver](driver.md) |
 | `test-executable, benchmark-executable` | `executable.c` | [executable](executable.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |

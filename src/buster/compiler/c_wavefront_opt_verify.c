@@ -29,6 +29,15 @@ static bool wf_verify_is_pow2_or_zero(uint32_t v)
     return v == 0u || (v & (v - 1u)) == 0u;
 }
 
+static void wf_verify_piece(WfOptVerifyResult* res, const WfOptInstAux* aux, uint32_t fi, uint32_t bb, uint32_t iid)
+{
+    const uint32_t piece = wf_ir_aux_hi(aux->imm_u64);
+    if (res->ok && piece != 0u && piece != BUSTER_WF_IR_PIECE)
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "a copy's piece is 16 bytes, or none is given");
+    }
+}
+
 static bool wf_verify_op_has_trait(uint8_t op, uint32_t trait)
 {
     bool has = false;
@@ -715,11 +724,15 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "store align must be power of two");
                 }
                 break;
+            case WF_IR_OP_MEMCPY:
+                wf_verify_piece(res, aux, fi, bb, iid);
+                break;
             case WF_IR_OP_AGG_LOAD:
                 if (res->ok && wf_ir_aux_lo(aux->imm_u64) == 0u)
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.load requires size > 0");
                 }
+                wf_verify_piece(res, aux, fi, bb, iid);
                 break;
             case WF_IR_OP_AGG_STORE:
                 if (res->ok && wf_ir_aux_lo(aux->imm_u64) == 0u)
@@ -731,6 +744,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     // An aggregate's value is the address of its copy, and this one has none.
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store of an undefined aggregate, which has no address");
                 }
+                wf_verify_piece(res, aux, fi, bb, iid);
                 break;
             case WF_IR_OP_ATOMIC_RMW:
                 if (res->ok)

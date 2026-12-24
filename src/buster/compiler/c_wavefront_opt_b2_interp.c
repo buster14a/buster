@@ -1544,7 +1544,7 @@ static void wf_b2i_param_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     const WfB2iFrame* const fr = wf_b2i_top(m);
     const uint32_t number = (uint32_t)pm->imm32;
     const uint8_t ty = number < fn->param_count ? mod->param_tys[fn->param_off + number] : (uint8_t)WF_IR_TY_VOID;
-    const bool copy = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
+    const bool copy = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u; // or its variable
     if (!wf_b2i_abi_type(ty) || ty == WF_IR_TY_VOID || (ty == WF_IR_TY_AGG && m->spots[fn->param_off + number].cls == WF_IR_ABI_NONE))
     {
         wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "parameter of a type, or an aggregate without a class, that has no place");
@@ -1558,7 +1558,9 @@ static void wf_b2i_param_op(WfB2iMachine* m, const WfOptPhysMop* pm)
         const WfB2iSpot* const s = &m->spots[fn->param_off + number];
         const WfB2iMem place = { .spill = fr->in_base + s->stack, .in_spill = true };
         const bool by_address = ty == WF_IR_TY_AGG && !copy;
-        const uint32_t bytes = by_address ? 8u : copy ? 16u : pm->width;
+        // K-Emit stores the eightbytes that the aggregate's registers hold, or that it has on the stack.
+        const uint32_t held = s->in_regs ? wf_ir_abi_reg_bytes(s->cls) : s->size > 8u ? 16u : 8u;
+        const uint32_t bytes = by_address ? 8u : copy ? held : pm->width;
         WfB2iVal x = wf_b2i_const(BUSTER_WF_B2I_TAG_STACK | place.spill);
         const bool vector = wf_ir_type_is_wide_vec(ty);
         if (by_address && s->in_regs)
@@ -2287,7 +2289,7 @@ static void wf_b2i_block_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t ro
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "more bytes than a few moves take");
     }
-    else if (pm->op == WF_MOP2_COPY && (pm->dst_reg == BUSTER_WF_B2_REG_NONE || vector != (n >= 4u)))
+    else if (pm->op == WF_MOP2_COPY && (pm->dst_reg == BUSTER_WF_B2_REG_NONE || vector != (pm->width == 16u)))
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "copy without the scratch register that its length needs");
     }
