@@ -41,7 +41,7 @@ struct B2xCase
     uint8_t most; // how many inputs it gets at most, or 0 without a limit of its own
 };
 
-#define BUSTER_B2X_TEXT_CAP (UINT32_C(128) << 20)
+#define BUSTER_B2X_TEXT_CAP (UINT32_C(192) << 20)
 #define BUSTER_B2X_CASE_CAP 32768u
 #define BUSTER_B2X_TEMPS 40000u // the numbers of a function's rows that the generator counts itself (B2xGen.temp) start here
 
@@ -1623,6 +1623,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_wide.c"
 #include "wf_opt_b2_exec_vec.c"
 #include "wf_opt_b2_exec_mask.c"
+#include "wf_opt_b2_exec_mem.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1673,6 +1674,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vec(g);
     b2x_gen_masks(g);
     b2x_gen_mask_twins(g, first_wide, wide_text, end_wide, wide_end);
+    b2x_gen_mem(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);

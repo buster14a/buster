@@ -137,8 +137,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 - <a id="running-b2s-operations-5833"></a>**Running B2's operations (`src/buster/compiler/c_wavefront_opt_b2_interp.c`,
   `tools/wavefront/wf_opt_b2_exec.c`, #5833):**
   ```sh
-  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s)
-  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
+  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s on 4 CPUs)
+  ./build/wf_opt_b2_test --exec --every-fault         # and each planted mistake wherever it shows, after new functions (6 minutes)
+  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the same, and whether the functions run every shape of operation in it
   ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
   ./build/wf_opt_b1_test --ctest "$C/c-testsuite/tests/single-exec" --run-b2
@@ -160,7 +161,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
     of boundary values. Every one must match, and B2's checker must accept it. Seventeen kinds of fault are then seeded one
     at a time, and some input must show each. With the ones below there are about 30,000 functions, and 7,200 of them have
-    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-both).
+    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-all-these).
   - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
     that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
     ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
@@ -193,19 +194,22 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
       as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Sixteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Nineteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eight in operations on vectors
-      and masks](wavefront-wide.md#tests-of-both). So must code that returns a
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eleven in operations on vectors
+      and masks](wavefront-wide.md#tests-of-all-these). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
-  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these at once, with `--dump` on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
-    constants or with masks](wavefront-wide.md#tests-of-both), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
-    118 s, on 4 CPUs).
+    constants or with masks](wavefront-wide.md#tests-of-all-these), and nothing is planted. The operations and the native code run in a process
+    for each CPU, and the planted mistakes beside them.
+  - **After adding generated functions,** run `--exec --every-fault` once. A new function moves the others' numbers, so that the planted mistakes
+    go to other places than before. `b2n_shows` and the faults' own conditions say where one shows, and this tries all of these: 44,000 as
+    native code and 8.4 million for the checker. One that isn't found needs a better condition, or the next change of a number fails the gate.
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,

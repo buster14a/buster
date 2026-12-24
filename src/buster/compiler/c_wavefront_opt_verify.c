@@ -177,16 +177,21 @@ static bool wf_verify_takes_masks(uint8_t op, uint8_t ty, uint8_t from)
         case WF_IR_OP_VEC_UN:
         case WF_IR_OP_VEC_BIN:
         case WF_IR_OP_VEC_CMP:
-        case WF_IR_OP_VEC_TER: takes = true; break;
+        case WF_IR_OP_VEC_TER:
+        case WF_IR_OP_VEC_LOAD:
+        case WF_IR_OP_VEC_STORE:
+        case WF_IR_OP_VEC_GATHER:
+        case WF_IR_OP_VEC_MASK: takes = true; break;
         case WF_IR_OP_BITCAST: takes = ty == from; break; // a copy, as of a home that changes
         default: break;
     }
     return takes;
 }
 
-// Whether WORD, the low aux word of OP, is one of its operations, on a first operand of type FROM and with a result of type TY. A second
-// one has the first's type, and a comparison's third its result's (wf_verify_operand_type_ok). A blend's is a mask, of type THIRD.
-static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t third, uint32_t word)
+// Whether WORD, the low aux word of OP, is one of its operations, on operands of the types FROM, SECOND and THIRD and with a result of type TY. Two
+// operands have one type, but for a mask that packs a vector. A comparison's third has its result's (wf_verify_operand_type_ok), and a
+// blend's is a mask.
+static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t second, uint8_t third, uint32_t word)
 {
     const uint32_t what = wf_ir_vec_what(word);
     const uint32_t imm = wf_ir_vec_imm(word);
@@ -199,6 +204,7 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t third, u
     const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP || what == WF_VEC_SPLATSS || what == WF_VEC_SPLATSD;
     const bool number = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
     const bool element = wf_ir_type_bytes(scalar) == lane && (fp ? number : wf_ir_type_is_int(scalar) && scalar != WF_IR_TY_I1);
+    const bool one_type = op != WF_IR_OP_VEC_BIN || second == from;
     bool typed = vector && from == ty;
     switch ((enum WfOptVecShape)shape)
     {
@@ -218,6 +224,12 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t third, u
         case WF_VEC_SHAPE_KFROM: typed = wf_ir_type_is_mask(ty) && wf_ir_type_is_int(from) && from != WF_IR_TY_I1 && wf_ir_type_bytes(from) == wf_ir_type_bytes(ty); break;
         case WF_VEC_SHAPE_KTO: typed = wf_ir_type_is_mask(from) && wf_ir_type_is_int(ty) && ty != WF_IR_TY_I1 && wf_ir_type_bytes(from) == wf_ir_type_bytes(ty); break;
         case WF_VEC_SHAPE_KTEST: typed = wf_ir_type_is_mask(from) && ty == WF_IR_TY_I1; break;
+        case WF_VEC_SHAPE_PACK: typed = typed && second == wf_ir_mask_type(wf_ir_type_bytes(ty) / lane); break;
+        case WF_VEC_SHAPE_LOAD:
+        case WF_VEC_SHAPE_STORE:
+        case WF_VEC_SHAPE_GATHER:
+        case WF_VEC_SHAPE_SCATTER:
+        case WF_VEC_SHAPE_COUNT: typed = false; break; // wf_verify_vec_memory
         case WF_VEC_SHAPE_SHUFFLE:
         case WF_VEC_SHAPE_BITS:
         case WF_VEC_SHAPE_LANES:
@@ -227,7 +239,19 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t third, u
         case WF_VEC_SHAPE_WHOLE:
         case WF_VEC_SHAPE_SHIFT_BY: break;
     }
-    return in_op && typed && imm <= wf_ir_vec_last_imm(what);
+    return in_op && typed && (one_type || shape == WF_VEC_SHAPE_PACK) && imm <= wf_ir_vec_last_imm(what);
+}
+
+// The same for one that reads or writes memory: vectors of type DATA, a gather's or scatter's index of type INDEX, and a mask of type MASK. A k8 is
+// the mask of 2, 4 and 8 lanes, so how many it was made for can't be seen.
+static bool wf_verify_vec_memory(uint8_t op, uint8_t data, uint8_t index, uint8_t mask, uint32_t word)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const bool in_op = what < WF_VEC_COUNT && wf_ir_vec_op(what) == op;
+    const uint8_t shape = in_op ? wf_ir_vec_shapes[what] : 0u;
+    const bool indexed = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER;
+    const uint32_t lanes = !in_op ? 0u : indexed ? wf_ir_vec_gather_lanes(what, wf_ir_type_bytes(index), wf_ir_type_bytes(data)) : wf_ir_type_bytes(data) / wf_ir_vec_lanes[what];
+    return lanes != 0u && mask == wf_ir_mask_type(lanes) && wf_ir_vec_imm(word) <= wf_ir_vec_last_imm(what);
 }
 
 // Whether a target with the features ISA has the operation of WORD on a first operand of type FROM and with a result of type TY. A baseline
@@ -879,13 +903,36 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
             case WF_IR_OP_VEC_BIN:
             case WF_IR_OP_VEC_CMP:
             case WF_IR_OP_VEC_TER:
-                if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_verify_val_ty(fn, inst->op2), wf_ir_aux_lo(aux->imm_u64)))
+                if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_verify_val_ty(fn, inst->op1), wf_verify_val_ty(fn, inst->op2), wf_ir_aux_lo(aux->imm_u64)))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector operation on these types");
                 }
                 else if (res->ok && !wf_verify_vec_target(wf_ir_aux_lo(aux->imm_u64), ty, wf_verify_val_ty(fn, inst->op0), fn->isa))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector operation that the target lacks");
+                }
+                break;
+            case WF_IR_OP_VEC_LOAD:
+            case WF_IR_OP_VEC_STORE:
+            case WF_IR_OP_VEC_GATHER:
+            case WF_IR_OP_VEC_SCATTER:
+                if (res->ok)
+                {
+                    const bool scatters = op == WF_IR_OP_VEC_SCATTER;
+                    const uint32_t mask = scatters ? wf_ir_scatter_mask(fn, iid) : op == WF_IR_OP_VEC_LOAD ? inst->op1 : inst->op2;
+                    const uint8_t second = wf_verify_val_ty(fn, inst->op1);
+                    const uint8_t data = scatters ? wf_verify_val_ty(fn, inst->op2) : op == WF_IR_OP_VEC_STORE ? second : ty;
+                    const uint8_t index = scatters || op == WF_IR_OP_VEC_GATHER ? second : (uint8_t)WF_IR_TY_VOID;
+                    const uint32_t word = wf_ir_aux_lo(aux->imm_u64);
+                    const uint32_t width = wf_ir_type_bytes(data) > wf_ir_type_bytes(index) ? wf_ir_type_bytes(data) : wf_ir_type_bytes(index);
+                    if (!wf_verify_vec_memory(op, data, index, wf_verify_val_ty(fn, mask), word))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector access on these types");
+                    }
+                    else if (!wf_vi_has_vec(wf_ir_vec_what(word), width, fn->isa))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector access that the target lacks");
+                    }
                 }
                 break;
             case WF_IR_OP_VEXTRACT_LANE:
@@ -1093,11 +1140,17 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
             k += 1u;
         }
 
+        bool mask_waits = false; // a vec.mask for its scatter
         for (uint32_t i = 0u; i < blk->inst_count && res.ok; i += 1u)
         {
             const uint32_t iid = blk->inst_off + i;
             const uint8_t op = fn->insts[iid].op;
             const bool is_last = (i + 1u == blk->inst_count);
+            if (op == WF_IR_OP_VEC_SCATTER ? !mask_waits : mask_waits && !wf_ir_may_split_scatter(op))
+            {
+                wf_verify_fail(&res, WF_VERIFY_ERR_SCATTER_PAIR, fi, b, iid, mask_waits ? "an operation between a scatter's mask and its scatter, or no scatter" : "a scatter without a mask");
+            }
+            mask_waits = op == WF_IR_OP_VEC_MASK || (mask_waits && op != WF_IR_OP_VEC_SCATTER);
             if (i < blk->phi_count)
             {
                 if (!wf_ir_op_is_phi(op))
