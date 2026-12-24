@@ -2025,7 +2025,6 @@ static void daemon_test_client(DaemonTest* test)
         client = daemon_test_with(test, NULL);
         daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "a client without the variable is another link", names[i]);
     }
-    daemon_test_client_directory(test);
     // The clients' umasks in turn on one line, where the last output's mode is another; the daemon's own is the test's.
     static const mode_t masks[] = { 077, 022, 027 };
     const mode_t before = umask(0);
@@ -2042,6 +2041,8 @@ static void daemon_test_client(DaemonTest* test)
                            "the output's mode is the client's", what);
     }
     umask(before);
+    // Last, so that the daemon stops in another directory than the one it started in, where its socket is.
+    daemon_test_client_directory(test);
 }
 
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
