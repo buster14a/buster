@@ -31,12 +31,12 @@ static const char* const wf_opt_baseline[] = {
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
     "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
-    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmullw",    "pmuludq",   "pop",
+    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
-    "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpckldq", "punpcklqdq", "push",      "pxor",
+    "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
     "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
-    "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "stos",      "sub",
+    "sets",      "shl",       "shld",      "shr",       "shrd",      "shufps",    "sqrtsd",    "sqrtss",    "stos",      "sub",
     "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
     "xchg",      "xor",       "xorb",      "xorl",      "xorpd",     "xorps",     "xorq",      "xorw",
@@ -268,7 +268,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
-    { "builtin_args", 2u, "", 0u },
+    { "builtin_args", 1u, "", 0u },
+    { "builtin_convert", 69u, "bzhi 131", 113u },
+    { "builtin_types", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
     { "case_range", 2u, "", 0u },
@@ -2701,9 +2703,9 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         char cmd[PATH_MAX * 6];
         step = "T1 metagen";
         snprintf(cmd, sizeof(cmd),
-                 "mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
+                 "rm -rf '%s/mg_opt' && mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
                  "cp '%s' '%s/mg_opt/build/metagen' && (cd '%s/mg_opt/build' && ./metagen > /dev/null 2>&1) && diff -rq '%s/mg_c0/src' '%s/mg_opt/src'",
-                 cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
+                 cfg->tmp_dir, cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
         char* sh[] = { "bash", "-c", cmd, NULL };
         ok = wf_run_proc(sh, cfg->tmp_dir, "/dev/null", log, log, env, 1u, 60u) == 0;
     }
