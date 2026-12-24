@@ -35,6 +35,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1483,6 +1484,9 @@ static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t step
         // A sanitizer has handlers of its own, which would end the process without the signal.
         (void)signal(fatal[k], SIG_DFL);
     }
+    // A crash is an answer here. Where a program saves core dumps, as on GitHub's runners, each would hand it all of this process's memory
+    // first, which takes seconds.
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     b2n_printing = &n->suite.pair.machine.st;
     b2n_running = n;
     for (uint32_t i = first; i < last; i += step)
