@@ -314,6 +314,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - `--no-preamble-pool`;
   - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
   - `--preamble-trace` (`buster-wf-cc` only), one line a unit.
+- **First-seen preamble bucketing** (`buster-wf-cc` and `buster-wf -c`, unordered CLI batches with `>= 256` inputs, `#6333`):
+  - When the pool is active without `-include`, `-o`, `@manifest`, special inputs or duplicate `.o` basenames, `wf_batch_preread_cold` reads the batch once in original directory order into a bounded `8 MiB` source buffer inside the pool's THP mapping, scans each unit's preamble while hot in L1D, caches `#define`-free scans, and groups units in `O(N)` first-seen exact-key order so identical preambles compile consecutively and hit sticky warm resets (`wf_engine_reset_sticky_cold`).
+  - Passing `--no-preamble-pool`, hitting the `8 MiB` cap, duplicate `.o` basenames, or a read failure preserves CLI order (reusing already-buffered sources). `@manifest` keeps strict manifest order.
 - **Header replay variants** (`c_wavefront_pp.c`, batches only):
   - A header records at most 4 replay variants.
   - Recordings are compositional. A recording keeps each `#include` in its header's own text as an include point:

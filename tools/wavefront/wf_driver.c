@@ -5359,10 +5359,15 @@ int main(int argc, char** argv)
                                                                 eng.rec = &g_rec;
                                                             }
 
+                                                            WfBatchPlan batch_plan;
+                                                            const bool use_batch_plan = !done && in_count >= BUSTER_WF_BATCH_MIN_UNITS && !eng.pre_pool_off &&
+                                                                                        cli->include_count == 0u && out_path == NULL &&
+                                                                                        wf_batch_preread_cold(&eng, in_count, in_files, &batch_plan);
                                                             char obuf[1024];
-                                                            for (uint32_t fi = 0u; fi < in_count && !done; fi += 1u)
+                                                            for (uint32_t idx = 0u; idx < in_count && !done; idx += 1u)
                                                             {
-                                                                if (fi != 0u)
+                                                                const uint32_t fi = use_batch_plan ? batch_plan.order[idx] : idx;
+                                                                if (idx != 0u)
                                                                 {
                                                                     if (wf_pre_pool_active(&eng))
                                                                     {
@@ -5377,7 +5382,7 @@ int main(int argc, char** argv)
                                                                 {
                                                                     g_census.cur_unit_name = in_files[fi];
                                                                 }
-                                                                eng.batch_rem_plus1 = in_count - fi;
+                                                                eng.batch_rem_plus1 = in_count - idx;
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
                                                                 {
@@ -5400,7 +5405,10 @@ int main(int argc, char** argv)
                                                                 {
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }
-                                                                if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
+                                                                const bool built = use_batch_plan
+                                                                                       ? wf_batch_compile_unit_cold(&eng, &batch_plan, fi, in_files[fi])
+                                                                                       : wf_compile_unit_pooled(&eng, in_files[fi], false);
+                                                                if (!built ||
                                                                     (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)))
