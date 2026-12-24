@@ -121,8 +121,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **IR without classes,** such as a dump older than them, is valid and can be interpreted, since the IR interpreter
     passes aggregates by value. It can't become code: B2's checker refuses every aggregate parameter, return value,
     argument, call result and `va_arg` without a class (`--self-test` has one of each).
-  - **Aggregates** are addresses of copies in the frame. `COPY` and `FILL` are at most 64 bytes, through a scratch
-    register; larger ones are `MEMCPY` and `MEMSET`, which clobber what a call does.
+  - **Aggregates** are addresses of copies in the frame. One goes straight to where it's needed if nothing in between can use
+    that memory (#6086): a parameter's and a result's registers to their variable, arguments and a `return` from where they
+    were loaded. `COPY` and `FILL` are at most 64 bytes; larger ones are `MEMCPY` and `MEMSET`, which clobber what a call
+    does. `COPY` moves 8 bytes at a time, since a load of 16 waits for two stores of 8, and 16 for vectors and long copies.
   - **`__int128` and `long double`** arithmetic is one `WIDE` operation that names the IR's opcode and types.
   - **Floating comparisons (#5832).** `<` and `<=` compare the operands the other way round, so that a NaN makes them
     false. `==` and `!=` have conditions of their own, `BUSTER_WF_B2_CC_OEQ` and `_UNE`, which are two x86 conditions
@@ -420,7 +422,6 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     doesn't touch the bytes that its mask leaves out.
   - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
     lane by lane. A lane that may be anything is zero there.
-  - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
   `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.

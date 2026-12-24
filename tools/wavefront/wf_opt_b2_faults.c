@@ -64,6 +64,7 @@ enum B2FaultClass
     B2_FAULT_MATCH_COPY_SIZE,
     B2_FAULT_MATCH_OBJECT,
     B2_FAULT_MATCH_RESULT_CLASS,
+    B2_FAULT_MATCH_PLACE,
     B2_FAULT_MATCH_FLOAT_ORDER,
     B2_FAULT_MATCH_WIDE,
     // K-LiveDCE's output
@@ -102,7 +103,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_ADD_SUB] = { "K-RA: ADD_RR as SUB_RR", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_CONDITION] = { "K-RA: inverted condition", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDTH] = { "K-RA: half the width", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
-    [B2_FAULT_RA_DISP] = { "K-RA: load or store displacement off by 8", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_DISP] = { "K-RA: load, store or aggregate's displacement off by 8", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_IMMEDIATE] = { "K-RA: immediate off by 1", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_RELOAD_OFFSET] = { "K-RA: reload from the wrong frame offset", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_SPILL_OFFSET] = { "K-RA: spill store to the wrong frame offset", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
@@ -139,6 +140,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_COPY_SIZE] = { "K-Match: copy or fill of one byte more", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_OBJECT] = { "K-Match: address of the frame object above", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_RESULT_CLASS] = { "K-Match: aggregate result of another class", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_PLACE] = { "K-Match: an aggregate's place in the frame off by 8", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_FLOAT_ORDER] = { "K-Match: floating operands compared the other way round", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE] = { "K-Match: another __int128 or long double operation", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_LIVE_BIT] = { "K-LiveDCE: live row marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
@@ -633,7 +635,8 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, false);
         *pm = pm0;
     }
-    if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE) && b2_fault_take(f, B2_FAULT_RA_DISP))
+    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY) && (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE || aggregate) && b2_fault_take(f, B2_FAULT_RA_DISP))
     {
         pm->disp += 8;
         b2_fault_try(f, B2_FAULT_RA_DISP, b, k, false);
@@ -806,6 +809,13 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     {
         m->cc_scale = m0.cc_scale == WF_IR_ABI_INT ? WF_IR_ABI_SSE : WF_IR_ABI_INT;
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
+        *m = m0;
+    }
+    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
+    if (moves && (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
+    {
+        m->disp += 8;
+        b2_fault_try(f, B2_FAULT_MATCH_PLACE, b, k, false);
         *m = m0;
     }
     if (op == WF_MOP2_UCOMIS_RR && m0.v_src0 != m0.v_src1 && b2_fault_take(f, B2_FAULT_MATCH_FLOAT_ORDER))

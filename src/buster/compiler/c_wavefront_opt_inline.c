@@ -362,6 +362,14 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t i, u
     return id;
 }
 
+// The size of what G returns, a structure, for a row that copies it. One that holds a vector is aligned as it is, which the class says
+// that row RET has.
+static uint64_t wf_inl_result_size(const WfOptFunc* g, uint32_t ret)
+{
+    const uint32_t cls = g->aux[ret].meta >> BUSTER_WF_IR_ABI_SHIFT;
+    return wf_ir_aux_pack(g->ret_agg_size, wf_ir_abi_align(cls) >= 16u ? BUSTER_WF_IR_PIECE : 0u);
+}
+
 // Copies the last row of block K of G. A `return` writes the value to variable RET, or the object at it, and goes to EXIT.
 BUSTER_WF_COLD
 static void wf_inl_copy_branch(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t k, uint32_t ret, uint32_t exit)
@@ -394,7 +402,7 @@ static void wf_inl_copy_branch(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t k, ui
             // Where the body's end is reached without a `return`, there's nothing to copy, not even an address.
             if (g->ret_agg_size != 0u && g->insts[in.op0].op != WF_IR_OP_UNDEF)
             {
-                (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, ret, v, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(g->ret_agg_size, 0u), 0u,
+                (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, ret, v, BUSTER_WF_IR_VAL_NONE, wf_inl_result_size(g, b->inst_off + b->inst_count - 1u), 0u,
                                          wf_ir_meta_pack(1u, 0u));
             }
         }
@@ -598,7 +606,7 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
         }
         if (copied)
         {
-            id = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, ret, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(size, 0u), 0u, wf_ir_meta_pack(1u, 0u));
+            id = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, ret, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_b1_copy_size(fc, ret_wty), 0u, wf_ir_meta_pack(1u, 0u));
         }
     }
     return g->ret_ty == WF_IR_TY_VOID ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_opt_ty);
