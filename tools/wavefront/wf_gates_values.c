@@ -2768,6 +2768,29 @@ static void wf_vl_depths(WfFx* fx)
         fclose(fp);
         wf_vl_refuse(fx, "an #if line past the expander's tokens", wf_dr_at(fx, "deep.c"), NULL, NULL, "token capacity", NULL, 0u);
     }
+    // 60 structs, whose bodies are parsed when their sizes are needed, each inside the one before it from a dimension nested
+    // 60 deep: 23 MB of stack, three times the usual limit (#5443). With no more to be had, the engine says so.
+    fp = wf_vl_open_deep(fx);
+    if (fp != NULL)
+    {
+        fputs("struct S0 { char x[4]; };\n", fp);
+        for (uint32_t i = 1u; i < 60u; i += 1u)
+        {
+            fprintf(fp, "struct S%u { char a[", i);
+            wf_vl_repeat(fp, "sizeof(struct { char x[", 60u);
+            fprintf(fp, "sizeof(struct S%u)", i - 1u);
+            wf_vl_repeat(fp, "]; })", 60u);
+            fputs("]; };\n", fp);
+        }
+        fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
+        fclose(fp);
+        wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s 8192 && exec \"$@\"", "sh", fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")),
+                   "a chain of 60 structs, where the stack can grow");
+        const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s 8192 && exec \"$@\"", "sh", fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
+        const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
+        wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, "a chain of 60 structs in 8 MB of stack is refused with its diagnostic");
+    }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
