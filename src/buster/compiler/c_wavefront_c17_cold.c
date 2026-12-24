@@ -1590,6 +1590,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
@@ -7409,6 +7410,61 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
     }
 }
 
+// The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
+// is lowered, since that is what finds the errors in it and what knows a builtin's type, and then its code is taken back, with the
+// branches and relocations in it. A static object in it stays without its relocations, as nothing refers to it. So nothing refers to
+// a symbol that only the argument named, and the undefined ones at the end of the table go too. Its labels may stay: only that
+// code branches there.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
+{
+    uint32_t ty = 0u;
+    if (as + 1u == ae && eng->tile->kind[as] == WF_TOK_IDENT)
+    {
+        WfTyEx ex = 0u;
+        ty = wf_infer_generic_type_cold(eng, as, ae, &ex);
+    }
+    else
+    {
+        // The flushes put what the code before the argument has in front of the marks, and the argument's behind them.
+        wf_encode_flush(eng);
+        wf_drain_raw_relocs_cold(eng);
+        const uint32_t text = eng->text_used;
+        const uint32_t patches = eng->patch_count;
+        const uint32_t relocs = eng->reloc_count;
+        const uint32_t tls_relocs = eng->tls_reloc_count;
+        const uint32_t syms = eng->sym_count;
+        const uint32_t data_relocs = eng->data_reloc_count;
+        const uint32_t other_relocs = eng->init_other.reloc_count;
+        const uint32_t label_fixups = eng->label_data_fixup_count;
+        ty = wf_val_type(wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live));
+        wf_encode_flush(eng);
+        wf_drain_raw_relocs_cold(eng);
+        eng->text_used = text;
+        eng->patch_count = patches;
+        eng->reloc_count = relocs;
+        eng->tls_reloc_count = tls_relocs;
+        eng->data_reloc_count = data_relocs;
+        wf_data_reloc_index_cut(eng);
+        eng->init_other.reloc_count = other_relocs;
+        eng->label_data_fixup_count = label_fixups;
+        bool last = true;
+        while (last && eng->sym_count > syms)
+        {
+            const uint32_t si = eng->sym_count - 1u;
+            const WfObjSym* const sym = &eng->syms[si];
+            const uint32_t id = (sym->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? sym->name_off & ~BUSTER_WF_IDENT_SRC_BIT : 0u;
+            last = id != 0u && sym->shndx == SHN_UNDEF && eng->ident_sym_idx[id] == si;
+            if (last)
+            {
+                wf_set_ident_sym_idx(eng, id, 0u);
+                eng->sym_count = si;
+            }
+        }
+    }
+    return wf_ty_strip_bitfield(ty);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_eval_extra_builtin_cold(
     WfEngine* eng, const char* bname, uint32_t blen,
@@ -7546,17 +7602,13 @@ static bool wf_eval_extra_builtin_cold(
                     {
                         if (blen == 22u && memcmp(bname, "nondeterministic_value", 22u) == 0 && nargs >= 1u)
                         {
-                            uint32_t xty = 0u;
-                            (void)wf_vec_eval_arg_slot_cold(eng, arg_s[0], arg_e[0], outer_live, &xty);
+                            const uint32_t xty = wf_unevaluated_arg_type_cold(eng, arg_s[0], arg_e[0], outer_live);
                             const uint32_t sz = wf_type_byte_size(eng, xty);
-                            if (wf_ty_is_vector(eng, xty))
+                            // An immediate has no more than 8 bytes: an __int128, long double or __float128 needs a slot too.
+                            if (wf_ty_is_vector(eng, xty) || sz > 8u)
                             {
                                 const int32_t rslot = wf_vec_alloc_slot_cold(eng, sz);
-                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-                                for (uint32_t off = 0u; off < sz; off += 8u)
-                                {
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, rslot + (int32_t)off));
-                                }
+                                wf_emit_zero_slot_cold(eng, rslot, sz, outer_live);
                                 *out_val = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, xty, rslot);
                             }
                             else

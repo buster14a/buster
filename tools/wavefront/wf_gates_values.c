@@ -226,11 +226,11 @@ struct WfVlUnit
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 // builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
-// disturbing the first one's value (#5862).
+// disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 102 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).

@@ -324,6 +324,13 @@ static inline uint8_t wf_b2_icmp_to_x86_cc(uint32_t pred)
     return pred < WF_IR_ICMP_COUNT ? tbl[pred] : 4u;
 }
 
+// The condition for operation WHAT, mask.any or mask.all, after its test: ZF says that the two masks have no bit in common, and CF that
+// the first has all of the active one's.
+static inline uint8_t wf_b2_mask_cc(uint32_t what)
+{
+    return what == WF_VEC_KANY ? 5u /* NE */ : 2u /* B */;
+}
+
 // The condition after ucomis, which sets ZF, PF and CF for a NaN: a and ae are false then, b and be true. So "less"
 // must be ordered as a or ae with the operands swapped (*SWAP), and "greater" unordered as b or be (#5832).
 static inline uint8_t wf_b2_fcmp_to_x86_cc(uint32_t pred, bool* swap)

@@ -504,16 +504,17 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 break;
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
+            case WF_IR_OP_VEC_CMP:
+            case WF_IR_OP_VEC_TER:
             {
                 const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64));
+                const uint32_t operands[3] = { inst->op0, inst->op1, inst->op2 };
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_cstr(ob, what < WF_VEC_COUNT ? wf_ir_vec_names[what] : "badinsn");
-                wf_ir_out_str(ob, " ", 1u);
-                wf_ir_out_val(ob, inst->op0);
-                if (inst->op == WF_IR_OP_VEC_BIN)
+                for (uint32_t k = 0u; k < wf_ir_op_operand_count_tbl[inst->op]; k += 1u)
                 {
-                    wf_ir_out_cstr(ob, ", ");
-                    wf_ir_out_val(ob, inst->op1);
+                    wf_ir_out_cstr(ob, k == 0u ? " " : ", ");
+                    wf_ir_out_val(ob, operands[k]);
                 }
                 wf_ir_out_cstr(ob, " imm ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
@@ -2406,6 +2407,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 }
                 case WF_IR_OP_VEC_UN:
                 case WF_IR_OP_VEC_BIN:
+                case WF_IR_OP_VEC_CMP:
+                case WF_IR_OP_VEC_TER:
                 {
                     const char* name = NULL;
                     uint32_t name_len = 0u;
@@ -2417,15 +2420,22 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         what += 1u;
                     }
-                    inst->op0 = named ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
-                    const bool two = inst->op == WF_IR_OP_VEC_BIN;
-                    if (!named || what == WF_VEC_COUNT || (two && !wf_ir_consume_ch(lx, ',')))
+                    uint32_t operands[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+                    bool listed = named && what < WF_VEC_COUNT;
+                    for (uint32_t k = 0u; k < wf_ir_op_operand_count_tbl[inst->op] && listed; k += 1u)
+                    {
+                        listed = k == 0u || wf_ir_consume_ch(lx, ',');
+                        operands[k] = listed ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    }
+                    if (!listed)
                     {
                         wf_ir_lex_err(lx, "expected a vector operation and its operands");
                         body_ok = false;
                         break;
                     }
-                    inst->op1 = two ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    inst->op0 = operands[0];
+                    inst->op1 = operands[1];
+                    inst->op2 = operands[2];
                     if (!wf_ir_consume_kw(lx, "imm") || !wf_ir_read_u64(lx, &imm) || imm > UINT8_MAX)
                     {
                         wf_ir_lex_err(lx, "expected a vector operation's immediate");
