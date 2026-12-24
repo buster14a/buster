@@ -375,9 +375,23 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
     return count;
 }
 
+// Whether an object has a strong definition of a name without a version.
+static bool foreign_link_defines_plain(const ForeignObject* object, const String8* name)
+{
+    bool result = false;
+    for (uint32_t sym = object->first_global; !result && sym < object->symbols.count; sym += 1)
+    {
+        const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
+        String8 own = { 0 };
+        result = symbol.st_shndx != SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && import_string(object->symbols.names, symbol.st_name, &own) &&
+                 foreign_link_same_version(&own, name);
+    }
+    return result;
+}
+
 // Two strong definitions of one name that the resolution let pass, as each has a version (foreign_win_versioned): of the
-// same version, name@VER or name@@VER, or both the bare name's, which a name@@VER is as well as a plain definition. GNU ld,
-// lld and mold refuse them too. The failure has the name and the later object.
+// same version, name@VER or name@@VER, or both the bare name's, which a name@@VER is as well as a plain definition of
+// another object. GNU ld, lld and mold refuse them too, and GNU ld also a plain one of the same object. The failure has the name and the later object, or the versioned definition's beside a plain one.
 static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
@@ -390,11 +404,10 @@ static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, 
     {
         const ForeignSymver* record = &records[r];
         const uint32_t name = record->name - 1;
-        const bool plain = foreign->names.resolution[name] == FOREIGN_RESOLUTION_STRONG && (foreign->names.flags[name] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0;
-        // Of a plain definition and the default version's, the one that comes later in the link.
-        const uint32_t winner = plain ? foreign->names.winner[name].object : 0;
-        const uint32_t later = foreign->positions[winner] > foreign->positions[record->object] ? winner : record->object;
-        uint32_t object = record->second != 0 ? record->second : record->strong && !record->hidden && plain ? later : 0;
+        // The names' count is of the plain definitions.
+        const bool plain = foreign->names.definitions[name] != 0;
+        const bool beside = record->strong && !record->hidden && plain && !foreign_link_defines_plain(&foreign->objects[record->object], &record->base);
+        uint32_t object = record->second != 0 ? record->second : beside ? record->object : 0;
         for (uint32_t e = 0; object == 0 && record->strong && e < r; e += 1)
         {
             const bool both = records[e].name == record->name && records[e].strong;
@@ -5043,7 +5056,13 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
             for (uint32_t r = 0; r < count && build->result.error == FOREIGN_LINK_ERROR_NONE; r += 1)
             {
                 const SymbolId canonical = output->names[records[r].name - 1];
-                if (canonical == 0)
+                // A version is exported once, its default one before a hidden one where a link that allows several has both.
+                bool beside = false;
+                for (uint32_t e = 0; records[r].hidden && !beside && e < count; e += 1)
+                {
+                    beside = records[e].name == records[r].name && !records[e].hidden && foreign_link_same_version(&records[e].version, &records[r].version);
+                }
+                if (canonical == 0 || beside)
                 {
                     continue;
                 }
@@ -5070,11 +5089,12 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
                 // A name that is also defined without a version, and has another from the script, keeps both, as GNU ld has it.
                 const bool versioned_only = (foreign->names.flags[records[r].name - 1] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
                 const uint16_t scripted = versioned_only ? 0 : link->symbols.version[canonical];
-                const bool own = !records[r].hidden && (scripted == 0 || scripted == ndx) && alias_atom == link->symbols.atom[canonical] &&
-                                 defined.st_value == link->symbols.value[canonical];
-                if (own)
+                // So is a plain definition's symbol the default version's beside it, and a hidden version's at its own place.
+                const bool place = alias_atom == link->symbols.atom[canonical] && defined.st_value == link->symbols.value[canonical];
+                const bool stands = records[r].hidden ? !versioned_only && place : place || (!versioned_only && foreign->names.definitions[records[r].name - 1] != 0);
+                if (stands && (scripted == 0 || scripted == ndx))
                 {
-                    link->symbols.version[canonical] = ndx;
+                    link->symbols.version[canonical] = (uint16_t)(ndx | (records[r].hidden ? 0x8000u : 0));
                     if (versioned_only)
                     {
                         aliases[output->version_alias_count] = canonical;
