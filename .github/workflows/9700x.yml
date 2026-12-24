@@ -383,6 +383,7 @@ jobs:
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
             'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test tests/ci/same-code.c'
+            'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
             'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror tests/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
             'vector-runtime|node tests/ci/vector-runtime.cjs'

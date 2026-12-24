@@ -158,17 +158,19 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   emitted: a declaration not yet used becomes weak, while a definition or a use stays global. So the name must have no
   declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
   `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
-  one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
-  `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
+  one fails, as in clang. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
-- <a id="pragmas-in-a-captured-body"></a>**In a body that the optimizer captures (#6124),** each pragma takes effect at the
-  capture, where it stands in the file (`wf_opt_capture_pragmas_cold`). A `pack`, `visibility` or `weak` holds for the
-  code after the function too, as in clang. `STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`, as directives or by
-  `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
-  a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
-  B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
-  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
-  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
+- <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
+  file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
+  never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
+  before that and leaves each one's token with just the packing from there on; the body starts with the packing of its own
+  place. It runs where the optimizer captures a body and where `-O0` queues or keeps one. A queued function with a pragma is
+  lowered at once, behind the ones queued before it (`wf_flush_pragma_fn_cold`). `-O0` looks for the pragma's token once a
+  tile (`wf_has_pragma`), and a tile with one inside braces is read without phrases. A `weak` whose name the
+  function has before it, as a parameter, a local or in an expression, fails, and so does any in an old-style definition.
+- **`STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`** in a body that the optimizer captures, as directives or by
+  `_Pragma`, hold for the whole function and no other (`wf_opt_capture_pragmas_cold`). `FENV_ACCESS OFF` and `FP_CONTRACT ON`
+  in a body change nothing, so a pragma there only takes a permission away.
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
   unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
@@ -195,9 +197,12 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
     function referenced before a later hidden prototype (the undefined symbol stays `STV_DEFAULT`, as clang's),
     tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
     and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - `body.c`: the pragmas inside function bodies, with both drivers: a push and its pop in one body, in two and at file
+    scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration. A batch of it at five
+    tile targets gives the unit's own object.
   - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
-  - 12 refused units each fail with a diagnostic and leave no object.
+  - 15 refused units each fail with a diagnostic and leave no object.
 
 ## Attributes that change the object (#5572)
 
@@ -292,6 +297,17 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
   doesn't align the record. A union grows by the bytes that the bits need, not by the unit.
+- **What an access of a bit-field covers** (`wf_end_bitfield_run_cold`): its type's storage unit, if that stays inside the run.
+  A run is what C17 (3.14) makes one memory location: bit-fields without another member or a field without a width between
+  them. Beyond it a second thread may write at the same time
+  ([#6255](https://github.com/buster14a/buster/issues/6255)). The end of the run is known at the next member or at `}`, and then a
+  field whose unit leaves the run gets fewer bytes. The unit's bytes in the run are cut into parts of 4, 2 and 1, and the
+  field has the part that it is in, or, if it is in two, its own bytes. Fields side by side so have equal accesses: a load
+  waits when a narrower store has written a part of its bytes just before. The type word has the bytes
+  (`wf_ty_make_narrow_bitfield`), and the field's offset is the access's first byte.
+  `buster-wf --test` (`wf_test_bit_field_words`) goes through every field that a type word can hold: it must read back as it was
+  written, no other may have the same word, and `-O0`'s loads and stores must take the bytes that it says. `wf_opt_b1_test`'s
+  `[bit-fields]` suite holds the layout of 9,988 records against the ABI and the run, and B1's accesses against the layout.
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.

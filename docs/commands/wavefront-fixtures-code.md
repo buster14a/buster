@@ -27,6 +27,14 @@ Part of [the wavefront guide](wavefront.md).
   and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
   clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
   under ASan+UBSan in `san`.
+- `return_bounds.c` ([#6257](https://github.com/buster14a/buster/issues/6257)): structures, unions and vectors of 1 to 16
+  bytes that are returned in `rax`, or in `rax` and `rdx`, alone or after a `double` or a hole. `wf_emit_return_eightbyte_cold`
+  loads each byte of the object once and no other: 1, 2, 4 and 8 in one load, 3, 5, 6 and 7 in two or three that don't overlap.
+  An `_Atomic` object is as large as the power of two at or above its value, and up to 8 bytes are one load. The harness puts
+  each value at the start and at the end of a page between two `PROT_NONE` ones and returns it through a pointer, an element, a
+  member, `?:`, past a `cleanup` variable (which `buster-wf-opt` leaves to this lowering), from a local, from a parameter in
+  memory, out of an expanded body with seven operands waiting in registers, and from `const`, `volatile` and `_Atomic` objects.
+  Values can't show a byte that is read twice or an object read in parts, so `wf_vl_returned_bytes` counts them in the object code.
 - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
   the two sides of calls with arguments aligned to 32, 64 and 4,096 bytes, by `_Alignas`, `aligned`, a nested member,
   a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
@@ -151,6 +159,10 @@ Part of [the wavefront guide](wavefront.md).
     other function with a variably modified type takes `-O0`'s code.
   - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
     caller's cleanup functions early.
+  - The caller's tags stay too ([#6199](https://github.com/buster14a/buster/issues/6199)). A block's end drops the tags of the deeper
+    blocks, and a body's depths start at 1 again, so `wf_ai_hide_caller` puts an entry at depth 0 above the caller's, where this
+    stops. Without it a `while` in the body dropped a tag of the caller's inner block, and the caller then read another
+    `struct`'s member. The control stack is the only other state with a depth in it, and `wf_ai_statements` keeps it.
 - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
   `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
   `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
