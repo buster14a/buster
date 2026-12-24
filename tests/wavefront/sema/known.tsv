@@ -989,7 +989,7 @@
 #6162	C3	const	&cs.a[1] - &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	&cs.a[1] > &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	__builtin_strlen("abc")	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_expect(4, 1)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #6162	C3	const	__builtin_types_compatible_p(int, const int)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__extension__ 4	refused	chosen
@@ -1017,7 +1017,7 @@
 #6162	C3	const	__builtin_offsetof(struct S, a[(0, 1)])	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	refused	chosen
 #6162	C3	const	__builtin_abs(-3)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	automatic	const int n = 3;	refused	enum	static-extent
 #6162	C3	automatic	enum { K = 3 }; const int n = K;	refused	enum	static-extent
 #6162	C3	automatic	typedef short T; const int n = sizeof(T);	refused	enum	static-extent
@@ -1244,7 +1244,5 @@
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one
 #6172	-	when	a new struct	accepted	after	after-a-held-back-one
-#5996	-	into	g_##s	b:a316ec58 c:3c34fb44 sc:3c34fb44 uc:c2672793 s:76fda768 us:f94c4124 i:30be16fe u:ec6819a4 l:626f38de ul:6385e972 x:9ce1e950 ux:9ce1e950 f:6b761f16 d:a11cef11 ld:8c444380 / popcount:4ff4911a popcountl:61792be3 popcountll:61792be3 clz:f1c01fed clzll:251609be ctz:938f4452 ctzll:8f5662f9 bswap16:dc666ea7 bswap32:443d2e96 bswap64:e5abd899	builtin
-#5996	-	into	*p_##s	b:a316ec58 c:3c34fb44 sc:3c34fb44 uc:c2672793 s:76fda768 us:f94c4124 i:30be16fe u:ec6819a4 l:626f38de ul:6385e972 x:9ce1e950 ux:9ce1e950 f:6b761f16 d:a11cef11 ld:8c444380 / popcount:4ff4911a popcountl:61792be3 popcountll:61792be3 clz:f1c01fed clzll:251609be ctz:938f4452 ctzll:8f5662f9 bswap16:dc666ea7 bswap32:443d2e96 bswap64:e5abd899	builtin
 #6239	-	into	g_##s	b:1b344459 c:7f68f5b0 sc:7f68f5b0 uc:7707b337 s:8a8016c6 us:6b227f56 i:8c489a43 u:c7b851ed l:8c489a43 ul:c7b851ed x:32556dc1 ux:f1696c53 / index:d8479e63 offset:7b12cfed back:85f454b6 step:7b12cfed length:1159bd51 switch:7340e078 shift:3b1ebbe3 shiftl:1f5aade3	integer
 #6239	-	into	*p_##s	b:1b344459 c:7f68f5b0 sc:7f68f5b0 uc:7707b337 s:8a8016c6 us:6b227f56 i:8c489a43 u:c7b851ed l:8c489a43 ul:c7b851ed x:32556dc1 ux:f1696c53 / index:d8479e63 offset:7b12cfed back:85f454b6 step:7b12cfed length:1159bd51 switch:7340e078 shift:3b1ebbe3 shiftl:1f5aade3	integer
