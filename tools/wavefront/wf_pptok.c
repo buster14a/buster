@@ -329,6 +329,16 @@ static const PptokPlace pptok_places[] = {
     { "if", "#if %\n#endif\nint s = 1;\n" },
     { "if-argument", BUSTER_PPTOK_DROP "#if I(%)\n#endif\nint s = 1;\n" },
     { "if-body", "#define B %\n#if B\n#endif\nint s = 1;\n" },
+    // The parts of a condition that don't choose the group have to have the form of one too (#5916).
+    { "if-elif", "#if 0\n#elif %\n#endif\nint s = 1;\n" },
+    { "if-parentheses", "#if (%)\n#endif\nint s = 1;\n" },
+    { "if-operator", "#if 1 % 2\n#endif\nint s = 1;\n" },
+    { "if-and", "#if 0 && %\n#endif\nint s = 1;\n" },
+    { "if-or", "#if 1 || %\n#endif\nint s = 1;\n" },
+    { "if-or-body", "#define B %\n#if 1 || B\n#endif\nint s = 1;\n" },
+    { "if-choice", "#if 1 ? 1 : %\n#endif\nint s = 1;\n" },
+    { "if-defined", "#if defined(%) || 1\n#endif\nint s = 1;\n" },
+    { "if-defined-bare", "#if 1 || defined %\n#endif\nint s = 1;\n" },
 };
 
 #define BUSTER_PPTOK_TOKENS BUSTER_PPTOK_COUNT(pptok_tokens)

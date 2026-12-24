@@ -67,8 +67,6 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
 
 **Known differences from clang:**
 
-- **A bug that C's mode has too,** in code that both use: [#5916](https://github.com/buster14a/buster/issues/5916) (a malformed `#if` is
-  accepted). X2 needs it fixed, because it has to refuse what clang refuses.
 - A `__LINE__` that touches the line splice in front of it has the line behind the splice. clang has the one before.
 - `_Pragma("push_macro(...)")` is refused, and with it libc++, whose headers all use it.
 - A paste that makes `::`, `.*`, `->*` or `<=>` is refused.

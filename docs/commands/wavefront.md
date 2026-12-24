@@ -120,9 +120,7 @@ to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` o
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
 then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
 found, even in an `#if` operand that is already false, and each header skipped through the batch's VFS because its
-guard was already defined, as gcc and clang list both. The flat `#if` evaluator skips a dead operand unread unless
-`wf_dep_operand_may_probe_cold` finds it can reach `__has_include` (it names it, or a macro whose replacement does,
-directly or through other macros); those lines go to `wf_pp_eval_if_cold`. Each file is listed once. `-MMD` leaves
+guard was already defined, as gcc and clang list both. Each file is listed once. `-MMD` leaves
 out system headers: `hdr_cache`'s `dep_sys` marks a header found in a system directory or entered from a system
 header (clang's `FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude`
 callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion

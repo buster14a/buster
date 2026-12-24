@@ -1174,6 +1174,10 @@ static const char* const cxx_conditions[] = {
     "__has_feature(cxx_exceptions)", "__has_feature(cxx_rtti)", "__has_extension(cxx_exceptions)", "__has_feature(__cxx_exceptions__)", "__has_attribute(__always_inline__)", "__has_attribute(no_such)",
     "__has_include(<vector>)", "__has_include(<no/such>)", "__has_include_next(<no/such>)", "defined(__has_cpp_attribute)", "defined __has_warning", "__has_warning(\"-Wall\") >= 0", "__has_warning(\"-Wno-such-thing-at-all\")",
     "HAS(__is_same)", "HAS(no_such)", "ATTR(nodiscard)", "YES", "BOTH", "SEP == 1000", "EITHER", "NOT 0", "(true)", "(YES and BOTH)", "true ? 0 : 1", "class", "class + 1", "nullptr", "SAME(true, 1)", "-1 < 0u",
+    // Malformed ones (#5916), alone and in an operand that isn't evaluated, and valid ones like them.
+    "", "\"a\"", "1.0", "1 +", "1 2", "a . b", "1 = 1", "#", "()", "(1", "1)", "1 ? 2", "1 : 2", "1 ? 2 : 3 : 4", "(1, 2)", "1 ? 2, 3 : 4", "0 && \"a\"", "0 && 1.0", "0 &&", "0 && 1 2", "0 && (1", "1 || ()",
+    "1 or 1 2", "true true", "not", "true and", "false and class 1", "1 || x(1)", "0 && 1 / 0", "defined", "defined()", "defined(X", "defined(X Y)", "0 && defined(1)", "1 or defined", "__has_include", "__has_include()",
+    "0 && __has_attribute", "0 && __has_cpp_attribute()", "1 <<== 2", "0x1e+1", "1_x", "YES YES", "YES + BOTH", "0 and YES 1", "SAME(1)", "0 && SAME(1, 2, 3)", "HAS", "x()", "true ? true", "(true ? 1 : 2) == 1",
 };
 
 static CheckResult check_condition(const CheckContext* context, uint32_t item, FILE* report)

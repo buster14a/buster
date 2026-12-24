@@ -15,112 +15,15 @@
 #5564	++=	live-operator,live-operator-body	1
 #5564	&&&	live-operator,live-operator-body	1
 // #5915: universal character names and UTF-8 in identifiers.
-#5915	\xc3\xa9	name,name-body,if,if-argument,if-body	refused
+#5915	\xc3\xa9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
 #5915	\\u00e9	str-variadic	"\\u00e9, z"
 #5915	\\u00e9	str-neighbours	"( \\u00e9 )"
-#5915	\\u00e9	name,name-body,if,if-argument,if-body	refused
+#5915	\\u00e9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\ud800x	str,str-nested,str-body	"\\ud800x"
 #5915	\\ud800x	str-variadic	"\\ud800x, z"
 #5915	\\ud800x	str-neighbours	"( \\ud800x )"
 #5915	\\ud800x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-// #5916: a malformed #if expression.
-#5916	0x1p+3f	if,if-argument,if-body	1
-#5916	5e-3	if,if-argument,if-body	1
-#5916	1.0L	if,if-argument,if-body	1
-#5916	0x1ep+1	if,if-argument,if-body	1
-#5916	""	if,if-argument,if-body	1
-#5916	"a\\"b"	if,if-argument,if-body	1
-#5916	"\\\\"	if,if-argument,if-body	1
-#5916	"\\q"	if,if-argument,if-body	1
-#5916	"\\x"	if,if-argument,if-body	1
-#5916	"\\xfff"	if,if-argument,if-body	1
-#5916	"\\400"	if,if-argument,if-body	1
-#5916	"\\u12"	if,if-argument,if-body	1
-#5916	"\\ud800"	if,if-argument,if-body	1
-#5916	"\\u0041"	if,if-argument,if-body	1
-#5916	"\\U00110000"	if,if-argument,if-body	1
-#5916	"\xc3\xa9"	if,if-argument,if-body	1
-#5916	u"\\x"	if,if-argument,if-body	1
-#5916	L"\\x"	if,if-argument,if-body	1
-#5916	U"\\ud800"	if,if-argument,if-body	1
-#5916	u8"\\xfff"	if,if-argument,if-body	1
-#5916	L"a" u"b"	if,if-argument,if-body	1
-#5916	"a\\\x0ab"	if,if-argument,if-body	1
-#5916	#	if,if-argument	1
-#5916	##	if,if-argument,if-body	1
-#5916	%:	if,if-argument	1
-#5916	...	if,if-argument,if-body	1
-#5916	+ +	if,if-argument,if-body	1
-#5916	a . b	if,if-argument,if-body	1
-#5916	a.5fx	if,if-argument	1
-#5916	a .5fx	if,if-argument	1
-#5916	a.5	if,if-argument,if-body	1
-#5916	a.5.5	if,if-argument	1
-#5916	...5	if,if-argument,if-body	1
-#5916	a...5	if,if-argument,if-body	1
-#5916	1 ...5	if,if-argument,if-body	1
-#5916	....5	if,if-argument,if-body	1
-#5916	.....5	if,if-argument,if-body	1
-#5916	......5	if,if-argument,if-body	1
-#5916	...5.5	if,if-argument,if-body	1
-#5916	..5	if,if-argument,if-body	1
-#5916	a..5	if,if-argument,if-body	1
-#5916	... 5	if,if-argument,if-body	1
-#5916	...a	if,if-argument,if-body	1
-#5916	<:	if,if-argument,if-body	1
-#5916	<:<:	if,if-argument,if-body	1
-#5916	<: <:	if,if-argument,if-body	1
-#5916	<%x	if,if-argument,if-body	1
-#5916	<% x	if,if-argument,if-body	1
-#5916	x%>	if,if-argument,if-body	1
-#5916	x %>	if,if-argument,if-body	1
-#5916	<::>	if,if-argument,if-body	1
-#5916	<: :>	if,if-argument,if-body	1
-#5916	a<:1:>	if,if-argument,if-body	1
-#5916	a <: 1 :>	if,if-argument,if-body	1
-#5916	<%%>	if,if-argument,if-body	1
-#5916	<% %>	if,if-argument,if-body	1
-#5916	:>:>	if,if-argument,if-body	1
-#5916	%>%>	if,if-argument,if-body	1
-#5916	%:%:	if,if-argument,if-body	1
-#5916	x%:	if,if-argument	1
-#5916	<<=	if,if-argument,if-body	1
-#5916	>>=	if,if-argument,if-body	1
-#5916	<<==	if,if-argument,if-body	1
-#5916	>>==	if,if-argument,if-body	1
-#5916	<<<=	if,if-argument,if-body	1
-#5916	>>>=	if,if-argument,if-body	1
-#5916	<<<	if,if-argument,if-body	1
-#5916	<<<<=	if,if-argument,if-body	1
-#5916	<<<<==	if,if-argument,if-body	1
-#5916	>>>>=	if,if-argument,if-body	1
-#5916	<<<==	if,if-argument,if-body	1
-#5916	<<=<<=	if,if-argument,if-body	1
-#5916	<==	if,if-argument,if-body	1
-#5916	===	if,if-argument,if-body	1
-#5916	!==	if,if-argument,if-body	1
-#5916	+++	if,if-argument,if-body	1
-#5916	++=	if,if-argument,if-body	1
-#5916	+==	if,if-argument,if-body	1
-#5916	--->	if,if-argument,if-body	1
-#5916	->>	if,if-argument,if-body	1
-#5916	->>=	if,if-argument,if-body	1
-#5916	->=	if,if-argument,if-body	1
-#5916	&&=	if,if-argument,if-body	1
-#5916	&&&	if,if-argument,if-body	1
-#5916	||=	if,if-argument,if-body	1
-#5916	^==	if,if-argument,if-body	1
-#5916	*==	if,if-argument,if-body	1
-#5916	/==	if,if-argument,if-body	1
-#5916	%==	if,if-argument,if-body	1
-#5916	<<	if,if-argument,if-body	1
-#5916	<= =	if,if-argument,if-body	1
-#5916	<< =	if,if-argument,if-body	1
-#5916	+ +=	if,if-argument,if-body	1
-#5916	/=	if,if-argument,if-body	1
-#5916	- -	if,if-argument,if-body	1
-#5916	a $b	if,if-argument,if-body	1
 // #5917: a malformed escape in a string literal.
 #5917	"\\x"	live,live-argument,live-body	0
 #5917	"\\x"	live-function,live-static	1

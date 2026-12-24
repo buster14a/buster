@@ -318,6 +318,23 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 - **Fixtures:** `values/dollar_names.c` and `values/operand_blanks.c` at every tile target from 16 to 80, the `values` suite's
   `macro arguments` rows, and `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
 
+## The form of a condition (#5916)
+
+A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
+(`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
+
+- **`wf_try_eval_if_flat`** reads the text of a plain line. It evaluates every operand, also behind `0 &&` and `1 ||`, and refuses a
+  line that it can't read to its end. It reports nothing.
+- **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
+  arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
+  accepted, as gcc does.
+- **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
+  (`wf_pp_if_unknown_query`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
+  other macro that isn't defined can't be called, as under clang and gcc.
+- A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
+- **Fixtures:** the `values` suite's `condition` rows, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
+  compare the group taken too.
+
 ## Preprocessing tokens by macro place (#5895)
 
 A constant has to be valid only if it survives macro expansion or stands in a `#if` (C17 5.1.1.2 phases 4 and 7).
@@ -341,11 +358,11 @@ after expansion refuses it.
   paths pay a test of one byte for each `0xHH` constant; the others already leave a number with a letter to the slow parser.
   `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole).
 
-`wf_pptok` checks the rule as a matrix, 223 spellings in 36 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
-  seconds on four CPUs: 8,028 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  seconds on four CPUs: 10,035 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.

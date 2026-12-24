@@ -1503,7 +1503,6 @@ static inline __attribute__((always_inline)) bool wf_skip_hash_line_start(const 
 }
 
 static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
-BUSTER_WF_COLD static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b);
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 #define BUSTER_WF_DEF_KIND_EMPTY 0u
@@ -4042,142 +4041,6 @@ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
     return i;
 }
 
-// Skips a short-circuited operand up to ")" at depth 0, or to "||" at depth 0 when stop_at_or, or to the end.
-// Returns n + 1 when the operand holds a quote or '?' or leaves a parenthesis open (the caller refuses the line).
-// Single-pass 64B AVX-512 scanner keeps all 10 character compares in k-registers (1 kmovq per 64B).
-// Under dep_track the caller also refuses an operand that can reach __has_include (wf_dep_operand_may_probe_cold):
-// gcc and clang list a header __has_include finds even in a short-circuited operand, also through a macro, #5301.
-static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
-{
-    uint32_t d = 0u;
-    uint32_t r = n;
-    bool bad = false;
-    bool stop = false;
-    const __m512i v_lp = _mm512_set1_epi8('(');
-    const __m512i v_rp = _mm512_set1_epi8(')');
-    const __m512i v_or = _mm512_set1_epi8('|');
-    const __m512i v_dq = _mm512_set1_epi8('"');
-    const __m512i v_sq = _mm512_set1_epi8('\'');
-    const __m512i v_qm = _mm512_set1_epi8('?');
-    const __m512i v_sl = _mm512_set1_epi8('/');
-    const __m512i v_bs = _mm512_set1_epi8('\\');
-    const __m512i v_cr = _mm512_set1_epi8('\r');
-    const __m512i v_nl = _mm512_set1_epi8('\n');
-
-    for (uint32_t c = i; c < n && !stop; c += 64u)
-    {
-        const __m512i v = _mm512_loadu_si512((const void*)(s + c));
-        const __mmask64 m_sp = _kor_mask64(
-            _kor_mask64(_mm512_cmpeq_epi8_mask(v, v_sl), _mm512_cmpeq_epi8_mask(v, v_bs)),
-            _kor_mask64(_mm512_cmpeq_epi8_mask(v, v_cr), _mm512_cmpeq_epi8_mask(v, v_nl)));
-        const __mmask64 m_ev = _kor_mask64(
-            _kor_mask64(_mm512_cmpeq_epi8_mask(v, v_lp), _mm512_cmpeq_epi8_mask(v, v_rp)),
-            _kor_mask64(_kor_mask64(_mm512_cmpeq_epi8_mask(v, v_or), _mm512_cmpeq_epi8_mask(v, v_dq)),
-                        _kor_mask64(_mm512_cmpeq_epi8_mask(v, v_sq), _mm512_cmpeq_epi8_mask(v, v_qm))));
-        uint64_t ev = (uint64_t)_kor_mask64(m_ev, m_sp) & wf_if_lim64(c, n);
-        while (ev != 0u && !stop)
-        {
-            const uint32_t p = c + (uint32_t)_tzcnt_u64(ev);
-            ev &= ev - 1u;
-            const uint8_t ch = s[p];
-            if (ch == '(')
-            {
-                d += 1u;
-                continue;
-            }
-            if (ch == ')')
-            {
-                if (d == 0u)
-                {
-                    r = p;
-                    stop = true;
-                }
-                else
-                {
-                    d -= 1u;
-                }
-                continue;
-            }
-            if (ch == '|')
-            {
-                if (stop_at_or && d == 0u && p + 1u < n && s[p + 1u] == '|')
-                {
-                    r = p;
-                    stop = true;
-                }
-                continue;
-            }
-            if (ch == '"' || ch == '\'' || ch == '?')
-            {
-                bad = true;
-                stop = true;
-                continue;
-            }
-            if (ch == '/')
-            {
-                if (p + 1u < n && s[p + 1u] == '/')
-                {
-                    stop = true;
-                    break;
-                }
-                if (p + 1u >= n || s[p + 1u] != '*')
-                {
-                    continue;
-                }
-            }
-            // Rare /* comment, backslash line splice, or CR/LF: finish via exact wf_if_skip_ws loop from p.
-            uint32_t q = p;
-            while (q < n && !stop)
-            {
-                q = wf_if_skip_ws(s, q, n);
-                if (q >= n)
-                {
-                    break;
-                }
-                const uint8_t qc = s[q];
-                if (qc == '"' || qc == '\'' || qc == '?' || qc == '\\')
-                {
-                    bad = true;
-                    stop = true;
-                }
-                else if (qc == '(')
-                {
-                    d += 1u;
-                    q += 1u;
-                }
-                else if (qc == ')')
-                {
-                    if (d == 0u)
-                    {
-                        r = q;
-                        stop = true;
-                    }
-                    else
-                    {
-                        d -= 1u;
-                        q += 1u;
-                    }
-                }
-                else if (stop_at_or && d == 0u && qc == '|' && q + 1u < n && s[q + 1u] == '|')
-                {
-                    r = q;
-                    stop = true;
-                }
-                else
-                {
-                    q += 1u;
-                }
-            }
-            stop = true;
-        }
-    }
-    if (bad || d != 0u)
-    {
-        r = n + 1u;
-    }
-    return r;
-}
-
 BUSTER_WF_WARM_FE
 static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
 {
@@ -4315,8 +4178,9 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
 }
 
 // Compact flat non-recursive #if/#elif evaluator: handles inline comments, splices,
-// nested (...) groups (depth <= 8), mixed &&/|| precedence with short-circuit, !, defined(X), (X+-N) cmp INT.
-// A unit that writes a depfile leaves a short-circuited line to wf_pp_eval_if_cold (wf_if_skip_operand's refuse).
+// nested (...) groups (depth <= 8), mixed &&/|| precedence, !, defined(X), (X+-N) cmp INT. It reads the operands that don't
+// count too, since they have to be well formed (#5916), and refuses any line that it can't read to its end:
+// wf_pp_eval_if_cold evaluates it, or says what is wrong with it.
 BUSTER_WF_WARM_FE
 static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
@@ -4335,234 +4199,227 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
     uint32_t i = 0u;
     bool result = false;
     bool running = true;
-    // A short-circuited operand is skipped whole: the next round starts after its atom.
-    bool after_atom = false;
 
     while (running)
     {
-        bool ok = true;
-        if (!after_atom)
-        {
-            i = wf_if_skip_ws(s, i, n);
-            ok = i < n;
+        i = wf_if_skip_ws(s, i, n);
+        bool ok = i < n;
 
-            bool neg = false;
-            bool parens_val = false;
-            int64_t parens_lhs = 0;
-            bool prefix = ok;
-            while (prefix && i < n)
+        bool neg = false;
+        bool parens_val = false;
+        int64_t parens_lhs = 0;
+        bool prefix = ok;
+        while (prefix && i < n)
+        {
+            if (s[i] == '!')
             {
-                if (s[i] == '!')
+                neg = !neg;
+                i = wf_if_skip_ws(s, i + 1u, n);
+            }
+            else if (s[i] == '(')
+            {
+                const uint32_t inner = wf_if_skip_ws(s, i + 1u, n);
+                if (!neg && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
+                    !(inner + 7u <= n && memcmp(s + inner, "defined", 7u) == 0 && (inner + 7u == n || !wf_ident_char_lut[s[inner + 7u]])))
                 {
-                    neg = !neg;
-                    i = wf_if_skip_ws(s, i + 1u, n);
-                }
-                else if (s[i] == '(')
-                {
-                    const uint32_t inner = wf_if_skip_ws(s, i + 1u, n);
-                    if (!neg && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
-                        !(inner + 7u <= n && memcmp(s + inner, "defined", 7u) == 0 && (inner + 7u == n || !wf_ident_char_lut[s[inner + 7u]])))
+                    // Cheaply check if ')' is followed by a comparison operator before calling wf_if_parse_val (no double lookup!).
+                    uint32_t scan = inner;
+                    while (scan < n && s[scan] != ')' && s[scan] != '(' && s[scan] != '&' && s[scan] != '|')
                     {
-                        // Cheaply check if ')' is followed by a comparison operator before calling wf_if_parse_val (no double lookup!).
-                        uint32_t scan = inner;
-                        while (scan < n && s[scan] != ')' && s[scan] != '(' && s[scan] != '&' && s[scan] != '|')
+                        scan += 1u;
+                    }
+                    if (scan < n && s[scan] == ')')
+                    {
+                        const uint32_t aj = wf_if_skip_ws(s, scan + 1u, n);
+                        if (aj < n && (s[aj] == '=' || s[aj] == '!' || s[aj] == '<' || s[aj] == '>'))
                         {
-                            scan += 1u;
-                        }
-                        if (scan < n && s[scan] == ')')
-                        {
-                            const uint32_t aj = wf_if_skip_ws(s, scan + 1u, n);
-                            if (aj < n && (s[aj] == '=' || s[aj] == '!' || s[aj] == '<' || s[aj] == '>'))
+                            uint32_t tj = inner;
+                            int64_t tv = 0;
+                            if (wf_if_parse_val(eng, s, &tj, n, &tv) && wf_if_skip_ws(s, tj, n) == scan)
                             {
-                                uint32_t tj = inner;
-                                int64_t tv = 0;
-                                if (wf_if_parse_val(eng, s, &tj, n, &tv) && wf_if_skip_ws(s, tj, n) == scan)
-                                {
-                                    parens_val = true;
-                                    parens_lhs = tv;
-                                    i = aj;
-                                    prefix = false;
-                                }
+                                parens_val = true;
+                                parens_lhs = tv;
+                                i = aj;
+                                prefix = false;
                             }
                         }
                     }
-                    if (prefix && sp + 1u >= 8u)
-                    {
-                        ok = false;
-                        prefix = false;
-                    }
-                    else if (prefix)
-                    {
-                        sp += 1u;
-                        stk[sp].or_acc = false;
-                        stk[sp].and_acc = true;
-                        stk[sp].has_atom = false;
-                        stk[sp].neg = neg;
-                        neg = false;
-                        i = inner;
-                    }
                 }
-                else
+                if (prefix && sp + 1u >= 8u)
                 {
+                    ok = false;
                     prefix = false;
                 }
-            }
-            ok = ok && i < n;
-
-            bool atom_val = false;
-            if (ok && !parens_val && i + 7u <= n && memcmp(s + i, "defined", 7u) == 0 && (i + 7u == n || !wf_ident_char_lut[s[i + 7u]]))
-            {
-                i = wf_if_skip_ws(s, i + 7u, n);
-                bool dp = false;
-                if (i < n && s[i] == '(')
+                else if (prefix)
                 {
-                    dp = true;
-                    i = wf_if_skip_ws(s, i + 1u, n);
-                }
-                const uint32_t is = i;
-                ok = !(i >= n || !wf_ident_char_lut[s[i]] || (uint8_t)(s[i] - '0') <= 9u);
-                if (ok)
-                {
-                    i = wf_if_ident_end(s, i, n);
-                    const uint32_t ilen = i - is;
-                    if (dp)
-                    {
-                        i = wf_if_skip_ws(s, i, n);
-                        ok = i < n && s[i] == ')';
-                        i += ok ? 1u : 0u;
-                    }
-                    if (ok)
-                    {
-                        atom_val = wf_is_macro_defined_src(eng, s + is, ilen);
-                    }
-                }
-            }
-            else if (ok && (parens_val || wf_ident_char_lut[s[i]] != 0u))
-            {
-                int64_t lhs = parens_lhs;
-                if (!parens_val)
-                {
-                    ok = wf_if_parse_val(eng, s, &i, n, &lhs);
-                    if (ok)
-                    {
-                        i = wf_if_skip_ws(s, i, n);
-                    }
-                }
-                uint32_t cmp_op = 0u;
-                if (ok)
-                {
-                    if (i + 1u < n && s[i] == '=' && s[i + 1u] == '=')
-                    {
-                        cmp_op = 1u;
-                        i += 2u;
-                    }
-                    else if (i + 1u < n && s[i] == '!' && s[i + 1u] == '=')
-                    {
-                        cmp_op = 2u;
-                        i += 2u;
-                    }
-                    else if (i < n && s[i] == '<')
-                    {
-                        if (i + 1u < n && s[i + 1u] == '<')
-                        {
-                            ok = false;
-                        }
-                        else if (i + 1u < n && s[i + 1u] == '=')
-                        {
-                            cmp_op = 4u;
-                            i += 2u;
-                        }
-                        else
-                        {
-                            cmp_op = 3u;
-                            i += 1u;
-                        }
-                    }
-                    else if (i < n && s[i] == '>')
-                    {
-                        if (i + 1u < n && s[i + 1u] == '>')
-                        {
-                            ok = false;
-                        }
-                        else if (i + 1u < n && s[i + 1u] == '=')
-                        {
-                            cmp_op = 6u;
-                            i += 2u;
-                        }
-                        else
-                        {
-                            cmp_op = 5u;
-                            i += 1u;
-                        }
-                    }
-                }
-                if (ok && cmp_op != 0u)
-                {
-                    ok = !neg;
-                    if (ok)
-                    {
-                        i = wf_if_skip_ws(s, i, n);
-                        bool rneg = false;
-                        if (i < n && s[i] == '-')
-                        {
-                            rneg = true;
-                            i = wf_if_skip_ws(s, i + 1u, n);
-                        }
-                        int64_t rhs = 0;
-                        ok = i < n && wf_ident_char_lut[s[i]] && wf_if_parse_val(eng, s, &i, n, &rhs);
-                        if (ok)
-                        {
-                            if (rneg)
-                            {
-                                rhs = -rhs;
-                            }
-                            if (cmp_op == 1u)
-                            {
-                                atom_val = (lhs == rhs);
-                            }
-                            else if (cmp_op == 2u)
-                            {
-                                atom_val = (lhs != rhs);
-                            }
-                            else if (cmp_op == 3u)
-                            {
-                                atom_val = (lhs < rhs);
-                            }
-                            else if (cmp_op == 4u)
-                            {
-                                atom_val = (lhs <= rhs);
-                            }
-                            else if (cmp_op == 5u)
-                            {
-                                atom_val = (lhs > rhs);
-                            }
-                            else
-                            {
-                                atom_val = (lhs >= rhs);
-                            }
-                        }
-                    }
-                }
-                else if (ok)
-                {
-                    atom_val = (lhs != 0);
+                    sp += 1u;
+                    stk[sp].or_acc = false;
+                    stk[sp].and_acc = true;
+                    stk[sp].has_atom = false;
+                    stk[sp].neg = neg;
+                    neg = false;
+                    i = inner;
                 }
             }
             else
             {
-                ok = false;
-            }
-            if (ok)
-            {
-                if (neg)
-                {
-                    atom_val = !atom_val;
-                }
-                stk[sp].and_acc = stk[sp].has_atom ? (stk[sp].and_acc && atom_val) : atom_val;
-                stk[sp].has_atom = true;
+                prefix = false;
             }
         }
-        after_atom = false;
+        ok = ok && i < n;
+
+        bool atom_val = false;
+        if (ok && !parens_val && i + 7u <= n && memcmp(s + i, "defined", 7u) == 0 && (i + 7u == n || !wf_ident_char_lut[s[i + 7u]]))
+        {
+            i = wf_if_skip_ws(s, i + 7u, n);
+            bool dp = false;
+            if (i < n && s[i] == '(')
+            {
+                dp = true;
+                i = wf_if_skip_ws(s, i + 1u, n);
+            }
+            const uint32_t is = i;
+            ok = !(i >= n || !wf_ident_char_lut[s[i]] || (uint8_t)(s[i] - '0') <= 9u);
+            if (ok)
+            {
+                i = wf_if_ident_end(s, i, n);
+                const uint32_t ilen = i - is;
+                if (dp)
+                {
+                    i = wf_if_skip_ws(s, i, n);
+                    ok = i < n && s[i] == ')';
+                    i += ok ? 1u : 0u;
+                }
+                if (ok)
+                {
+                    atom_val = wf_is_macro_defined_src(eng, s + is, ilen);
+                }
+            }
+        }
+        else if (ok && (parens_val || wf_ident_char_lut[s[i]] != 0u))
+        {
+            int64_t lhs = parens_lhs;
+            if (!parens_val)
+            {
+                ok = wf_if_parse_val(eng, s, &i, n, &lhs);
+                if (ok)
+                {
+                    i = wf_if_skip_ws(s, i, n);
+                }
+            }
+            uint32_t cmp_op = 0u;
+            if (ok)
+            {
+                if (i + 1u < n && s[i] == '=' && s[i + 1u] == '=')
+                {
+                    cmp_op = 1u;
+                    i += 2u;
+                }
+                else if (i + 1u < n && s[i] == '!' && s[i + 1u] == '=')
+                {
+                    cmp_op = 2u;
+                    i += 2u;
+                }
+                else if (i < n && s[i] == '<')
+                {
+                    if (i + 1u < n && s[i + 1u] == '<')
+                    {
+                        ok = false;
+                    }
+                    else if (i + 1u < n && s[i + 1u] == '=')
+                    {
+                        cmp_op = 4u;
+                        i += 2u;
+                    }
+                    else
+                    {
+                        cmp_op = 3u;
+                        i += 1u;
+                    }
+                }
+                else if (i < n && s[i] == '>')
+                {
+                    if (i + 1u < n && s[i + 1u] == '>')
+                    {
+                        ok = false;
+                    }
+                    else if (i + 1u < n && s[i + 1u] == '=')
+                    {
+                        cmp_op = 6u;
+                        i += 2u;
+                    }
+                    else
+                    {
+                        cmp_op = 5u;
+                        i += 1u;
+                    }
+                }
+            }
+            if (ok && cmp_op != 0u)
+            {
+                ok = !neg;
+                if (ok)
+                {
+                    i = wf_if_skip_ws(s, i, n);
+                    bool rneg = false;
+                    if (i < n && s[i] == '-')
+                    {
+                        rneg = true;
+                        i = wf_if_skip_ws(s, i + 1u, n);
+                    }
+                    int64_t rhs = 0;
+                    ok = i < n && wf_ident_char_lut[s[i]] && wf_if_parse_val(eng, s, &i, n, &rhs);
+                    if (ok)
+                    {
+                        if (rneg)
+                        {
+                            rhs = -rhs;
+                        }
+                        if (cmp_op == 1u)
+                        {
+                            atom_val = (lhs == rhs);
+                        }
+                        else if (cmp_op == 2u)
+                        {
+                            atom_val = (lhs != rhs);
+                        }
+                        else if (cmp_op == 3u)
+                        {
+                            atom_val = (lhs < rhs);
+                        }
+                        else if (cmp_op == 4u)
+                        {
+                            atom_val = (lhs <= rhs);
+                        }
+                        else if (cmp_op == 5u)
+                        {
+                            atom_val = (lhs > rhs);
+                        }
+                        else
+                        {
+                            atom_val = (lhs >= rhs);
+                        }
+                    }
+                }
+            }
+            else if (ok)
+            {
+                atom_val = (lhs != 0);
+            }
+        }
+        else
+        {
+            ok = false;
+        }
+        if (ok)
+        {
+            if (neg)
+            {
+                atom_val = !atom_val;
+            }
+            stk[sp].and_acc = stk[sp].has_atom ? (stk[sp].and_acc && atom_val) : atom_val;
+            stk[sp].has_atom = true;
+        }
 
         bool closing = ok;
         while (closing)
@@ -4616,18 +4473,6 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         else if (i + 1u < n && s[i] == '&' && s[i + 1u] == '&')
         {
             i += 2u;
-            if (!stk[sp].and_acc)
-            {
-                // Short-circuit &&: skip balanced RHS up to '||', ')' at depth 0, or end of line.
-                const uint32_t from = i;
-                i = wf_if_skip_operand(s, i, n, true);
-                if (BUSTER_UNLIKELY(eng->dep_track && i <= n) && wf_dep_operand_may_probe_cold(eng, s, from, i))
-                {
-                    i = n + 1u;
-                }
-                running = i <= n;
-                after_atom = true;
-            }
         }
         else if (i + 1u < n && s[i] == '|' && s[i + 1u] == '|')
         {
@@ -4635,19 +4480,6 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             stk[sp].and_acc = true;
             stk[sp].has_atom = false;
             i += 2u;
-            if (stk[sp].or_acc)
-            {
-                // Short-circuit ||: skip balanced RHS up to ')' at depth 0 or end of line.
-                const uint32_t from = i;
-                i = wf_if_skip_operand(s, i, n, false);
-                if (BUSTER_UNLIKELY(eng->dep_track && i <= n) && wf_dep_operand_may_probe_cold(eng, s, from, i))
-                {
-                    i = n + 1u;
-                }
-                running = i <= n;
-                stk[sp].has_atom = true;
-                after_atom = true;
-            }
         }
         else
         {

@@ -1779,115 +1779,6 @@ static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uin
     }
 }
 
-// One name for wf_dep_operand_may_probe_cold: whether it is __has_include or __has_include_next; a macro not met yet
-// joins work (at most 64, more counts as a probe). The preamble pool notes the name as tested and a recording depends
-// on it, a macro by its definition, so a restored preamble or a replay decides the same.
-BUSTER_WF_COLD
-static bool wf_dep_name_may_probe_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t* work, uint32_t* io_count)
-{
-    const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
-    const uint32_t id = wf_lookup_ident_ro_len_hash(eng, name, len, hash);
-    const bool defined = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-    const uint32_t mid = defined && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? eng->macro_of_ident[id] : 0u;
-    bool probe = id != 0u && (id == eng->has_include_id || id == eng->has_include_next_id);
-    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
-    {
-        wf_pre_note_tested_cold(eng, name, len, hash);
-    }
-    if (eng->hdr_rec_active)
-    {
-        wf_hdr_rec_dep_cold(eng, name, len, hash, mid != 0u ? 1u : (defined ? 2u : 0u), mid != 0u ? eng->macro_def_hash[mid] : 0u);
-    }
-    if (!probe && mid != 0u)
-    {
-        bool seen = false;
-        for (uint32_t k = 0u; k < *io_count && !seen; k += 1u)
-        {
-            seen = work[k] == id;
-        }
-        if (!seen && *io_count == 64u)
-        {
-            probe = true;
-        }
-        else if (!seen)
-        {
-            work[*io_count] = id;
-            *io_count += 1u;
-        }
-    }
-    return probe;
-}
-
-// Under dep_track, whether a short-circuited #if operand s[a, b) can reach __has_include, whose hits a depfile lists
-// even in a dead operand (#5301): it names __has_include or __has_include_next, or a macro whose replacement does,
-// directly or through the macros it names (glibc's __glibc_has_include, xxhash's XXH_HAS_INCLUDE). The flat
-// evaluator skips other operands unread and refuses these lines, so wf_pp_eval_if_cold evaluates their queries
-// (#5368). A name pasted together into __has_include is not seen.
-BUSTER_WF_COLD
-static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b)
-{
-    if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
-    {
-        wf_materialize_baked_pp_cold(eng);
-    }
-    uint32_t work[64];
-    uint32_t work_count = 0u;
-    bool probe = false;
-    uint32_t i = a;
-    while (i < b && !probe)
-    {
-        const uint8_t c = s[i];
-        const bool word = wf_ident_char_lut[c] != 0u;
-        if (word)
-        {
-            uint32_t j = i + 1u;
-            while (j < b && wf_ident_char_lut[s[j]] != 0u)
-            {
-                j += 1u;
-            }
-            // A number (1e5, 0x1fu) names nothing.
-            if (c < '0' || c > '9')
-            {
-                probe = wf_dep_name_may_probe_cold(eng, s + i, j - i, work, &work_count);
-            }
-            i = j;
-        }
-        else
-        {
-            i += 1u;
-        }
-    }
-    for (uint32_t k = 0u; k < work_count && !probe; k += 1u)
-    {
-        const uint32_t mid = eng->macro_of_ident[work[k]];
-        const WfMacro* const m = &eng->macros[mid];
-        // A body that is a plain integer names nothing; another waiting unparsed is parsed as wf_pp_get_macro does.
-        const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
-                             (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
-        if (!int_val && m->mac_kind == WF_MAC_LAZY)
-        {
-            wf_pp_materialize_macro_cold(eng, mid);
-        }
-        if (!int_val && (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC))
-        {
-            for (uint32_t t = 0u; t < m->tok_count && !probe; t += 1u)
-            {
-                if (eng->pp_tok_kind[m->tok_start + t] == WF_TOK_IDENT)
-                {
-                    const uint32_t tid = eng->pp_tok_data[m->tok_start + t];
-                    probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
-                }
-            }
-        }
-        else if (!int_val && m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_IDENT)
-        {
-            const uint32_t tid = m->single_data;
-            probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
-        }
-    }
-    return probe;
-}
-
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
 {
@@ -14716,6 +14607,85 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
     return result;
 }
 
+// A query of a #if (`__has_include`, `__has_attribute` and the like) whose operand is missing or malformed (#5916). Returns true, so
+// that the caller reads on.
+BUSTER_WF_COLD
+static bool wf_pp_if_query_fail_cold(WfEngine* eng)
+{
+    if (!eng->failed)
+    {
+        wf_fail_cold(eng, "a query in a preprocessor expression needs its operand in parentheses");
+    }
+    return true;
+}
+
+// Whether token kind k is a name.
+static inline bool wf_pp_if_name(uint8_t k)
+{
+    return k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
+}
+
+#if !BUSTER_WF_CXX
+// Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
+// that may give one (#6208), and for the others a name, or two of them with `::` between.
+BUSTER_WF_COLD
+static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
+{
+    const uint32_t n = end - start;
+    const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
+    bool ok = false;
+    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
+    {
+        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
+    }
+    else if (k == WF_TOK_LT)
+    {
+        uint32_t close = start + 1u;
+        while (close < end && toks[close].kind != WF_TOK_GT)
+        {
+            close += 1u;
+        }
+        ok = close + 1u == end;
+    }
+    else
+    {
+        ok = k == WF_TOK_MACRO_IDENT || (k == WF_TOK_STR && n == 1u);
+    }
+    return ok;
+}
+
+// Whether the name id is a query that clang or gcc answers in C and this engine doesn't. `defined` says no, but a line that asks
+// it first goes on to name the query: `defined(__has_c_attribute) && __has_c_attribute(nodiscard)`. clang's own headers ask
+// `__building_module(...)` behind `__has_feature(modules) &&`. The answer is 0.
+BUSTER_WF_COLD
+static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
+{
+    static const char* const names[] = {
+        "__has_c_attribute",
+        "__has_cpp_attribute",
+        "__has_embed",
+        "__has_warning",
+        "__has_declspec_attribute",
+        "__has_constexpr_builtin",
+        "__is_identifier",
+        "__building_module",
+        "__is_target_arch",
+        "__is_target_vendor",
+        "__is_target_os",
+        "__is_target_environment",
+        "__is_target_variant_os",
+        "__is_target_variant_environment",
+    };
+    const uint32_t len = id < BUSTER_WF_MAX_IDENTS ? (uint32_t)eng->ident_str_len[id] : 0u;
+    bool known = false;
+    for (uint32_t i = 0u; i < sizeof(names) / sizeof(names[0]) && !known; i += 1u)
+    {
+        known = strlen(names[i]) == len && memcmp(names[i], wf_ident_ptr(eng, id), len) == 0;
+    }
+    return known;
+}
+#endif
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
 {
@@ -14736,8 +14706,8 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
                 q += 1u;
             }
             int64_t val = 0;
-            if (q < nin && (in[q].kind == WF_TOK_IDENT || in[q].kind == WF_TOK_MACRO_IDENT ||
-                            (in[q].kind >= WF_TOK_KW_FIRST && in[q].kind <= WF_TOK_KW_LAST)))
+            const uint32_t name = q;
+            if (q < nin && wf_pp_if_name(in[q].kind))
             {
                 val = wf_pp_id_is_defined(eng, in[q].data) ? 1 : 0;
                 if (BUSTER_UNLIKELY(eng->hdr_rec_active))
@@ -14746,10 +14716,12 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
                 }
                 q += 1u;
             }
-            if (parens && q < nin && in[q].kind == WF_TOK_RPAREN)
+            const bool closed = !parens || (q < nin && in[q].kind == WF_TOK_RPAREN);
+            if (BUSTER_UNLIKELY(q == name || !closed))
             {
-                q += 1u;
+                wf_fail_cold(eng, q == name ? "'defined' in a preprocessor expression needs a macro name" : "missing ')' after 'defined'");
             }
+            q += parens && closed ? 1u : 0u;
             WfPpTok nt = { .kind = WF_TOK_INT, .len = 1u, .flags = 0u, .hs_len = 0u, .data = (uint32_t)val, .src_off = in[i].src_off, .hs_off = 0u };
             out[w++] = nt;
             i = q;
@@ -14761,9 +14733,11 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
              d == eng->has_include_id || d == eng->has_include_next_id
 #if BUSTER_WF_CXX
              || cxx_is_query(eng, d)
+#else
+             || (k == WF_TOK_IDENT && i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
 #endif
              ) &&
-            i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN)
+            (BUSTER_LIKELY(i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN) || wf_pp_if_query_fail_cold(eng)))
         {
             uint32_t q = i + 2u;
             uint32_t dp = 1u;
@@ -14784,17 +14758,26 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
                 }
                 q += 1u;
             }
-            const int64_t val = wf_pp_eval_has_query_cold(eng, d, in, as, q);
-            if (q < nin && in[q].kind == WF_TOK_RPAREN)
+#if BUSTER_WF_CXX
+            const bool operand = as != q;
+#else
+            const bool operand = wf_pp_if_query_operand(eng, d, in, as, q) || (as != q && wf_pp_if_unknown_query(eng, d));
+#endif
+            const int64_t val = wf_pp_eval_has_query_cold(eng, d, in, as, q); // names an open string itself (#5894)
+            if (BUSTER_UNLIKELY(!operand || q == nin))
             {
-                q += 1u;
+                (void)wf_pp_if_query_fail_cold(eng);
             }
+            q += q < nin ? 1u : 0u;
             WfPpTok nt = { .kind = WF_TOK_INT, .len = 1u, .flags = 0u, .hs_len = 0u, .data = (uint32_t)val, .src_off = in[i].src_off, .hs_off = 0u };
             out[w++] = nt;
             i = q;
             continue;
         }
-        out[w++] = in[i++];
+        // What an expansion left of an empty argument or a `##` is no token of the condition.
+        out[w] = in[i];
+        w += k == WF_TOK_OTHER || k == WF_TOK_PP_EMPTY || k == WF_TOK_PP_PLACEMARKER ? 0u : 1u;
+        i += 1u;
     }
     return w;
 }
@@ -15297,6 +15280,83 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
     return vsp > 0u ? vs[0].v : 0;
 }
 
+// Whether token kind k is an operand of a #if: an integer or character constant, or a name, which is 0 by now.
+static inline bool wf_pp_if_operand(uint8_t k)
+{
+    return k == WF_TOK_INT || k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_PP_NUMBER || wf_pp_if_name(k);
+}
+
+// Whether token kind k is an operator between two operands of a #if. The comma is one, as in clang and gcc.
+static inline bool wf_pp_if_binary(uint8_t k)
+{
+    return k == WF_TOK_COMMA || (k >= WF_TOK_LOR && k <= WF_TOK_PERCENT);
+}
+
+// Fails the compile unless the n tokens of a condition, its macros expanded and its queries answered, are an expression
+// (C17 6.10.1p1, #5916): operands and operators in turn, the parentheses closed, and a `:` for each `?` within the same ones.
+// Precedence can't make such a sequence wrong, and what isn't evaluated has to have the form too. open[] holds n entries.
+// One pass over the tokens, whose state depends on every token before: conditions are a few tokens long.
+BUSTER_WF_WARM_FE
+static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, WfPpVal* open)
+{
+    const char* error = NULL;
+    uint32_t depth = 0u;
+    int64_t questions = 0; // within the innermost parentheses, those without their `:`
+    bool want_operand = true;
+    for (uint32_t i = 0u; i < n && error == NULL; i += 1u)
+    {
+#if BUSTER_WF_CXX
+        const uint8_t k = cxx_if_kind(toks[i].kind);
+        const bool operand = wf_pp_if_operand(k) || k == CXX_TOK_TRUE || k == CXX_TOK_FALSE;
+#else
+        const uint8_t k = toks[i].kind;
+        const bool operand = wf_pp_if_operand(k);
+#endif
+        if (want_operand)
+        {
+            if (k == WF_TOK_LPAREN)
+            {
+                open[depth].v = questions;
+                depth += 1u;
+                questions = 0;
+            }
+            else if (operand)
+            {
+                want_operand = false;
+            }
+            else if (k != WF_TOK_LNOT && k != WF_TOK_BITNOT && k != WF_TOK_MINUS && k != WF_TOK_PLUS)
+            {
+                error = k == WF_TOK_FLOAT ? "floating point literal in preprocessor expression" : "expected value in expression";
+            }
+        }
+        else if (k == WF_TOK_RPAREN)
+        {
+            error = depth == 0u ? "missing '(' in preprocessor expression" : (questions != 0 ? "expected ':' in preprocessor expression" : NULL);
+            depth -= error == NULL ? 1u : 0u;
+            questions = error == NULL ? open[depth].v : 0;
+        }
+        else
+        {
+            const bool colon = k == WF_TOK_COLON && questions != 0;
+            const bool question = k == WF_TOK_QUESTION;
+            questions += question ? 1 : (colon ? -1 : 0);
+            want_operand = true;
+            if (!question && !colon && !wf_pp_if_binary(k))
+            {
+                error = k == WF_TOK_LPAREN ? "function-like macro is not defined" : "token is not a valid binary operator in a preprocessor subexpression";
+            }
+        }
+    }
+    if (error == NULL && (want_operand || depth != 0u || questions != 0))
+    {
+        error = want_operand ? "expected value in expression" : (questions != 0 ? "expected ':' in preprocessor expression" : "expected ')' in preprocessor expression");
+    }
+    if (error != NULL && !eng->failed)
+    {
+        wf_fail_cold(eng, error);
+    }
+}
+
 static int64_t wf_pp_eval_if_regrown_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, uint32_t counter);
 
 // Expands the line's tokens when has_m and evaluates them. An expansion that fills b's buffers is expanded again
@@ -15366,6 +15426,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
         }
         else
         {
+            wf_pp_if_form_cold(eng, fin, nf, b->vs);
             result = wf_pp_eval_if_stacks(eng, fin, nf, b);
         }
     }
