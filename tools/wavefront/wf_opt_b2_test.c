@@ -1051,15 +1051,275 @@ static bool b2_run_wide_choices(bool quiet)
     return bad == NULL;
 }
 
-// Whether --dump-enc refuses values of 32 and 64 bytes and an operation that baseline x86-64 lacks, and K-Emit masks, each by name, and
-// both take the same with 16 bytes.
+// Compiles function IR, of LEN bytes, and with EMIT also its instructions, which then are in S's arena. NULL without either.
+static const WfOptB2FuncOut* b2_mask_compile(B2xSuite* s, const char* ir, size_t len, WfOptEmitOut* emit)
+{
+    char why[256] = "out of memory";
+    memset(s, 0, sizeof(*s));
+    bool ok = wf_opt_mod_init(&s->mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, len, &s->mod, why, sizeof(why)) && b2x_compile(&s->code, &s->mod);
+    if (ok && emit != NULL)
+    {
+        memset(emit, 0, sizeof(*emit));
+        ok = wf_opt_emit_func(&s->code.work.arena, &s->mod, &s->mod.funcs[0], &s->code.outs[0], s->code.work.isa, false, emit) && emit->refused == NULL;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [masks]: not compiled: %s\n", why);
+    }
+    return ok ? &s->code.outs[0] : NULL;
+}
+
+static void b2_mask_close(B2xSuite* s)
+{
+    b2x_free(&s->code);
+    wf_opt_mod_destroy(&s->mod);
+}
+
+// Whether mask USED of eight, all of which are needed behind a loop, keeps its register in the loop, which compares under it. CONSTANT says
+// that it is one, which could be made again.
+static bool b2_loop_keeps_mask(uint32_t used, bool constant)
+{
+    char ir[8192];
+    B2xSuite s;
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @loop(ptr, i64) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i64 = param 1\n  %%2:i64 = iconst 0\n  %%3:i64 = iconst 1\n  %%4:v512 = load %%0 align 1 alias 0\n");
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, k == used && constant ? "  %%%u:k16 = iconst 0x5a5a\n" : "  %%%u:k16 = load %%0 align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  br bb1\nbb1:\n  %%50:i64 = phi2 %%2, %%51\n  %%52:v512 = load %%0 align 1 alias 0\n  %%53:k16 = vec.cmp cmp.i32 %%4, %%52, %%%u imm 1\n"
+                                                     "  store %%0, %%53 align 1 alias 0\n  %%51:i64 = add %%50, %%3\n  %%54:i1 = icmp ult %%51, %%1\n  cond_br %%54, bb1, bb2\nbb2:\n", 10u + used);
+    // The one that the loop uses is needed last of all behind it.
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  store %%0, %%%u align 1 alias 0\n", 10u + (used + 1u + k) % 8u);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  ret\n}\n");
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, at, NULL);
+    bool keeps = out != NULL;
+    uint32_t compares = 0u;
+    for (uint32_t k = keeps ? out->bb_pmop_off[1] : 0u; keeps && k < out->bb_pmop_off[1] + out->bb_pmop_cnt[1]; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const bool makes = (pm->op == WF_MOP2_MOV_RI32 || pm->op == WF_MOP2_MOV_RI64) && wf_b2_reg_rclass(pm->dst_reg) == WF_B2_RC_K;
+        keeps = !makes && pm->op != WF_MOP2_SPILL_STORE && pm->op != WF_MOP2_RELOAD_LOAD;
+        compares += pm->op == WF_MOP2_VEC && wf_b2_reg_rclass(pm->idx_reg) == WF_B2_RC_K ? 1u : 0u;
+    }
+    b2_mask_close(&s);
+    return keeps && compares == 1u;
+}
+
+// Whether the result of a comparison takes the register of its active mask, which dies there, while five other masks have the rest.
+static bool b2_mask_dies(void)
+{
+    char ir[4096];
+    B2xSuite s;
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @dies(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:v512 = load %%0 align 1 alias 0\n  %%2:v512 = load %%0 align 1 alias 0\n");
+    for (uint32_t k = 0u; k < 6u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:k16 = load %%0 align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%16:k16 = vec.cmp cmp.i32 %%1, %%2, %%10 imm 1\n");
+    for (uint32_t k = 1u; k < 7u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  store %%0, %%%u align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  ret\n}\n");
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, at, NULL);
+    bool takes = out != NULL;
+    for (uint32_t k = 0u; takes && k < out->pmop_count; k += 1u)
+    {
+        takes = out->pmops[k].op != WF_MOP2_SPILL_STORE;
+    }
+    b2_mask_close(&s);
+    return takes;
+}
+
+// Whether a choice between two masks that die takes the register of one without a copy, and two masks that come from slots take registers
+// of others that are dead by then, which nothing has to save. Of eight masks two are spilled, those that are needed last, each through a
+// register that is saved for it.
+static bool b2_mask_registers_free(void)
+{
+    char ir[4096];
+    B2xSuite s;
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @free(ptr, i1) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i1 = param 1\n");
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:k16 = load %%0 align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%2:k16 = select %%1, %%10, %%11\n  store %%0, %%2 align 1 alias 0\n");
+    for (uint32_t k = 2u; k < 6u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  store %%0, %%%u align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%3:k16 = vec.bin mask.xor %%16, %%17 imm 0\n  store %%0, %%3 align 1 alias 0\n  ret\n}\n");
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, at, NULL);
+    uint32_t spills = 0u;
+    uint32_t copies = 0u;
+    for (uint32_t k = 0u; out != NULL && k < out->pmop_count; k += 1u)
+    {
+        spills += out->pmops[k].op == WF_MOP2_SPILL_STORE ? 1u : 0u;
+        copies += out->pmops[k].op == WF_MOP2_MOV_RR && wf_b2_reg_rclass(out->pmops[k].dst_reg) == WF_B2_RC_K ? 1u : 0u;
+    }
+    b2_mask_close(&s);
+    return out != NULL && spills == 4u && copies == 0u;
+}
+
+// Whether a mask with every lane set takes no register: that of a comparison of eight and of two lanes, and of a test of all eight bits.
+// The test and the branch on it are one instruction each. But a test of two lanes' bits needs them, since a mask may have more.
+static bool b2_every_lane_is_free(void)
+{
+    static const char ir[] = "fn @every(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:v256 = load %0 align 1 alias 0\n  %2:v128 = load %0 align 1 alias 0\n  %3:k8 = iconst 0xff\n"
+                             "  %4:k8 = iconst 3\n  %5:k8 = vec.cmp cmp.i32 %1, %1, %3 imm 1\n  %6:k8 = vec.cmp cmp.i64 %2, %2, %4 imm 1\n  %7:i1 = vec.bin mask.all %5, %3 imm 0\n  cond_br %7, bb1, bb2\n"
+                             "bb1:\n  store %0, %6 align 1 alias 0\n  ret\nbb2:\n  %8:i1 = vec.bin mask.any %6, %4 imm 0\n  %9:i8 = zext %8\n  store %0, %9 align 1 alias 0\n  ret\n}\n";
+    B2xSuite s;
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, sizeof(ir) - 1u, NULL);
+    uint32_t constants = 0u;
+    uint32_t masked = 0u;
+    uint32_t tests[2] = { 0u }; // of one register and of two
+    uint32_t tested = 0u;       // and the branch right behind the first
+    for (uint32_t k = 0u; out != NULL && k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const bool vector = pm->op == WF_MOP2_VEC;
+        const bool test = vector && wf_ir_vec_shapes[wf_ir_vec_what((uint32_t)pm->imm32)] == WF_VEC_SHAPE_KTEST;
+        constants += (pm->op == WF_MOP2_MOV_RI32 || pm->op == WF_MOP2_MOV_RI64) && wf_b2_reg_rclass(pm->dst_reg) == WF_B2_RC_K ? 1u : 0u;
+        masked += vector && pm->idx_reg != BUSTER_WF_B2_REG_NONE ? 1u : 0u;
+        tests[0] += test && pm->src1_reg == BUSTER_WF_B2_REG_NONE ? 1u : 0u;
+        tests[1] += test && pm->src1_reg != BUSTER_WF_B2_REG_NONE ? 1u : 0u;
+        tested += test && pm->src1_reg == BUSTER_WF_B2_REG_NONE && pm[1].op == WF_MOP2_JCC ? 1u : 0u;
+    }
+    b2_mask_close(&s);
+    return out != NULL && constants == 1u && masked == 0u && tests[0] == 1u && tests[1] == 1u && tested == 1u;
+}
+
+// Whether masks without a bit and with every one are made in their register, and only another one comes from memory.
+static bool b2_makes_masks(void)
+{
+    static const char ir[] = "fn @makes(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:k16 = load %0 align 1 alias 0\n  %2:k32 = load %0 align 1 alias 0\n"
+                             "  %3:k16 = iconst 0\n  %4:k16 = vec.bin mask.andn %1, %3 imm 0\n  store %0, %4 align 1 alias 0\n  %5:k16 = iconst 0xffff\n  %6:k16 = vec.bin mask.andn %1, %5 imm 0\n"
+                             "  store %0, %6 align 1 alias 0\n  %7:k32 = iconst 0xffff\n  %8:k32 = vec.bin mask.andn %2, %7 imm 0\n  store %0, %8 align 1 alias 0\n  ret\n}\n";
+    B2xSuite s;
+    WfOptEmitOut emit;
+    uint32_t made[4] = { 0u };
+    const bool ok = b2_mask_compile(&s, ir, sizeof(ir) - 1u, &emit) != NULL;
+    for (uint32_t k = 0u; ok && k < emit.op_count; k += 1u)
+    {
+        const WfOptPhysMop* const m = &emit.ops[k];
+        made[0] += b2n_is_vector(m, WF_VI_K_XOR) ? 1u : 0u;
+        made[1] += b2n_is_vector(m, WF_VI_K_XNOR) ? 1u : 0u;
+        made[2] += b2n_is_vector(m, WF_VI_K_MOV) ? 1u : 0u;
+        made[3] += b2n_is_vector(m, WF_VI_K_STORE) ? 1u : 0u;
+    }
+    const bool right = ok && made[0] == 1u && made[1] == 1u && made[2] == 3u && made[3] == 3u && emit.const_count == 1u; // two moves are the loads
+    b2_mask_close(&s);
+    return right;
+}
+
+// How many operations an edge takes that moves masks in one cycle through all six registers and three slots, and one that is in a register
+// to a fourth slot as well: the value for that one, one to the emergency slot for the cycle, five copies, a reload, and three times two
+// through k0, which nothing saves. UINT32_MAX without memory.
+static uint32_t b2_mask_cycle(void)
+{
+    WfOptIrArena arena;
+    WfOptPhysMop mops[64];
+    WfB2ParCopy copies[10];
+    WfB2MopBuf buf = { .mops = mops, .cap = 64u };
+    const WfB2Slots slots = { .scratch = 4u };
+    const uint32_t first_slot = BUSTER_WF_B2_PHYS_REG_COUNT;
+    const bool ok = wf_opt_ir_arena_init(&arena, UINT64_C(1) << 20);
+    bool named = false; // k0 for anything but a value on its way
+    for (uint32_t k = 0u; k < 10u; k += 1u)
+    {
+        const uint32_t from = k < 9u ? (k + 1u) % 9u : 0u;
+        copies[k] = (WfB2ParCopy){
+            .dst_loc = k < 6u ? BUSTER_WF_B2_KMASK_BASE + 1u + k : first_slot + k - 6u,
+            .src_loc = from < 6u ? BUSTER_WF_B2_KMASK_BASE + 1u + from : first_slot + from - 6u,
+            .width = 8u,
+            .rclass = WF_B2_RC_K,
+        };
+    }
+    if (ok)
+    {
+        wf_b2_resolve_parallel_edge(&arena, &buf, NULL, NULL, copies, 10u, NULL, 0u, &slots, UINT64_C(0x7E) << BUSTER_WF_B2_KMASK_BASE);
+        wf_opt_ir_arena_destroy(&arena);
+    }
+    for (uint32_t k = 0u; ok && k < buf.count; k += 1u)
+    {
+        named = named || (mops[k].op == WF_MOP2_RELOAD_LOAD && mops[k].dst_reg == BUSTER_WF_B2_KMASK_BASE && (mops[k + 1u].op != WF_MOP2_SPILL_STORE || mops[k + 1u].src0_reg != BUSTER_WF_B2_KMASK_BASE));
+    }
+    return !ok ? UINT32_MAX : named ? 0u : buf.count;
+}
+
+// Whether the machine interpreter's test of two masks leaves the flags undefined exactly if a bit of the active one is, or the bit of an
+// active lane. A run shows a register without a value by what stands in it instead, which can be the right one.
+static bool b2_mask_flags(void)
+{
+    static const struct
+    {
+        uint8_t a;
+        uint8_t undef_a;
+        uint8_t b;
+        uint8_t undef_b;
+        uint8_t flags;
+        bool undefined;
+    } cases[7] = {
+        { 0x0Au, 0u, 0x05u, 0u, WF_B2I_ZF, false },
+        { 0x0Fu, 0u, 0x05u, 0u, WF_B2I_CF, false },
+        { 0x04u, 0u, 0x05u, 0u, 0u, false },
+        { 0x04u, 0u, 0u, 0u, WF_B2I_ZF | WF_B2I_CF, false },
+        { 0x04u, 0xF0u, 0x05u, 0u, 0u, false },
+        { 0x04u, 0x01u, 0x05u, 0u, 0u, true },
+        { 0x04u, 0u, 0x05u, 0x80u, 0u, true },
+    };
+    WfB2iMachine* const m = (WfB2iMachine*)calloc(1u, sizeof(WfB2iMachine));
+    bool right = m != NULL;
+    for (uint32_t k = 0u; k < 7u && right; k += 1u)
+    {
+        WfB2iVal a = wf_b2i_const(cases[k].a);
+        WfB2iVal b = wf_b2i_const(cases[k].b);
+        a.undef = cases[k].undef_a;
+        b.undef = cases[k].undef_b;
+        wf_b2i_mask_flags(m, a, b);
+        right = m->flags_undef == (cases[k].undefined ? WF_B2I_ALL_FLAGS : 0u) && (cases[k].undefined || m->flags == cases[k].flags);
+    }
+    free(m);
+    return right;
+}
+
+// Whether masks cost no more registers and instructions than they need, where a run only shows that they are right.
+static bool b2_run_mask_choices(bool quiet)
+{
+    const char* bad = NULL;
+    for (uint32_t k = 0u; k < 16u; k += 1u)
+    {
+        bad = !b2_loop_keeps_mask(k % 8u, k >= 8u) ? "a loop loads the mask that it uses on every turn, and masks that it doesn't need keep their registers" : bad;
+    }
+    bad = !b2_mask_registers_free() ? "a choice copies a mask that dies, or a register whose mask is dead is saved to be lent" : bad;
+    bad = !b2_mask_dies() ? "a mask is spilled for a comparison's result, which could have the register of the active mask" : bad;
+    bad = !b2_every_lane_is_free() ? "a mask with every lane set takes a register, one that is needed gets none, or a test and its branch are more than two instructions" : bad;
+    bad = !b2_makes_masks() ? "a mask of no bits or of all comes from memory, or another one doesn't" : bad;
+    bad = !b2_mask_flags() ? "the machine interpreter's test of masks gives other flags, or defined ones of undefined lanes" : bad;
+    bad = b2_mask_cycle() != 14u ? "an edge's moves of masks from slot to slot save a register, or leave one in k0" : bad;
+    if (bad != NULL)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [masks]: %s\n", bad);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: masks: a loop keeps the one it uses, every lane takes no register, none and all come without memory, an edge takes no register\n");
+    }
+    return bad == NULL;
+}
+
+// Whether --dump-enc refuses values of 32 and 64 bytes, masks and an operation that baseline x86-64 lacks, each by name, and K-Emit takes
+// all of them. Both take a value of 16 bytes.
 static bool b2_run_wide_refusals(bool quiet)
 {
-    static const char* const types[5] = { "v128) -> void [auto]", "v256) -> void [auto, x86-64-v3]", "v512) -> void [auto, x86-64-v4]", "k64, ptr) -> void [auto, x86-64-v4]",
+    static const char* const types[5] = { "v128) -> void [auto]", "v256) -> void [auto, x86-64-v3]", "v512) -> void [auto, x86-64-v4]", "i64) -> void [auto, x86-64-v4]",
                                           "v128) -> void [auto, x86-64-v3]" };
+    static const char* const rows[5] = { "", "", "", "  %2:k64 = vec.un mask.from.int %1 imm 0\n", "  %2:v128 = vec.bin pmulld %1, %1 imm 0\n" };
     static const char wide[] = "wide: values of more than 16 bytes in registers (machine op 0)";
     static const char lacks[] = "wide: a vector operation without a baseline instruction (machine op 127)";
-    static const char mask[] = "a mask in a register";
     bool ok = true;
     for (uint32_t t = 0u; t < 5u; t += 1u)
     {
@@ -1072,7 +1332,7 @@ static bool b2_run_wide_refusals(bool quiet)
         memset(&s, 0, sizeof(s));
         memset(&emit, 0, sizeof(emit));
         (void)snprintf(ir, sizeof(ir), "fn @wide(ptr, %s {\nbb0:\n  %%0:ptr = param 0\n  %%1:%.*s = param 1\n%s  store %%0, %%%u align 1 alias 0\n  ret\n}\n", types[t], name, types[t],
-                       t == 4u ? "  %2:v128 = vec.bin pmulld %1, %1 imm 0\n" : "", t == 4u ? 2u : 1u);
+                       rows[t], t >= 3u ? 2u : 1u);
         const bool made = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && b2x_compile(&s.code, &s.mod);
         wf_fin_begin(&fin, &s.mod);
         if (made)
@@ -1080,8 +1340,8 @@ static bool b2_run_wide_refusals(bool quiet)
             wf_fin_func(&fin, &s.mod.funcs[0], &s.code.outs[0]);
             (void)wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], &s.code.outs[0], s.code.work.isa, false, &emit);
         }
-        const bool finalizes = t == 0u ? fin.error[0] == '\0' : t == 3u || strcmp(fin.error, t == 4u ? lacks : wide) == 0;
-        const bool emits = t != 3u ? emit.refused == NULL : emit.refused != NULL && strcmp(emit.refused, mask) == 0;
+        const bool finalizes = t == 0u ? fin.error[0] == '\0' : strcmp(fin.error, t >= 3u ? lacks : wide) == 0;
+        const bool emits = emit.refused == NULL;
         if (!made || !finalizes || !emits)
         {
             fprintf(stderr, "SELF-TEST FAIL [wide refusals]: of a %.*s, --dump-enc says: %s; K-Emit says: %s\n", name, types[t], !made ? why : fin.error[0] != '\0' ? fin.error : "nothing",
@@ -1095,7 +1355,7 @@ static bool b2_run_wide_refusals(bool quiet)
     }
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: --dump-enc refuses values of 32 and 64 bytes and what baseline x86-64 lacks, and K-Emit masks, by name\n");
+        printf("[SELF-TEST B2-SoA] PASS: --dump-enc refuses values of 32 and 64 bytes, masks and what baseline x86-64 lacks by name, and K-Emit takes them\n");
     }
     return ok;
 }
@@ -1359,8 +1619,8 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
 }
 
 
-// Whether B2's checker finds its own seeded faults (wf_opt_b2_faults.c) in the functions with values of more than 16 bytes: all that
-// were written with them, and every eighth of the others' twins.
+// Whether B2's checker finds its own seeded faults (wf_opt_b2_faults.c) in the functions with values of more than 16 bytes or masks: all
+// that were written with them, and every eighth of the others' twins.
 static bool b2_run_wide_faults(B2xSuite* s)
 {
     uint8_t* const skipped = (uint8_t*)malloc((size_t)s->mod.func_count + 1u);
@@ -1621,7 +1881,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

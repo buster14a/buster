@@ -65,6 +65,7 @@ struct WfB2vCtx
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
     uint8_t wide_bytes;   // the size of the function's widest value when that is over 16 bytes, else 0
+    bool masks;           // a value of the function is a mask
     bool upper;           // its target has xmm16 to xmm31 for values of every size over 16 bytes
 };
 
@@ -223,7 +224,9 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->upper = (fn->isa & with_upper) == with_upper;
     for (uint32_t v = 0u; v < ni + nh; v += 1u)
     {
-        const uint8_t bytes = wf_b2_type_width(v < ni ? fn->insts[v].ty : fn->home_tys[v - ni]);
+        const uint8_t ty = v < ni ? fn->insts[v].ty : fn->home_tys[v - ni];
+        const uint8_t bytes = wf_b2_type_width(ty);
+        c->masks = c->masks || wf_ir_type_is_mask(ty);
         c->wide_bytes = bytes > 16u && bytes > c->wide_bytes ? bytes : c->wide_bytes;
     }
     uint32_t nt = 0u;
@@ -779,6 +782,8 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_X86_SYS] = { WF_MOP2_X86_SYS, 1u, 1u, 0u },
     [WF_IR_OP_VEC_UN] = { WF_MOP2_VEC, 1u, 1u, 1u },
     [WF_IR_OP_VEC_BIN] = { WF_MOP2_VEC, 2u, 1u, 0u },
+    [WF_IR_OP_VEC_CMP] = { WF_MOP2_VEC, 3u, 1u, 1u },
+    [WF_IR_OP_VEC_TER] = { WF_MOP2_VEC, 3u, 1u, 1u },
 };
 
 // A two-operand arithmetic row's forms: both operands in registers, the second an immediate, one of them a folded load,
@@ -816,6 +821,7 @@ static const uint8_t wf_b2v_extend[WF_IR_OP_COUNT][2] = {
 
 // Intel SDM vol. 1 appendix B: B/AE/E/NE/BE/A are 2..7, P/NP 10/11 and L/GE/LE/G 12..15.
 #define BUSTER_WF_B2V_CC_NE 5u
+#define BUSTER_WF_B2V_CC_B 2u
 
 static uint8_t wf_b2v_int_cc(uint32_t pred, bool swapped)
 {
@@ -1275,6 +1281,41 @@ static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
     return ok;
 }
 
+// Whether row I is mask.any or mask.all.
+static bool wf_b2v_is_mask_test(const WfB2vCtx* c, uint32_t i)
+{
+    const uint32_t what = i < c->fn->inst_count && c->fn->insts[i].op == WF_IR_OP_VEC_BIN ? wf_ir_vec_what(wf_ir_aux_lo(c->fn->aux[i].imm_u64)) : (uint32_t)WF_VEC_COUNT;
+    return what == WF_VEC_KANY || what == WF_VEC_KALL;
+}
+
+// Whether value V is a constant whose lowest LANES bits are all set, so that as an active mask it leaves no lane out.
+static bool wf_b2v_every_lane(const WfB2vCtx* c, uint32_t v, uint32_t lanes)
+{
+    const bool constant = v < c->fn->inst_count && c->fn->insts[v].op == WF_IR_OP_ICONST;
+    const uint64_t bits = constant ? c->fn->aux[v].imm_u64 : 0u;
+    uint32_t set = 0u;
+    while (set < lanes && ((bits >> set) & 1u) != 0u)
+    {
+        set += 1u;
+    }
+    return set == lanes;
+}
+
+// Whether M is the test of row T, mask.any or mask.all: of both masks, or of the first alone where the active one has every bit of its
+// type. ZF is set when they have no bit in common, CF when the first has all of the active one's.
+static bool wf_b2v_tests_mask(const WfB2vCtx* c, const WfOptMop* m, uint32_t t, uint8_t* cc)
+{
+    const WfOptInst* const ins = &c->fn->insts[t];
+    const uint8_t w = wf_b2_type_width(wf_b2v_val_ty(c, ins->op0));
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    WfOptMop want = wf_b2v_want(WF_MOP2_VEC, w, none, ins->op0, ins->op1, none);
+    want.cc_scale = w;
+    want.aux = wf_ir_aux_lo(c->fn->aux[t].imm_u64);
+    want.v_src1 = wf_b2v_val(c, m->v_src1) == none && wf_b2v_every_lane(c, ins->op1, 8u * w) ? none : want.v_src1;
+    *cc = wf_ir_vec_what(want.aux) == WF_VEC_KANY ? BUSTER_WF_B2V_CC_NE : BUSTER_WF_B2V_CC_B;
+    return wf_b2v_same(c, m, want);
+}
+
 // Whether M sets the flags for condition row COND, and the condition code *CC under which COND holds after it. COND in a
 // register is tested against itself; an absorbed comparison is made here, either way round.
 static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint32_t cond, uint8_t* cc)
@@ -1315,6 +1356,10 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
             *cc = real ? wf_b2v_float_cc(pred, swap != 0u) : wf_b2v_int_cc(pred, swap != 0u);
             ok = ok && *cc != BUSTER_WF_B2V_CC_BAD;
         }
+    }
+    else if (!ok && wf_b2v_is_mask_test(c, cond))
+    {
+        ok = wf_b2v_tests_mask(c, m, cond, cc);
     }
     return ok;
 }
@@ -1762,8 +1807,13 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint32_t s2 = f.operands > 2u ? ins->op2 : none;
     WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), ins->ty != WF_IR_TY_VOID ? i : none, s0, s1, s2);
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op1)) : want.width; // it has no result
-    want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op0)) : 0u;
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
+    const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;
+    want.cc_scale = f.takes_from != 0u || (ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(from)) ? wf_b2_type_width(from) : 0u;
+    if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
+    {
+        want.v_src2 = none;
+    }
     want.op = ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(want.aux) > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
     want.op = ins->op == WF_IR_OP_BITCAST && ins->ty == wf_b2v_val_ty(c, ins->op0) ? WF_MOP2_MOV_RR : want.op;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
@@ -1803,10 +1853,10 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         want.aux = wf_b2_wide_pack(op, compares ? (uint8_t)wf_ir_aux_lo(imm) : 0u, wf_b2v_val_ty(c, ins->op0), ins->ty);
         ok = n == 1u && wf_b2v_same(c, m, want);
     }
-    else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP || op == WF_IR_OP_SELECT || op == WF_IR_OP_COND_BR)
+    else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP || op == WF_IR_OP_SELECT || op == WF_IR_OP_COND_BR || wf_b2v_is_mask_test(c, i))
     {
         // The flags, then the operation that reads them, with nothing between.
-        const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP;
+        const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP || op == WF_IR_OP_VEC_BIN;
         ok = n == 2u && wf_b2v_sets_flags(c, b, i, m, compares ? i : ins->op0, &cc);
         WfOptMop want = wf_b2v_want(WF_MOP2_SETCC, 1u, i, none, none, none);
         if (op == WF_IR_OP_SELECT)
@@ -2251,7 +2301,7 @@ struct WfB2vState
 static bool wf_b2v_allocatable(uint8_t r)
 {
     return wf_b2_reg_rclass(r) != WF_B2_RC_NONE && r != BUSTER_WF_B2_GPR_RSP && r != BUSTER_WF_B2_GPR_RBP &&
-           r != BUSTER_WF_B2_KMASK_BASE;
+           r != BUSTER_WF_B2_KMASK_BASE && r != BUSTER_WF_B2_KMASK_BASE + 7u;
 }
 
 // Whether a move of WIDTH bytes may name register R. Only instructions on more than 16 bytes are encoded with xmm16 to xmm31.
@@ -2283,6 +2333,12 @@ static uint32_t* wf_b2v_slot(const WfB2vCtx* c, const WfB2vState* st, uint32_t s
 static bool wf_b2v_fits_reg(const WfB2vCtx* c, uint8_t r, uint32_t v)
 {
     return v < c->val_count && wf_b2v_movable(c, r, wf_b2_type_width(wf_b2v_val_ty(c, v))) && wf_b2_reg_rclass(r) == wf_b2_type_rclass(wf_b2v_val_ty(c, v));
+}
+
+// Whether R may carry V to a spill slot, or a constant or address into one. A mask goes through k0, which no operation may name.
+static bool wf_b2v_carries(const WfB2vCtx* c, uint8_t r, uint32_t v)
+{
+    return wf_b2v_fits_reg(c, r, v) || (r == BUSTER_WF_B2_KMASK_BASE && v < c->val_count && wf_ir_type_is_mask(wf_b2v_val_ty(c, v)));
 }
 
 static void wf_b2v_write(WfB2vState* st, uint8_t r, uint32_t v)
@@ -2368,7 +2424,8 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         const uint8_t other = store ? pm->dst_reg : pm->src0_reg;
         const uint8_t kind = store ? BUSTER_WF_PMOP_F_SPILL_STORE : BUSTER_WF_PMOP_F_RELOAD_LOAD;
         uint32_t* const at = wf_b2v_slot(c, st, slot, pm->width);
-        if (!plain || pm->flags != (uint8_t)(mem | kind | edge) || other != none || !wf_b2v_movable(c, r, pm->width) || at == NULL || pm->width == 0u)
+        const bool named = wf_b2v_movable(c, r, pm->width) || (edge != 0u && r == BUSTER_WF_B2_KMASK_BASE);
+        if (!plain || pm->flags != (uint8_t)(mem | kind | edge) || other != none || !named || at == NULL || pm->width == 0u)
         {
             bad = "malformed spill store or reload";
         }
@@ -2380,7 +2437,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         {
             const uint32_t v = store ? st->reg[r] : *at;
             if (v != BUSTER_WF_IR_VAL_NONE &&
-                (!wf_b2v_fits_reg(c, r, v) || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v))))
+                (!wf_b2v_carries(c, r, v) || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v))))
             {
                 bad = "spill store or reload of part of a value, or in another register class";
             }
@@ -2421,7 +2478,7 @@ static const char* wf_b2v_step_inserted(const WfB2vCtx* c, const WfOptPhysMop* p
         m.disp = pm->disp;
         m.aux = (uint32_t)pm->imm32;
         if ((m.flags & ~BUSTER_WF_PMOP_F_COPY_MASK) != 0u || pm->src0_reg != none || pm->src1_reg != none ||
-            pm->idx_reg != none || !wf_b2v_fits_reg(c, pm->dst_reg, pc->val) || !wf_b2v_materializes(c, &m, pc->val))
+            pm->idx_reg != none || !wf_b2v_carries(c, pm->dst_reg, pc->val) || !wf_b2v_materializes(c, &m, pc->val))
         {
             bad = "rematerialization does not make its IR row's value";
         }
@@ -2932,6 +2989,10 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     else if (out->wide_bytes != c->wide_bytes || (c->wide_bytes == 0u ? out->wide_slot_count != 0u : out->wide_slot_first < slots))
     {
         wf_b2v_error(c, 0u, out->wide_slot_first, "wide spill slots of another size than the function's widest value, or numbered like the others");
+    }
+    else if (out->has_masks != c->masks)
+    {
+        wf_b2v_error(c, 0u, 0u, "K-Emit is told the wrong thing about whether the function has masks");
     }
     for (uint32_t b = 0u; b < fn->block_count && err->ok; b += 1u)
     {

@@ -939,11 +939,14 @@ enum B2xFault
     B2X_FAULT_IMMEDIATE,
     B2X_FAULT_EDGE_MOVE,
     B2X_FAULT_HOME_MOVE, // behind a block's rows, for a home that it writes
-    B2X_FAULT_WIDE_HALF, // of a move of 64 bytes, or 16 bytes of a wide register or value spilled or reloaded
-    B2X_FAULT_WIDE_RELOAD, // of more than 16 bytes, dropped
-    B2X_FAULT_VECTOR, // another operation with the same operands
+    B2X_FAULT_WIDE_HALF, // of a move of 64 bytes or of a mask, or 16 bytes of a wide register or value spilled or reloaded
+    B2X_FAULT_WIDE_RELOAD, // of more than 16 bytes or of a mask, dropped
+    B2X_FAULT_VECTOR, // another operation with the same operands, or a test of masks that asks the other question
     B2X_FAULT_VECTOR_IMMEDIATE,
     B2X_FAULT_THIRD_REGISTER, // a result in its first operand's
+    B2X_FAULT_MASK_REGISTER, // a comparison or a blend by the mask in another register
+    B2X_FAULT_MASK_DROPPED, // or by none
+    B2X_FAULT_TEST_SWAP, // whether every lane set is active instead of every active one set
     B2X_FAULT_CONSTANT, // of 32 or 64 bytes, with half its pieces
     B2X_FAULT_COUNT,
 };
@@ -966,10 +969,15 @@ struct B2xFaults
     uint32_t shown;
 };
 
-static void b2x_try_fault(B2xFaults* f, enum B2xFault kind, const char* where, uint32_t at)
+// Whether an input shows what is planted now.
+static bool b2x_shows(B2xFaults* f)
+{
+    return b2x_run_case(f->suite, f->c, BUSTER_B2X_RUN_CAP, NULL, &f->runs) != B2X_MATCH;
+}
+
+static void b2x_note_fault(B2xFaults* f, enum B2xFault kind, bool rejected, const char* where, uint32_t at)
 {
     B2xFaultTally* const t = &f->tally[kind];
-    const bool rejected = b2x_run_case(f->suite, f->c, BUSTER_B2X_RUN_CAP, NULL, &f->runs) != B2X_MATCH;
     t->seeded += 1u;
     t->rejected += rejected ? 1u : 0u;
     if (!rejected && f->shown < 20u)
@@ -977,6 +985,11 @@ static void b2x_try_fault(B2xFaults* f, enum B2xFault kind, const char* where, u
         fprintf(stderr, "[exec] FAIL: fault not seen: %s in %s, %s %u\n", t->name, f->c->name, where, at);
         f->shown += 1u;
     }
+}
+
+static void b2x_try_fault(B2xFaults* f, enum B2xFault kind, const char* where, uint32_t at)
+{
+    b2x_note_fault(f, kind, b2x_shows(f), where, at);
 }
 
 static bool b2x_has_displacement(const WfOptPhysMop* pm)
@@ -1017,7 +1030,8 @@ static bool b2x_holds_reload(const WfOptB2FuncOut* out, uint32_t at)
 }
 
 // Another operation for WHAT: a shift the other way, or without the sign, in lanes of the same size, and else the one before it of its
-// shape that has an instruction for WIDTH bytes if WHAT has. That is one for smaller lanes as a rule, which shows in the lowest too.
+// shape, and with its immediates, that has an instruction for WIDTH bytes if WHAT has. That is one for smaller lanes as a rule, which shows
+// in the lowest too.
 static uint32_t b2x_other_vec(uint32_t what, uint32_t width)
 {
     const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
@@ -1026,28 +1040,40 @@ static uint32_t b2x_other_vec(uint32_t what, uint32_t width)
     while (!same)
     {
         other = (other + WF_VEC_COUNT - 1u) % WF_VEC_COUNT;
-        same = wf_ir_vec_shapes[other] == wf_ir_vec_shapes[what] && (width > 16u ? wf_vi_of_vec[other] != WF_VI_NONE : (wf_ir_vec_sse[other] == 0u) == (wf_ir_vec_sse[what] == 0u));
+        same = wf_ir_vec_shapes[other] == wf_ir_vec_shapes[what] && wf_ir_vec_last_imm(other) == wf_ir_vec_last_imm(what) &&
+               (width > 16u ? wf_vi_of_vec[other] != WF_VI_NONE : (wf_ir_vec_sse[other] == 0u) == (wf_ir_vec_sse[what] == 0u));
     }
     return other;
 }
 
-// Vector operation PM, which is number AT and writes to a register of its own.
+// Vector operation PM, which is number AT and writes to a register of its own, or to the flags.
 static void b2x_fault_vector(B2xFaults* f, WfOptPhysMop* pm, uint32_t at)
 {
     const WfOptPhysMop was = *pm;
     const uint32_t what = wf_ir_vec_what((uint32_t)was.imm32);
     const uint32_t imm = wf_ir_vec_imm((uint32_t)was.imm32);
     const uint32_t other = b2x_other_vec(what, was.width);
-    const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const bool shifts = shape == WF_VEC_SHAPE_SHIFT_BY || shape == WF_VEC_SHAPE_KSHIFT;
+    const uint32_t bits = shape == WF_VEC_SHAPE_KSHIFT ? 8u * was.width : 8u * wf_ir_vec_lanes[what];
     const bool still = shifts && imm == 0u; // it gives its operand, as in lanes of any other size
-    const bool zeros = shifts && imm >= 8u * wf_ir_vec_lanes[what] && what < WF_VEC_PSRAWI && other < WF_VEC_PSRAWI; // whichever way
-    if (other != what && !still && !zeros)
+    const bool zeros = shifts && imm >= bits && (shape == WF_VEC_SHAPE_KSHIFT || (what < WF_VEC_PSRAWI && other < WF_VEC_PSRAWI)); // whichever way
+    const uint32_t constant = wf_ir_vec_last_imm(what) == 7u ? 3u : 11u;
+    const bool settled = shape == WF_VEC_SHAPE_CMP && (imm & constant) == constant; // never or always, in lanes of any size
+    WfOptPhysMop* const next = pm + 1u; // of a test, the operation that reads its flags
+    if (shape == WF_VEC_SHAPE_KTEST)
+    {
+        next->cc_scale ^= wf_b2_mask_cc(WF_VEC_KANY) ^ wf_b2_mask_cc(WF_VEC_KALL);
+        b2x_try_fault(f, B2X_FAULT_VECTOR, "operation", at);
+        next->cc_scale ^= wf_b2_mask_cc(WF_VEC_KANY) ^ wf_b2_mask_cc(WF_VEC_KALL);
+    }
+    else if (other != what && !still && !zeros && !settled)
     {
         pm->imm32 = (int32_t)wf_ir_vec_pack(other, imm);
         b2x_try_fault(f, B2X_FAULT_VECTOR, "operation", at);
     }
     // One more or less is the same for a count past the lane's end.
-    if (wf_ir_vec_last_imm(what) != 0u && (!shifts || imm < 8u * wf_ir_vec_lanes[what]))
+    if (wf_ir_vec_last_imm(what) != 0u && (!shifts || imm < bits))
     {
         pm->imm32 = (int32_t)wf_ir_vec_pack(what, imm ^ 1u);
         b2x_try_fault(f, B2X_FAULT_VECTOR_IMMEDIATE, "operation", at);
@@ -1057,6 +1083,28 @@ static void b2x_fault_vector(B2xFaults* f, WfOptPhysMop* pm, uint32_t at)
     {
         pm->dst_reg = was.src0_reg;
         b2x_try_fault(f, B2X_FAULT_THIRD_REGISTER, "operation", at);
+        *pm = was;
+    }
+    const bool never = settled && (imm & 4u) == 0u; // under any mask
+    if (was.idx_reg != BUSTER_WF_B2_REG_NONE && !never)
+    {
+        // One of the others: a mask that the result is a part of, which another one may have, gives the same.
+        bool shows = false;
+        for (uint8_t r = BUSTER_WF_B2_KMASK_BASE + 1u; r < BUSTER_WF_B2_KMASK_BASE + 7u && !shows; r += 1u)
+        {
+            pm->idx_reg = r;
+            shows = r != was.idx_reg && b2x_shows(f);
+        }
+        b2x_note_fault(f, B2X_FAULT_MASK_REGISTER, shows, "operation", at);
+        pm->idx_reg = BUSTER_WF_B2_REG_NONE;
+        b2x_try_fault(f, B2X_FAULT_MASK_DROPPED, "operation", at);
+        *pm = was;
+    }
+    if (shape == WF_VEC_SHAPE_KTEST && what == WF_VEC_KALL && was.src1_reg != BUSTER_WF_B2_REG_NONE && was.src1_reg != was.src0_reg)
+    {
+        pm->src0_reg = was.src1_reg;
+        pm->src1_reg = was.src0_reg;
+        b2x_try_fault(f, B2X_FAULT_TEST_SWAP, "operation", at);
         *pm = was;
     }
 }
@@ -1077,6 +1125,30 @@ static void b2x_fault_constant(B2xFaults* f, WfOptPhysMop* pm, const char* where
         }
         *pm = was;
     }
+}
+
+// Whether an operation before number AT stores to the spill slot that it does. A register that several operations in a row borrow is
+// saved for each, and its slot has the value already.
+static bool b2x_stored_before(const WfOptB2FuncOut* out, uint32_t at)
+{
+    bool stored = false;
+    for (uint32_t k = 0u; k < at && !stored; k += 1u)
+    {
+        stored = out->pmops[k].op == WF_MOP2_SPILL_STORE && out->pmops[k].disp == out->pmops[at].disp;
+    }
+    return stored;
+}
+
+// The bytes of FN's smallest mask, or 0 without one.
+static uint32_t b2x_least_mask(const WfOptFunc* fn)
+{
+    uint32_t least = 0u;
+    for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+    {
+        const uint32_t bytes = wf_ir_type_is_mask(fn->insts[i].ty) ? wf_ir_type_bytes(fn->insts[i].ty) : 0u;
+        least = bytes != 0u && (least == 0u || bytes < least) ? bytes : least;
+    }
+    return least;
 }
 
 static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
@@ -1120,14 +1192,18 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
     }
     const bool spills = was.op == WF_MOP2_SPILL_STORE || was.op == WF_MOP2_RELOAD_LOAD;
     const bool moves = was.op == WF_MOP2_LOAD || was.op == WF_MOP2_STORE || was.op == WF_MOP2_MOV_RR || was.op == WF_MOP2_PARAM_IN || was.op == WF_MOP2_ARG_MOV || was.op == WF_MOP2_STK_ARG || was.op == WF_MOP2_RET;
-    if (was.width > 16u && (spills || (was.width == 64u && moves)))
+    const uint8_t moved = was.op == WF_MOP2_STORE ? was.idx_reg : was.op == WF_MOP2_SPILL_STORE ? was.src0_reg : was.dst_reg;
+    const bool mask = (spills || moves) && wf_b2_reg_rclass(moved) == WF_B2_RC_K;
+    const uint32_t least = mask ? b2x_least_mask(&f->suite->mod.funcs[f->suite->mod.syms[f->c->sym].func_idx]) : 0u;
+    const bool again = mask && was.op == WF_MOP2_SPILL_STORE && b2x_stored_before(out, at);
+    if (mask ? least > 1u && !again : was.width > 16u && (spills || (was.width == 64u && moves)))
     {
-        // K-Emit has a place for a spill slot of 32 or 64 bytes only if the operation has as many.
-        pm->width = spills ? 16u : 32u;
+        // K-Emit has a place for a spill slot of 32 or 64 bytes only if the operation has as many. All masks have eight there.
+        pm->width = (uint8_t)(mask ? least / 2u : spills ? 16u : 32u);
         b2x_try_fault(f, B2X_FAULT_WIDE_HALF, "operation", at);
         *pm = was;
     }
-    if (was.width > 16u && was.op == WF_MOP2_RELOAD_LOAD && !b2x_holds_reload(out, at))
+    if ((mask || was.width > 16u) && was.op == WF_MOP2_RELOAD_LOAD && !b2x_holds_reload(out, at))
     {
         pm->op = WF_MOP2_NOP;
         b2x_try_fault(f, B2X_FAULT_WIDE_RELOAD, "operation", at);
@@ -1550,6 +1626,9 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
             [B2X_FAULT_VECTOR] = { .name = "another vector operation" },
             [B2X_FAULT_VECTOR_IMMEDIATE] = { .name = "another vector immediate" },
             [B2X_FAULT_THIRD_REGISTER] = { .name = "result over an operand" },
+            [B2X_FAULT_MASK_REGISTER] = { .name = "another mask register" },
+            [B2X_FAULT_MASK_DROPPED] = { .name = "dropped mask" },
+            [B2X_FAULT_TEST_SWAP] = { .name = "swapped test of masks" },
             [B2X_FAULT_CONSTANT] = { .name = "half of a wide constant" },
         },
     };

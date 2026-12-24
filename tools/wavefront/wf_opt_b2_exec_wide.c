@@ -779,6 +779,14 @@ static void b2x_gen_threads(B2xGen* g)
                     "  store %6, %3 align 64 alias 0\n  ret %3\n", with);
             g->isa = NULL;
         }
+        for (uint32_t t = 0u; t < 4u; t += 1u)
+        {
+            const char* const* const masks = BUSTER_B2X_ARGS(b2x_masks[t], rows, name, b2x_ints[t]);
+            g->isa = b2x_wides[B2X_WIDE_MIXED].isa;
+            b2x_def(g, B2X_FEW, "thread_load_$a_$c", "i64", "$d", "$b  %3:$a = load %90 align 1 alias 0\n  %4:$d = vec.un mask.to.int %3 imm 0\n  ret %4\n", masks);
+            b2x_def(g, B2X_FEW, "thread_store_$a_$c", "i64, $d", "void", "$b  %3:$a = vec.un mask.from.int %1 imm 0\n  store %90, %3 align 1 alias 0\n  ret\n", masks);
+            g->isa = NULL;
+        }
         // In a loop whose variables leave no general register for the distance.
         static const char* const inside[4] = {
             "  %70:i64 = load %90 align 1 alias 0\n  %71:i64 = xor %70, %63\n  store %90, %71 align 1 alias 0\n",
@@ -865,16 +873,22 @@ static bool b2x_find_cases(B2xGen* g, const WfOptModule* mod)
             sym += 1u;
         }
         g->cases[c].sym = sym;
+        if (sym == mod->sym_count)
+        {
+            fprintf(stderr, "[exec] FAIL: case %s isn't in the module behind the one before it\n", g->cases[c].name);
+            break;
+        }
     }
     return sym < mod->sym_count;
 }
 
+// Whether FN has values of more than 16 bytes or masks.
 static bool b2x_has_wide(const WfOptModule* mod, const WfOptFunc* fn)
 {
     bool has = false;
     for (uint32_t i = 0u; i < fn->inst_count && !has; i += 1u)
     {
-        has = wf_ir_type_is_wide_vec(fn->insts[i].ty);
+        has = wf_ir_type_is_wide_vec(fn->insts[i].ty) || wf_ir_type_is_mask(fn->insts[i].ty);
     }
     for (uint32_t i = 0u; i < fn->param_count && !has; i += 1u)
     {
@@ -950,8 +964,8 @@ static void b2x_beside_put(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint3
     }
 }
 
-// Adds case C's twin, if it is its turn and its function FI of MOD, which prints as the LEN bytes at TEXT, has no wide values yet. TEXT
-// has room for one more. False without memory.
+// Adds case C's twin, if it is its turn and its function FI of MOD, which prints as the LEN bytes at TEXT, has neither wide values nor
+// masks yet. TEXT has room for one more. False without memory.
 static bool b2x_add_beside(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint32_t c, char* text, size_t len)
 {
     const WfOptFunc* const fn = &mod->funcs[fi];

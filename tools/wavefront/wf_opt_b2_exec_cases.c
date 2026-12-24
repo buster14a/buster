@@ -160,6 +160,7 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
 }
 
 static const char* const b2x_ints[4] = { "i8", "i16", "i32", "i64" };
+static const char* const b2x_masks[4] = { "k8", "k16", "k32", "k64" }; // of the same sizes
 static const char* const b2x_reals[2] = { "f32", "f64" };
 static const char* const b2x_icmps[WF_IR_ICMP_COUNT] = { "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge" };
 static const char* const b2x_fcmps[WF_IR_FCMP_COUNT] = {
@@ -1621,6 +1622,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_loops.c"
 #include "wf_opt_b2_exec_wide.c"
 #include "wf_opt_b2_exec_vec.c"
+#include "wf_opt_b2_exec_mask.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1665,8 +1667,12 @@ static void b2x_generate(B2xGen* g)
     const uint32_t first_wide = g->count;
     const size_t wide_text = g->used;
     b2x_gen_wide(g);
+    const uint32_t end_wide = g->count;
+    const size_t wide_end = g->used;
     b2x_gen_constants(g, first_wide, wide_text);
     b2x_gen_vec(g);
+    b2x_gen_masks(g);
+    b2x_gen_mask_twins(g, first_wide, wide_text, end_wide, wide_end);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);
