@@ -2148,6 +2148,49 @@ static bool b1_run_tls_symbols(void)
     return ok;
 }
 
+// Suite 1e2: a call of __builtin_memcpy, __builtin_memmove or __builtin_memset names the library's function, whatever stands behind the
+// builtin's name in the source. One of a size that isn't constant calls it.
+static bool b1_run_builtin_symbols(void)
+{
+    static const char* const src =
+        "void f(char* d, char* s, long n)\n"
+        "{\n"
+        "    __builtin_memcpy(d, s, n);\n"
+        "    __builtin_memmove (d, s, n);\n"
+        "    __builtin_memset(d, 1, n);\n"
+        "    __builtin_memcpy(s, d, n + 1);\n"
+        "}\n";
+    static const char* const names[4] = { "f", "memcpy", "memmove", "memset" };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [builtin_symbols]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("builtin_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u && mod.sym_count == 4u;
+        for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+        {
+            ok = wf_opt_mod_find_sym(&mod, names[i], (uint32_t)strlen(names[i])) != BUSTER_WF_IR_SYM_NONE;
+        }
+        if (ok)
+        {
+            printf("[builtin_symbols] PASS (memcpy, memmove and memset, each once)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [builtin_symbols]: a symbol isn't named memcpy, memmove or memset\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1f: the mark for a loop with two entries goes along with the body (#6090). B2 builds other intervals for a function that
 // has one, and no program's output shows that it is missing.
 static bool b1_run_inlined_goto(void)
@@ -3510,6 +3553,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_tls_symbols())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_builtin_symbols())
         {
             all_ok = false;
         }
