@@ -139,7 +139,8 @@ static void wf_oc_run_record(const WfOptPool* pool, uint32_t item, char out[PATH
     snprintf(out, PATH_MAX, "%.3000s/%s/%u.jsonl", pool->dir, wf_oc_modes[1], item);
 }
 
-static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
+// Adds the flags that GROUP's units need to AV, from K on. DIRS has the texts made for them. Returns the count.
+static uint32_t wf_oc_flags(const WfGateCfg* cfg, enum WfOcGroup group, char** av, uint32_t k, char dirs[7][PATH_MAX])
 {
     static const char* const lua[3] = { "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX" };
     static const char* const musl_flags[4] = { "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700" };
@@ -147,6 +148,39 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
         "libc/musl/arch/x86_64", "libc/musl/arch/generic", "musl-generated/obj/src/internal", "libc/musl/src/include",
         "libc/musl/src/internal", "musl-generated/obj/include", "libc/musl/include",
     };
+    if (group == WF_OC_RAD)
+    {
+        av[k++] = "-mcx16";
+        k = wf_rad_args(cfg, av, k, "", "") - 3u; // without the unit and its object
+    }
+    for (uint32_t i = 0u; i < 3u && group == WF_OC_LUA; i += 1u)
+    {
+        av[k++] = (char*)lua[i];
+    }
+    for (uint32_t i = 0u; i < 4u && group == WF_OC_MUSL; i += 1u)
+    {
+        av[k++] = (char*)musl_flags[i];
+    }
+    for (uint32_t i = 0u; i < 7u && group == WF_OC_MUSL; i += 1u)
+    {
+        snprintf(dirs[i], PATH_MAX, "-I%.3000s/%s", cfg->corpus, musl_dirs[i]);
+        av[k++] = dirs[i];
+    }
+    if (group == WF_OC_STRICT)
+    {
+        av[k++] = "-std=c17";
+    }
+    if (group == WF_OC_SQLITE)
+    {
+        snprintf(dirs[0], PATH_MAX, "-I%.3000s/sqlite", cfg->corpus);
+        av[k++] = dirs[0];
+        av[k++] = "-DSQLITE_THREADSAFE=0";
+    }
+    return k;
+}
+
+static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
+{
     const WfGateCfg* const cfg = pool->cfg;
     const WfOcRun* const r = &wf_oc_runs[item];
     const WfOcUnit* const u = &wf_oc_units[r->first];
@@ -170,44 +204,19 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     {
         av[k++] = "-fno-pic";
     }
+    k = wf_oc_flags(cfg, u->group, av, k, inc);
+    for (uint32_t i = 0u; i < r->count; i += 1u)
+    {
+        av[k++] = wf_oc_units[r->first + i].source;
+    }
     if (u->group == WF_OC_RAD)
     {
         wf_oc_object(u->source, name);
         snprintf(object, sizeof(object), "%s/%s", dir, name);
-        av[k++] = "-mcx16";
-        (void)wf_rad_args(cfg, av, k, u->source, object);
+        av[k++] = "-o";
+        av[k++] = object;
     }
-    else
-    {
-        for (uint32_t i = 0u; i < 3u && u->group == WF_OC_LUA; i += 1u)
-        {
-            av[k++] = (char*)lua[i];
-        }
-        for (uint32_t i = 0u; i < 4u && u->group == WF_OC_MUSL; i += 1u)
-        {
-            av[k++] = (char*)musl_flags[i];
-        }
-        for (uint32_t i = 0u; i < 7u && u->group == WF_OC_MUSL; i += 1u)
-        {
-            snprintf(inc[i], sizeof(inc[i]), "-I%s/%s", cfg->corpus, musl_dirs[i]);
-            av[k++] = inc[i];
-        }
-        if (u->group == WF_OC_STRICT)
-        {
-            av[k++] = "-std=c17";
-        }
-        if (u->group == WF_OC_SQLITE)
-        {
-            snprintf(inc[0], sizeof(inc[0]), "-I%s/sqlite", cfg->corpus);
-            av[k++] = inc[0];
-            av[k++] = "-DSQLITE_THREADSAFE=0";
-        }
-        for (uint32_t i = 0u; i < r->count; i += 1u)
-        {
-            av[k++] = wf_oc_units[r->first + i].source;
-        }
-        av[k] = NULL;
-    }
+    av[k] = NULL;
     const bool ok = wf_run_proc(av, u->group == WF_OC_RAD ? cfg->rad_build : dir, NULL, log, log, NULL, 0u, 240u) == 0;
     if (!ok)
     {

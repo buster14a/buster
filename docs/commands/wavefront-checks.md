@@ -1,7 +1,7 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture suites and the
-diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_equiv`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture
+suites and the diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## The object checker (`wf_objcheck`, #5837)
 
@@ -105,6 +105,91 @@ does and writes the same line for each object it writes, a batch's in order (`wf
 
 `wf_gates --only objcheck` compiles its `-O2` objects so, and reads the two lists of records side by side in the units' order:
 each object has its own record in both, with the same hash and count of functions, each of them checked or with a reason.
+
+## The machine code against clang's (`wf_equiv`, #6249)
+
+`wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
+the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
+runs, so any C file is a test. The idea is that of Rui Ueyama's [sail-x86](https://arxiv.org/abs/2611.40606), which proves
+that a rewritten block of instructions does what the original does. Here the original is clang's code. The tool is written
+from scratch and needs clang and `llvm-objdump`, but no solver.
+
+```sh
+clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
+    tools/wavefront/wf_equiv.c -lm -o build/wf_equiv
+./build/wf_equiv --cc build/buster-wf-cc --opt build/buster-wf-opt --all a.c -- -Iinclude -DNAME=1
+./build/wf_equiv --cc build/buster-wf-cc --function f a.c   # why f's codes differ, and the code of both
+./build/wf_equiv --self-test                                # the test of the checker
+```
+
+| Verdict | Meaning |
+| --- | --- |
+| `proved` | Equal for every input |
+| `proved to 3 turns`, `proved to fewer turns` | Equal for every input that goes round each loop at most 3 times, or fewer where the steps didn't suffice |
+| `wide` | Proved, but the code also reads a bit-field's neighbours and writes them back (#6255) |
+| `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them. In `x + f()` or `a[i] = f()`, C leaves open what comes first. Where a sequence point decides it, `order` is a bug |
+| `undefined` | Every path of clang's code ends in undefined behaviour |
+| `differs` | There are inputs that show it. The report says what differs |
+| `undecided` | With the reason, such as `long double` or too many paths |
+| `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
+
+- **One text.** clang preprocesses the file with our compilers' values for the macros that differ, and compiles the result at
+  `-O0` without builtins, jump tables and fused operations. Our compilers read the same text, so an error of our preprocessor
+  only shows with `--own-preprocessor`.
+- **Paths.** Registers, memory and what each call leaves are unknown numbers. `wf_equiv` follows clang's code down one path
+  after another, and at the end of each our code along every path that is possible there. Any two pointers may be equal. A
+  function of the file that our code inlined is followed on clang's side too.
+- **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
+  quotient or a floating-point result is a function of its operands, with a few exact rules.
+- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. A
+  difference without one is `undecided`.
+- **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
+  array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
+  among them, since programs rely on them.
+- **Uninitialized memory:** where clang's value comes from it, ours may be whatever clang's could be. The reverse is a
+  difference.
+- **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
+  for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
+  Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
+  A function that ours has written out leaves its locals' places in our frame. They may serve again from the next call on, once
+  clang's code has returned from it. Until then a write to them counts, and only an address that clang's code uses after that
+  return is known to lead elsewhere.
+- **Static objects** must have the same first value, down to what their pointers lead to.
+- **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What
+  a file only declares is in our symbol tables, too (#6318), and isn't looked at.
+- **What it can't see:** what clang gets wrong too, more than 3 turns of a loop, a read of a `volatile` object that is missing,
+  a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
+  functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each
+  has a verdict of its own.
+
+**The gate.** `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's units and SQLite's shell.
+Of 18,001 functions, 78% are proved for `buster-wf-cc` and 8% more to 3 turns; 10% are undecided. It takes 23 s on the 9700X and
+113 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
+`tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
+functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our
+object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a report of
+clang's that can't be read (`unreadable`). When it fails:
+
+- **A new line** has the file's form. If our code is wrong, fix it or file it. If C allows it, add the line with the reason.
+  A new fixture may need some. A name that ends in `*` and a number, `update_or_b_*12`, is that many functions that begin so.
+  The failed run's directory `TMP` has what shows why (RAD's paths start in its `build/`):
+
+  ```sh
+  grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
+  TMP/wf_equiv --cc TMP/buster-wf-cc --list one.tsv --function stringK
+  ```
+
+- **A line that doesn't happen** any more has to go.
+- **Too few proved functions:** compare `--all`'s output with the one before the change. Lower the number only with a reason
+  in the pull request.
+
+A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
+
+**The self-test** checks every rule for values against numbers in random worlds, about a hundred pairs of functions or static
+objects of which most must be refused, clang's report of a frame, pairs of symbol tables, what the tool says of each form of
+instruction against the processor, and that a run fails for each planted fault in its results and its input files. With C
+files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
 
 ## Generated expressions and initializers (`wf_gen`, #5638)
 

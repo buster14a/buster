@@ -501,12 +501,13 @@ jobs:
           "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures.
+      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures. The
+      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row.
       - name: Run the wavefront gates under MemorySanitizer
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only msan --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's

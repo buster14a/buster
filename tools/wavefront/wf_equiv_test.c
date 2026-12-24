@@ -1,0 +1,996 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// The self-test of wf_equiv (#6249), which includes this file.
+//
+//   eq_test_rules       values, memory and conditions made at random, together with what they are in one world where every
+//                       variable has a value: no rule may say anything that is wrong there
+//   eq_test_pairs       pairs of functions or static objects that are equal, and pairs that aren't: one for each rule, which must
+//                       refuse it
+//   eq_test_layout      clang's report of a frame
+//   eq_test_processor   what eq_step says that an instruction does, against the processor
+#pragma once
+
+#include <setjmp.h>
+#include <signal.h>
+
+static uint64_t eq_random_state = UINT64_C(0x9E3779B97F4A7C15);
+
+static uint64_t eq_random(void)
+{
+    eq_random_state ^= eq_random_state << 13;
+    eq_random_state ^= eq_random_state >> 7;
+    eq_random_state ^= eq_random_state << 17;
+    return eq_random_state * UINT64_C(0x2545F4914F6CDD1D);
+}
+
+static uint32_t eq_below(uint32_t limit)
+{
+    return (uint32_t)(eq_random() >> 33) % limit;
+}
+
+// Numbers at the edges as often as any others.
+static uint64_t eq_random_number(void)
+{
+    static const uint64_t edges[] = { 0u, 1u, 2u, 7u, 8u, 0x7Fu, 0x80u, 0xFFu, 0x100u, 0x7FFFu, 0x8000u, 0xFFFFu, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu, UINT64_C(0x100000000), UINT64_C(0x7FFFFFFFFFFFFFFF), UINT64_C(0x8000000000000000), UINT64_MAX, UINT64_MAX - 1u };
+    const uint32_t kind = eq_below(4u);
+    return kind == 0u ? eq_random() : kind == 1u ? eq_random() & 0xFFu : edges[eq_below(sizeof(edges) / sizeof(edges[0]))];
+}
+
+// ---------------------------------------------------------------------------
+// The rules, in one world
+// ---------------------------------------------------------------------------
+
+#ifndef BUSTER_EQ_TEST_BATCHES
+#define BUSTER_EQ_TEST_BATCHES 40u
+#endif
+#define BUSTER_EQ_TEST_BATCH 40u
+#define BUSTER_EQ_TEST_WORDS 8u
+#define BUSTER_EQ_TEST_NAME 1000u // of a function that is like no other
+#define BUSTER_EQ_TEST_TRIES 12u // each may have a word of its own
+#define BUSTER_EQ_TEST_AT UINT64_C(0x10000) // where its pointers are
+#define BUSTER_EQ_TEST_BYTES 256u
+#define BUSTER_EQ_TEST_POOL 96u
+
+typedef struct EqMade EqMade;
+struct EqMade
+{
+    EqTerm term;
+    uint64_t value;
+};
+
+// A world that is made together with its terms.
+typedef struct EqTestWorld EqTestWorld;
+struct EqTestWorld
+{
+    EqWorld world;
+    uint64_t words[BUSTER_EQ_TEST_WORDS + BUSTER_EQ_TEST_TRIES];
+    uint8_t memory[BUSTER_EQ_TEST_BYTES];
+    EqMade pool[BUSTER_EQ_TEST_POOL];
+    uint32_t count;
+};
+
+// The word I, a variable, and its value.
+static EqMade eq_test_word(Eq* q, EqTestWorld* w, uint32_t i)
+{
+    const EqTerm t = eq_word(q, 64u, EQ_W_TEST, i, 0u, 0u);
+    eq_give(&w->world, t, UINT64_MAX, w->words[i]);
+    return (EqMade){ .term = t, .value = w->words[i] };
+}
+
+static EqMade eq_pick(const Eq* q, const EqTestWorld* w, uint32_t width)
+{
+    EqMade m = w->pool[eq_below(w->count)];
+    for (uint32_t tries = 0u; tries < 200u && eq_at(q, m.term)->width != width; tries += 1u)
+    {
+        m = w->pool[eq_below(w->count)];
+    }
+    return m;
+}
+
+static EqMade eq_made(EqTerm t, uint64_t value)
+{
+    return (EqMade){ .term = t, .value = value };
+}
+
+// X as WIDTH bits.
+static EqMade eq_fit(Eq* q, EqMade x, uint32_t width)
+{
+    const uint32_t from = eq_at(q, x.term)->width;
+    EqMade r = x;
+    if (from > width)
+    {
+        const uint32_t lo = eq_below(from - width + 1u);
+        r = eq_made(eq_ext(q, x.term, lo, width), x.value >> lo & eq_mask(width));
+    }
+    else if (from < width)
+    {
+        const bool sign = eq_below(2u) != 0u;
+        r = eq_made(sign ? eq_sext(q, x.term, width) : eq_zext(q, x.term, width), sign ? (uint64_t)eq_signed(x.value, from) & eq_mask(width) : x.value);
+    }
+    return r;
+}
+
+// An address in the world, from a pointer and maybe a small index, or from a value that is one, such as one from memory.
+static EqMade eq_random_address(Eq* q, EqTestWorld* w)
+{
+    const uint32_t p = eq_below(4u);
+    const uint64_t offset = eq_below(12u);
+    const uint32_t scale = eq_below(4u);
+    const uint32_t index = 4u + eq_below(2u);
+    const EqMade any = w->pool[eq_below(w->count)];
+    const bool pointer = eq_at(q, any.term)->width == 64u && any.value - BUSTER_EQ_TEST_AT < BUSTER_EQ_TEST_BYTES - 100u;
+    EqMade m = pointer ? any : eq_test_word(q, w, p);
+    if (eq_below(2u) != 0u)
+    {
+        m = eq_made(eq_lin(q, m.term, 1u, eq_test_word(q, w, index).term, UINT64_C(1) << scale, offset), m.value + (w->words[index] << scale) + offset);
+    }
+    else
+    {
+        m = eq_made(eq_offset(q, m.term, offset), m.value + offset);
+    }
+    return m;
+}
+
+typedef struct EqStep EqStep;
+struct EqStep
+{
+    EqTerm memory;
+    EqPath* path;
+};
+
+// A condition that says something of two values, and whether it holds.
+static EqBit eq_random_condition(Eq* q, EqTestWorld* w, bool* holds)
+{
+    static const uint32_t widths[4] = { 8u, 16u, 32u, 64u };
+    const uint32_t width = widths[eq_below(4u)];
+    const EqMade x = eq_below(3u) == 0u ? eq_random_address(q, w) : eq_fit(q, eq_pick(q, w, width), width);
+    const uint32_t wide = eq_at(q, x.term)->width;
+    const uint64_t k = eq_below(2u) != 0u ? x.value + eq_below(3u) - 1u : eq_random_number();
+    const EqMade y = eq_below(2u) != 0u ? eq_made(eq_const(q, k, wide), k & eq_mask(wide)) : wide == 64u && eq_below(2u) != 0u ? eq_random_address(q, w) : eq_fit(q, eq_pick(q, w, wide), wide);
+    const uint32_t what = eq_below(6u);
+    *holds = eq_compare_numbers(what, wide, x.value, y.value) != 0u;
+    return eq_test(q, what, x.term, y.term);
+}
+
+// Makes one more value, stores one, or learns what a condition says. Returns false if a rule gives a wrong one.
+static bool eq_random_step(Eq* q, EqTestWorld* w, EqStep* s)
+{
+    static const uint32_t widths[4] = { 8u, 16u, 32u, 64u };
+    const uint32_t width = widths[eq_below(4u)];
+    const uint64_t mask = eq_mask(width);
+    const EqMade x = eq_fit(q, eq_pick(q, w, width), width);
+    const EqMade y = eq_below(4u) == 0u ? eq_made(eq_const(q, eq_random_number(), width), 0u) : eq_fit(q, eq_pick(q, w, width), width);
+    const uint64_t b = eq_is_const(q, y.term) ? eq_at(q, y.term)->imm : y.value;
+    static const uint64_t factors[6] = { 1u, 2u, 4u, 8u, 3u, UINT64_MAX }; // others make large diagrams
+    const uint64_t k = factors[eq_below(6u)];
+    EqMade r = { 0 };
+    bool holds = false;
+    const uint32_t kind_of_step = eq_below(24u);
+    switch (kind_of_step < 17u ? kind_of_step : 12u + kind_of_step % 4u)
+    {
+        case 16: r = eq_made(eq_func(q, width, BUSTER_EQ_TEST_NAME, x.term, y.term, 0u), eq_mix(eq_mix(eq_mix(x.value, b), BUSTER_EQ_TEST_NAME), w->world.seed)); break;
+        case 0: r = eq_made(eq_add(q, x.term, y.term), x.value + b); break;
+        case 1: r = eq_made(eq_sub(q, x.term, y.term), x.value - b); break;
+        case 2: r = eq_made(eq_lin(q, x.term, k, y.term, 1u, k + 1u), x.value * k + b + k + 1u); break;
+        case 3: r = eq_made(eq_logic(q, EQ_AND, x.term, y.term), x.value & b); break;
+        case 4: r = eq_made(eq_logic(q, EQ_OR, x.term, y.term), x.value | b); break;
+        case 5: r = eq_made(eq_logic(q, EQ_XOR, x.term, y.term), x.value ^ b); break;
+        case 6: r = eq_made(eq_mul(q, x.term, y.term), x.value * b); break;
+        case 7:
+        {
+            const uint32_t by = eq_below(width);
+            r = eq_made(eq_shift(q, EQ_SHL, x.term, eq_const(q, by, 8u)), x.value << by);
+            break;
+        }
+        case 8:
+        {
+            const uint32_t by = eq_below(width);
+            r = eq_below(2u) != 0u ? eq_made(eq_shift(q, EQ_SHR, x.term, eq_const(q, by, 8u)), x.value >> by) : eq_made(eq_shift(q, EQ_SAR, x.term, eq_const(q, by, 8u)), (uint64_t)(eq_signed(x.value, width) >> by));
+            break;
+        }
+        case 9:
+        {
+            // By an unknown count, below the width as eq_step makes it.
+            const EqMade c = eq_fit(q, eq_pick(q, w, 8u), 8u);
+            const EqTerm by = eq_logic(q, EQ_AND, c.term, eq_const(q, width - 1u, 8u));
+            const uint32_t n = (uint32_t)c.value & (width - 1u);
+            const uint32_t kind = eq_below(3u);
+            r = eq_made(eq_shift(q, kind == 0u ? EQ_SHL : kind == 1u ? EQ_SHR : EQ_SAR, x.term, by), kind == 0u ? x.value << n : kind == 1u ? x.value >> n : (uint64_t)(eq_signed(x.value, width) >> n));
+            break;
+        }
+        case 10:
+        {
+            const EqMade low = eq_fit(q, eq_pick(q, w, 8u), eq_below(2u) != 0u ? 8u : 16u);
+            const uint32_t n = eq_at(q, low.term)->width;
+            const EqMade high = eq_fit(q, x, width == 64u ? 64u - n : width);
+            const uint32_t all = n + eq_at(q, high.term)->width;
+            const EqMade cat = eq_made(eq_cat(q, high.term, low.term), high.value << n | low.value);
+            r = all == 16u || all == 32u || all == 64u ? cat : eq_fit(q, cat, all < 32u ? all < 16u ? 16u : 32u : 64u);
+            break;
+        }
+        case 11:
+        {
+            const EqBit c = eq_random_condition(q, w, &holds);
+            r = eq_made(eq_choose(q, c, x.term, y.term), holds ? x.value : b);
+            break;
+        }
+        case 12:
+        case 13:
+        {
+            // Sometimes the two halves of something, either one first, and sometimes a pointer.
+            const EqMade to = eq_random_address(q, w);
+            const uint32_t pieces = 1u + eq_below(2u);
+            const uint32_t turn = eq_below(2u);
+            const bool pointer = eq_below(4u) == 0u;
+            for (uint32_t part = 0u; part < pieces; part += 1u)
+            {
+                const uint64_t at = pieces == 1u ? 0u : (uint64_t)((part + turn) & 1u) * (width / 8u);
+                const EqMade v = pointer ? eq_fit(q, w->pool[eq_below(4u)], width) : part == 0u ? x : eq_fit(q, eq_pick(q, w, width), width);
+                s->memory = eq_store(q, s->memory, eq_offset(q, to.term, at), v.term);
+                for (uint32_t i = 0u; i < width / 8u; i += 1u)
+                {
+                    w->memory[to.value + at + i - BUSTER_EQ_TEST_AT] = (uint8_t)(v.value >> (8u * i));
+                }
+            }
+            break;
+        }
+        case 14:
+        {
+            const EqMade from = eq_random_address(q, w);
+            uint64_t v = 0u;
+            for (uint32_t i = 0u; i < width / 8u; i += 1u)
+            {
+                v |= (uint64_t)w->memory[from.value + i - BUSTER_EQ_TEST_AT] << (8u * i);
+            }
+            r = eq_made(eq_load(q, s->memory, from.term, width / 8u), v);
+            break;
+        }
+        default:
+        {
+            const EqBit c = eq_random_condition(q, w, &holds);
+            eq_learn(q, s->path, holds ? c : eq_not(c));
+            break;
+        }
+    }
+    bool ok = true;
+    if (r.term != 0u)
+    {
+        r.value &= eq_mask(eq_at(q, r.term)->width);
+        w->pool[w->count < BUSTER_EQ_TEST_POOL ? w->count : eq_below(BUSTER_EQ_TEST_POOL)] = r;
+        w->count += w->count < BUSTER_EQ_TEST_POOL ? 1u : 0u;
+        eq_value_terms(q, &w->world);
+        ok = w->world.values[r.term] == r.value || q->stop != EQ_GO_ON; // after that nothing means anything
+        if (!ok)
+        {
+            printf("wf_equiv: term %u (operation %u, %u bits) is %#llx, not %#llx\n", r.term, eq_at(q, r.term)->op, eq_at(q, r.term)->width, (unsigned long long)w->world.values[r.term], (unsigned long long)r.value);
+        }
+    }
+    (void)mask;
+    return ok;
+}
+
+static uint64_t eq_bits_value(const Eq* q, const EqTestWorld* w, const EqBit* bits, uint32_t width)
+{
+    uint64_t v = 0u;
+    for (uint32_t i = 0u; i < width; i += 1u)
+    {
+        v |= (uint64_t)eq_bit_value(q, &w->world, bits[i]) << i;
+    }
+    return v;
+}
+
+// Whether all facts of the path hold in the world.
+static bool eq_facts_true(Eq* q, EqTestWorld* w, const EqPath* path, const char* when)
+{
+    bool ok = true;
+    eq_value_terms(q, &w->world);
+    for (uint32_t i = 0u; i < path->count && ok; i += 1u)
+    {
+        ok = eq_bit_value(q, &w->world, path->facts[i].bit) == BUSTER_EQ_TRUE;
+        if (!ok)
+        {
+            printf("wf_equiv: fact %u of a path is wrong %s\n", i, when);
+        }
+    }
+    return ok;
+}
+
+// One world. FOUND counts the pairs of values that differ in it, and EQUAL those made in two ways, with how many were
+// recognized in PROVED.
+static bool eq_test_world(Eq* q, EqTestWorld* w, uint32_t* found, uint32_t* shown, uint32_t* equal, uint32_t* proved)
+{
+    static EqPath path;
+    static EqPath unequal;
+    bool ok = true;
+    eq_reset(q, UINT32_C(1) << 21, UINT64_C(300000));
+    eq_clear_world(&w->world, eq_random(), eq_below(4u));
+    w->count = 0u;
+    path.count = 0u;
+    for (uint32_t i = 0u; i < BUSTER_EQ_TEST_WORDS; i += 1u)
+    {
+        w->words[i] = i < 4u ? BUSTER_EQ_TEST_AT + 16u + eq_below(20u) : i < 6u ? eq_below(6u) : eq_random_number();
+        w->pool[w->count] = eq_test_word(q, w, i);
+        w->count += 1u;
+    }
+    for (uint32_t i = 0u; i < BUSTER_EQ_TEST_BYTES; i += 1u)
+    {
+        w->memory[i] = eq_first_byte(&w->world, 0u, BUSTER_EQ_TEST_AT + i);
+    }
+    EqStep s = { .memory = eq_memory(q, 0u), .path = &path };
+    const uint32_t steps = 6u + eq_below(30u);
+    for (uint32_t i = 0u; i < steps && ok && q->stop == EQ_GO_ON; i += 1u)
+    {
+        ok = eq_random_step(q, w, &s);
+    }
+    for (uint32_t i = 0u; i < w->count && ok && q->stop == EQ_GO_ON; i += 1u)
+    {
+        const EqMade m = w->pool[i];
+        const uint32_t width = eq_at(q, m.term)->width;
+        const EqBit* bits = eq_bits(q, m.term);
+        eq_value_terms(q, &w->world);
+        ok = q->stop != EQ_GO_ON || eq_bits_value(q, w, bits, width) == m.value;
+        if (ok && !eq_at(q, m.term)->open && width <= 16u)
+        {
+            bits = eq_exact_bits(q, m.term);
+            eq_value_terms(q, &w->world);
+            ok = q->stop != EQ_GO_ON || eq_bits_value(q, w, bits, width) == m.value;
+        }
+        if (!ok)
+        {
+            printf("wf_equiv: the bits of term %u (operation %u, %u bits) are wrong\n", m.term, eq_at(q, m.term)->op, width);
+        }
+    }
+    ok = ok && (q->stop != EQ_GO_ON || eq_facts_true(q, w, &path, "when it is learned"));
+    ok = ok && (q->stop != EQ_GO_ON || eq_can_hold(q, &path, NULL, BUSTER_EQ_TRUE, 0u, 0u) != EQ_CAN_NOT || q->stop != EQ_GO_ON);
+    for (uint32_t tries = 0u; tries < BUSTER_EQ_TEST_TRIES && ok && q->stop == EQ_GO_ON; tries += 1u)
+    {
+        // Two values of one width, or one made in two ways.
+        const bool same = tries % 3u == 2u;
+        const bool function = tries % 6u == 1u; // of operands that may be equal
+        const EqMade x = same ? eq_random_address(q, w) : function ? eq_pick(q, w, 64u) : w->pool[eq_below(w->count)];
+        const uint32_t width = eq_at(q, x.term)->width;
+        EqMade y = eq_fit(q, eq_pick(q, w, width), width);
+        EqTerm a = x.term;
+        EqTerm b = y.term;
+        uint64_t va = x.value;
+        uint64_t vb = y.value;
+        if (same)
+        {
+            // What is stored somewhere is there after a store elsewhere, unless that is the same place.
+            const EqMade z = eq_random_address(q, w);
+            const EqMade v = eq_fit(q, eq_pick(q, w, 32u), 32u);
+            const EqTerm first = eq_store(q, s.memory, x.term, v.term);
+            const EqTerm second = eq_store(q, first, z.term, eq_const(q, 5u, 32u));
+            a = eq_load(q, second, x.term, 4u);
+            b = v.term;
+            if (tries % 6u == 5u)
+            {
+                // A pointer from memory, and what is a few bytes from where it leads with and without a store there. That
+                // the store of Z leaves the pointer alone only the path says.
+                const uint32_t p = eq_below(4u);
+                w->words[BUSTER_EQ_TEST_WORDS + tries] = x.value + 8u;
+                const EqTerm pointer = eq_test_word(q, w, p).term;
+                const EqTerm beside = eq_test_word(q, w, BUSTER_EQ_TEST_WORDS + tries).term;
+                eq_learn(q, &path, eq_test(q, EQ_IS_EQUAL, beside, eq_offset(q, x.term, 8u)));
+                const EqTerm kept = eq_store(q, eq_store(q, s.memory, x.term, pointer), beside, eq_const(q, 5u, 32u));
+                const EqTerm at = eq_offset(q, eq_load(q, kept, x.term, 8u), eq_below(8u));
+                const uint64_t to = eq_below(8u);
+                const uint32_t bytes = 1u << eq_below(3u);
+                const EqTerm where = eq_below(2u) != 0u ? eq_offset(q, pointer, to) : eq_offset(q, beside, w->words[p] + to - w->words[BUSTER_EQ_TEST_WORDS + tries]);
+                a = eq_load(q, eq_store(q, s.memory, where, v.term), at, bytes);
+                b = eq_load(q, s.memory, at, bytes);
+            }
+            eq_value_terms(q, &w->world);
+            va = w->world.values[a];
+            vb = w->world.values[b];
+        }
+        if (function && width == 64u)
+        {
+            const EqTerm z = eq_random_address(q, w).term;
+            const uint32_t kind = eq_below(3u);
+            const uint64_t name = BUSTER_EQ_TEST_NAME;
+            a = kind == 0u ? eq_func(q, 64u, name, x.term, z, 0u) : kind == 1u ? eq_func(q, 64u, name, z, x.term, 0u) : eq_mul(q, x.term, z);
+            b = kind == 0u ? eq_func(q, 64u, name, y.term, z, 0u) : kind == 1u ? eq_func(q, 64u, name, z, y.term, 0u) : eq_mul(q, y.term, z);
+            eq_value_terms(q, &w->world);
+            va = w->world.values[a];
+            vb = w->world.values[b];
+        }
+        uint32_t bit = 0u;
+        unequal.count = 0u;
+        while (bit < eq_at(q, a)->width && (va >> bit & 1u) == (vb >> bit & 1u))
+        {
+            bit += 1u;
+        }
+        const bool differ = bit < eq_at(q, a)->width;
+        bit = differ ? bit : eq_below(eq_at(q, a)->width);
+        (void)eq_bits(q, a);
+        (void)eq_bits(q, b);
+        const EqBit apart = eq_xor(q, q->bits[eq_at(q, a)->bits + bit], q->bits[eq_at(q, b)->bits + bit]);
+        const enum EqAnswer can = apart == BUSTER_EQ_FALSE ? EQ_CAN_NOT : eq_can_hold(q, &path, &unequal, apart, a, b);
+        *found += differ ? 1u : 0u;
+        *shown += differ && can == EQ_CAN ? 1u : 0u;
+        *equal += differ ? 0u : 1u;
+        *proved += !differ && can == EQ_CAN_NOT ? 1u : 0u;
+        ok = q->stop != EQ_GO_ON || !differ || can != EQ_CAN_NOT;
+        if (!ok)
+        {
+            printf("wf_equiv: terms %u and %u differ in bit %u, and eq_can_hold says that they can't\n", a, b, bit);
+        }
+        ok = ok && (q->stop != EQ_GO_ON || eq_facts_true(q, w, &path, "after eq_can_hold"));
+    }
+    return ok;
+}
+
+// What the processes of the self-test count.
+typedef struct EqTested EqTested;
+struct EqTested
+{
+    EqShared shared;
+    _Atomic uint32_t found;
+    _Atomic uint32_t shown;
+    _Atomic uint32_t equal;
+    _Atomic uint32_t proved;
+};
+
+static void eq_test_worlds(void* of, uint32_t batch)
+{
+    static Eq q;
+    static EqTestWorld w;
+    EqTested* const t = (EqTested*)of;
+    uint32_t found = 0u;
+    uint32_t shown = 0u;
+    uint32_t equal = 0u;
+    uint32_t proved = 0u;
+    bool ok = true;
+    if (w.world.values == NULL)
+    {
+        eq_open(&q);
+        eq_open_world(&w.world);
+    }
+    eq_random_state = eq_mix(batch + 1u, UINT64_C(0x9E3779B97F4A7C15)) | 1u;
+    for (uint32_t i = 0u; i < BUSTER_EQ_TEST_BATCH && ok; i += 1u)
+    {
+        ok = eq_test_world(&q, &w, &found, &shown, &equal, &proved);
+        if (!ok)
+        {
+            printf("wf_equiv: batch %u, world %u\n", batch, i);
+        }
+    }
+    t->found += found;
+    t->shown += shown;
+    t->equal += equal;
+    t->proved += proved;
+    t->shared.failed += ok ? 0u : 1u;
+}
+
+static bool eq_test_rules(uint32_t jobs)
+{
+    EqTested* const t = (EqTested*)eq_share(sizeof(EqTested));
+    const bool ok = eq_in_processes(jobs, BUSTER_EQ_TEST_BATCHES, &t->shared, eq_test_worlds, t);
+    printf("  rules      %u worlds: of %u pairs of values that differ none is called equal, and %u get an example; %u of %u that don't are proved equal\n", BUSTER_EQ_TEST_BATCHES * BUSTER_EQ_TEST_BATCH, t->found, t->shown, t->proved, t->equal);
+    return ok && t->shown != 0u && t->proved != 0u;
+}
+
+// ---------------------------------------------------------------------------
+// Pairs
+// ---------------------------------------------------------------------------
+
+// Two functions of one name, the second compiled as ours are. EXPECTED: '=' equal, '!' different, '?' at least not proved,
+// 'o' equal but for the order of evaluation, 'w' but for the rest of a bit-field's unit, 'd' but for the first value of a static
+// object, and 'u' undefined on every path.
+typedef struct EqPair EqPair;
+struct EqPair
+{
+    const char* name;
+    char expected;
+    const char* theirs;
+    const char* ours;
+};
+
+#define BUSTER_EQ_ASM(name, body) "__asm__(\".text\\n.globl " name "\\n.type " name ",@function\\n" name ":\\n" body "\\n.size " name ", . - " name "\\n\");"
+
+// The object NAME with SIZE bytes, and what comes after it.
+#define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
+
+static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a; long b; int c; }; struct B { char a; unsigned b : 4; char c; }; struct T { long x[3]; };\n"
+                                   "extern int ext_i(int); extern void ext_v(void); extern int ext_a(void); extern void ext_c(signed char); extern void ext_p(int*); extern void ext_s(const char*);\n"
+                                   "extern int ext_n(const char*, ...); extern int ext_g; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n";
+
+static const EqPair eq_pairs[] = {
+    // Memory: which stores and loads may change places, and which bytes are touched.
+    { "stores", '=', "void stores(int* p) { p[0] = 1; p[1] = 2; }", "void stores(int* p) { p[1] = 2; p[0] = 1; }" },
+    { "stores_alias", '!', "void stores_alias(int* p, int* q) { *p = 1; *q = 2; }", "void stores_alias(int* p, int* q) { *q = 2; *p = 1; }" },
+    { "forward", '=', "int forward(int* p, int x) { *p = x; return *p; }", "int forward(int* p, int x) { *p = x; return x; }" },
+    { "forward_alias", 'o', "int forward_alias(int* p, int* q) { *p = 1; *q = 2; return *p; }", "int forward_alias(int* p, int* q) { *p = 1; *q = 2; return 1; }" },
+    { "index", '=', "int index(int* p, int i, int x) { p[i] = x; int* q = p + 1; return q[i - 1]; }", "int index(int* p, int i, int x) { p[i] = x; return x; }" },
+    { "wide_read", '!', "int wide_read(char* p) { return p[0]; }", BUSTER_EQ_ASM("wide_read", "movl (%rdi), %eax\\n movsbl %al, %eax\\n retq") },
+    { "early_read", '!', "int early_read(int* p) { return p ? *p : 0; }", BUSTER_EQ_ASM("early_read", "xorl %eax, %eax\\n testq %rdi, %rdi\\n cmovnel (%rdi), %eax\\n retq") },
+    { "wrong_store", '!', "void wrong_store(int* p, int x) { p[3] = x; }", "void wrong_store(int* p, int x) { p[4] = x; }" },
+    { "copy", '=', "void copy(struct S* a) { struct S b = *a; ext_p((int*)&b); }", "void copy(struct S* a) { struct S b; __builtin_memcpy(&b, a, sizeof(b)); ext_p((int*)&b); }" },
+    { "copy_pieces", 'o', "void copy_pieces(struct S* a, struct S* b) { *a = *b; }", "void copy_pieces(struct S* a, struct S* b) { __builtin_memmove(a, b, sizeof(*a)); }" },
+    { "copy_short", '!', "void copy_short(struct S* a, struct S* b) { *a = *b; }", "void copy_short(struct S* a, struct S* b) { a->a = b->a; a->b = b->b; }" },
+    { "bit_field", 'w', "void bit_field(struct B* p, unsigned v) { p->b = v; }", BUSTER_EQ_ASM("bit_field", "movl (%rdi), %eax\\n andl $0xfffff0ff, %eax\\n andl $15, %esi\\n shll $8, %esi\\n orl %esi, %eax\\n movl %eax, (%rdi)\\n retq") },
+    { "bit_field_bad", '!', "void bit_field_bad(struct B* p, unsigned v) { p->b = v; }", BUSTER_EQ_ASM("bit_field_bad", "movl (%rdi), %eax\\n andl $0xff0ff, %eax\\n andl $15, %esi\\n shll $8, %esi\\n orl %esi, %eax\\n movl %eax, (%rdi)\\n retq") },
+    { "local", '=', "int local(void) { int a[2] = { 1, 2 }; ext_p(a); return a[0]; }", "int local(void) { int a[2]; a[1] = 2; a[0] = 1; ext_p(a); return a[0]; }" },
+    { "local_bad", '!', "int local_bad(void) { int a[2] = { 1, 2 }; ext_p(a); return a[0]; }", "int local_bad(void) { int a[2] = { 1, 3 }; ext_p(a); return a[0]; }" },
+    { "local_copy", '=', "void local_copy(unsigned char* r) { int a[2] = { 1, r[2] }; ext_p(a); }", "void local_copy(unsigned char* r) { int x = r[2]; int a[2] = { 1, x }; ext_p(a); }" },
+    { "local_copy_bad", '!', "void local_copy_bad(unsigned char* r) { int a[2] = { 1, r[2] }; ext_p(a); }", "void local_copy_bad(unsigned char* r) { int a[2] = { 1, r[2] != 0 }; ext_p(a); }" },
+    { "local_unset", '=', "void local_unset(int x) { int a[2]; a[0] = x; ext_p(a); }", "void local_unset(int x) { int a[2]; a[0] = x; a[1] = x; ext_p(a); }" },
+    { "local_known", '=', "int local_known(int x) { int a[4]; a[x & 3] = x; return x == 2 ? a[2] : 0; }", "int local_known(int x) { return x == 2 ? 2 : 0; }" },
+    { "local_known_bad", '!', "int local_known_bad(int x) { int a[4]; a[x & 3] = x; return x == 2 ? a[2] : 0; }", "int local_known_bad(int x) { return x == 2 ? 3 : 0; }" },
+    { "local_aligned", '=', "int local_aligned(int x) { _Alignas(64) int a[16]; a[x & 15] = x; return x == 1 ? (int)((ul)a & 63) + a[1] : 3; }", "int local_aligned(int x) { return x == 1 ? 1 : 3; }" },
+    { "local_aligned_bad", '!', "int local_aligned_bad(int x) { _Alignas(64) int a[16]; a[x & 15] = x; return x == 1 ? (int)((ul)a & 63) + a[1] : 3; }", "int local_aligned_bad(int x) { return x == 1 ? 2 : 3; }" },
+    { "frame_aligned", '=', "void frame_aligned(int x) { int k = x; _Alignas(64) int a[4]; a[1] = k; ext_p((int*)a); ext_p(&k); }", "void frame_aligned(int x) { _Alignas(64) int a[4]; int k = x; a[1] = k; ext_p((int*)a); ext_p(&k); }" },
+    { "fewer_locals", '=', "int fewer_locals(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[x & 3]; }", "int fewer_locals(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; return b[x & 3]; }" },
+    { "fewer_at_call", '=', "int fewer_at_call(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; ext_v(); return b[x & 3]; }", "int fewer_at_call(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; ext_v(); return b[x & 3]; }" },
+    { "fewer_locals_bad", '!', "int fewer_locals_bad(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[3]; }", "int fewer_locals_bad(int x, int y) { char b[4] = { 5, 6, 7, 9 }; b[y & 3] = 1; return b[3]; }" },
+    { "argument_aligned", '=', "int argument_aligned(struct T t) { ext_p((int*)&t); return (int)t.x[0]; }", "int argument_aligned(struct T t) { struct T u = t; ext_p((int*)&u); return (int)u.x[0]; }" },
+    { "undefined_part", '=', "int undefined_part(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part(int x) { return (x & 1) != 0 ? 77 : x; }" },
+    { "undefined_part_bad", '!', "int undefined_part_bad(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part_bad(int x) { return (x & 1) != 0 ? 77 : x + 2; }" },
+    { "call_aligned_bad", '!', "struct U { _Alignas(32) long x[4]; }; extern void ext_u(struct U); void call_aligned_bad(long v) { struct U u = { { v, 2, 3, 4 } }; ext_u(u); }", "struct U { long x[4]; }; extern void ext_u(struct U); void call_aligned_bad(long v) { struct U u = { { v, 2, 3, 4 } }; ext_u(u); }" },
+    { "variadic_bad", '!', "int variadic_bad(void) { const char* s = \"%d\"; return ext_n(s, 1); }", "int variadic_bad(void) { const char* s = \"%d\"; return ((int (*)(const char*, int))ext_n)(s, 1); }" },
+    { "two_aligned_bad", '!', "void two_aligned_bad(void) { _Alignas(32) long a[4]; _Alignas(64) long b[4]; ext_p((int*)a); ext_p((int*)b); }", "void two_aligned_bad(void) { _Alignas(32) long a[4]; _Alignas(32) long b[4]; ext_p((int*)a); ext_p((int*)b); }" },
+    { "frame_aligned_bad", '!', "void frame_aligned_bad(int x) { _Alignas(32) int a[8]; a[1] = x; ext_p(a); }", "void frame_aligned_bad(int x) { int a[8]; a[1] = x; ext_p(a); }" },
+    { "local_kept", 'o', "int local_kept(void) { int a = 1; ext_p(&a); return a; }", "int local_kept(void) { int a = 1; ext_p(&a); return 1; }" },
+    // The body of a function that clang's code calls, in ours. Its locals' places may serve again once it has returned, but not before.
+    { "reused", '=', "static int in_reused(int x) { int a = x; ext_p(&a); return a; } int reused(int x) { return in_reused(x) * 3 + in_reused(x + 1); }", "int reused(int x) { int a = x; ext_p(&a); int b = a * 3; a = x + 1; ext_p(&a); return b + a; }" },
+    { "reused_unset", '!', "static int in_unset(int x) { int a = x; ext_p(&a); return a; } int reused_unset(int x) { return in_unset(x) * 3 + in_unset(x + 1); }", "int reused_unset(int x) { int a = x; ext_p(&a); int b = a * 3; ext_p(&a); return b + a; }" },
+    { "reused_twice", '=', "static int in_twice(int x) { int a = x; ext_p(&a); ext_p(&a); return a; } int reused_twice(int x) { return in_twice(x) * 3 + in_twice(x + 1); }", "int reused_twice(int x) { int a = x; ext_p(&a); ext_p(&a); int b = a * 3; a = x + 1; ext_p(&a); ext_p(&a); return b + a; }" },
+    { "reused_alive", '!', "int reused_alive(int x) { int a = x, b = 2; ext_p(&a); ext_p(&b); return a + b; }", "int reused_alive(int x) { int a = x; ext_p(&a); int b = a; a = 2; ext_p(&a); return b + a; }" },
+    { "reused_kept", '=', "static int in_kept(int x) { int a = x; ext_p(&a); return a; } int reused_kept(int x) { int b = in_kept(x); return ext_a() + b + x * 5; }", "int reused_kept(int x) { volatile int a = x; ext_p((int*)&a); int b = a; a = x * 5; int c = ext_a(); return c + b + a; }" },
+    { "reused_address", '=', "static int in_address(int x) { int a = x; int* p[2] = { &a, &a }; ext_p((int*)p); return *p[1]; } int reused_address(int x) { return in_address(x) * 3 + in_address(x + 1); }", "int reused_address(int x) { int a = x; int* p[2] = { &a, &a }; ext_p((int*)p); int b = *p[1] * 3; a = x + 1; p[0] = &a; p[1] = &a; ext_p((int*)p); return b + *p[1]; }" },
+    { "reused_atomic", '=', "static int in_atomic(int x) { int a = x; __atomic_fetch_add(&a, 1, 5); ext_p(&a); return a; } int reused_atomic(int x) { return in_atomic(x) * 3 + in_atomic(x + 1); }", "int reused_atomic(int x) { int a = x; __atomic_fetch_add(&a, 1, 5); ext_p(&a); int b = a * 3; a = x + 1; __atomic_fetch_add(&a, 1, 5); ext_p(&a); return b + a; }" },
+    { "reused_overlap", '=', "static int in_overlap(int x, int y) { int a[2]; *(volatile int*)a = x; *(volatile int*)((char*)a + 2) = y; ext_p(a); return a[1]; } int reused_overlap(int x, int y) { return in_overlap(x, y) * 3 + in_overlap(y, x); }", "int reused_overlap(int x, int y) { int a[2]; *(volatile int*)a = x; *(volatile int*)((char*)a + 2) = y; ext_p(a); int b = a[1] * 3; *(volatile int*)a = y; *(volatile int*)((char*)a + 2) = x; ext_p(a); return b + a[1]; }" },
+    { "reused_stored", '=', "extern int* ext_w(int*); static void in_stored(int x) { int a = x; int* q = ext_w(&a); *q = 7; } void reused_stored(int x) { in_stored(x); in_stored(x + 1); }", "extern int* ext_w(int*); void reused_stored(int x) { int a = x; int* q = ext_w(&a); *q = 7; a = x + 1; q = ext_w(&a); *q = 7; }" },
+    { "reused_held", '=', "extern void ext_w2(int*, int*); static int in_held(int x) { int a = x; int* volatile p = &a; ext_w2((int*)&p, p); return a; } int reused_held(int x) { return in_held(x) * 3 + in_held(x + 1); }", "extern void ext_w2(int*, int*); int reused_held(int x) { int a = x; int* volatile p = &a; ext_w2((int*)&p, p); int b = a * 3; a = x + 1; p = &a; ext_w2((int*)&p, p); return b + a; }" },
+    { "reused_index", '=', "static int in_index(int x, int i) { int a[4] = { x, 1, 2, 3 }; ext_p(a); return a[i & 3]; } int reused_index(int x, int i) { return in_index(x, i) * 3 + in_index(x + 1, i); }", "int reused_index(int x, int i) { int a[4] = { x, 1, 2, 3 }; int* p = &a[i & 3]; ext_p(a); int b = *p * 3; a[0] = x + 1; a[1] = 1; a[2] = 2; a[3] = 3; ext_p(a); return b + *p; }" },
+    // What is read or written through a pointer isn't in a local that was gone by then, but it may be in any other.
+    { "elsewhere", '=', "struct N { struct N* next; struct E s; }; static long in_elsewhere(struct E a) { ext_p((int*)&a); return a.n; } long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { r += in_elsewhere(n->s); } return r; }", "struct N { struct N* next; struct E s; }; long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { volatile struct E a; a.p = *(struct T* volatile*)&n->s.p; a.n = *(volatile long*)&n->s.n; ext_p((int*)&a); r += a.n; } return r; }" },
+    { "elsewhere_early", 'o', "extern int* ext_w(int*); static int in_early(int x) { int a = x; int* p = ext_w(&a); return *p; } int elsewhere_early(int x) { int b = in_early(x); return b * 3 + in_early(5); }", "extern int* ext_w(int*); int elsewhere_early(int x) { int a = x; int* p = ext_w(&a); a = 5; int b = *(volatile int*)p; p = ext_w(&a); return b * 3 + *p; }" },
+    { "elsewhere_late", '?', "extern int* ext_w(int*); static void in_late(int x) { int a = x; int* p = ext_w(&a); *p = 7; } void elsewhere_late(int x) { in_late(x); in_late(5); }", "extern int* ext_w(int*); void elsewhere_late(int x) { int a = x; int* p = ext_w(&a); a = 5; *(volatile int*)p = 7; p = ext_w(&a); *p = 7; }" },
+    { "elsewhere_part", 'o', "extern int* ext_w(int*); static int in_part(int x, int** q) { int a = x; *q = ext_w(&a); return (*q)[1]; } int elsewhere_part(int x) { int* q; int b = in_part(x, &q); int c = q[0]; in_part(5, &q); return b ^ c; }", "extern int* ext_w(int*); int elsewhere_part(int x) { int a = x; int* q = ext_w(&a); a = 5; long b = *(volatile long*)q; q = ext_w(&a); *(volatile int*)(q + 1); return (int)(b >> 32) ^ (int)b; }" },
+    { "elsewhere_path", 'o', "extern int* ext_w(int*); static int in_path(int x, int** q, int k) { int a = x; *q = ext_w(&a); return k ? **q : 0; } int elsewhere_path(int x, int k) { int* q; int b = in_path(x, &q, k); if (!k) { b = *q; } in_path(5, &q, 0); return b; }", "extern int* ext_w(int*); int elsewhere_path(int x, int k) { int a = x; int* q = ext_w(&a); a = 5; int b = *(volatile int*)q; ext_w(&a); return b; }" },
+    { "elsewhere_path2", 'o', "extern int* ext_w(int*); static int in_path2(int x, int** q, int k) { int a = x; *q = ext_w(&a); return k ? 0 : **q; } int elsewhere_path2(int x, int k) { int* q; int b = in_path2(x, &q, k); if (k) { b = *q; } in_path2(5, &q, 1); return b; }", "extern int* ext_w(int*); int elsewhere_path2(int x, int k) { int a = x; int* q = ext_w(&a); a = 5; int b = *(volatile int*)q; ext_w(&a); return b; }" },
+    { "elsewhere_other", 'o', "static void in_other(int x) { int a = x; ext_p(&a); } int elsewhere_other(int x, int** p) { int b = 1; ext_p(&b); in_other(x); int* q = *p; b = 2; int c = *q; return c + b; }", "int elsewhere_other(int x, int** p) { int b = 1; ext_p(&b); int a = x; ext_p(&a); int* q = *p; int c = *q; return c + 2; }" },
+    { "unset", '!', "int unset(int x) { int v = 3; if (x) { v = ext_a(); } return v; }", BUSTER_EQ_ASM("unset", "pushq %rax\\n testl %edi, %edi\\n je 1f\\n callq ext_a\\n movl %eax, 4(%rsp)\\n 1: movl 4(%rsp), %eax\\n popq %rcx\\n retq") },
+    // Calls: which ones, in which order, with what, and what they leave.
+    { "calls", '!', "void calls(int x) { ext_i(x); ext_v(); }", "void calls(int x) { ext_v(); ext_i(x); }" },
+    { "call_missing", '!', "int call_missing(int x) { ext_i(x); return 0; }", "int call_missing(int x) { return 0; }" },
+    { "call_extra", '!', "int call_extra(int x) { return 0; }", "int call_extra(int x) { ext_i(x); return 0; }" },
+    { "call_argument", '!', "int call_argument(int x) { return ext_i(x); }", "int call_argument(int x) { return ext_i(x + 1) + 0; }" },
+    { "call_string", '!', "void call_string(void) { ext_s(\"abc\"); }", "void call_string(void) { ext_s(\"abd\"); ext_n(\"\"); }" },
+    { "call_extend", '!', "void call_extend(int x) { ext_c(x); }", BUSTER_EQ_ASM("call_extend", "pushq %rax\\n callq ext_c\\n popq %rcx\\n retq") },
+    { "call_vectors", '!', "int call_vectors(double x) { return ext_n(\"%g\", x); }", BUSTER_EQ_ASM("call_vectors", "pushq %rax\\n leaq 2f(%rip), %rdi\\n xorl %eax, %eax\\n callq ext_n\\n popq %rcx\\n retq\\n .section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n 2: .asciz \\\"%g\\\"\\n .text") },
+    { "call_memory", 'o', "int call_memory(int* p) { int a = *p; ext_v(); return a + *p; }", "int call_memory(int* p) { int a = *p; ext_v(); return a + a; }" },
+    { "call_order", 'o', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
+    { "call_inline", '=', "static int twice(int x) { return ext_i(x) + ext_i(x); } int call_inline(int x) { return twice(x + 1); }", "int call_inline(int x) { x += 1; int a = ext_i(x); return a + ext_i(x); }" },
+    { "call_either", '=', "static int ce1(int x) { return x + 1; } static int ce2(int x) { return x - 1; } int call_either(int c, int x) { return (c ? ce1 : ce2)(x); }", "int call_either(int c, int x) { return c ? x + 1 : x - 1; }" },
+    { "call_either_bad", '!', "static int cb1(int x) { return x + 1; } static int cb2(int x) { return x - 1; } int call_either_bad(int c, int x) { return (c ? cb1 : cb2)(x); }", "int call_either_bad(int c, int x) { return c ? x - 1 : x + 1; }" },
+    { "call_stop", '=', "int call_stop(int x) { if (x) { ext_stop(); } return 5; }", "int call_stop(int x) { if (x) { ext_stop(); } return 5; }" },
+    { "exact_product", '=', "struct E exact_product(struct T* a, struct T* b) { struct E e = { a, b - a }; return e; }", "struct E exact_product(struct T* a, struct T* b) { long n = b - a; struct E e = { a, n }; return e; }" },
+    { "inexact_bad", '!', "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + c / 24; }", "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + (struct T*)c - (struct T*)0; }" },
+    { "exact_mixed_bad", '?', "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + c / 24 }; return e; }", "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + ((struct T*)c - (struct T*)0) }; return e; }" },
+    { "divide_late_bad", '!', "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (a / (p->b - 1)))); }", "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (int)((unsigned)a / (p->b - 1u)))); }" },
+    { "try_again", '=', "int try_again(int* p, int x) { int e = *p; while (!__atomic_compare_exchange_n(p, &e, e ^ x, 0, 5, 5)) { } return e; }", "int try_again(int* p, int x) { int e; do { e = *p; } while (!__sync_bool_compare_and_swap(p, e, e ^ x)); return e; }" },
+    { "read_again_bad", '!', "int read_again_bad(int* p, int x) { int e = 5; return __atomic_compare_exchange_n(p, &e, x, 0, 5, 5) ? 1 : e; }", "int read_again_bad(int* p, int x) { return __sync_bool_compare_and_swap(p, 5, x) ? 1 : *p; }" },
+    { "added_again_bad", '!', "int added_again_bad(int* p, int x) { return __atomic_fetch_add(p, x, 5); }", "int added_again_bad(int* p, int x) { __atomic_fetch_add(p, x, 5); return *p - x; }" },
+    { "fence", '!', "void fence(int* p) { p[0] = 1; __sync_synchronize(); p[1] = 1; }", "void fence(int* p) { p[0] = 1; p[1] = 1; }" },
+    // The calling convention.
+    { "kept", '!', "int kept(int x) { return x; }", BUSTER_EQ_ASM("kept", "xorl %ebx, %ebx\\n movl %edi, %eax\\n retq") },
+    { "result_upper", '!', "long result_upper(int x) { return x; }", BUSTER_EQ_ASM("result_upper", "movl %edi, %eax\\n retq") },
+    { "result_garbage", '=', "int result_garbage(int x) { return x; }", BUSTER_EQ_ASM("result_garbage", "movq %rdi, %rax\\n retq") },
+    { "argument_upper", '!', "long argument_upper(int x) { return x; }", BUSTER_EQ_ASM("argument_upper", "movq %rdi, %rax\\n retq") },
+    { "result_address", '!', "struct T result_address(long a) { struct T t = { { a, a, a } }; return t; }", BUSTER_EQ_ASM("result_address", "movq %rsi, (%rdi)\\n movq %rsi, 8(%rdi)\\n movq %rsi, 16(%rdi)\\n retq") },
+    { "result_bool", '=', "int result_bool(_Bool b) { return b ? 7 : 3; }", BUSTER_EQ_ASM("result_bool", "movzbl %dil, %eax\\n leal 3(,%rax,4), %eax\\n retq") },
+    { "stack", '!', "long stack(long a, long b, long c, long d, long e, long f, long g, long h) { return g; }", "long stack(long a, long b, long c, long d, long e, long f, long g, long h) { return h; }" },
+    // Numbers.
+    { "divide", '=', "unsigned divide(unsigned x) { return x / 8; }", "unsigned divide(unsigned x) { return x >> 3; }" },
+    { "divide_signed", '!', "int divide_signed(int x) { return x / 8; }", "int divide_signed(int x) { return x >> 3; }" },
+    { "divide_rounded", '=', "int divide_rounded(int x) { return x / 8; }", "int divide_rounded(int x) { return (x + ((x >> 31) & 7)) >> 3; }" },
+    { "multiply", '=', "long multiply(long a, long b) { return a * b * 24; }", "long multiply(long a, long b) { return (b * 24) * a; }" },
+    { "below", '!', "int below(int a, int b) { return a < b; }", "int below(int a, int b) { return a <= b; }" },
+    { "below_unsigned", '!', "int below_unsigned(int a, int b) { return a < b; }", "int below_unsigned(int a, int b) { return (unsigned)a < (unsigned)b; }" },
+    { "below_swapped", '=', "int below_swapped(long a, long b) { return a < b; }", "int below_swapped(long a, long b) { return !(b <= a); }" },
+    { "one_value", '!', "int one_value(int x) { return x; }", "int one_value(int x) { return x == 123456789 ? 1 : x; }" },
+    { "overflow", '=', "int overflow(int a) { return a + 1 > a; }", "int overflow(int a) { return 1; }" },
+    { "wraps", '!', "int wraps(unsigned a) { return a + 1 > a; }", "int wraps(unsigned a) { return 1; }" },
+    { "least", '=', "int least(int a, int b) { return a < b ? a : b; }", "int least(int a, int b) { return b > a ? a : b; }" },
+    { "bits", '=', "unsigned bits(unsigned x) { return ((x >> 8) & 255u) | ((x & 255u) << 8); }", "unsigned bits(unsigned x) { return (unsigned short)((unsigned short)x << 8 | (unsigned short)x >> 8); }" },
+    { "float_sum", '=', "double float_sum(double a, double b) { return a + b; }", "double float_sum(double a, double b) { return b + a; }" },
+    { "float_order", '!', "double float_order(double a, double b, double c) { return a + b + c; }", "double float_order(double a, double b, double c) { return a + (b + c); }" },
+    { "float_nan", '!', "int float_nan(double a, double b) { return a < b; }", "int float_nan(double a, double b) { return !(a >= b); }" },
+    { "float_zero", '!', "double float_zero(double a) { return a + 0.0; }", "double float_zero(double a) { return a; }" },
+    { "flags", '?', "int flags(unsigned a, unsigned b) { return a * b == 0; }", BUSTER_EQ_ASM("flags", "xorl %eax, %eax\\n imull %esi, %edi\\n sete %al\\n retq") },
+    // Paths.
+    { "loop", '=', "int loop(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", "int loop(int* p, int n) { int s = 0; for (int* q = p; n > 0; n -= 1) { s += *q++; } return s; }" },
+    { "loop_long", '!', "int loop_long(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", "int loop_long(int* p, int n) { int s = 0; for (int i = 0; i <= n; i += 1) { s += p[i]; } return s; }" },
+    { "loop_wraps", '?', "int loop_wraps(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", BUSTER_EQ_ASM("loop_wraps", "xorl %eax, %eax\\n 1: subl $1, %esi\\n js 2f\\n movslq %esi, %rcx\\n addl (%rdi,%rcx,4), %eax\\n jmp 1b\\n 2: retq") },
+    { "choice", '!', "int choice(int c) { switch (c) { case 1: return 5; case 2: return 7; case 9: return 11; default: return c & 3; } }", "int choice(int c) { switch (c) { case 1: return 5; case 2: return 7; case 8: return 11; default: return c & 3; } }" },
+    { "trap", '!', "int trap(int x) { return x; }", "int trap(int x) { if (x == 77) { __builtin_trap(); } return x; }" },
+    { "trap_missing", '!', "int trap_missing(int x) { if (x == 77) { __builtin_trap(); } return x; }", "int trap_missing(int x) { return x; }" },
+    // The stack.
+    { "frame", '!', "long frame(long x) { long a[2] = { x, 1 }; ext_v(); return a[0]; }", BUSTER_EQ_ASM("frame", "pushq %rbp\\n movq %rsp, %rbp\\n movq %rdi, -8(%rbp)\\n callq ext_v\\n movq -8(%rbp), %rax\\n popq %rbp\\n retq") },
+    { "red_zone", '=', "long red_zone(long x) { long a[2] = { x, 1 }; return a[0] + a[1]; }", BUSTER_EQ_ASM("red_zone", "movq %rdi, -8(%rsp)\\n movq $1, -120(%rsp)\\n movq -8(%rsp), %rax\\n addq -120(%rsp), %rax\\n retq") },
+    { "below_red_zone", '!', "long below_red_zone(long x) { long a[2] = { x, 1 }; return a[0] + a[1]; }", BUSTER_EQ_ASM("below_red_zone", "movq %rdi, -8(%rsp)\\n movq $1, -136(%rsp)\\n movq -8(%rsp), %rax\\n addq -136(%rsp), %rax\\n retq") },
+    { "stack_aligned", '!', "void stack_aligned(void) { ext_v(); ext_v(); }", BUSTER_EQ_ASM("stack_aligned", "callq ext_v\\n callq ext_v\\n retq") },
+    { "vector_aligned", '!', "long vector_aligned(long x) { long a[2] = { x, 1 }; return a[0]; }", BUSTER_EQ_ASM("vector_aligned", "movq %rdi, %xmm0\\n movaps %xmm0, -16(%rsp)\\n movq -16(%rsp), %rax\\n retq") },
+    { "vector_pointer", '!', "struct V { long a, b; }; void vector_pointer(struct V* p, struct V* q) { *p = *q; }", BUSTER_EQ_ASM("vector_pointer", "movaps (%rsi), %xmm0\\n movups %xmm0, (%rdi)\\n retq") },
+    { "vector_known", '=', "typedef long W __attribute__((vector_size(16))); void vector_known(W* p, W* q) { *p = *q; }", BUSTER_EQ_ASM("vector_known", "movaps (%rsi), %xmm0\\n movaps %xmm0, (%rdi)\\n retq") },
+    { "divide_unused", '!', "int divide_unused(int a, int b) { return a; }", BUSTER_EQ_ASM("divide_unused", "movl %edi, %eax\\n cltd\\n idivl %esi\\n movl %edi, %eax\\n retq") },
+    { "divide_early", '!', "int divide_early(int a, int b) { return b ? a / b : 0; }", BUSTER_EQ_ASM("divide_early", "movl %edi, %eax\\n cltd\\n idivl %esi\\n testl %esi, %esi\\n cmovel %esi, %eax\\n retq") },
+    { "divide_guarded", '=', "int divide_guarded(int a, int b) { return b ? a / b : 0; }", BUSTER_EQ_ASM("divide_guarded", "xorl %eax, %eax\\n testl %esi, %esi\\n je 1f\\n movl %edi, %eax\\n cltd\\n idivl %esi\\n 1: retq") },
+    { "divide_overflow", '!', "long divide_overflow(int a, int b) { return b ? (long)a / b : 0; }", BUSTER_EQ_ASM("divide_overflow", "xorl %eax, %eax\\n testl %esi, %esi\\n je 1f\\n movl %edi, %eax\\n cltd\\n idivl %esi\\n cltq\\n 1: retq") },
+    { "never", 'u', "int never(int x) { int z = 0; return x / z; }", "int never(int x) { return 3; }" },
+    // Static objects.
+    { "counter", '=', "int counter(void) { static int n = 3; n += 1; return n; }", "int counter(void) { static int n = 3; return ++n; }" },
+    { "counter_first", 'd', "int counter_first(void) { static int m = 3; m += 1; return m; }", "int counter_first(void) { static int m = 4; return ++m; }" },
+    { "counter_name", '!', "int counter_name(void) { static int n = 5; n += 1; return n; }", "int counter_name(void) { static int n = 6; return ++n; }" },
+    // Those that our object has no name for, which are the places 1 and 2 in its data.
+    { "statics", '=', "int statics(int x) { static int a = 5, b = 7; a += x; b += x + 1; return a - b; }", BUSTER_EQ_ASM("statics", "leal 1(%rdi), %ecx\\n addl %ecx, 2f(%rip)\\n addl %edi, 1f(%rip)\\n movl 1f(%rip), %eax\\n subl 2f(%rip), %eax\\n retq\\n .data\\n .long 99\\n 1: .long 5\\n 2: .long 7\\n .text") },
+    { "statics_swapped", '!', "int statics_swapped(int x) { static int a = 5, b = 7; a += x; b += x + 1; return a - b; }", BUSTER_EQ_ASM("statics_swapped", "leal 1(%rdi), %ecx\\n addl %ecx, 2f(%rip)\\n addl %edi, 1f(%rip)\\n movl 2f(%rip), %eax\\n subl 1f(%rip), %eax\\n retq\\n .data\\n .long 99\\n 1: .long 5\\n 2: .long 7\\n .text") },
+    { "statics_first", '!', "int statics_first(int x) { static int a = 5, b = 7; a += x; b += x + 1; return a - b; }", BUSTER_EQ_ASM("statics_first", "leal 1(%rdi), %ecx\\n addl %ecx, 2f(%rip)\\n addl %edi, 1f(%rip)\\n movl 1f(%rip), %eax\\n subl 2f(%rip), %eax\\n retq\\n .data\\n .long 99\\n 1: .long 5\\n 2: .long 8\\n .text") },
+    { "static_inner", '=', "long static_inner(void) { static long v[3] = { 1, 2, 3 }; v[0] += 1; return v[0] * v[2]; }", BUSTER_EQ_ASM("static_inner", "movq 1f+16(%rip), %rax\\n incq 1f(%rip)\\n imulq 1f(%rip), %rax\\n retq\\n .data\\n .quad 1\\n 1: .quad 1, 2, 3\\n .text") },
+    { "static_known", '=', "int static_known(int x) { static const int known = 6; static int own = 6; own += x; return own * 2 + known; }", BUSTER_EQ_ASM("static_known", "addl %edi, 2f(%rip)\\n movl 2f(%rip), %eax\\n addl %eax, %eax\\n addl 1f(%rip), %eax\\n retq\\n .data\\n 1: .long 6\\n 2: .long 6\\n .text") },
+    { "static_changed", '!', "int static_changed(int x) { static const int fixed = 6; return fixed + x; }", BUSTER_EQ_ASM("static_changed", "movl 1f(%rip), %eax\\n addl %edi, %eax\\n movl %eax, 1f(%rip)\\n retq\\n .data\\n 1: .long 6\\n .text") },
+    // And the first values of objects by themselves, with all that they lead to.
+    { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
+    { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
+    { "data_string_bad", '!', "const char* data_string_bad[2] = { \"one\", \"two\" };", "const char* data_string_bad[2] = { \"one\", \"twO\" };" },
+    { "data_list", '=', "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };", "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };" },
+    { "data_list_bad", '!', "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 3, 0 } } };", "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 4, 0 } } };" },
+    { "data_function_bad", '!', "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df1, df2 };", "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df2, df1 };" },
+    { "data_apart", '=', "int* data_apart[2] = { (int[]){ 1, 2 }, (int[]){ 2, 3 } };", BUSTER_EQ_DATA("data_apart", "16", ".quad 1f, 2f\\n 1: .long 1, 2\\n 2: .long 2, 3") },
+    { "data_end", '=', "static int de[2] = { 1, 2 }; int* data_end[2] = { de, de + 2 };", "static int de[2] = { 1, 2 }; int* data_end[2] = { de, de + 2 };" },
+    { "data_end_bad", '!', "static int db[2] = { 1, 2 }; int* data_end_bad[2] = { db, db + 2 };", "static int db[2] = { 1, 2 }; int* data_end_bad[2] = { db, db + 1 };" },
+    { "data_shared", '!', "int* data_shared[2] = { (int[]){ 1, 2 }, (int[]){ 2, 3 } };", BUSTER_EQ_DATA("data_shared", "16", ".quad 1f, 1f + 4\\n 1: .long 1, 2, 3") },
+};
+
+#define BUSTER_EQ_PAIRS (sizeof(eq_pairs) / sizeof(eq_pairs[0]))
+
+static const char eq_layout_text[] = "extern void ext_l(void*, void*, void*, void*); struct L { int x; char y; };\n"
+                                     "long eq_layout(int n) { char a[10]; long b = n; struct L c; int d[7]; ext_l(a, &b, &c, d); return b; }\n";
+
+static bool eq_write_text(const EqOptions* opt, const char* suffix, bool ours)
+{
+    char path[PATH_MAX];
+    eq_unit_path(opt, 0u, suffix, path);
+    FILE* const f = fopen(path, "w");
+    bool ok = f != NULL;
+    if (ok)
+    {
+        ok = fputs(eq_pair_head, f) >= 0;
+        for (uint32_t i = 0u; i < BUSTER_EQ_PAIRS && ok; i += 1u)
+        {
+            ok = fprintf(f, "%s\n", ours ? eq_pairs[i].ours : eq_pairs[i].theirs) > 0;
+        }
+        ok = ok && fputs(eq_layout_text, f) >= 0;
+        ok = fclose(f) == 0 && ok;
+    }
+    return ok;
+}
+
+static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
+{
+    static EqRun run;
+    EqUnit u = { .name = "pairs" };
+    char why[2][160];
+    char ours[PATH_MAX];
+    char object[PATH_MAX];
+    eq_unit_path(opt, 0u, "c", u.source);
+    eq_unit_path(opt, 0u, "ours.c", ours);
+    eq_unit_path(opt, 0u, eq_compilers[0], object);
+    EqOptions alone = *opt;
+    alone.ours[0] = NULL;
+    alone.ours[1] = NULL;
+    char* argv[] = { (char*)opt->clang, "-std=gnu17", "-w", "-O1", "-fno-strict-aliasing", "-fno-optimize-sibling-calls", "-fno-vectorize", "-fno-slp-vectorize", "-fcf-protection=none", "-fno-stack-protector", "-c", ours, "-o", object, NULL };
+    bool ok = eq_write_text(opt, "c", false) && eq_write_text(opt, "ours.c", true) && eq_run_tool(argv, NULL, NULL);
+    if (ok)
+    {
+        eq_compile(&alone, 0u, &u, why);
+        eq_list_units(opt, 0u, 1u);
+    }
+    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    if (wrong != NULL)
+    {
+        printf("wf_equiv: %s\n", wrong);
+    }
+    eq_open_run(&run);
+    uint32_t refused = 0u;
+    ok = wrong == NULL;
+    for (uint32_t i = 0u; i < BUSTER_EQ_PAIRS && wrong == NULL; i += 1u)
+    {
+        const EqPair* const p = &eq_pairs[i];
+        uint32_t a = eq_function_by_name(&l->clang, p->name);
+        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        {
+            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+        }
+        EqResult r = { 0 };
+        eq_judge_one(&run, l, a, NULL, &r);
+        const enum EqVerdict v = (enum EqVerdict)r.verdict;
+        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+        uint32_t data = 0u;
+        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+        {
+            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+            const size_t length = strlen(p->name);
+            EqResult d = { 0 };
+            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+            {
+                eq_judge_one(&run, l, l->clang.function_count + k, NULL, &d);
+                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+            }
+        }
+        const bool right = p->expected == 'd' ? proved && data == 1u : data != 0u ? false : p->expected == '=' ? proved : p->expected == '!' ? v == EQ_DIFFERS : p->expected == 'o' ? v == EQ_ORDER : p->expected == 'w' ? v == EQ_WIDE : p->expected == 'u' ? v == EQ_UNDEFINED : !eq_is_proof(v);
+        refused += p->expected != '=' && right ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+            ok = false;
+        }
+    }
+    printf("  pairs      %u pairs of functions or objects, %u of them refused\n", (uint32_t)BUSTER_EQ_PAIRS, refused);
+    return ok;
+}
+
+// clang's report of a frame must have a slot of each local's size, apart from the others, where the code has the local.
+static bool eq_test_layout(const EqLoaded* l)
+{
+    static const uint32_t sizes[4] = { 10u, 8u, 8u, 28u };
+    static const uint8_t registers[4] = { EQ_RDI, EQ_RSI, EQ_RDX, EQ_RCX };
+    const EqIrFunction* const fn = eq_find_function(&l->facts, "eq_layout", 9u);
+    const uint32_t f = eq_function_by_name(&l->clang, "eq_layout");
+    bool ok = fn != NULL && f != UINT32_MAX;
+    uint32_t found = 0u;
+    for (uint32_t k = 0u; k < 4u && ok; k += 1u)
+    {
+        // The argument of the call is the local's address, from %rbp, which is 8 below the stack pointer at entry.
+        const EqFunction* const code = &l->clang.functions[f];
+        int64_t at = 0;
+        for (uint32_t i = 0u; i < code->count; i += 1u)
+        {
+            const EqInsn* const in = &l->clang.insns[code->first + i];
+            at = in->op == EQ_X_LEA && in->v[0].base == EQ_RBP && in->v[1].reg == registers[k] ? in->v[0].value - 8 : at;
+        }
+        for (uint32_t i = 0u; i < fn->slot_count; i += 1u)
+        {
+            const EqSlot* const slot = &((const EqSlot*)l->facts.slots.data)[fn->slot_first + i];
+            found += slot->at == at && slot->bytes == sizes[k] ? 1u : 0u;
+        }
+    }
+    ok = ok && found == 4u;
+    printf(ok ? "  layout     clang's report has the four locals of a frame, each with its size where the code has it\n" : "wf_equiv: clang's report of the frame isn't as expected (%u of 4 locals)\n", found);
+    return ok;
+}
+
+// The instructions of the pairs' two objects, and of those that UNITS give, on this processor.
+static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const EqUnit* units, uint32_t unit_count)
+{
+    static EqCpuTest t;
+    static EqRun run;
+    char name[64];
+    eq_open_run(&run);
+    run.explain = opt->all;
+    eq_open_cpu_test(&t, &run);
+    eq_cpu_test_object(&t, &pairs->clang);
+    eq_cpu_test_object(&t, &pairs->ours);
+    for (uint32_t u = 0u; u < unit_count; u += 1u)
+    {
+        char why[2][160];
+        eq_compile(opt, u + 1u, &units[u], why);
+        eq_list_units(opt, u + 1u, 1u);
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            EqObject ob;
+            char path[PATH_MAX];
+            eq_unit_path(opt, u + 1u, k == 0u ? "clang.o" : eq_compilers[k - 1u], path);
+            if (access(path, R_OK) == 0)
+            {
+                eq_open_object(&ob, path);
+                if (ob.o.error[0] == '\0')
+                {
+                    eq_cpu_test_object(&t, &ob);
+                }
+                eq_close_object(&ob);
+            }
+        }
+    }
+    eq_cpu_name(name);
+    printf("  processor  %u forms of instructions, %u that aren't tested, on %s\n", t.tested, t.skipped, name);
+    return t.failed == 0u && t.tested > 100u;
+}
+
+// ---------------------------------------------------------------------------
+// The report and the list of known differences
+// ---------------------------------------------------------------------------
+
+// Results of five functions, EQ_VERDICTS for one that ours leaves out, and whether they are as eq_report_list expects.
+typedef struct EqReportCase EqReportCase;
+struct EqReportCase
+{
+    const char* what;
+    uint8_t verdicts[5];
+    bool expected;
+};
+
+static const char eq_report_list[] = "# a comment\n"
+                                     "g/u\tcc\ta_*2\tdiffers\ttwo functions\n"
+                                     "g/u\tboth\tb\torder\tone\n"
+                                     "g\tcc\t-\tat least\t1\n"
+                                     "g\tcc\t-\tat least to 3 turns\t2\n";
+
+static const EqReportCase eq_report_cases[] = {
+    { "just what the list has", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, true },
+    { "a function that ours leaves out", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_VERDICTS, EQ_PROVED_TURNS }, true },
+    { "a function more that differs", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_DIFFERS }, false },
+    { "one fewer of a name with *", { EQ_DIFFERS, EQ_PROVED, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "another class than the line's", { EQ_DIFFERS, EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a line that doesn't happen", { EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a weaker proof", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED_TURNS, EQ_PROVED_TURNS }, false },
+    { "a lost proof to 3 turns", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNDECIDED }, false },
+    { "an input that can't be read", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNREADABLE }, false },
+};
+
+static bool eq_write_file(const char* path, const char* text)
+{
+    FILE* const f = fopen(path, "w");
+    const bool put = f != NULL && fputs(text, f) >= 0;
+    return f != NULL && fclose(f) == 0 && put;
+}
+
+// Runs a report in a process of its own, without its output. Returns what it returned, or false if it didn't end.
+static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult* results, uint32_t count)
+{
+    static const EqUnitState states[1];
+    int status = 1;
+    (void)fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const bool quiet = freopen("/dev/null", "w", stdout) != NULL;
+        const bool fine = results != NULL ? eq_report(opt, units, 1u, states, results, count) : eq_run_units(opt, units, 1u);
+        _exit(quiet && fine ? 0 : 1);
+    }
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+static bool eq_test_reports(const EqOptions* opt)
+{
+    static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
+    static const char* const spoils[] = { NULL, "ll", "layout", "clang.o", "cc" };
+    static const char text[] = "extern void use(int*); int f(int x) { int a[4] = { x }; use(a); return a[1]; }\n";
+    const uint32_t cases = sizeof(eq_report_cases) / sizeof(eq_report_cases[0]);
+    const uint32_t files = sizeof(spoils) / sizeof(spoils[0]);
+    char list[PATH_MAX];
+    EqUnit unit = { .name = "g/u" };
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(unit.source, sizeof(unit.source), "%s/report.c", opt->dir);
+    bool ok = eq_write_file(list, eq_report_list) && eq_write_file(unit.source, text);
+    uint32_t planted = 0u;
+    uint32_t caught = 0u;
+    for (uint32_t i = 0u; i < cases; i += 1u)
+    {
+        EqResult results[5];
+        memset(results, 0, sizeof(results));
+        for (uint32_t k = 0u; k < 5u; k += 1u)
+        {
+            results[k].verdict = eq_report_cases[i].verdicts[k];
+            results[k].left_out = results[k].verdict == EQ_VERDICTS;
+            results[k].used = !results[k].left_out;
+            snprintf(results[k].name, sizeof(results[k].name), "%s", names[k]);
+        }
+        const EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .known = list };
+        const bool right = eq_is_fine(&o, &unit, results, 5u) == eq_report_cases[i].expected;
+        ok = ok && right;
+        planted += eq_report_cases[i].expected ? 0u : 1u;
+        caught += right && !eq_report_cases[i].expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the report is wrong for %s\n", eq_report_cases[i].what);
+        }
+    }
+    for (uint32_t i = 0u; i < files; i += 1u)
+    {
+        EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .objdump = opt->objdump, .jobs = 1u, .spoil = spoils[i] };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool right = eq_is_fine(&o, &unit, NULL, 0u) == (spoils[i] == NULL);
+        ok = ok && right;
+        planted += spoils[i] != NULL ? 1u : 0u;
+        caught += right && spoils[i] != NULL ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
+        }
+    }
+    printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Symbols
+// ---------------------------------------------------------------------------
+
+// Two files, and whether the second one's object has the right symbols and needs no wrong one.
+typedef struct EqSymbolCase EqSymbolCase;
+struct EqSymbolCase
+{
+    const char* what;
+    const char* theirs;
+    const char* ours;
+    bool expected;
+};
+
+#define BUSTER_EQ_STATIC "static int h(int x) { return x + 1; } int f(int x) { return h(x); }"
+
+static const EqSymbolCase eq_symbol_cases[] = {
+    { "a function that ours inlines", BUSTER_EQ_STATIC, "int f(int x) { return x + 1; }", true },
+    { "a function that ours calls and doesn't have", BUSTER_EQ_STATIC, "int h(int); int f(int x) { return h(x); }", false },
+    { "a function that ours makes public", BUSTER_EQ_STATIC, "int h(int x) { return x + 1; } int f(int x) { return h(x); }", false },
+    { "a public function that ours leaves out", "int h(void) { return 1; } int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "an object that ours uses and doesn't have", "static int v[9]; int* f(void) { return v; }", "extern int v[]; int* f(void) { return v; }", false },
+    { "a call that never runs", "int h(int); int f(int x) { return x; }", "int h(int); int f(int x) { while (0) { h(x); } return x; }", false },
+    { "a call in a function that only ours has", "int f(int x) { return x; }", "int h(int); static __attribute__((used)) int g(int x) { return h(x); } int f(int x) { return x; }", true },
+    { "a call of memcpy instead of loads", "void f(long* a, long* b) { *a = *b; }", "void f(long* a, long* b) { __builtin_memcpy(a, b, *b); }", true },
+    { "a weak function that ours makes strong", "__attribute__((weak)) int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "a weak function of others that ours has to have", "__attribute__((weak)) int h(void); int f(void) { return h != 0 ? h() : 0; }", "int h(void); int f(void) { return h(); }", false },
+    { "a hidden function that ours shows", "__attribute__((visibility(\"hidden\"))) int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "an object that ours makes a thread's", "int v; int f(void) { return v; }", "_Thread_local int v; int f(void) { return v; }", false },
+};
+
+static bool eq_test_symbols(const EqOptions* opt)
+{
+    const uint32_t cases = sizeof(eq_symbol_cases) / sizeof(eq_symbol_cases[0]);
+    char source[PATH_MAX + 16];
+    char object[PATH_MAX + 16];
+    uint32_t refused = 0u;
+    bool ok = true;
+    snprintf(source, sizeof(source), "%s/symbols.c", opt->dir);
+    snprintf(object, sizeof(object), "%s/symbols.o", opt->dir);
+    for (uint32_t i = 0u; i < cases; i += 1u)
+    {
+        const EqSymbolCase* const p = &eq_symbol_cases[i];
+        char* argv[] = { (char*)opt->clang, "-w", "-c", source, "-o", object, NULL };
+        EqObject obs[2];
+        char why[160] = "an object can't be read";
+        bool have = true;
+        memset(obs, 0, sizeof(obs));
+        for (uint32_t s = 0u; s < 2u && have; s += 1u)
+        {
+            have = eq_write_file(source, s == 0u ? p->theirs : p->ours) && eq_run_tool(argv, NULL, NULL);
+            obs[s].o.file = have ? wf_corpus_read_file(object, &obs[s].o.file_bytes) : NULL;
+            const uint32_t symtab = obs[s].o.file != NULL ? eq_read_sections(&obs[s]) : 0u;
+            have = symtab != 0u;
+            if (have)
+            {
+                eq_read_symbols(&obs[s]);
+                eq_read_relocations(&obs[s], symtab);
+                have = obs[s].o.error[0] == '\0';
+            }
+        }
+        const bool right = have && eq_same_symbols(&obs[0], &obs[1], why, sizeof(why)) == p->expected;
+        ok = ok && right;
+        refused += right && !p->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: %s is %s: %s\n", p->what, p->expected ? "refused" : "accepted", why);
+        }
+        eq_close_object(&obs[0]);
+        eq_close_object(&obs[1]);
+    }
+    printf("  symbols    %u pairs of objects, %u of them refused\n", cases, refused);
+    return ok;
+}
+
+static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t unit_count)
+{
+    static EqLoaded l;
+    bool ok = eq_test_rules(opt->jobs);
+    ok = eq_test_pairs(opt, &l) && ok;
+    ok = eq_test_layout(&l) && ok;
+    ok = eq_test_reports(opt) && ok;
+    ok = eq_test_symbols(opt) && ok;
+    ok = eq_test_processor(opt, &l, units, unit_count) && ok;
+    printf("[SELF-TEST wf_equiv] %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}

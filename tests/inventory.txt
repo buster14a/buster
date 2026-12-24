@@ -334,6 +334,11 @@ compiler/generated
   expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
   today    wf_gates gen
 
+compiler/equal-to-clang
+  proves  Both drivers' code does what clang's does for every input, up to three turns of each loop, but for listed differences
+  owner   runner
+  today   wf_gates equiv
+
 compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
   owner    runner
