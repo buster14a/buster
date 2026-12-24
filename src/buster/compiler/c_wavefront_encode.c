@@ -2505,6 +2505,14 @@ static uint32_t wf_extra_sec_get(WfEngine* eng, WfExtraLayout* xl, uint32_t name
     return at;
 }
 
+// The bytes of `.PRIO` in the name wf_extra_name_cold writes: a dot and the digits of prio - 1, which is at most 65534.
+static inline uint32_t wf_extra_prio_len(uint32_t prio)
+{
+    const uint32_t v = prio - 1u;
+    const uint32_t digits = 1u + (v >= 10u) + (v >= 100u) + (v >= 1000u) + (v >= 10000u);
+    return prio != BUSTER_WF_INIT_PRIO_NONE ? digits + 1u : 0u;
+}
+
 // Lays out the sections and moves the placed objects' symbols; returns false when there are none.
 BUSTER_WF_COLD
 static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
@@ -2600,8 +2608,7 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
         s->sh = shn++;
         s->sh_rel = s->nrel != 0u ? shn++ : 0u;
         max_align = s->align > max_align ? s->align : max_align;
-        const uint32_t base_len = s->kind >= BUSTER_WF_EXTRA_INIT ? 11u + (s->prio != BUSTER_WF_INIT_PRIO_NONE ? 6u : 0u)
-                                                                 : eng->ident_str_len[s->name_id];
+        const uint32_t base_len = s->kind >= BUSTER_WF_EXTRA_INIT ? 11u + wf_extra_prio_len(s->prio) : eng->ident_str_len[s->name_id];
         region = (region + s->align - 1u) & ~(s->align - 1u);
         s->off = region;
         region += s->kind == BUSTER_WF_EXTRA_NOBITS ? 0u : s->size;

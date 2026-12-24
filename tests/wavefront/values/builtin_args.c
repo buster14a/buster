@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // va_end evaluates its argument and __builtin_expect its second one, once each, and the second argument leaves the
-// first one's value alone (#5862). Only defined orders are used: no pair of arguments touches the same object.
+// first one's value alone (#5862). __builtin_nondeterministic_value evaluates none (#6088). Only defined orders are used: no pair of arguments touches the same object.
 #include <stdarg.h>
 
 typedef long ba_long;
@@ -236,4 +236,136 @@ int ba_vol_va_end(int n, ...)
 int ba_vol_unread(int z)
 {
     return (int)__builtin_expect(z, sizeof(ba_vol_int)) + (int)__builtin_expect(z, &ba_vol_int != 0);
+}
+
+// Its results may be anything, so only what the arguments would have changed is returned.
+typedef int ba_i4 __attribute__((vector_size(16)));
+typedef long long ba_q8 __attribute__((vector_size(64)));
+typedef unsigned short ba_mask16; // <immintrin.h>'s __mmask16
+
+struct ba_vecs
+{
+    int bits : 5;
+    ba_i4 v;
+};
+
+// Defined nowhere: only arguments that aren't evaluated name them, and the program links all the same.
+int ba_nowhere(int);
+double ba_nowhere_double(void);
+extern int ba_nowhere_object;
+extern __thread int ba_nowhere_thread;
+
+int ba_any_undefined(int n)
+{
+    int from_call = __builtin_nondeterministic_value(ba_nowhere(n++));
+    double from_double = __builtin_nondeterministic_value(ba_nowhere_double());
+    int from_object = __builtin_nondeterministic_value(ba_nowhere_object);
+    int from_sum = __builtin_nondeterministic_value(ba_nowhere_object + n++);
+    int from_thread = __builtin_nondeterministic_value(ba_nowhere_thread + 1);
+    int from_mixed = __builtin_nondeterministic_value(({ static int k = 1; static int* kp = &k; ba_nowhere(n) + *kp + ((int[2]){ n, 2 })[1]; }));
+    int from_static = __builtin_nondeterministic_value(({ static int (*q)(int) = ba_nowhere; static int z; static int* zp = &z; q(n++) + *zp; }));
+    int (*pointer)(int) = __builtin_nondeterministic_value((ba_nowhere(1), n)) ? ba_next : ba_next;
+    (void)from_mixed, (void)from_static, (void)from_call, (void)from_double, (void)from_object, (void)from_sum, (void)from_thread;
+    return pointer(n);
+}
+
+// The result has the argument's type: its size and sign show once its value is masked out.
+int ba_any_types(int n)
+{
+    unsigned u = 1;
+    unsigned short s = 2;
+    long l = 3;
+    ba_i4 v = { 4, 5, 6, 7 };
+    int unsigned_int = (__builtin_nondeterministic_value(u++) & 0) - 1 > 0;
+    int promoted = (__builtin_nondeterministic_value(s++) & 0) - 1 < 0;
+    int is_long = ((__builtin_nondeterministic_value(l++) & 0) + 1) << 40 != 0;
+    ba_i4 picked = __builtin_nondeterministic_value(_Generic(n++, int: v, default: n)) & 0;
+    long other = (__builtin_nondeterministic_value(_Generic(v[0]++, ba_i4: v, int: l)) & 0) + (1L << 40);
+    return unsigned_int + 10 * promoted + 100 * is_long + 1000 * (picked[3] == 0) + 10000 * (other >> 40 == 1) + 100000 * (int)(u + s + l + n);
+}
+
+// buster-wf-opt gives this function -O0's code: the types of these builtins are known only there (#6341).
+int ba_any_builtins(int n)
+{
+    ba_i4 v = { 1, 2, 3, 4 };
+    ba_calls = 0;
+    int from_count = __builtin_nondeterministic_value(__builtin_popcount(n++));
+    ba_i4 from_shuffle = __builtin_nondeterministic_value(__builtin_shufflevector((v[0]++, v), v, 0, 1, 2, 3));
+    ba_i4 from_same = __builtin_nondeterministic_value(__builtin_nondeterministic_value((ba_nowhere(n), v)));
+    (void)from_count, (void)from_shuffle, (void)from_same;
+    return n + 10 * v[0];
+}
+
+ba_i4 ba_next_vector(ba_i4 x)
+{
+    ba_calls += 1;
+    return x + x;
+}
+
+int ba_any_scalar(int n)
+{
+    long double wide = 2;
+    double d = 3;
+    signed char c = 4;
+    _Bool b = 1;
+    struct ba_vecs s = { 0 };
+    ba_calls = 0;
+    int from_step = __builtin_nondeterministic_value(n++);
+    int from_call = __builtin_nondeterministic_value(ba_next(n));
+    int from_bits = __builtin_nondeterministic_value(s.bits = 9);
+    signed char from_char = __builtin_nondeterministic_value((n += 2, c));
+    double from_double = __builtin_nondeterministic_value(d *= 2);
+    long double from_wide = __builtin_nondeterministic_value(wide -= 1);
+    _Bool from_bool = __builtin_nondeterministic_value(b = n > 100);
+    (void)from_step, (void)from_call, (void)from_bits, (void)from_char, (void)from_double, (void)from_wide, (void)from_bool;
+    return n + 10 * ba_calls + 100 * s.bits + 1000 * (int)d + 10000 * (int)wide + 100000 * c + 1000000 * b;
+}
+
+// The first call leaves in rax what is no address: a zero of 16 bytes isn't read from one.
+int ba_any_sixteen(int n)
+{
+    __int128 i = 1;
+    ba_next(n);
+    __int128 from_i128 = __builtin_nondeterministic_value(i++);
+    ba_next(n);
+    unsigned __int128 from_u128 = __builtin_nondeterministic_value((unsigned __int128)(i += 2));
+    ba_next(n);
+    long double from_wide = __builtin_nondeterministic_value((long double)n++);
+    (void)from_i128, (void)from_u128, (void)from_wide;
+    return n + 100 * (int)i;
+}
+
+int ba_any_vector(int n)
+{
+    ba_i4 v = { 1, 2, 3, 4 };
+    ba_q8 w = { 5, 6 };
+    ba_i4 two[2] = { { 7 }, { 8 } };
+    const ba_i4* p = two;
+    ba_mask16 mask = 3;
+    ba_calls = 0;
+    ba_i4 from_call = __builtin_nondeterministic_value(ba_next_vector(v));
+    ba_i4 from_place = __builtin_nondeterministic_value(*p++);
+    ba_i4 from_block = __builtin_nondeterministic_value(({ n++; v[0] = 9; v; }));
+    ba_q8 from_wide = __builtin_nondeterministic_value((w[1]++, w));
+    ba_mask16 from_mask = __builtin_nondeterministic_value(mask++);
+    ba_i4 half = __builtin_shufflevector(v, __builtin_nondeterministic_value((n++, v)), 0, 1, 2, 3);
+    int from_volatile = __builtin_nondeterministic_value(ba_vol_int + ba_vol_member.bits);
+    int from_choice = __builtin_nondeterministic_value(n > 3 && ba_next(n) ? n++ : --n);
+    (void)from_volatile, (void)from_choice, (void)from_call, (void)from_place, (void)from_block, (void)from_wide, (void)from_mask;
+    return n + 10 * ba_calls + 100 * v[0] + 1000 * (int)w[1] + 10000 * mask + 100000 * (*p)[0] + 1000000 * half[2];
+}
+
+// buster-wf-opt gives a function with __float128 -O0's code.
+int ba_any_fallback(int n)
+{
+    __float128 q = n;
+    __float128 from_quad = __builtin_nondeterministic_value(q += 1);
+    ba_i4 v = { 1, 2, 3, 4 };
+    ba_calls = 0;
+    int from_step = __builtin_nondeterministic_value(n++);
+    int from_call = __builtin_nondeterministic_value(ba_next(n) + ba_nowhere(n));
+    ba_i4 from_vector = __builtin_nondeterministic_value((v[1]++, v));
+    int from_static = __builtin_nondeterministic_value(({ static int (*p)(int) = ba_nowhere; p(n++); }));
+    (void)from_static, (void)from_quad, (void)from_step, (void)from_call, (void)from_vector;
+    return n + 10 * ba_calls + 100 * v[1] + 1000 * (int)(q + 1);
 }
