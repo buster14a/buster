@@ -16,8 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -216,14 +219,255 @@ static bool wf_files_equal(const char* a, const char* b)
     return eq;
 }
 
+// The commands started last with a time limit, by their process id, so that the wait for one that ran out of time says which
+// and after how long (#6245). A later process may take a slot; the message is then without them.
+#define BUSTER_WF_LIMIT_SLOTS 1024u
+typedef struct WfProcLimit WfProcLimit;
+struct WfProcLimit
+{
+    pid_t pid;
+    uint32_t sec;
+    double start;
+    char command[200];
+};
+static WfProcLimit wf_proc_limits[BUSTER_WF_LIMIT_SLOTS];
+
+static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
+{
+    if (pid > 0)
+    {
+        WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+        const char* const slash = strrchr(argv[0], '/');
+        limit->pid = pid;
+        limit->sec = timeout_sec;
+        limit->start = wf_now_sec();
+        size_t n = 0u;
+        for (uint32_t i = 0u; argv[i] != NULL && n < sizeof(limit->command); i += 1u)
+        {
+            const char* const word = i == 0u && slash != NULL ? slash + 1 : argv[i];
+            n += (size_t)snprintf(limit->command + n, sizeof(limit->command) - n, "%s%s", i != 0u ? " " : "", word);
+        }
+    }
+}
+
+// Whether PID, which SIGALRM has just ended, ran out of its time: not when it had no limit or had not reached it.
+static bool wf_limit_reached(pid_t pid)
+{
+    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+    return limit->pid == pid && limit->sec != 0u && wf_now_sec() - limit->start >= (double)limit->sec - 0.05;
+}
+
+// Says that SIGALRM ended PID, TIMED_OUT if as its time limit: its log is often empty, and the caller's message reads as a failed
+// check.
+static void wf_limit_report(pid_t pid, bool timed_out)
+{
+    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+    if (timed_out)
+    {
+        fprintf(stderr, "[time] FAIL: ran out of time after %u s, before it could pass or fail: %s\n", limit->sec, limit->command);
+    }
+    else
+    {
+        fprintf(stderr, "[time] FAIL: ended by a SIGALRM that is not known to be its time limit's: %s\n", limit->pid == pid ? limit->command : "an earlier command");
+    }
+}
+
+// The guard kills the process groups of the commands that still run once this process and its workers have ended, whatever ended
+// them: Ctrl-C reaches only their own group, and nothing can be done after a SIGKILL (#6245). A command sends it its number and a
+// pidfd of itself, and the wait for the command the number negated, before the number can be another's. A wf_gates that this one
+// starts has a guard of its own.
+static int wf_guard_fd = -1;
+static pid_t wf_guard_pid = -1;
+
+// Linux 6.9's: signals the process group that a pidfd's process leads or led. The pidfd stands for that process and not for its
+// number, which may be another group's once init has reaped the leader.
+#define BUSTER_WF_PIDFD_SIGNAL_GROUP 4u
+
+typedef union WfGuardControl WfGuardControl;
+union WfGuardControl
+{
+    struct cmsghdr header;
+    char bytes[CMSG_SPACE(sizeof(int))];
+};
+
+// Sends NUMBER, with the descriptor FD if it is not negative. False if it can't.
+static bool wf_guard_send(int32_t number, int fd)
+{
+    struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+    WfGuardControl control = { 0 };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u };
+    if (fd >= 0)
+    {
+        message.msg_control = control.bytes;
+        message.msg_controllen = sizeof(control.bytes);
+        struct cmsghdr* const header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    }
+    ssize_t n;
+    do
+    {
+        n = sendmsg(wf_guard_fd, &message, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(number);
+}
+
+// For a command, before it runs: puts its group, which it leads, in the guard's list.
+static bool wf_guard_enter(void)
+{
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && wf_guard_send((int32_t)getpid(), self);
+    if (self >= 0)
+    {
+        (void)close(self);
+    }
+    return ok;
+}
+
+static void wf_guard_run(int socket)
+{
+    static struct
+    {
+        int32_t number;
+        int fd;
+    } groups[4096];
+    const uint32_t cap = sizeof(groups) / sizeof(groups[0]);
+    uint32_t count = 0u;
+    bool open = true;
+    while (open)
+    {
+        int32_t number = 0;
+        struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+        WfGuardControl control = { 0 };
+        struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u, .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes) };
+        const ssize_t n = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+        const struct cmsghdr* const header = n > 0 ? CMSG_FIRSTHDR(&message) : NULL;
+        open = n > 0 || (n < 0 && errno == EINTR);
+        if (header != NULL && header->cmsg_type == SCM_RIGHTS)
+        {
+            int fd = -1;
+            memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+            if (count < cap)
+            {
+                groups[count].number = number;
+                groups[count].fd = fd;
+                count += 1u;
+            }
+            else
+            {
+                (void)close(fd);
+            }
+        }
+        for (uint32_t i = 0u; n > 0 && number < 0 && i < count; i += 1u)
+        {
+            if (groups[i].number == -number)
+            {
+                (void)close(groups[i].fd);
+                count -= 1u;
+                groups[i] = groups[count];
+                break;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        (void)syscall(SYS_pidfd_send_signal, groups[i].fd, SIGKILL, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP);
+    }
+}
+
+// Whether this kernel signals a process group through a pidfd; says so if it doesn't. Signal 0 reaches no one, and this process
+// need not lead its group.
+static bool wf_guard_supported(void)
+{
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && (syscall(SYS_pidfd_send_signal, self, 0, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP) == 0 || errno == ESRCH);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gates: needs Linux 6.9 or later, whose pidfd_send_signal reaches a process group (PIDFD_SIGNAL_PROCESS_GROUP): %s\n", strerror(errno));
+    }
+    if (self >= 0)
+    {
+        (void)close(self);
+    }
+    return ok;
+}
+
+// Starts this process's guard, in a session of its own, so that what ends this process doesn't end it. False if it can't.
+static bool wf_guard_start(void)
+{
+    int ends[2];
+    bool ok = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
+    if (ok)
+    {
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            (void)setsid();
+            (void)signal(SIGINT, SIG_IGN);
+            (void)signal(SIGTERM, SIG_IGN);
+            (void)signal(SIGHUP, SIG_IGN);
+            (void)close(ends[1]);
+            // Whoever reads this process's output doesn't wait for the guard.
+            const int null = open("/dev/null", O_RDWR);
+            for (int fd = 0; fd < 3 && null >= 0; fd += 1)
+            {
+                (void)dup2(null, fd);
+            }
+            wf_guard_run(ends[0]);
+            _exit(0);
+        }
+        (void)close(ends[0]);
+        wf_guard_fd = ends[1];
+        wf_guard_pid = pid;
+        ok = pid > 0;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gates: can't start the process that ends its commands with it: %s\n", strerror(errno));
+    }
+    return ok;
+}
+
+// Ends the guard, which has nothing left to kill then, and reaps it.
+static void wf_guard_stop(void)
+{
+    int status = 0;
+    (void)close(wf_guard_fd);
+    wf_guard_fd = -1;
+    while (waitpid(wf_guard_pid, &status, 0) < 0 && errno == EINTR)
+    {
+    }
+}
+
+// fork for a worker of this process, which dies with it.
+static pid_t wf_fork_worker(void)
+{
+    const pid_t self = getpid();
+    const pid_t pid = fork();
+    if (pid == 0 && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != self))
+    {
+        _exit(126);
+    }
+    return pid;
+}
+
+// Starts ARGV in a process group of its own, which wf_wait_proc_end clears when a signal ends the command, whose alarm is not its
+// children's, and the guard when this process ends first.
 static pid_t wf_spawn_proc(
     char* const* argv, const char* cwd, const char* stdin_path,
     const char* stdout_path, const char* stderr_path,
     const char* const* env_kv, uint32_t env_cnt, uint32_t timeout_sec)
 {
-    const pid_t pid = fork();
+    const pid_t pid = wf_fork_worker();
     if (pid == 0)
     {
+        (void)setpgid(0, 0);
+        if (!wf_guard_enter())
+        {
+            _exit(126);
+        }
         if (timeout_sec > 0u)
         {
             alarm(timeout_sec);
@@ -273,54 +517,79 @@ static pid_t wf_spawn_proc(
         execvp(argv[0], argv);
         _exit(127);
     }
+    if (pid > 0)
+    {
+        // Here too, so that the group exists before anything can want to end it.
+        (void)setpgid(pid, pid);
+    }
+    wf_limit_note(pid, argv, timeout_sec);
     return pid;
 }
 
-// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. CPU_SEC, if not NULL, gets the CPU
-// time of the process and of the children it waited for.
-static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+// Kills what is left of PID's process group once a signal has ended PID, which is not reaped yet, so that its number is still its own.
+static void wf_group_kill(pid_t pid)
+{
+    siginfo_t info = { 0 };
+    int rc;
+    do
+    {
+        rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0 && info.si_code != CLD_EXITED)
+    {
+        (void)kill(-pid, SIGKILL);
+    }
+    (void)wf_guard_send(-(int32_t)pid, -1);
+}
+
+// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. After a signal, nothing of its process group runs
+// on. CPU_SEC, if not NULL, gets the CPU time of the process and of the children it waited for; TIMED_OUT whether its time limit
+// ended it.
+static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
 {
     struct rusage usage = { 0 };
-    int result;
-    bool done = false;
-    if (pid < 0)
-    {
-        result = -1;
-    }
-    else
+    int result = -1;
+    *timed_out = false;
+    if (pid >= 0)
     {
         int status = 0;
-        while (wait4(pid, &status, 0, &usage) < 0)
+        pid_t ended;
+        wf_group_kill(pid);
+        do
         {
-            if (errno != EINTR)
-            {
-                result = -1;
-                done = true;
-                break;
-            }
+            ended = wait4(pid, &status, 0, &usage);
+        } while (ended < 0 && errno == EINTR);
+        if (ended == pid && WIFEXITED(status))
+        {
+            result = WEXITSTATUS(status);
         }
-        if (!done)
+        else if (ended == pid && WIFSIGNALED(status))
         {
-            if (WIFEXITED(status))
+            result = 128 + WTERMSIG(status);
+            *timed_out = WTERMSIG(status) == SIGALRM && wf_limit_reached(pid);
+            // The others were killed and are init's to reap: 2 s for that at most, as an init may not.
+            const struct timespec pause = { .tv_nsec = 1000000 };
+            for (uint32_t i = 0u; i < 2000u && kill(-pid, 0) == 0; i += 1u)
             {
-                result = WEXITSTATUS(status);
-            }
-            else
-            {
-                if (WIFSIGNALED(status))
-                {
-                    result = 128 + WTERMSIG(status);
-                }
-                else
-                {
-                    result = -1;
-                }
+                (void)nanosleep(&pause, NULL);
             }
         }
     }
     if (cpu_sec != NULL)
     {
         *cpu_sec = (double)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + (double)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6;
+    }
+    return result;
+}
+
+// As wf_wait_proc_end, and says so when a SIGALRM ended PID.
+static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+{
+    bool timed_out = false;
+    const int result = wf_wait_proc_end(pid, cpu_sec, &timed_out);
+    if (result == 128 + SIGALRM)
+    {
+        wf_limit_report(pid, timed_out);
     }
     return result;
 }
@@ -2935,6 +3204,116 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
     return ok;
 }
 
+// The process number in the file at PATH, or 0.
+static int wf_read_pid(const char* path)
+{
+    int pid = 0;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        char line[32] = { 0 };
+        // A whole line: its writer may not be done.
+        if (fgets(line, sizeof(line), fp) != NULL && strchr(line, '\n') != NULL)
+        {
+            pid = atoi(line);
+        }
+        fclose(fp);
+    }
+    return pid;
+}
+
+// Whether process PID is gone, or dead and not reaped by this machine's init.
+static bool wf_pid_ended(int pid)
+{
+    char path[64];
+    char state = 'X';
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        (void)fscanf(fp, "%*d %*s %c", &state);
+        fclose(fp);
+    }
+    return state == 'X' || state == 'Z';
+}
+
+// wf_gates --cancel-control DIR, which wf_gate_self_limit ends: a command whose child outlives it, and the wait for them.
+static int wf_cancel_control(const char* dir)
+{
+    // A shell starts a background job with SIGINT ignored.
+    (void)signal(SIGINT, SIG_DFL);
+    (void)signal(SIGTERM, SIG_DFL);
+    char* av[] = { "bash", "-c", "sleep 60 & echo $! > limit.pid; wait", NULL };
+    return wf_run_proc(av, dir, NULL, "/dev/null", "/dev/null", NULL, 0u, 60u);
+}
+
+// A command that reaches its time limit is known as such and leaves no child running, one that outlives it here; a SIGALRM of
+// another kind is no time limit (#6245).
+static bool wf_gate_self_limit(const WfGateCfg* cfg)
+{
+    static const struct
+    {
+        const char* script;
+        uint32_t limit;
+        bool timed_out;
+    } cases[] = {
+        { "sleep 60 & echo $! > limit.pid; wait", 1u, true },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 60u, false },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 0u, false },
+    };
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/limit.pid", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        char* av[] = { "bash", "-c", (char*)cases[i].script, NULL };
+        (void)unlink(path);
+        bool timed_out = false;
+        const int rc = wf_wait_proc_end(wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, cases[i].limit), NULL, &timed_out);
+        const int child = wf_read_pid(path);
+        const bool started = child > 0;
+        const bool ended = wf_pid_ended(child);
+        if (rc != 128 + SIGALRM || timed_out != cases[i].timed_out || !started || !ended)
+        {
+            fprintf(stderr, "[self] FAIL: time limit control %u: exit %d, %s as a time limit, child %d %s\n", i, rc, timed_out ? "taken" : "not taken", child, !started ? "not started" : ended ? "ended" : "still running");
+            ok = false;
+        }
+    }
+    // A wf_gates that a signal ends while its command waits for such a child.
+    static const int signals[] = { SIGINT, SIGTERM, SIGKILL };
+    const struct timespec pause = { .tv_nsec = 10000000 };
+    for (uint32_t i = 0u; i < sizeof(signals) / sizeof(signals[0]); i += 1u)
+    {
+        char* av[] = { "/proc/self/exe", "--cancel-control", (char*)cfg->tmp_dir, NULL };
+        (void)unlink(path);
+        const pid_t pid = wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, 60u);
+        int child = 0;
+        for (uint32_t t = 0u; t < 1000u && child <= 0; t += 1u)
+        {
+            child = wf_read_pid(path);
+            (void)nanosleep(&pause, NULL);
+        }
+        const bool started = child > 0 && !wf_pid_ended(child);
+        if (pid > 0)
+        {
+            (void)kill(pid, signals[i]);
+        }
+        bool timed_out = false;
+        const int rc = wf_wait_proc_end(pid, NULL, &timed_out);
+        for (uint32_t t = 0u; t < 500u && !wf_pid_ended(child); t += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+        if (rc != 128 + signals[i] || !started || !wf_pid_ended(child))
+        {
+            fprintf(stderr, "[self] FAIL: a wf_gates ended by signal %d: exit %d, its command's child %d %s\n", signals[i], rc, child, !started ? "not started" : wf_pid_ended(child) ? "ended" : "still running");
+            ok = false;
+        }
+    }
+    (void)unlink(path);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     bool ok = cfg->ld_clang || wf_build_wait(cfg, 3u);
@@ -3000,6 +3379,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
     }
     // The include, --wf-opt dispatch and #5488 TLS+label-capacity fixtures run in this process meanwhile.
+    const bool limit_ok = wf_gate_self_limit(cfg);
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
@@ -3037,6 +3417,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 wf_print_file_lines(log[i], "self", "not qualified: ");
             }
         }
+        if (i == 0u && limit_ok)
+        {
+            printf("  [self] time limits (#6245: a command that reaches its own is named and leaves no child running; another SIGALRM is not taken for one; nor does a wf_gates that SIGINT, SIGTERM or SIGKILL ends) PASS\n");
+        }
         if (i == 4u && include_ok)
         {
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
@@ -3054,7 +3438,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -6230,7 +6614,7 @@ static int wf_gates_main(int argc, char** argv)
             else if (wf_build_pending[i] >= 0)
             {
                 // An earlier gate failed before a gate that uses this build waited for it.
-                kill(wf_build_pending[i], SIGKILL);
+                (void)kill(-wf_build_pending[i], SIGKILL);
                 (void)wf_wait_proc(wf_build_pending[i]);
                 wf_build_pending[i] = -1;
             }
@@ -6251,5 +6635,22 @@ static int wf_gates_main(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    return argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);
+    int result = 1;
+    if (!wf_guard_supported() || !wf_guard_start())
+    {
+        // It has said so.
+    }
+    else if (argc == 3 && strcmp(argv[1], "--cancel-control") == 0)
+    {
+        result = wf_cancel_control(argv[2]);
+    }
+    else
+    {
+        result = argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);
+    }
+    if (wf_guard_pid > 0)
+    {
+        wf_guard_stop();
+    }
+    return result;
 }
