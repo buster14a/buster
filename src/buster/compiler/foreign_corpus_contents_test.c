@@ -608,7 +608,10 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
         const uint64_t at = coverage->first[kind];
         char* copy = at != 0 ? arena_push(arena, file.length, 64) : 0;
         uint64_t wrong = 0;
-        memcpy(copy, file.pointer, copy != 0 ? file.length : 0);
+        if (copy != 0)
+        {
+            memcpy(copy, file.pointer, file.length);
+        }
         // The next slot may be of another name for the same address, as environ's is: then the one after it.
         for (uint32_t step = 0; copy != 0 && wrong == 0 && step < 4; step += 1)
         {

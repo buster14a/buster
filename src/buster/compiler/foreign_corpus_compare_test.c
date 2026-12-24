@@ -888,7 +888,10 @@ static ForeignCorpusObject foreign_corpus_object(String8 file)
 {
     ForeignCorpusObject result = { .file = file };
     Elf64_Ehdr header = { 0 };
-    memcpy(&header, file.pointer, file.length >= sizeof(header) ? sizeof(header) : 0);
+    if (file.length >= sizeof(header))
+    {
+        memcpy(&header, file.pointer, sizeof(header));
+    }
     const bool object = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_type == ET_REL && header.e_machine == EM_X86_64 &&
                         header.e_shoff != 0 && header.e_shoff <= file.length && file.length - header.e_shoff >= sizeof(Elf64_Shdr);
     if (object)
