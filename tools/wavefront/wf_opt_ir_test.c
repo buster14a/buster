@@ -4406,6 +4406,67 @@ static bool test_vector_operations(void)
     return ok;
 }
 
+// Verifies WfOptIrArena dirty_top tracking, bottom/top overlap zeroing on reuse, and generation wrap (#6142).
+static bool test_arena_dirty_top_and_reuse(void)
+{
+    printf("  [20/20] WfOptIrArena dirty_top & reuse zeroing (#6142)...\n");
+    bool ok = false;
+    WfOptIrArena a;
+    if (wf_opt_ir_arena_init_ex(&a, UINT64_C(256) << 10, false))
+    {
+        const size_t orig_cap = a.cap;
+        ok = a.dirty_top == orig_cap && a.generation == 1u;
+        uint8_t* const lo = (uint8_t*)wf_opt_ir_arena_alloc(&a, 4096u, 64u);
+        WfOptIrArena top_sub = { 0 };
+        const size_t top_sz = UINT64_C(64) << 10;
+        ok = ok && lo != NULL && wf_opt_ir_arena_init_sub_top(&top_sub, &a, top_sz, 64u);
+        if (ok)
+        {
+            memset(lo, 0x5Au, 4096u);
+            uint8_t* const hi = (uint8_t*)wf_opt_ir_arena_alloc(&top_sub, top_sz - 128u, 64u);
+            ok = hi != NULL && a.dirty_top <= orig_cap - top_sz;
+            if (ok)
+            {
+                memset(hi, 0xA5u, top_sz - 128u);
+                // Reset with wrap check (UINT32_MAX -> 2u, never 0u or 1u) and restore orig_cap as mod reuse does.
+                a.generation = UINT32_MAX;
+                a.cap = orig_cap;
+                wf_opt_ir_arena_reset(&a);
+                ok = a.used == 0u && a.generation == 2u && a.dirty_top <= orig_cap - top_sz;
+                // zalloc across both previous high_water and dirty_top must return all zeroes.
+                const size_t span = orig_cap - 4096u;
+                uint8_t* const z = (uint8_t*)wf_opt_ir_arena_zalloc(&a, span, 64u);
+                ok = ok && z != NULL;
+                for (size_t i = 0u; ok && i < span; i += 61u)
+                {
+                    ok = z[i] == 0u;
+                }
+                if (ok)
+                {
+                    memset(z, 0x3Cu, span);
+                    a.cap = orig_cap;
+                    wf_opt_ir_arena_reset(&a);
+                    WfOptIrArena top_sub2 = { 0 };
+                    ok = wf_opt_ir_arena_init_sub_top(&top_sub2, &a, top_sz, 64u);
+                    uint8_t* const hz = ok ? (uint8_t*)wf_opt_ir_arena_zalloc(&top_sub2, top_sz - 128u, 64u) : NULL;
+                    ok = ok && hz != NULL;
+                    for (size_t i = 0u; ok && i < top_sz - 128u; i += 53u)
+                    {
+                        ok = hz[i] == 0u;
+                    }
+                }
+            }
+        }
+        wf_opt_ir_arena_destroy(&a);
+        ok = ok && a.base == NULL && !a.owned;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "  FAIL: test_arena_dirty_top_and_reuse\n");
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -4429,9 +4490,10 @@ static bool wf_opt_ir_test_run(void)
     ok = test_interp_definedness_5568() && ok;
     ok = test_vector_operations() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
+    ok = test_arena_dirty_top_and_reuse() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 19 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 20 TEST GROUPS PASS ===\n");
     }
     else
     {
