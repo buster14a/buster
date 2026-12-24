@@ -14,8 +14,8 @@
 // one of them. In some cases f<N> first passes its arguments on, in another order, or its va_list, to g<N> in the caller's unit.
 //
 // The sides of a configuration, by the names that results and the list use:
-//   base      clang, gcc, cc (buster-wf-cc) and opt (buster-wf-opt -O2)
-//   v3, v4    clang, gcc, opt0 (buster-wf-opt -O0) and opt, all with -march=x86-64-v3 or -v4: 32- and 64-byte vectors in registers
+//   base      clang, gcc, cc (buster-wf-cc) and opt (buster-wf-opt -O2) for x86-64
+//   v3, v4    clang, gcc, opt0 (buster-wf-opt -O0) and opt, all for x86-64-v3 or -v4: 32- and 64-byte vectors in registers
 //   aarch64   clang and gcc for AArch64, run by qemu-aarch64 on another machine. cc and opt join them if --cc and --opt name them
 //
 // Values. The byte I of argument K is K where I is even and I/2 where it is odd, with sign bits that depend on K (calls_pattern in the
@@ -1278,9 +1278,10 @@ static bool calls_has_side(const CallsCfg* cfg, uint32_t side)
 // The compile of SOURCE by SIDE. Returns how many arguments that is.
 static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* source, char* object, char* argv[2u * BUSTER_CALLS_ARGS])
 {
-    static char* const march[CALLS_CONFIGS] = { NULL, "-march=x86-64-v3", "-march=x86-64-v4", NULL };
+    // Also for x86-64, since a gcc can have a newer default.
+    static char* const march[CALLS_CONFIGS] = { "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", NULL };
     char* const references[] = { "-std=gnu17", "-O2", "-fno-strict-aliasing", "-fno-pie", "-w" };
-    const bool level_0 = side == 2u && march[config] != NULL; // buster-wf-cc has no -march
+    const bool level_0 = side == 2u && (config == CALLS_V3 || config == CALLS_V4); // buster-wf-cc has no -march
     uint32_t n = 0u;
     argv[n++] = (char*)(side == 0u ? cfg->clang : side == 1u ? cfg->gcc : side == 2u && !level_0 ? cfg->cc : cfg->opt);
     if (side == 0u && config == CALLS_AARCH64)
@@ -1303,7 +1304,7 @@ static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t 
     {
         argv[n++] = "--opt-report";
     }
-    if (march[config] != NULL)
+    if (march[config] != NULL && (side != 2u || level_0))
     {
         argv[n++] = march[config];
     }
@@ -1443,7 +1444,7 @@ static bool calls_around_object(const CallsUnit* u, Calls* const* cases)
         }
         fprintf(file, "};\n%s", calls_around_main);
         ok = fclose(file) == 0;
-        char* argv[] = { (char*)u->cfg->clang, "-std=gnu17", "-O0", "-fno-omit-frame-pointer", "-fno-pie", "-w", "-c", source, "-o", object, u->config == CALLS_AARCH64 ? "--target=aarch64-linux-gnu" : NULL, NULL };
+        char* argv[] = { (char*)u->cfg->clang, "-std=gnu17", "-O0", "-fno-omit-frame-pointer", "-fno-pie", "-w", u->config == CALLS_AARCH64 ? "--target=aarch64-linux-gnu" : "-march=x86-64", "-c", source, "-o", object, NULL };
         ok = ok && calls_exec(argv, log, log) == 0;
     }
     return ok;
