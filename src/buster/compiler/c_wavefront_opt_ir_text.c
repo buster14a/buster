@@ -639,6 +639,35 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
     wf_ir_out_str(ob, "\n", 1u);
 }
 
+// The names of a function's features: a level's, when it has just those. Baseline x86-64's have none.
+typedef struct WfIrIsaLevel WfIrIsaLevel;
+struct WfIrIsaLevel
+{
+    const char* name;
+    uint64_t isa;
+};
+
+static const WfIrIsaLevel wf_ir_isa_levels[4] = {
+    { "x86-64-v2", BUSTER_WF_ISA_MASK_V2 },
+    { "x86-64-v3", BUSTER_WF_ISA_MASK_V3 },
+    { "x86-64-v4", BUSTER_WF_ISA_MASK_V4 },
+    { "znver5", BUSTER_WF_ISA_MASK_ZNVER5 },
+};
+
+static void wf_ir_out_isa(WfIrOutBuf* ob, uint64_t isa)
+{
+    const char* name = NULL;
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        name = isa == wf_ir_isa_levels[k].isa ? wf_ir_isa_levels[k].name : name;
+    }
+    wf_ir_out_cstr(ob, name != NULL ? name : "isa=");
+    if (name == NULL)
+    {
+        wf_ir_out_hex64(ob, isa);
+    }
+}
+
 static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_t fi)
 {
     const WfOptFunc* const fn = &mod->funcs[fi];
@@ -707,6 +736,15 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
             wf_ir_out_cstr(ob, ", ");
         }
         wf_ir_out_cstr(ob, "irreducible");
+        need_comma = true;
+    }
+    if (fn->isa != BUSTER_WF_ISA_MASK_X86_64)
+    {
+        if (need_comma)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        wf_ir_out_isa(ob, fn->isa);
         need_comma = true;
     }
     if (need_comma)
@@ -1041,6 +1079,28 @@ static bool wf_ir_consume_kw(WfIrLex* lx, const char* kw)
     else
     {
         lx->pos = saved;
+    }
+    return ok;
+}
+
+static bool wf_ir_read_u64(WfIrLex* lx, uint64_t* out);
+
+// A function's features, by a level's name, whose dashes no word has, or as isa=0x...
+static bool wf_ir_consume_isa(WfIrLex* lx, uint64_t* isa)
+{
+    bool ok = false;
+    wf_ir_skip_ws(lx);
+    for (uint32_t k = 0u; k < 4u && !ok; k += 1u)
+    {
+        const char* const name = wf_ir_isa_levels[k].name;
+        const size_t n = strlen(name);
+        ok = lx->len - lx->pos > n && memcmp(lx->s + lx->pos, name, n) == 0 && !wf_ir_is_ident_ch(lx->s[lx->pos + n]);
+        lx->pos += ok ? n : 0u;
+        *isa = ok ? wf_ir_isa_levels[k].isa : *isa;
+    }
+    if (!ok && wf_ir_consume_kw(lx, "isa"))
+    {
+        ok = wf_ir_consume_ch(lx, '=') && wf_ir_read_u64(lx, isa);
     }
     return ok;
 }
@@ -3004,6 +3064,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                     fn_flags |= wf_ir_consume_kw(&lx, "in_memory") ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
                 }
                 uint32_t loop_count = 0u;
+                uint64_t isa = BUSTER_WF_ISA_MASK_X86_64;
                 bool explicit_cfg_flags = false;
                 if (wf_ir_consume_ch(&lx, '['))
                 {
@@ -3011,13 +3072,18 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                     {
                         const char* aw = NULL;
                         uint32_t alen = 0u;
-                        if (!wf_ir_read_word(&lx, &aw, &alen))
+                        const bool features = wf_ir_consume_isa(&lx, &isa);
+                        if (!features && !wf_ir_read_word(&lx, &aw, &alen))
                         {
                             wf_ir_lex_err(&lx, "expected function attribute");
                             ok = false;
                             break;
                         }
-                        if (wf_ir_word_eq(aw, alen, "static"))
+                        if (features)
+                        {
+                            // They are in ISA.
+                        }
+                        else if (wf_ir_word_eq(aw, alen, "static"))
                         {
                             fn_flags |= BUSTER_WF_IR_FN_STATIC;
                         }
@@ -3084,6 +3150,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                 fn->param_off = poff;
                 fn->param_count = pcnt;
                 fn->loop_count = loop_count;
+                fn->isa = isa;
                 WfOptSymbol* const s = &mod->syms[sid];
                 s->kind = WF_IR_SYM_FUNC_DEF;
                 s->ret_ty = rty;

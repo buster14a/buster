@@ -1464,14 +1464,14 @@ static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* c
 // they compile from the IR, the IR's own interpreter and the B2 formats alone, and the producer includes neither.
 static bool wf_b2_checker_alone(const WfGateCfg* cfg)
 {
-    static const char* const checker[4] = {
-        "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h",
+    static const char* const checker[5] = {
+        "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
     };
-    static const char* const runner[6] = {
-        "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h",
+    static const char* const runner[7] = {
+        "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
     };
     static const char* const never[2] = { "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_interp.c" };
-    return wf_b2_includes(cfg, checker[0], checker, 4u, NULL) && wf_b2_includes(cfg, runner[0], runner, 6u, NULL) &&
+    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 7u, NULL) &&
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 

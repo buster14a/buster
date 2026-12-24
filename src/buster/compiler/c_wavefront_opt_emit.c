@@ -29,6 +29,7 @@ struct WfEmitPlaces
     uint32_t gprs;
     uint32_t xmms;
     int32_t end; // the first argument past the named ones
+    bool wide;   // one is in more than 16 bytes of a vector register
 };
 
 typedef struct WfEmitStub WfEmitStub;
@@ -66,18 +67,30 @@ struct WfEmit
     bool hidden;            // the return value goes through hidden_at
     bool variadic;          // the function reads its variable arguments
     uint32_t outgoing;      // bytes of stack arguments at rsp
-    uint32_t arg_align;     // what rsp is a multiple of: 16, or more for a stack argument that asks for it
+    uint32_t stack_align;   // what rsp is a multiple of: 16, or more for a stack argument or a wide spill slot
     uint32_t callee_mask;
     uint32_t pushes;        // the callee-saved registers the prologue pushes
     uint32_t isa;
     uint32_t raw_regs;      // registers that RAW ops name, whose fields don't
+    const uint8_t* special; // the ops that wf_ke_one looks at: wf_ke_special, or all of them in a function with wide values
+    int32_t slots_at;       // B2's wide spill slots lie from [slots_base + slots_at] on
+    uint8_t slots_base;     // rsp, or rbp in a function whose alloca moves that
     uint8_t callee;         // the register the next indirect call goes through, when not its own
+    uint8_t free_vector;    // a vector register that takes no parameter: xmm15, or xmm16 where there is one
+    bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
+    bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
     const char* refused;
 };
 
 static void wf_ke_refuse(WfEmit* e, const char* why)
 {
     e->refused = e->refused == NULL ? why : e->refused;
+}
+
+// The type of value V, a row or a home.
+static uint8_t wf_ke_type(const WfOptFunc* fn, uint32_t v)
+{
+    return v < fn->inst_count ? fn->insts[v].ty : v - fn->inst_count < fn->home_count ? fn->home_tys[v - fn->inst_count] : (uint8_t)WF_IR_TY_VOID;
 }
 
 // ---------------------------------------------------------------------------
@@ -118,12 +131,30 @@ static void wf_ke_ri(WfEmit* e, uint8_t op, uint8_t width, uint8_t reg, int32_t 
     wf_ke_push(e, m);
 }
 
-// rsp just moved down by a multiple of 16: on to the next address that the stack arguments can start at.
+// rsp just moved down by a multiple of 16: on to the next address that the stack arguments and wide spill slots can start at.
 static void wf_ke_align_stack(WfEmit* e)
 {
-    if (e->arg_align > 16u)
+    if (e->stack_align > 16u)
     {
-        wf_ke_ri(e, WF_MOP2_AND_RI, 8u, BUSTER_WF_EMIT_RSP, -(int32_t)e->arg_align);
+        wf_ke_ri(e, WF_MOP2_AND_RI, 8u, BUSTER_WF_EMIT_RSP, -(int32_t)e->stack_align);
+    }
+}
+
+// The vector instruction VI on WIDTH bytes (c_wavefront_opt_vec.h). The encoder picks its shortest form that the target has.
+static void wf_ke_vector(WfEmit* e, uint32_t vi, uint8_t width, uint8_t dst, uint8_t src0, uint8_t src1)
+{
+    WfOptPhysMop m = wf_ke_mop(wf_vi_op(vi), width, dst, src0, src1);
+    m.cc_scale = wf_vi_cs(vi);
+    wf_ke_push(e, m);
+}
+
+// Before a call or a return in a function that may have left something in an upper half: code that knows only the low 16 bytes
+// would wait for it, or carry it along. Nothing but the low halves lives on here.
+static void wf_ke_clean_uppers(WfEmit* e, bool needed)
+{
+    if (e->dirty && needed)
+    {
+        wf_ke_vector(e, WF_VI_ZEROUPPER, 16u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
     }
 }
 
@@ -137,7 +168,11 @@ static void wf_ke_cmp_imm(WfEmit* e, uint8_t width, uint8_t reg, int32_t imm)
 
 static void wf_ke_move(WfEmit* e, uint8_t dst, uint8_t src, uint8_t width)
 {
-    if (dst != src)
+    if (dst != src && width > 16u)
+    {
+        wf_ke_vector(e, WF_VI_MOV_Q, width, dst, src, BUSTER_WF_EMIT_NONE);
+    }
+    else if (dst != src)
     {
         const bool xmm = dst >= BUSTER_WF_B2_XMM_BASE && src >= BUSTER_WF_B2_XMM_BASE;
         wf_ke_rr(e, WF_MOP2_MOV_RR, xmm ? 16u : width, dst, src, BUSTER_WF_EMIT_NONE);
@@ -161,58 +196,41 @@ static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
     wf_ke_push(e, m);
 }
 
-// vmovdqu between ymm REG, or vmovdqu64 between zmm REG, one of the first 16, and [BASE + DISP] (#5849).
-static void wf_ke_ymm_zmm(WfEmit* e, uint8_t width, bool store, uint8_t reg, uint8_t base, int32_t disp)
-{
-    const uint32_t r = reg - BUSTER_WF_B2_XMM_BASE;
-    const uint32_t map = 0x41u | ((~r >> 3u & 1u) << 7u) | ((~(uint32_t)base >> 3u & 1u) << 5u);
-    const bool sib = (base & 7u) == 4u;
-    const uint64_t op = store ? 0x7Fu : 0x6Fu;
-    const uint64_t modrm = 0x80u | ((r & 7u) << 3u) | (base & 7u);
-    if (width == 32u)
-    {
-        wf_ke_raw(e, 0xC4u | ((uint64_t)map << 8u) | (UINT64_C(0x7E) << 16u) | (op << 24u), 4u);
-    }
-    else
-    {
-        wf_ke_raw(e, 0x62u | ((uint64_t)(map | 0x10u) << 8u) | (UINT64_C(0x48FE) << 16u) | (op << 32u), 5u);
-    }
-    wf_ke_raw(e, modrm | (sib ? 0x2400u : 0u) | ((uint64_t)(uint32_t)disp << (sib ? 16u : 8u)), sib ? 6u : 5u);
-    e->raw_regs |= UINT32_C(1) << base;
-}
-
-// A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here.
+// A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here. More than 16 bytes take a
+// vector instruction.
 static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
 {
-    if (width > 16u)
-    {
-        wf_ke_ymm_zmm(e, width, false, dst, base, disp);
-    }
-    else
-    {
-        WfOptPhysMop m = wf_ke_mop(WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
-        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-        m.disp = disp;
-        wf_ke_push(e, m);
-    }
+    WfOptPhysMop m = wf_ke_mop(width > 16u ? wf_vi_op(WF_VI_LOAD_Q) : WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
+    m.cc_scale = width > 16u ? wf_vi_cs(WF_VI_LOAD_Q) : 0u;
+    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+    m.disp = disp;
+    wf_ke_push(e, m);
 }
 
 static void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
 {
-    if (width > 16u)
-    {
-        wf_ke_ymm_zmm(e, width, true, src, base, disp);
-    }
-    else
-    {
-        WfOptPhysMop m = wf_ke_mop(WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
-        m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
-        m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
-        m.idx_reg = src;
-        m.disp = disp;
-        wf_ke_push(e, m);
-    }
+    WfOptPhysMop m = wf_ke_mop(width > 16u ? wf_vi_op(WF_VI_STORE_Q) : WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
+    m.cc_scale = width > 16u ? wf_vi_cs(WF_VI_STORE_Q) : 0u;
+    m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
+    m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
+    m.idx_reg = src;
+    m.disp = disp;
+    wf_ke_push(e, m);
+}
+
+// Where a spill slot is that B2 has at displacement DISP: a wide slot's is zero or more (WfOptB2FuncOut).
+typedef struct WfEmitAt WfEmitAt;
+struct WfEmitAt
+{
+    int32_t disp;
+    uint8_t base;
+};
+
+static WfEmitAt wf_ke_slot(const WfEmit* e, int32_t disp)
+{
+    const bool wide = disp >= 0;
+    return (WfEmitAt){ .disp = wide ? disp + e->slots_at : disp - e->bias, .base = wide ? e->slots_base : (uint8_t)BUSTER_WF_EMIT_RBP };
 }
 
 static void wf_ke_store_imm(WfEmit* e, uint8_t width, int32_t imm, uint8_t base, int32_t disp)
@@ -262,8 +280,10 @@ static void wf_ke_const(WfEmit* e, uint8_t reg, uint64_t value, uint8_t width)
     wf_ke_push(e, m);
 }
 
+// A call of a library function, which takes and returns nothing of more than 16 bytes in a register.
 static void wf_ke_call(WfEmit* e, uint32_t sym)
 {
+    wf_ke_clean_uppers(e, true);
     WfOptPhysMop m = wf_ke_mop(WF_MOP2_CALL_REL, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
     m.imm32 = (int32_t)sym;
     wf_ke_push(e, m);
@@ -480,24 +500,26 @@ enum WfEmitCopyKind
     WF_KE_COPY_LOAD, // width[r] bytes at [from[r] + at[r]]
     WF_KE_COPY_LOW,  // the low half of a vector register, to a general one
     WF_KE_COPY_HIGH,
+    WF_KE_COPY_WIDE, // width[r] bytes, 32 or 64, of a vector register
 };
 
 typedef struct WfEmitCopies WfEmitCopies;
 struct WfEmitCopies
 {
-    uint8_t from[32];
-    uint8_t kind[32];
-    uint8_t width[32];
-    int32_t at[32];
+    uint8_t from[BUSTER_WF_B2_PHYS_REG_COUNT];
+    uint8_t kind[BUSTER_WF_B2_PHYS_REG_COUNT];
+    uint8_t width[BUSTER_WF_B2_PHYS_REG_COUNT]; // these two only where the kind says so
+    int32_t at[BUSTER_WF_B2_PHYS_REG_COUNT];
 };
 
 static void wf_ke_copies_init(WfEmitCopies* c)
 {
-    memset(c, 0, sizeof(*c));
     memset(c->from, (int)BUSTER_WF_EMIT_NONE, sizeof(c->from));
+    memset(c->kind, WF_KE_COPY_MOVE, sizeof(c->kind));
 }
 
-static void wf_ke_swap(WfEmit* e, uint8_t a, uint8_t b)
+// Exchanges two registers, vector ones up to byte WIDTH or 16.
+static void wf_ke_swap(WfEmit* e, uint8_t a, uint8_t b, uint8_t width)
 {
     if ((a < BUSTER_WF_B2_XMM_BASE) != (b < BUSTER_WF_B2_XMM_BASE))
     {
@@ -506,6 +528,12 @@ static void wf_ke_swap(WfEmit* e, uint8_t a, uint8_t b)
     else if (a < BUSTER_WF_B2_XMM_BASE)
     {
         wf_ke_rr(e, WF_MOP2_XCHG_RR, 8u, a, b, BUSTER_WF_EMIT_NONE);
+    }
+    else if (width > 16u)
+    {
+        wf_ke_vector(e, WF_VI_XOR_Q, width, a, a, b);
+        wf_ke_vector(e, WF_VI_XOR_Q, width, b, b, a);
+        wf_ke_vector(e, WF_VI_XOR_Q, width, a, a, b);
     }
     else
     {
@@ -534,6 +562,9 @@ static void wf_ke_copy_one(WfEmit* e, const WfEmitCopies* c, uint8_t dst)
         case WF_KE_COPY_HIGH:
             wf_ke_high_half(e, dst, src);
             break;
+        case WF_KE_COPY_WIDE:
+            wf_ke_move(e, dst, src, c->width[dst]);
+            break;
         default:
             wf_ke_move(e, dst, src, 8u);
             break;
@@ -544,43 +575,55 @@ static void wf_ke_copy_one(WfEmit* e, const WfEmitCopies* c, uint8_t dst)
 // of a cycle, or leaves a load reading its own target, and the rest of the cycle a register shorter.
 static void wf_ke_copies(WfEmit* e, WfEmitCopies* c)
 {
-    uint32_t pending = 0u;
-    for (uint32_t r = 0u; r < 32u; r += 1u)
+    static const uint8_t numbers[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64))) = {
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    };
+    const __m512i v_from = _mm512_loadu_si512((const void*)c->from);
+    const __m512i v_kind = _mm512_loadu_si512((const void*)c->kind);
+    const uint64_t copied = _mm512_cmpneq_epi8_mask(v_from, _mm512_set1_epi8((char)BUSTER_WF_EMIT_NONE));
+    const uint64_t wide = _mm512_mask_cmpeq_epi8_mask(copied, v_kind, _mm512_set1_epi8(WF_KE_COPY_WIDE));
+    const uint64_t moved = wide | _mm512_cmpeq_epi8_mask(v_kind, _mm512_set1_epi8(WF_KE_COPY_MOVE));
+    // A move of a register to itself is none.
+    uint64_t pending = copied & ~(moved & _mm512_cmpeq_epi8_mask(v_from, _mm512_load_si512((const void*)numbers)));
+    uint8_t widest = 16u;
+    for (uint64_t todo = wide; todo != 0u; todo &= todo - 1u)
     {
-        const bool wanted = c->from[r] != BUSTER_WF_EMIT_NONE && !(c->from[r] == r && c->kind[r] == WF_KE_COPY_MOVE);
-        pending |= wanted ? UINT32_C(1) << r : 0u;
+        const uint32_t r = (uint32_t)__builtin_ctzll(todo);
+        widest = c->width[r] > widest ? c->width[r] : widest;
     }
     while (pending != 0u)
     {
-        uint32_t read = 0u; // by a copy to another register
-        for (uint32_t todo = pending; todo != 0u; todo &= todo - 1u)
+        uint64_t read = 0u; // by a copy to another register
+        for (uint64_t todo = pending; todo != 0u; todo &= todo - 1u)
         {
-            const uint32_t r = (uint32_t)__builtin_ctz(todo);
-            read |= c->from[r] != r ? UINT32_C(1) << c->from[r] : 0u;
+            const uint32_t r = (uint32_t)__builtin_ctzll(todo);
+            read |= c->from[r] != r ? UINT64_C(1) << c->from[r] : 0u;
         }
-        const uint32_t ready = pending & ~read;
+        const uint64_t ready = pending & ~read;
         if (ready != 0u)
         {
-            const uint8_t dst = (uint8_t)__builtin_ctz(ready);
+            const uint8_t dst = (uint8_t)__builtin_ctzll(ready);
             wf_ke_copy_one(e, c, dst);
-            pending &= ~(UINT32_C(1) << dst);
+            pending &= ~(UINT64_C(1) << dst);
         }
         else
         {
             // Every pending target is read by another copy, so there is one that doesn't read itself.
             uint8_t dst = 0u;
-            for (uint32_t todo = pending; todo != 0u; todo &= todo - 1u)
+            for (uint64_t todo = pending; todo != 0u; todo &= todo - 1u)
             {
-                const uint8_t r = (uint8_t)__builtin_ctz(todo);
+                const uint8_t r = (uint8_t)__builtin_ctzll(todo);
                 dst = c->from[r] != r ? r : dst;
             }
             const uint8_t src = c->from[dst];
-            wf_ke_swap(e, dst, src);
-            for (uint32_t todo = pending; todo != 0u; todo &= todo - 1u)
+            wf_ke_swap(e, dst, src, widest);
+            for (uint64_t todo = pending; todo != 0u; todo &= todo - 1u)
             {
-                const uint32_t r = (uint32_t)__builtin_ctz(todo);
+                const uint32_t r = (uint32_t)__builtin_ctzll(todo);
                 c->from[r] = c->from[r] == dst ? src : c->from[r] == src ? dst : c->from[r];
-                pending &= c->from[r] == r && c->kind[r] == WF_KE_COPY_MOVE ? ~(UINT32_C(1) << r) : UINT32_MAX;
+                const bool stays = c->from[r] == r && (c->kind[r] == WF_KE_COPY_MOVE || c->kind[r] == WF_KE_COPY_WIDE);
+                pending &= stays ? ~(UINT64_C(1) << r) : UINT64_MAX;
             }
         }
     }
@@ -589,6 +632,19 @@ static void wf_ke_copies(WfEmit* e, WfEmitCopies* c)
 // ---------------------------------------------------------------------------
 // The calling convention
 // ---------------------------------------------------------------------------
+
+// Of the COUNT arguments at M, in a function that writes to an upper half: a value of more than 16 bytes in a register moves whole, and
+// the call that gets one must not have a vzeroupper before it.
+static BUSTER_B2_OUTLINE void wf_ke_wide_args(WfEmit* e, WfEmitCopies* c, const WfOptPhysMop* m, uint32_t count)
+{
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        const uint8_t reg = m[k].cc_scale & 31u;
+        const bool wide = m[k].width > 16u;
+        e->passes_wide = e->passes_wide || wide;
+        c->kind[reg] = wide && c->kind[reg] == WF_KE_COPY_MOVE ? WF_KE_COPY_WIDE : c->kind[reg];
+    }
+}
 
 // The register arguments from op I on, and what follows them. Returns the op after them.
 static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_t count)
@@ -608,6 +664,10 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
         c.kind[reg] = through ? WF_KE_COPY_LOAD : half && a.disp != 0 ? WF_KE_COPY_HIGH : half ? WF_KE_COPY_LOW : WF_KE_COPY_MOVE;
         c.width[reg] = a.width;
         c.at[reg] = a.disp;
+    }
+    if (BUSTER_UNLIKELY(e->dirty))
+    {
+        wf_ke_wide_args(e, &c, m + i, end - i);
     }
     // A callee in a register that an argument takes, or that the count of vector registers takes, moves with them.
     if (end < count && m[end].op == WF_MOP2_CALL_IND && m[end].src0_reg < 16u)
@@ -640,7 +700,8 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
         else if ((a.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && mem && !(narrow && is_signed))
         {
             // A narrow load clears the bits above.
-            wf_ke_load(e, a.width, reg, BUSTER_WF_EMIT_RBP, a.disp - e->bias);
+            const WfEmitAt slot = wf_ke_slot(e, a.disp);
+            wf_ke_load(e, a.width, reg, slot.base, slot.disp);
         }
         else if ((a.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && mem)
         {
@@ -713,9 +774,15 @@ static void wf_ke_call_op(WfEmit* e, WfOptPhysMop m)
     }
     m.disp = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u ? m.disp - e->bias : 0;
     m.cc_scale = 0u;
+    m.width = 0u; // the result's, which the instruction doesn't have
     m.dst_reg = BUSTER_WF_EMIT_NONE;
     m.imm32 = m.op == WF_MOP2_CALL_REL ? m.imm32 : 0;
     e->callee = BUSTER_WF_EMIT_NONE;
+    if (BUSTER_UNLIKELY(e->dirty))
+    {
+        wf_ke_clean_uppers(e, !e->passes_wide);
+        e->passes_wide = false;
+    }
     wf_ke_push(e, m);
     // long double and __int128 results move to the vector register that holds them everywhere else.
     const int32_t at = -(int32_t)e->scratch;
@@ -779,6 +846,8 @@ static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
                             : ty == WF_IR_TY_I128            ? (uint8_t)WF_IR_ABI_INT_INT
                             : ty == WF_IR_TY_F80             ? (uint8_t)WF_IR_ABI_X87
                             : ty == WF_IR_TY_V128            ? (uint8_t)WF_IR_ABI_VEC16
+                            : ty == WF_IR_TY_V256            ? (uint8_t)WF_IR_ABI_VEC32
+                            : ty == WF_IR_TY_V512            ? (uint8_t)WF_IR_ABI_VEC64
                             : wf_b2_type_rclass(ty) == WF_B2_RC_XMM ? (uint8_t)WF_IR_ABI_SSE
                                                                     : (uint8_t)WF_IR_ABI_INT;
         const uint32_t size = agg ? wf_ir_aux_hi(aux->imm_u64) : wf_b2_type_width(ty);
@@ -791,6 +860,7 @@ static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
         {
             uint32_t g = g0;
             uint32_t x = x0;
+            p->wide = p->wide || wf_ir_abi_part_bytes(cls) > 16u;
             for (uint32_t part = 0u; part < 2u; part += 1u)
             {
                 const uint8_t kind = wf_ir_abi_part(cls, part);
@@ -847,7 +917,13 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         }
         else if (m[i].dst_reg != BUSTER_WF_EMIT_NONE)
         {
-            c.from[m[i].dst_reg & 31u] = in_reg ? p->reg[k][0] : BUSTER_WF_EMIT_NONE;
+            const uint8_t dst = m[i].dst_reg & (BUSTER_WF_B2_PHYS_REG_COUNT - 1u);
+            c.from[dst] = in_reg ? p->reg[k][0] : BUSTER_WF_EMIT_NONE;
+            if (BUSTER_UNLIKELY(m[i].width > 16u))
+            {
+                c.kind[dst] = WF_KE_COPY_WIDE;
+                c.width[dst] = m[i].width;
+            }
         }
         else if (in_reg)
         {
@@ -857,7 +933,8 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
                 if (p->reg[k][part] != BUSTER_WF_EMIT_NONE)
                 {
                     const uint8_t width = agg ? wf_ir_abi_part_bytes(p->cls[k]) : m[i].width;
-                    wf_ke_store(e, width, p->reg[k][part], BUSTER_WF_EMIT_RBP, slot + 8 * (int32_t)part);
+                    const WfEmitAt to = wf_ke_slot(e, m[i].disp);
+                    wf_ke_store(e, width, p->reg[k][part], to.base, to.disp + 8 * (int32_t)part);
                 }
             }
         }
@@ -869,6 +946,14 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
             {
                 wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, p->stack[k]);
                 wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
+                continue;
+            }
+            if (m[i].width > 16u)
+            {
+                // Whole, or the first load from the slot would wait for eight small stores.
+                const WfEmitAt to = wf_ke_slot(e, m[i].disp);
+                wf_ke_load(e, m[i].width, e->free_vector, BUSTER_WF_EMIT_RBP, p->stack[k]);
+                wf_ke_store(e, m[i].width, e->free_vector, to.base, to.disp);
                 continue;
             }
             const uint32_t words = agg ? wf_ir_abi_copy_bytes(p->cls[k]) / 8u : m[i].width == 16u ? 2u : 1u;
@@ -1038,8 +1123,10 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     }
     else if (value != BUSTER_WF_EMIT_NONE)
     {
-        wf_ke_move(e, value < BUSTER_WF_B2_XMM_BASE ? BUSTER_WF_EMIT_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, value, 8u);
+        wf_ke_move(e, value < BUSTER_WF_B2_XMM_BASE ? BUSTER_WF_EMIT_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, value, m.width > 16u ? m.width : 8u);
     }
+    // A wide result's upper half is the caller's.
+    wf_ke_clean_uppers(e, m.width <= 16u && cls != WF_IR_ABI_VEC32 && cls != WF_IR_ABI_VEC64);
     for (uint32_t k = 0u; k < e->pushes; k += 1u)
     {
         if (((e->callee_mask >> wf_ke_saved[k]) & 1u) != 0u)
@@ -1325,8 +1412,8 @@ static void wf_ke_wide_load(WfEmit* e, uint32_t k, uint8_t base)
     }
 }
 
-// An instruction of AVX-512 on 64 bytes, whose operands the block at AT points to. zmm16 to zmm18 and k1 are never given out, and
-// the first sixteen registers keep their high halves clean.
+// An instruction of AVX-512 on 64 bytes, whose operands the block at AT points to. zmm16 to zmm18 and k1 hold nothing here, since
+// this is a call to K-RA, and the first sixteen registers keep their high halves clean.
 static void wf_ke_x86_wide(WfEmit* e, uint32_t what, uint32_t imm, uint8_t at)
 {
     const uint8_t rax = BUSTER_WF_EMIT_RAX;
@@ -1539,12 +1626,12 @@ static void wf_ke_shift(WfEmit* e, WfOptPhysMop m)
         const uint8_t at = count != rcx && dst == rcx ? count : dst;
         if (count != rcx)
         {
-            wf_ke_swap(e, rcx, count);
+            wf_ke_swap(e, rcx, count, 8u);
         }
         wf_ke_rr(e, by_cl, m.width, at, at, rcx);
         if (count != rcx)
         {
-            wf_ke_swap(e, rcx, count);
+            wf_ke_swap(e, rcx, count, 8u);
         }
     }
 }
@@ -1577,11 +1664,12 @@ static void wf_ke_cmov(WfEmit* e, WfOptPhysMop m)
         wf_ke_jcc(e, wf_b2_unpack_cc(m.cc_scale) ^ 1u, done);
         if ((m.flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u)
         {
-            wf_ke_load(e, m.width, m.dst_reg, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
+            const WfEmitAt slot = wf_ke_slot(e, m.disp);
+            wf_ke_load(e, m.width, m.dst_reg, slot.base, slot.disp);
         }
         else
         {
-            wf_ke_move(e, m.dst_reg, m.src1_reg, 16u);
+            wf_ke_move(e, m.dst_reg, m.src1_reg, m.width > 16u ? m.width : 16u);
         }
         wf_ke_place(e, done);
     }
@@ -2364,11 +2452,7 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
     const WfOptBlock* const blk = &e->fn->blocks[e->cur_bb];
     const uint32_t term = blk->inst_off + blk->inst_count - 1u;
     const uint32_t count = wf_ir_aux_hi(e->fn->aux[term].imm_u64);
-    const uint32_t index_id = e->fn->insts[term].op0;
-    const uint8_t index_ty = index_id < e->fn->inst_count
-                                 ? e->fn->insts[index_id].ty
-                                 : (index_id < e->fn->inst_count + e->fn->home_count ? e->fn->home_tys[index_id - e->fn->inst_count] : WF_IR_TY_VOID);
-    const uint8_t width = wf_b2_type_width(index_ty);
+    const uint8_t width = wf_b2_type_width(wf_ke_type(e->fn, e->fn->insts[term].op0));
     WfEmitCase* const r = (WfEmitCase*)wf_opt_ir_arena_alloc(arena, (size_t)(count + 1u) * 2u * sizeof(WfEmitCase), 64u);
     if (r == NULL)
     {
@@ -2444,6 +2528,49 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_VEC] = BUSTER_WF_EMIT_X,
 };
 
+// The same for a function with wide values: some of its ops are vector instructions, and a spill slot may be a wide one.
+static const uint8_t wf_ke_each[128] __attribute__((aligned(64))) = { [0 ... 127] = BUSTER_WF_EMIT_X };
+
+// An op of such a function that isn't expanded. Nothing else comes here but what the scalar path doesn't know.
+static BUSTER_B2_OUTLINE void wf_ke_plain(WfEmit* e, WfOptPhysMop m)
+{
+    const WfEmitAt slot = wf_ke_slot(e, m.disp);
+    const int32_t disp = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u ? m.disp - e->bias : m.disp;
+    const uint32_t vi = m.op == WF_MOP2_LOAD ? WF_VI_LOAD_Q : WF_VI_STORE_Q;
+    if (wf_ke_special[m.op & 127u] != 0u)
+    {
+        wf_ke_refuse(e, "an operation the scalar path doesn't expand");
+    }
+    else if (m.width <= 16u)
+    {
+        m.disp = disp;
+        wf_ke_push(e, m);
+    }
+    else if (m.op == WF_MOP2_MOV_RR)
+    {
+        wf_ke_move(e, m.dst_reg, m.src0_reg, m.width);
+    }
+    else if (m.op == WF_MOP2_RELOAD_LOAD)
+    {
+        wf_ke_load(e, m.width, m.dst_reg, slot.base, slot.disp);
+    }
+    else if (m.op == WF_MOP2_SPILL_STORE)
+    {
+        wf_ke_store(e, m.width, m.src0_reg, slot.base, slot.disp);
+    }
+    else if (m.op == WF_MOP2_LOAD || m.op == WF_MOP2_STORE)
+    {
+        m.disp = disp;
+        m.op = wf_vi_op(vi);
+        m.cc_scale = wf_vi_cs(vi) | (m.cc_scale & BUSTER_WF_VI_CS_SCALE);
+        wf_ke_push(e, m);
+    }
+    else
+    {
+        wf_ke_refuse(e, "an operation on more than 16 bytes that isn't a move");
+    }
+}
+
 // Expands op I of the COUNT at M. Returns the op after what it took.
 static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32_t count)
 {
@@ -2489,7 +2616,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             wf_ke_push(e, m);
             break;
         case WF_MOP2_XCHG_RR:
-            wf_ke_swap(e, m.dst_reg, m.src0_reg);
+            wf_ke_swap(e, m.dst_reg, m.src0_reg, m.width);
             break;
         case WF_MOP2_ARG_MOV:
             next = wf_ke_args(e, ops, i, count);
@@ -2606,7 +2733,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             wf_ke_refuse(e, "a home's move that K-RA left");
             break;
         default:
-            wf_ke_refuse(e, "an operation the scalar path doesn't expand");
+            wf_ke_plain(e, m);
             break;
     }
     return next;
@@ -2614,8 +2741,8 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
 
 static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
 {
-    const __m512i v_lo = _mm512_load_si512((const void*)wf_ke_special);
-    const __m512i v_hi = _mm512_load_si512((const void*)(wf_ke_special + 64));
+    const __m512i v_lo = _mm512_load_si512((const void*)e->special);
+    const __m512i v_hi = _mm512_load_si512((const void*)(e->special + 64));
     const __m512i v_bias = _mm512_set1_epi32(-e->bias);
     const __m512i v_frame = _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_PMOP_F_MEM_FRAME << 24));
     for (uint32_t i = 0u; i < count && e->refused == NULL;)
@@ -2755,7 +2882,11 @@ static uint8_t* wf_ke_thread_base(WfOptPhysMop* m)
             base = &m->src1_reg;
             break;
         default:
+        {
+            const uint32_t vi = m->op >= BUSTER_WF_VI_OP ? wf_vi_of(m->op, m->cc_scale) : (uint32_t)WF_VI_COUNT;
+            base = vi == WF_VI_LOAD_Q || vi == WF_VI_STORE_Q ? &m->src0_reg : NULL;
             break;
+        }
     }
     return base;
 }
@@ -2940,26 +3071,78 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
     }
 }
 
-// What the scalar path has no code for yet, by the IR's types and opcodes.
-// The largest alignment that call row I's descriptors ask for among its arguments on the stack.
-static uint32_t wf_ke_call_align(const WfOptFunc* fn, uint32_t i)
+// What call row I's descriptors ask for: the largest alignment among its arguments on the stack, and a vzeroupper somewhere after
+// a result of more than 16 bytes in a register.
+static void wf_ke_call_needs(WfEmit* e, uint32_t i)
 {
+    const WfOptFunc* const fn = e->fn;
     const uint32_t first = fn->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
     const uint32_t* const args = fn->call_args + wf_ir_aux_lo(fn->aux[i].imm_u64);
-    uint32_t next = first - 1u + (fn->insts[i].ty == WF_IR_TY_AGG ? 1u : 0u);
-    uint32_t align = 16u;
+    const bool returns_agg = first != 0u && fn->insts[i].ty == WF_IR_TY_AGG;
+    e->dirty = e->dirty || (returns_agg && wf_ir_abi_part_bytes((uint32_t)fn->const_pool[first - 1u].hi) > 16u);
+    uint32_t next = first - 1u + (returns_agg ? 1u : 0u);
     for (uint32_t k = 0u; k < wf_ir_aux_hi(fn->aux[i].imm_u64) && first != 0u; k += 1u)
     {
-        if (fn->insts[args[k]].ty == WF_IR_TY_AGG)
+        if (wf_ke_type(fn, args[k]) == WF_IR_TY_AGG)
         {
             const uint32_t own = wf_ir_abi_align((uint32_t)fn->const_pool[next].hi);
-            align = own > align ? own : align;
+            e->stack_align = own > e->stack_align ? own : e->stack_align;
             next += 1u;
         }
     }
-    return align;
 }
 
+// What the COUNT ops at M that have more than 16 bytes ask for: rsp's alignment for an argument on the stack, and a vzeroupper before
+// calls and returns if one writes to one of xmm0 to xmm15. A call names xmm0 for its result, used or not, and a parameter without a
+// register goes to its slot through free_vector (wf_ke_params). Returns whether an alloca is among the ops.
+static bool wf_ke_wide_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
+{
+    const __m512i v_wide = _mm512_set1_epi32(0xE000);
+    const __m512i v_op = _mm512_set1_epi32(0xFF);
+    const __m512i v_alloca = _mm512_set1_epi32(WF_MOP2_ALL_DYN);
+    bool moves = false;
+    for (uint32_t i = 0u; i < count; i += 4u)
+    {
+        const uint32_t n = count - i < 4u ? count - i : 4u;
+        const __m512i v = _mm512_maskz_loadu_epi64((__mmask8)((1u << (2u * n)) - 1u), (const void*)(m + i));
+        moves = moves || _mm512_mask_cmpeq_epi32_mask((__mmask16)0x1111u, _mm512_and_si512(v, v_op), v_alloca) != 0u;
+        for (uint32_t todo = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, v, v_wide); todo != 0u; todo &= todo - 1u)
+        {
+            const WfOptPhysMop* const w = &m[i + (uint32_t)__builtin_ctz(todo) / 4u];
+            const bool to_slot = w->op == WF_MOP2_PARAM_IN && w->dst_reg == BUSTER_WF_EMIT_NONE;
+            const uint8_t to = w->op == WF_MOP2_ARG_MOV ? w->cc_scale & 31u : to_slot ? e->free_vector : w->dst_reg;
+            e->dirty = e->dirty || (to >= BUSTER_WF_B2_XMM_BASE && to < BUSTER_WF_B2_XMM_BASE + 16u);
+            e->stack_align = w->op == WF_MOP2_STK_ARG && w->width > e->stack_align ? w->width : e->stack_align;
+        }
+    }
+    return moves;
+}
+
+// Finds out what the function's wide ops ask for, and gives B2's wide spill slots their place: right above the outgoing arguments,
+// where rsp's alignment is theirs too, or, when an alloca moves rsp, below everything else in the frame, which has only 16 bytes'
+// alignment.
+static BUSTER_B2_OUTLINE void wf_ke_wide_needs(WfEmit* e)
+{
+    const uint32_t size = e->b2->wide_bytes;
+    const uint32_t bytes = size * e->b2->wide_slot_count;
+    const bool moves = wf_ke_wide_ops(e, e->b2->pmops, e->b2->pmop_count);
+    (void)wf_ke_wide_ops(e, e->b2->edge_mops, e->b2->edge_mop_count);
+    e->frame += bytes;
+    if (moves)
+    {
+        e->slots_base = BUSTER_WF_EMIT_RBP;
+        e->slots_at = -(int32_t)e->frame;
+    }
+    else if (bytes != 0u)
+    {
+        e->outgoing = (e->outgoing + size - 1u) & ~(size - 1u);
+        e->stack_align = size > e->stack_align ? size : e->stack_align;
+        e->slots_base = BUSTER_WF_EMIT_RSP;
+        e->slots_at = (int32_t)e->outgoing;
+    }
+}
+
+// What the scalar path has no code for yet, by the IR's types and opcodes.
 static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
 {
     const char* why = fn->param_count > 64u ? "more than 64 parameters" : NULL;
@@ -2967,9 +3150,9 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
     for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
     {
         const WfOptInst* const ins = &fn->insts[i];
-        if (ins->ty > WF_IR_TY_V128 && ins->ty <= WF_IR_TY_K64)
+        if (wf_ir_type_is_mask(ins->ty))
         {
-            why = "a vector of more than 16 bytes in a register, or a mask";
+            why = "a mask in a register";
         }
         else if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
         {
@@ -2993,6 +3176,9 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.out = out;
     e.isa = isa;
     e.callee = BUSTER_WF_EMIT_NONE;
+    e.stack_align = 16u;
+    e.special = b2->wide_bytes != 0u ? wf_ke_each : wf_ke_special;
+    e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
     e.refused = wf_ke_unsupported(mod, fn);
     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
@@ -3028,7 +3214,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
                             (uint64_t)fn->succ_count * 2u + (uint64_t)fn->switch_case_count * 8u + entries / 2u + BUSTER_WF_EMIT_EXPANSION;
     const uint64_t label_cap = 16u + (uint64_t)fn->block_count + (uint64_t)fn->succ_count + (uint64_t)expansions * 2u +
                                (uint64_t)fn->switch_case_count;
-    const uint32_t const_cap = 4u + expansions;
+    const uint32_t const_cap = 4u + expansions + b2->edge_mop_count;
     if (e.refused == NULL && op_cap < (UINT32_C(1) << 26))
     {
         e.op_cap = (uint32_t)op_cap;
@@ -3064,13 +3250,18 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         e.pairs = e.save + (pairs ? 16u * fn->param_count : 0u);
         e.frame = e.pairs;
         e.outgoing = (outgoing + 15u) & ~15u;
-        e.arg_align = 16u;
         // A call's descriptors are in the function's pool of constants, which few functions have.
         for (uint32_t i = 0u; i < fn->inst_count && fn->const_pool_count != 0u; i += 1u)
         {
-            const bool calls = fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND;
-            const uint32_t own = calls ? wf_ke_call_align(fn, i) : 16u;
-            e.arg_align = own > e.arg_align ? own : e.arg_align;
+            if (fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND)
+            {
+                wf_ke_call_needs(&e, i);
+            }
+        }
+        // No other function has an op on more than 16 bytes.
+        if (BUSTER_UNLIKELY((fn->isa & BUSTER_WF_ISA_AVX) != 0u))
+        {
+            wf_ke_wide_needs(&e);
         }
         for (uint32_t b = 0u; b < fn->block_count; b += 1u)
         {
@@ -3089,6 +3280,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         const uint32_t entry = b2->rpo_order[0];
         const WfOptPhysMop* const params = b2->pmops + b2->bb_pmop_off[entry];
         wf_ke_places(&e, &e.places);
+        e.dirty = e.dirty || e.places.wide;
         wf_ke_prologue(&e);
         wf_ke_params(&e, params, wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]), &e.places);
         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)

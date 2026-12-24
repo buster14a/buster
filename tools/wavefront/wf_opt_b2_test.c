@@ -25,6 +25,7 @@
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include "wf_opt_finalize.c"
+#include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_exec.c"
 #include "wf_opt_b2_native.c"
 
@@ -647,6 +648,248 @@ static bool b2_run_described(bool quiet)
     return ok;
 }
 
+// Whether each register has a number of its own that leads back to its class and lane, whether no other number is a register, and
+// whether the numbers are the ones that the masks of 64 registers, the encoder and K-Emit count on (#6125).
+static bool b2_run_register_numbers(bool quiet)
+{
+    static const struct
+    {
+        uint8_t rclass;
+        uint8_t first;
+        uint8_t lanes;
+        uint8_t lane;
+    } groups[4] = {
+        { WF_B2_RC_GPR, 0u, 16u, 0u },
+        { WF_B2_RC_XMM, 16u, 16u, 0u },
+        { WF_B2_RC_K, 32u, 8u, 0u },
+        { WF_B2_RC_XMM, 48u, 16u, 16u },
+    };
+    uint32_t wrong = 0u;
+    for (uint32_t r = 0u; r < 256u; r += 1u)
+    {
+        uint8_t rclass = WF_B2_RC_NONE;
+        uint8_t lane = 0u;
+        for (uint32_t g = 0u; g < 4u; g += 1u)
+        {
+            const bool in = r >= groups[g].first && r < (uint32_t)groups[g].first + groups[g].lanes;
+            rclass = in ? groups[g].rclass : rclass;
+            lane = in ? (uint8_t)(r - groups[g].first + groups[g].lane) : lane;
+        }
+        const bool same = wf_b2_reg_rclass((uint8_t)r) == rclass && wf_b2_reg_lane((uint8_t)r) == lane;
+        wrong += same && (rclass == WF_B2_RC_NONE || (wf_b2_make_reg(rclass, lane) == r && r < BUSTER_WF_B2_PHYS_REG_COUNT)) ? 0u : 1u;
+    }
+    if (wrong != 0u)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [registers]: %u of 256 numbers name another register than they should\n", wrong);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 256 register numbers, 56 of them registers\n");
+    }
+    return wrong == 0u;
+}
+
+// When a function of b2_wide_copies stores what it loads.
+enum B2WideOrder
+{
+    B2_WIDE_EACH,     // each value right behind its load
+    B2_WIDE_TOGETHER, // all behind all loads
+    B2_WIDE_REVERSED, // the same, but the last one first
+};
+
+// B2's operations for a function that loads COUNT values of BYTES bytes, 32 for x86-64-v3 or 64 for x86-64-v4, value K from byte 64 * K
+// of an object, and stores them in ORDER. S keeps them.
+static const WfOptB2FuncOut* b2_wide_copies(B2xSuite* s, uint32_t count, uint32_t bytes, enum B2WideOrder order)
+{
+    const uint32_t steps = order == B2_WIDE_EACH ? count : 2u * count;
+    const size_t room = (size_t)count * 512u + 512u;
+    char* const ir = (char*)malloc(room);
+    char why[256];
+    size_t used = 0u;
+    bool ok = ir != NULL;
+    memset(s, 0, sizeof(*s));
+    if (ok)
+    {
+        used = (size_t)snprintf(ir, room, "global @from bss align 64 size 4096\nglobal @to bss align 64 size 4096\nfn @copies() -> void [auto, x86-64-v%u] {\nbb0:\n", bytes == 64u ? 4u : 3u);
+        for (uint32_t step = 0u; step < steps; step += 1u)
+        {
+            const uint32_t k = step < count ? step : order == B2_WIDE_REVERSED ? steps - 1u - step : step - count;
+            const bool loads = step < count;
+            const bool stores = order == B2_WIDE_EACH || step >= count;
+            for (uint32_t part = 0u; part < 2u; part += 1u)
+            {
+                const uint32_t row = 100u + step * 8u + part * 3u;
+                if (part == 0u ? loads : stores)
+                {
+                    used += (size_t)snprintf(ir + used, room - used, "  %%%u:ptr = symaddr @%s\n  %%%u:i64 = iconst %u\n  %%%u:ptr = ptradd %%%u, %%%u\n", row, part == 0u ? "from" : "to", row + 1u, 64u * k,
+                                             row + 2u, row, row + 1u);
+                    used += part == 0u ? (size_t)snprintf(ir + used, room - used, "  %%%u:v%u = load %%%u align 64 alias 0\n", k, 8u * bytes, row + 2u)
+                                       : (size_t)snprintf(ir + used, room - used, "  store %%%u, %%%u align 64 alias 0\n", row + 2u, k);
+                }
+            }
+        }
+        (void)snprintf(ir + used, room - used, "  ret\n}\n");
+        ok = wf_opt_mod_init(&s->mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, used + strlen(ir + used), &s->mod, why, sizeof(why)) && b2x_compile(&s->code, &s->mod);
+    }
+    free(ir);
+    return ok ? &s->code.outs[0] : NULL;
+}
+
+// Whether of COUNT values at once, all with the same use, value WANTED goes to a slot, alone. It is loaded to a borrowed register, whose
+// own value may go to another slot meanwhile.
+static bool b2_spills_value(uint32_t count, uint32_t bytes, enum B2WideOrder order, uint32_t wanted)
+{
+    B2xSuite s;
+    const WfOptB2FuncOut* const out = b2_wide_copies(&s, count, bytes, order);
+    uint32_t spills = 0u;
+    int32_t from = -1;
+    for (uint32_t k = 1u; out != NULL && k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const load = &out->pmops[k - 1u];
+        const bool spill = load->op == WF_MOP2_LOAD && load[1].op == WF_MOP2_SPILL_STORE && load->dst_reg == load[1].src0_reg;
+        spills += spill ? 1u : 0u;
+        from = spill ? load->disp : from;
+    }
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    return spills == 1u && from == (int32_t)(64u * wanted);
+}
+
+// How many operations an edge takes that moves values of 32 bytes in one cycle through all sixteen registers and three slots, and one
+// that is in a register to a fourth slot as well. UINT32_MAX without memory.
+static uint32_t b2_wide_cycle(void)
+{
+    WfOptIrArena arena;
+    WfOptPhysMop mops[64];
+    WfB2ParCopy copies[20];
+    WfB2MopBuf buf = { .mops = mops, .cap = 64u };
+    const WfB2Slots slots = { .wide_first = BUSTER_WF_B2_BORROWED, .wide_scratch = BUSTER_WF_B2_BORROWED + 4u, .wide_bytes = 32u };
+    const uint32_t first_slot = BUSTER_WF_B2_PHYS_REG_COUNT + slots.wide_first;
+    const bool ok = wf_opt_ir_arena_init(&arena, UINT64_C(1) << 20);
+    for (uint32_t k = 0u; k < 20u; k += 1u)
+    {
+        const uint32_t from = k < 19u ? (k + 1u) % 19u : 0u;
+        copies[k] = (WfB2ParCopy){
+            .dst_loc = k < 16u ? BUSTER_WF_B2_XMM_BASE + k : first_slot + k - 16u,
+            .src_loc = from < 16u ? BUSTER_WF_B2_XMM_BASE + from : first_slot + from - 16u,
+            .width = 32u,
+            .rclass = WF_B2_RC_XMM,
+        };
+    }
+    if (ok)
+    {
+        wf_b2_resolve_parallel_edge(&arena, &buf, NULL, NULL, copies, 20u, NULL, 0u, &slots, UINT64_C(0xFFFF) << BUSTER_WF_B2_XMM_BASE);
+        wf_opt_ir_arena_destroy(&arena);
+    }
+    return ok ? buf.count : UINT32_MAX;
+}
+
+// Whether K-RA wastes nothing on wide values where a run only shows that they are right.
+// Whether K-Emit sees in the operation OP on WIDTH bytes, with the result DST or none, a write to an upper half of xmm0 to xmm15.
+// FREE_VECTOR is the register through which a parameter goes from the stack to its slot. In a whole function other operations hide a
+// mistake here: the reload of that parameter is such a write too.
+static bool b2_op_dirties(uint8_t op, uint8_t width, uint8_t dst, uint8_t free_vector)
+{
+    const WfOptPhysMop m = { .op = op,
+                             .width = width,
+                             .flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
+                             .dst_reg = dst,
+                             .src0_reg = BUSTER_WF_B2_REG_NONE,
+                             .src1_reg = BUSTER_WF_B2_REG_NONE,
+                             .idx_reg = BUSTER_WF_B2_REG_NONE };
+    WfEmit e;
+    memset(&e, 0, sizeof(e));
+    e.free_vector = free_vector;
+    (void)wf_ke_wide_ops(&e, &m, 1u);
+    return e.dirty;
+}
+
+static bool b2_run_wide_choices(bool quiet)
+{
+    // Once the registers have theirs, one of them serves the three moves from slot to slot. The value for the fourth slot, one to an
+    // emergency slot for the cycle, fifteen copies, a reload, and between the register's own save and reload three times two.
+    const char* bad = b2_wide_cycle() != 26u ? "an edge's moves from slot to slot save a register more than once" : NULL;
+    // Forty values, each gone before the next one comes, take one of xmm16 to xmm31.
+    B2xSuite s;
+    const WfOptB2FuncOut* const out = b2_wide_copies(&s, 40u, 64u, B2_WIDE_EACH);
+    uint64_t used = 0u;
+    for (uint32_t k = 0u; out != NULL && k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const uint8_t reg = pm->op == WF_MOP2_LOAD ? pm->dst_reg : pm->op == WF_MOP2_STORE ? pm->idx_reg : (uint8_t)BUSTER_WF_B2_REG_NONE;
+        used |= reg < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << reg : 0u;
+    }
+    bad = out == NULL || out->wide_slot_count != 0u || used != UINT64_C(1) << BUSTER_WF_B2_XMM_HIGH_BASE ? "forty short-lived values take more than one register" : bad;
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    // One value too many: that one goes which is needed last. It is the last itself, or the first, which has xmm16.
+    bad = !b2_spills_value(17u, 32u, B2_WIDE_TOGETHER, 16u) ? "of seventeen values not the one that is needed last is spilled" : bad;
+    bad = !b2_spills_value(33u, 64u, B2_WIDE_REVERSED, 0u) ? "of thirty-three values not the one that is needed last is spilled" : bad;
+    const uint8_t none = BUSTER_WF_B2_REG_NONE;
+    const uint8_t lower = BUSTER_WF_B2_XMM_BASE + 15u;
+    const uint8_t upper = BUSTER_WF_B2_XMM_HIGH_BASE;
+    const bool to_slots = b2_op_dirties(WF_MOP2_PARAM_IN, 32u, none, lower) && b2_op_dirties(WF_MOP2_PARAM_IN, 64u, none, lower) &&
+                          !b2_op_dirties(WF_MOP2_PARAM_IN, 16u, none, lower) && !b2_op_dirties(WF_MOP2_PARAM_IN, 32u, none, upper);
+    const bool to_registers = b2_op_dirties(WF_MOP2_PARAM_IN, 32u, lower, upper) && !b2_op_dirties(WF_MOP2_PARAM_IN, 32u, upper, lower);
+    const bool others = b2_op_dirties(WF_MOP2_RELOAD_LOAD, 32u, lower, upper) && !b2_op_dirties(WF_MOP2_STORE, 32u, none, lower);
+    bad = !to_slots ? "a parameter's copy from the stack to its slot doesn't count as a write to the register that it goes through" : bad;
+    bad = !to_registers || !others ? "a write to an upper half isn't found, or one that isn't there" : bad;
+    if (bad != NULL)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [wide choices]: %s\n", bad);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: wide values: one loan for an edge, registers free again, the last value spilled, writes to upper halves found\n");
+    }
+    return bad == NULL;
+}
+
+// Whether --dump-enc refuses values of 32 and 64 bytes and K-Emit masks, each by name, and both take the same with 16 bytes.
+static bool b2_run_wide_refusals(bool quiet)
+{
+    static const char* const types[4] = { "v128) -> void [auto]", "v256) -> void [auto, x86-64-v3]", "v512) -> void [auto, x86-64-v4]", "k64, ptr) -> void [auto, x86-64-v4]" };
+    static const char wide[] = "wide: values of more than 16 bytes in registers (machine op 0)";
+    static const char mask[] = "a mask in a register";
+    bool ok = true;
+    for (uint32_t t = 0u; t < 4u; t += 1u)
+    {
+        char ir[256];
+        char why[256] = "out of memory";
+        const int name = (int)strcspn(types[t], ",)");
+        WfFin fin;
+        WfOptEmitOut emit;
+        B2xSuite s;
+        memset(&s, 0, sizeof(s));
+        memset(&emit, 0, sizeof(emit));
+        (void)snprintf(ir, sizeof(ir), "fn @wide(ptr, %s {\nbb0:\n  %%0:ptr = param 0\n  %%1:%.*s = param 1\n  store %%0, %%1 align 1 alias 0\n  ret\n}\n", types[t], name, types[t]);
+        const bool made = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && b2x_compile(&s.code, &s.mod);
+        wf_fin_begin(&fin, &s.mod);
+        if (made)
+        {
+            wf_fin_func(&fin, &s.mod.funcs[0], &s.code.outs[0]);
+            (void)wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], &s.code.outs[0], s.code.work.isa, false, &emit);
+        }
+        const bool finalizes = t == 0u ? fin.error[0] == '\0' : t == 3u || strcmp(fin.error, wide) == 0;
+        const bool emits = t < 3u ? emit.refused == NULL : emit.refused != NULL && strcmp(emit.refused, mask) == 0;
+        if (!made || !finalizes || !emits)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [wide refusals]: of a %.*s, --dump-enc says: %s; K-Emit says: %s\n", name, types[t], !made ? why : fin.error[0] != '\0' ? fin.error : "nothing",
+                    emit.refused != NULL ? emit.refused : "nothing");
+        }
+        ok = ok && made && finalizes && emits;
+        fin.error[0] = '\0';
+        (void)wf_fin_finish(&fin, NULL);
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: --dump-enc refuses values of 32 and 64 bytes, and K-Emit masks, by name\n");
+    }
+    return ok;
+}
+
 static bool b2_run_float_conditions(bool quiet)
 {
     static const char* const name[WF_IR_FCMP_COUNT] = {
@@ -905,7 +1148,65 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     return ok;
 }
 
-#include "wf_opt_b2_faults.c"
+
+// Whether B2's checker finds its own seeded faults (wf_opt_b2_faults.c) in the functions with values of more than 16 bytes: all that
+// were written with them, and every eighth of the others' twins.
+static bool b2_run_wide_faults(B2xSuite* s)
+{
+    uint8_t* const skipped = (uint8_t*)malloc((size_t)s->mod.func_count + 1u);
+    bool ok = skipped != NULL;
+    if (ok)
+    {
+        for (uint32_t fi = 0u; fi < s->mod.func_count; fi += 1u)
+        {
+            skipped[fi] = b2x_has_wide(&s->mod, &s->mod.funcs[fi]) ? 0u : 1u;
+        }
+        for (uint32_t c = 0u; c < s->gen.count; c += 1u)
+        {
+            const uint32_t fi = s->mod.syms[s->gen.cases[c].sym].func_idx;
+            skipped[fi] = s->gen.cases[c].beside != 0u && c % 8u != 0u ? 1u : skipped[fi];
+        }
+        ok = b2_run_faults(&s->mod, &s->code.soa, &s->code.work, &s->scratch, skipped, false, false);
+    }
+    free(skipped);
+    return ok;
+}
+
+// Makes the generated functions and runs them over INPUTS inputs at most: with COVERED, a module whose shapes of operation they must
+// have, only as operations, and else as native code too, in a process beside this one. The usual number of inputs has the seeded
+// faults with it, which fewer may miss, and a twin with wide values of every function. Fewer inputs are for a slow build, and have
+// a quarter of the twins.
+static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs)
+{
+    B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
+    const uint64_t t0 = b2x_now_ns();
+    const bool all = inputs == BUSTER_B2X_RUN_CAP;
+    const bool made = s != NULL && b2x_suite_make(s, covered != NULL ? 0u : all ? 1u : 4u);
+    const bool faults = covered == NULL && all;
+    bool ok = made;
+    if (made)
+    {
+        // Whole lines, since two processes write them.
+        (void)setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+        printf("[exec] made: %u functions (%.0f ms)\n", s->gen.count, (double)(b2x_now_ns() - t0) / 1e6);
+        (void)fflush(NULL);
+        const pid_t native = covered == NULL ? fork() : 0;
+        if (covered == NULL && native == 0)
+        {
+            exit(b2n_run_suite(s, inputs, faults) ? 0 : 1);
+        }
+        ok = b2x_run_suite(s, covered, inputs, faults);
+        ok = (!ok || !faults || b2_run_wide_faults(s)) && ok;
+        int status = -1;
+        ok = (covered != NULL || (native > 0 && waitpid(native, &status, 0) == native && WIFEXITED(status) && WEXITSTATUS(status) == 0)) && ok;
+    }
+    if (s != NULL)
+    {
+        b2x_suite_close(s);
+    }
+    free(s);
+    return ok;
+}
 
 int main(int argc, char** argv)
 {
@@ -1109,7 +1410,8 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet)) ? 0 : 1;
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_register_numbers(quiet) &&
+              b2_run_wide_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -1118,9 +1420,7 @@ int main(int argc, char** argv)
     }
     else if (arg_ok && do_exec && dump_path == NULL)
     {
-        // Fewer inputs may miss a fault.
-        const bool interpreted = b2x_run_suite(NULL, exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP);
-        rc = b2n_run_suite(exec_inputs, exec_inputs == BUSTER_B2X_RUN_CAP) && interpreted ? 0 : 1;
+        rc = b2_run_exec(NULL, exec_inputs) ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {
@@ -1143,8 +1443,7 @@ int main(int argc, char** argv)
 
     if (mod_inited && do_exec)
     {
-        // The seeded faults are the run without a module's.
-        rc = b2x_run_suite(&mod, exec_inputs, false) ? 0 : 1;
+        rc = b2_run_exec(&mod, exec_inputs) ? 0 : 1;
     }
     else if (mod_inited)
     {
@@ -1177,7 +1476,7 @@ int main(int argc, char** argv)
 
             if (all_ok && do_faults)
             {
-                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, every_fault, quiet);
+                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, NULL, every_fault, quiet);
             }
             else if (all_ok && do_verify)
             {
