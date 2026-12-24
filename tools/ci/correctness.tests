@@ -64,7 +64,8 @@ clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-fu
 # PIE and not, plain and --incremental, and with --entries 2 evicting entries (#5397, tests/foreign/daemon.c); -v, -V and
 # --version print and link through a client as without a daemon (#5844). Edits that change a C++ unit's sizes must be
 # patched in --incremental's slack, and match a fresh link (#5843). A changed option's file, or a library that appears earlier
-# in the search, must be linked as a fresh link does (#6107). Only an
+# in the search, must be linked as a fresh link does (#6107), and an object with relocations that the linker doesn't
+# read refused as by one (#6305). Only an
 # installed product (BUSTER_PRODUCT) without one, packed by a revision before it, builds it here as before.
 ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
 if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then

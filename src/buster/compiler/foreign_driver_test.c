@@ -4390,6 +4390,16 @@ static Elf64_Shdr* foreign_driver_test_header(String8 bytes, const char* name)
     return result;
 }
 
+// The first number of the version of the clang that the tests compile with, or 0.
+static uint32_t foreign_driver_test_clang_version(const char* directory, Arena* arena)
+{
+    ForeignTestPath version;
+    snprintf(version, sizeof(version), "%s/fdriver_clang_version", directory);
+    char* ask[] = { (char*)BUSTER_TEST_CC, (char*)"-dumpversion", 0 };
+    const String8 text = test_run(ask, version, "/dev/null") == 0 ? foreign_test_read(arena, version) : (String8){ 0 };
+    return text.length != 0 ? (uint32_t)strtoul(text.pointer, 0, 10) : 0;
+}
+
 // Relocations that the linker doesn't read, SHT_REL's and SHT_CREL's: they fail the link by the object's, the archive
 // member's and the section's name, where the link once lost SHT_CREL's without a word. Ones that apply to an excluded
 // section are left out with it, as clang's call-graph profile and its SHT_REL section are (#6305), also when real ones
@@ -4481,11 +4491,15 @@ static void foreign_driver_test_unread_relocations(ForeignTestTally* tally, cons
                                 "a member's compact relocations are refused by archive, member and section", diagnostic.pointer);
         }
     }
-    // The same from a clang that writes them (19 and later).
+    // The same from clang, which writes them from version 19 on: one that should and doesn't is a failure.
     ForeignTestPath compact;
     snprintf(compact, sizeof(compact), "%s/fdriver_unread_clang.o", directory);
     char* compile_compact[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-Wa,--crel,--allow-experimental-crel", source, (char*)"-o", compact, 0 };
-    if (made && test_run(compile_compact, "/dev/null", "/dev/null") == 0)
+    const uint32_t version = foreign_driver_test_clang_version(directory, arena);
+    foreign_test_expect(tally, version != 0, "the compiler's version", BUSTER_TEST_CC);
+    const bool written = made && version >= 19 && test_run(compile_compact, "/dev/null", "/dev/null") == 0;
+    foreign_test_expect(tally, written || (version != 0 && version < 19), "clang 19 and later write compact relocations", BUSTER_TEST_CC);
+    if (written)
     {
         char* arguments[] = { compact };
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "unread_clang", arguments, 1, arena);
@@ -4494,7 +4508,7 @@ static void foreign_driver_test_unread_relocations(ForeignTestTally* tally, cons
     }
     else
     {
-        printf("foreign driver: this clang writes no compact relocations; only the ones made by hand are tested\n");
+        printf("foreign driver: clang %u writes no compact relocations; only the ones made by hand are tested\n", version);
     }
 }
 
