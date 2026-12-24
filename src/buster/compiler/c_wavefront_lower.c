@@ -4759,8 +4759,9 @@ struct WfStructFrame
     uint32_t max_align;
     // What the type itself asked for before its body; `#pragma pack` does not cap it.
     uint32_t type_align;
-    // What the member this nested body defines asked for in front of it (#5571, #6117).
+    // What the member this nested body defines asked for in front of it (#5571, #6117), and its qualifiers there.
     uint32_t member_align;
+    WfTyEx member_ex;
     uint64_t bit_off;
     bool is_union;
     bool is_packed;
@@ -5013,6 +5014,13 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
     const uint32_t finished_sid = fr->sid;
     const WfMemberAsk finished_ask = { .align = fr->member_align, .packed = fr->member_packed };
     const uint32_t nested_ty = BUSTER_WF_TY_STRUCT | ((finished_sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+    // A qualifier behind the `}` belongs to every declarator, as one in front of the `struct` does.
+    WfTyEx nested_ex = fr->member_ex;
+    while (p < limit && wf_tyex_qual(kinds[p]) != 0u)
+    {
+        nested_ex |= wf_tyex_qual(kinds[p]);
+        p += 1u;
+    }
     if (p < limit && kinds[p] == WF_TOK_SEMI)
     {
         // Only a type without a tag makes an anonymous member (C17 6.7.2.1p13); `struct T { ... };` declares T alone.
@@ -5030,12 +5038,18 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
             const uint32_t old_d = p;
             wf_expect_item(eng, first_d, p);
             uint32_t dty = nested_ty;
+            WfTyEx member_ex = nested_ex;
             while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
                                  kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
             {
                 if (kinds[p] == WF_TOK_STAR)
                 {
+                    member_ex = wf_tyex_ptr(member_ex);
                     dty = wf_ty_ptr(dty, 0u);
+                }
+                else
+                {
+                    member_ex |= wf_tyex_qual(kinds[p]);
                 }
                 p += 1u;
             }
@@ -5046,7 +5060,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
             }
             else if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_LPAREN))
             {
-                fid = wf_parse_paren_member_cold(eng, &p, limit, &dty, NULL);
+                fid = wf_parse_paren_member_cold(eng, &p, limit, &dty, &member_ex);
             }
             if (fid != 0u)
             {
@@ -5079,7 +5093,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
                     stored_ty = wf_make_array_type_cold(eng, stored_ty, dims[di]);
                 }
                 const uint32_t foff = wf_place_member_cold(eng, par, &finished_ask, &p, limit, stored_ty);
-                wf_member_insert(eng, par->sid, fid, foff, stored_ty, 0u);
+                wf_member_insert(eng, par->sid, fid, foff, stored_ty, member_ex);
             }
             if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
             {
@@ -5110,7 +5124,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
 // if it has no body.
 BUSTER_WF_COLD
 static uint32_t wf_open_nested_cold(
-    WfEngine* eng, WfStructFrame* stk, uint32_t sp, uint32_t scan, uint32_t limit, uint32_t lead_align, bool lead_packed, uint32_t tag_scope)
+    WfEngine* eng, WfStructFrame* stk, uint32_t sp, uint32_t scan, uint32_t limit, uint32_t lead_align, bool lead_packed, WfTyEx lead_ex, uint32_t tag_scope)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -5176,6 +5190,7 @@ static uint32_t wf_open_nested_cold(
             .max_align = 1u,
             .type_align = nested_align,
             .member_align = lead_align,
+            .member_ex = lead_ex,
             .is_union = nested_union,
             .is_packed = nested_packed,
             .member_packed = lead_packed,
@@ -5267,8 +5282,10 @@ static void wf_parse_struct_body_cold(
 
         // Check for nested inline `struct [tag] { ... }` or `union [tag] { ... }`!
         uint32_t scan = p;
+        WfTyEx lead_ex = 0u;
         while (scan < limit && (kinds[scan] == WF_TOK_KW_CONST || kinds[scan] == WF_TOK_KW_VOLATILE || kinds[scan] == WF_TOK_KW_EXTENSION))
         {
+            lead_ex |= wf_tyex_qual(kinds[scan]);
             scan += 1u;
             // Attributes in front of the qualifiers were read above, so any here follow one.
             if (BUSTER_UNLIKELY(scan < limit && (kinds[scan] == WF_TOK_KW_ATTRIBUTE || kinds[scan] == WF_TOK_KW_ALIGNAS)))
@@ -5280,7 +5297,7 @@ static void wf_parse_struct_body_cold(
         }
         if (scan < limit && (kinds[scan] == WF_TOK_KW_STRUCT || kinds[scan] == WF_TOK_KW_UNION))
         {
-            const uint32_t body = wf_open_nested_cold(eng, stk, sp, scan, limit, lead_align, lead_packed, tag_scope);
+            const uint32_t body = wf_open_nested_cold(eng, stk, sp, scan, limit, lead_align, lead_packed, lead_ex, tag_scope);
             if (body != 0u)
             {
                 sp += 1u;
@@ -17184,6 +17201,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             if (wf_ty_is_vector(eng, bty))
             {
                 ty = wf_vec_elem_ty(eng, bty);
+                ex = wf_ident_ex(eng, id) & BUSTER_WF_TYEX_TOP;
             }
             else if ((bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u)
             {
@@ -18120,7 +18138,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     if (wf_ty_is_vector(eng, ty))
                     {
                         ty = wf_vec_elem_ty(eng, ty);
-                        ex = 0u;
+                        ex = (WfTyEx)(ex & BUSTER_WF_TYEX_TOP);
                     }
                     else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u || q <= idx_s + 1u)
                     {
