@@ -7879,6 +7879,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             const VersionCase cases[] = {
                 { .name = "version_v_alone", .option = "-v", .succeeds = true, .prints = true },
                 { .name = "version_V_alone", .option = "-V", .succeeds = true, .prints = true, .emulations = true },
+                // The emulation is no input: -V answers before -m elf_i386's need of a layout script refuses a link (#6016).
+                { .name = "version_V_i386_alone", .option = "-V", .input = "-melf_i386", .succeeds = true, .prints = true, .emulations = true },
                 { .name = "version_long_alone", .option = "--version", .succeeds = true, .prints = true },
                 { .name = "version_v_input", .option = "-v", .input = start, .succeeds = true, .links = true, .prints = true },
                 { .name = "version_V_input", .option = "-V", .input = start, .succeeds = true, .links = true, .prints = true, .emulations = true },
