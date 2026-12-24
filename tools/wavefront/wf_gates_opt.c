@@ -1227,6 +1227,93 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
+// A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
+// frame and loads it again, once each, however the loop is made. A volatile one has just the accesses that the program makes. When its
+// old value lived on, the case that only calls moved it too, which no output shows. lives_on is the control: its double is declared
+// before the loop and that case changes it, so it has to have more moves than the others may.
+static bool wf_opt_dead_locals(const WfGateCfg* cfg)
+{
+    enum
+    {
+        FUNCTIONS = 5,
+        VOLATILES = 2, // the first volatile one
+        CONTROL = 4,
+    };
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const functions[FUNCTIONS] = { "<in_for>:", "<by_goto>:", "<volatile_in_for>:", "<volatile_by_goto>:", "<lives_on>:" };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_dead_locals.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_dead_locals.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_dead_locals.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, "void g(void); int h(double*, int); extern double out;\n"
+                                 "#define CASES(LOCAL, CALL) switch (code[i++]) { case 0: return i; case 1: { LOCAL if (h(v, i) ? (n = v[i], 1) : 0) out = n * 2.0; break; } case 2: g(); CALL break; }\n"
+                                 "int in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(double n;, ) } }\n"
+                                 "int by_goto(const int* code, double* v) { int i = 0; again: CASES(double n;, ) goto again; }\n"
+                                 "int volatile_in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(volatile double n;, ) } }\n"
+                                 "int volatile_by_goto(const int* code, double* v) { int i = 0; again: CASES(volatile double n;, ) goto again; }\n"
+                                 "int lives_on(const int* code, double* v) { int i = 0; double n = v[0]; for (;;) { CASES(, n += 1.0;) } }\n");
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: can't write %s\n", src);
+    }
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        uint32_t stores[FUNCTIONS] = { 0u };
+        uint32_t loads[FUNCTIONS] = { 0u };
+        uint32_t found = 0u;
+        uint32_t in = FUNCTIONS; // the function of this line, or none of them
+        (void)unlink(obj);
+        FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? popen(cmd, "r") : NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            const char* const frame = strstr(line, "(%rbp") != NULL ? strstr(line, "(%rbp") : strstr(line, "(%rsp");
+            const char* const xmm = strstr(line, "%xmm");
+            const char* const ymm = strstr(line, "%ymm");
+            const char* const vector = xmm != NULL ? xmm : ymm != NULL ? ymm : strstr(line, "%zmm");
+            if (strstr(line, ">:") != NULL)
+            {
+                in = 0u;
+                while (in < FUNCTIONS && strstr(line, functions[in]) == NULL)
+                {
+                    in += 1u;
+                }
+                found += in < FUNCTIONS ? 1u : 0u;
+            }
+            else if (in < FUNCTIONS && frame != NULL && vector != NULL)
+            {
+                // The destination comes last.
+                stores[in] += vector < frame ? 1u : 0u;
+                loads[in] += vector < frame ? 0u : 1u;
+            }
+        }
+        ok = fp != NULL && pclose(fp) == 0 && found == FUNCTIONS;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-opt %s on opt_dead_locals.c, or objdump on its object:\n", levels[l]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t f = 0u; f < FUNCTIONS && ok; f += 1u)
+        {
+            const bool once = stores[f] == 1u && loads[f] == 1u;
+            const bool at_most_once = stores[f] <= 1u && loads[f] <= 1u;
+            ok = f == CONTROL ? !at_most_once : f >= VOLATILES ? once : at_most_once;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: buster-wf-opt %s: %s stores vector registers to the frame %u times and loads them from it %u times; it should be %s\n", levels[l],
+                        functions[f], stores[f], loads[f], f == CONTROL ? "more than once" : f >= VOLATILES ? "once each" : "at most once each");
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] a local's value ends where its lifetime does (#6074): no case of a loop moves another case's double, a volatile one has the program's accesses alone, and "
+               "a double that lives on is seen to move, at -O1 to -O3 PASS\n");
+    }
+    return ok;
+}
+
 // What a function of values/atomic_paths.c has to have, by the start of its name, and how many each driver makes.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
@@ -2261,6 +2348,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
+    const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
@@ -2269,7 +2357,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
