@@ -895,7 +895,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     }
     else if (is_call_site)
     {
-        if (eng->ident_sym_idx[id] == 0u)
+        if (!wf_unbound_has_sym(eng, id))
         {
             wf_fail_undeclared_cold(eng, id, "call of undeclared function");
         }
@@ -4932,10 +4932,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                                                       (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
             const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(v_wty);
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
-            if (BUSTER_UNLIKELY(sz == 0u && (v_wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
-                                (eng->structs[(v_wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u) && wf_checks_on(eng))
+            if (BUSTER_UNLIKELY((v_wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
+                                wf_b1_is_incomplete(eng, v_wty)))
             {
-                wf_fail_cold(eng, "a variable has an incomplete struct or union type");
+                wf_b1_error(eng, "a variable has an incomplete struct or union type");
             }
             const uint32_t own_align = wf_b1_pow2_align(wf_type_align(eng, v_wty));
             uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);

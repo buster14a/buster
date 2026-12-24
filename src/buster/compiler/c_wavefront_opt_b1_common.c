@@ -285,6 +285,13 @@ struct WfInline
 // Lowers function FNS[AT], whose callers are the ones before it, with wf_inl_lower.
 typedef void WfInlRead(void* data, const uint32_t* fns, uint32_t at);
 
+// What a struct's members need when one is looked up.
+enum
+{
+    WF_B1_STRUCT_OPT_TYPES = 1u, // the optimizer's types of them
+    WF_B1_STRUCT_LATE = 2u,      // to ask whether its body comes behind the function that is being read
+};
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -323,7 +330,7 @@ struct WfB1ModuleCtx
 
     // Persistent O(1) ident_id -> 16-byte local binding array (reset in O(touched) via loc_dirty[] per function!).
     WfB1LocFast* loc_fast;
-    uint8_t* struct_has_opt_meta;
+    uint8_t* struct_has_opt_meta; // WF_B1_STRUCT_OPT_TYPES and WF_B1_STRUCT_LATE for each struct of the file
     uint32_t struct_meta_cap;
 
     // Reusable per-function label/undo/dirty slab (allocated once per unit -> 0 allocs in wf_b1_fn_ctx_begin!).
@@ -735,6 +742,15 @@ static void wf_b1_error(WfEngine* eng, const char* what)
         wf_fail_cold(eng, what);
     }
     wf_b1_error_holds(eng, failed);
+}
+
+// Whether WTY is a struct or a union that has no body yet. buster-wf-cc has no check for most of what needs one (#5564).
+BUSTER_WF_COLD
+static bool wf_b1_is_incomplete(const WfEngine* eng, uint32_t wty)
+{
+    const uint32_t sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count &&
+           !eng->structs[sid].is_vector && (((eng->structs[sid].complete & 1u) == 0u && !eng->structs[sid].has_lazy) || wf_opt_struct_is_late(eng, sid));
 }
 
 static inline bool wf_b1_is_void(uint32_t wty)
@@ -1678,15 +1694,17 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
     {
         const uint32_t sm_cap = eng->struct_count + 1u;
         mc->struct_has_opt_meta = (uint8_t*)wf_opt_ir_arena_zalloc(&mc->map_arena, (size_t)sm_cap, 16u);
-        if (mc->struct_has_opt_meta != NULL)
+        ok = mc->struct_has_opt_meta != NULL;
+        if (ok)
         {
             mc->struct_meta_cap = sm_cap;
             const bool want_tbaa = eng->opt->cfg.strict_aliasing;
             for (uint32_t sid = 1u; sid <= eng->struct_count; sid += 1u)
             {
+                mc->struct_has_opt_meta[sid] = eng->opt->struct_from[sid] != 0u ? WF_B1_STRUCT_LATE : 0u;
                 if (want_tbaa)
                 {
-                    mc->struct_has_opt_meta[sid] = 1u;
+                    mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
                 }
                 else
                 {
@@ -1698,7 +1716,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                             if (oty != 0u && oty < eng->opt->type_count &&
                                 (eng->opt->types[oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC)) != 0u)
                             {
-                                mc->struct_has_opt_meta[sid] = 1u;
+                                mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
                                 break;
                             }
                         }
@@ -3302,6 +3320,10 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         const uint32_t ptr = wf_b1_addr_of(fc, v);
         if (ir_ty == WF_IR_TY_AGG)
         {
+            if (wf_b1_is_incomplete(fc->eng, wty))
+            {
+                wf_b1_error(fc->eng, "an incomplete struct or union has no value");
+            }
             const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
@@ -3834,6 +3856,10 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
     {
         wf_b1_invalid(fc->eng, "a struct or union assigned from something else");
     }
+    else if (wf_b1_is_incomplete(fc->eng, lty) || wf_b1_is_incomplete(fc->eng, rhs.wf_ty))
+    {
+        wf_b1_error(fc->eng, "an incomplete struct or union has no value");
+    }
     const uint32_t dptr = wf_b1_addr_of(fc, lhs);
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
     const uint16_t al = wf_b1_copy_align(fc, lty);
@@ -4065,6 +4091,18 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
 // 8. Binary, Unary, Assign, Member, Index & Inc/Dec Primitives
 // ---------------------------------------------------------------------------
 
+// The size of what a pointer of type PTY moves by, or 0 for void and functions, where GNU C has 1.
+BUSTER_WF_COLD
+static uint32_t wf_b1_step_size(WfB1FnCtx* fc, uint32_t pty)
+{
+    const uint32_t size = wf_type_pointee_size(fc->eng, pty);
+    if ((pty & BUSTER_WF_TY_STRUCT) != 0u && wf_b1_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
+    {
+        wf_b1_error(fc->eng, "arithmetic on a pointer to an incomplete struct or union");
+    }
+    return size;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_binop_ptr_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs,
                                          uint32_t lty, uint32_t rty, bool l_is_ptr, bool r_is_ptr)
@@ -4081,7 +4119,7 @@ static WfB1Val wf_b1_emit_binop_ptr_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val 
             wf_b1_invalid(fc->eng, "arithmetic on a pointer with an operand that isn't an integer");
         }
         const uint32_t p_id = wf_b1_materialize_rval(fc, pv);
-        const uint32_t scale = wf_type_pointee_size(fc->eng, pty);
+        const uint32_t scale = wf_b1_step_size(fc, pty);
         const uint32_t eff_scale = scale == 0u ? 1u : scale;
         if (wf_b1_v_kind(iv) == WF_B1_V_IMM_I)
         {
@@ -4121,7 +4159,7 @@ static WfB1Val wf_b1_emit_binop_ptr_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val 
         const uint32_t li = wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, lp);
         const uint32_t ri = wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, rp);
         uint32_t diff = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, li, ri);
-        const uint32_t scale = wf_type_pointee_size(fc->eng, lty);
+        const uint32_t scale = wf_b1_step_size(fc, lty);
         if (scale > 1u)
         {
             const uint32_t sv = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)scale);
@@ -4899,13 +4937,15 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
             fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
-        const WfVal mf =
-            BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
+        const uint8_t marks = fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap ? fc->mc->struct_has_opt_meta[sid] : 0u;
+        const bool late = (marks & WF_B1_STRUCT_LATE) != 0u && wf_opt_struct_is_late(fc->eng, sid);
+        const WfVal mf = BUSTER_UNLIKELY(late)                    ? wf_member_of_late_cold(fc->eng, fkey)
+                         : BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val
+                                                                 : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
         const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
         const uint32_t fty = wf_val_type(mf);
         uint32_t f_opt_ty = 0u;
-        if (BUSTER_UNLIKELY(fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap &&
-                            fc->mc->struct_has_opt_meta[sid] != 0u))
+        if ((marks & WF_B1_STRUCT_OPT_TYPES) != 0u)
         {
             f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
         }

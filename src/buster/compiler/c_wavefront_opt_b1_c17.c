@@ -499,6 +499,12 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         else if (k == WF_TOK_KW_ENUM)
         {
+            if (BUSTER_UNLIKELY(p + 2u < limit && kinds[p + 1u] == WF_TOK_IDENT && (kinds[p + 2u] == WF_TOK_IDENT || kinds[p + 2u] == WF_TOK_RPAREN) &&
+                                wf_opt_changes_later(eng, datas[p + 1u]) &&
+                                eng->tag_struct_id[datas[p + 1u]] == 0u))
+            {
+                wf_b1_error(eng, "an enumeration that is declared later");
+            }
             wf_b1d_ensure_structured(eng, io_structured);
             p += 1u;
             const uint32_t ety = wf_parse_enum_body_cold(eng, &p, limit);
@@ -1760,6 +1766,15 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                         wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
                     }
                     wty = wf_val_type(b);
+                    // The type word of `int a[]` is that of `int a[0]`.
+                    if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u && wf_opt_changes_later(fc->eng, id) && wf_type_byte_size(fc->eng, wty) == 0u))
+                    {
+                        wf_b1_error(fc->eng, "sizeof an array whose size is declared later");
+                    }
+                    if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, wty)))
+                    {
+                        wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                    }
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
                 if (BUSTER_UNLIKELY(is_alignof && fc->eng->fn_align_count != 0u))
@@ -1790,6 +1805,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const uint32_t dty = wf_ty_deref_ext(fc->eng, (wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, wty) : wty);
                 sz = is_alignof ? wf_type_align(fc->eng, dty) : wf_type_byte_size(fc->eng, dty);
+                if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, dty)))
+                {
+                    wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                }
             }
             else
             {

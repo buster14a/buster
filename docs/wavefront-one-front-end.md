@@ -1,9 +1,9 @@
 # One reader for `-O0` and `buster-wf-opt`
 
 **Status: being built, in [this order](#slices).** The design has `buster-wf-opt` read each function once instead of
-twice, and one piece of code decide what an expression or a statement means, for both paths. The tests, the shared walks
-and the single reading are done, which takes 14% off the compile of `sqlite3.c`. The names as of the definition come
-next.
+twice, and one piece of code decide what an expression or a statement means, for both paths. The tests, the shared
+walks, the single reading and the names as of the definition are done. The single reading takes 14% off the compile of
+`sqlite3.c`. Errors for incomplete types in `buster-wf-cc` come next.
 
 Part of [#5520](https://github.com/buster14a/buster/issues/5520), tracked in
 [#6089](https://github.com/buster14a/buster/issues/6089). Cycles are from the Ryzen 7 9700X. Every figure is marked
@@ -24,8 +24,7 @@ when something names it: an `inline` one, or any `static` one in a unity unit.
 - **`-O0`'s copy of the reader reads a function again only where it has to:** to word an error that B1 found, to compile
   what B1 can't, and to check what B1 stepped over.
 - **The two walks are one text,** compiled once for `-O0`'s emitter and once for B1's.
-- **A function is to see the names as they were at its definition,** although all bodies are read at the end of the
-  file. That comes next.
+- **A function sees the names as they were at its definition,** although all bodies are read at the end of the file.
 - **Something that the optimizer can't do never hides an error.**
 - **`buster-wf-cc` doesn't change,** but for its errors for incomplete types and, in the last slice, its conversions.
 
@@ -205,42 +204,38 @@ the alignment.
 
 ## Names as of the definition
 
-C17 6.2.1p7 starts a name's scope at its declaration. `buster-wf-opt` reads all bodies at the end of the file, so today
-a function also sees what comes after it. It accepts `int f(void) { return A; } enum { A = 3 };`, and it refuses a valid
-call because of a later definition ([#6172](https://github.com/buster14a/buster/issues/6172)).
+C17 6.2.1p7 starts a name's scope at its declaration. `buster-wf-opt` reads all bodies at the end of the file, and each
+one used to see what came after it. It accepted `int f(void) { return A; } enum { A = 3 };`, and it refused a valid call
+because of a later definition ([#6172](https://github.com/buster14a/buster/issues/6172)).
 
-**The step.** The capture gives each function a mark: how many entries the log of file-scope declarations had then
-(`bind_log_mark`). Each identifier gets one more number: the entry that last changed its type or its tag. Before a body
-is read:
+**An undo log keeps what later declarations change.** Before a declaration at file scope changes what a stored function
+names, the old meaning goes into the log (`WfOptNameLog`). Each function has a mark: how long the log was when the
+function was stored. `wf_opt_names_for` gives the tables the names of a function by exchanging them with the entries
+behind its mark, back or forth. A callee that goes into its caller is read with the names of its own definition, and so
+is an `always_inline` body that `-O0`'s copy expands.
 
-1. Its identifiers' numbers are compared with the mark, 16 at a time.
-2. Those that are newer get the meaning back that they had at the mark.
-3. The body is read. Then the final meanings return, before `wf_finish_func_sym_cold` reads and writes the function's
-   own binding.
+**A callee can be far from its caller.** If the tables passed every entry in between, a file with many changes and many
+such calls would take time with its square. So if there are more entries than an eighth of the function's tokens, only
+the ones of the names in its tokens are exchanged, and afterwards back again. The entries of a name are in a chain. That
+costs what the function is long, however far away it is. A struct's body or a prototype that is parsed late inside of it
+brings its own names. The `names` suite counts the exchanges for 128 and for 512 functions.
 
-**A declaration that repeats a type leaves the number alone.** Most later entries are definitions of functions that
-already had a prototype, and they mean the same. If each of them counted, 8,758 names in 1,980 of `sqlite3.c`'s 2,544
-functions would be given back. With the rule it is 3 names there, 2 in all of Lua, none in musl, and 8 of 21,362 in the
-RAD Debugger's five programs (measured). Where it isn't certain that two types are the same, the number changes, which
-only costs the two writes.
+**Few declarations make an entry:** 13 in `sqlite3.c` with its 2,628 functions, 1 in all of Lua, and 6 to 9 in each of
+the RAD Debugger's programs (measured). There is none for
 
-The alternative was to make the IR at the definition. It would save about 3 M cycles on `sqlite3.c` (estimate), because
-bodies needn't be stored. But #6090 needs a callee's rows before its caller's, also when the callee comes later in the
-file, and #6103 sizes its memory from the stored bodies.
+- a declaration that repeats what a name means. Most later ones are definitions of functions that had a prototype;
+- a name that no function so far has in its body. The capture notes the identifiers of each body, 16 tokens at a time;
+- a second change between the same two functions.
 
-**What has to be kept for a mark:**
-
-| State | Today | Needed |
-| --- | --- | --- |
-| a name's binding: its kind, type, constant | logged | as it is. Its place in the object, which a tentative definition gets later, comes from the end of the file |
-| the optimizer's own type of it, until O1 | logged, but an entry is rewritten when the binding is the same (`wf_opt_bind_log_update_meta`) | no entry is rewritten that a function's mark already covers |
-| qualifiers: the low 13 bits of `ident_ty_extra` | not logged | in the entry |
-| a prototype that isn't parsed yet: `fn_proto_idx` | not logged | in the entry |
-| a signature | changed in place by a later prototype or definition (`wf_bind_func_sig_cold`, `wf_bind_func_plain_slow_cold`) | a new signature, so that older entries keep theirs |
-| a tag | not logged | entries of its own |
-| whether a struct is complete | only its final state. A body that is stored and not parsed yet (`has_lazy`) counts as complete | the mark at which its body was stored or parsed |
-| a held-back function's own mark | taken before its name is bound, so a recursive one would miss itself | taken after |
-| the log itself | holds 524,288 entries and then drops new ones silently (`wf_opt_bind_log_record`). `raddbg_main.c` needs 43,908 | a full log is an error |
+| State | In an entry |
+| --- | --- |
+| a name's binding: its kind, type and constant | yes. Where an object is, a function's linkage and whether it needs an external definition are the end of the file's for every function (`wf_opt_bind_kept`) |
+| the optimizer's own type of it, until O1 | yes |
+| its tag | yes |
+| qualifiers: the low 13 bits of `ident_ty_extra` | yes. `weak` and visibility, the upper bits, are the end of the file's |
+| a prototype that isn't parsed yet: `fn_proto_idx` | yes |
+| a signature | a later declaration used to change it in place. If only one of the two is a prototype, the later one gets a signature of its own (`wf_opt_keeps_sig`) |
+| a struct or union that gets its body | no. It notes how many functions were stored before (`struct_from`) |
 
 The types design keeps [its own tables by the same marks](c-types-and-constants.md#what-a-late-reading-sees). It adds
 two things to this list: whether an enum is complete, and completions inside a block.
@@ -254,32 +249,24 @@ int f(void) { return p->a; }   // refused: S is incomplete here
 struct S { int a; };
 ```
 
-So a struct carries the mark of its completion, and whatever needs a complete type compares it with the function's mark.
-Member lookup has to learn that. Three functions fill its cache: `wf_member_lookup_l2`, `wf_member_lookup_l2_fi` and
-`wf_member_lookup_unindexed_cold`. The test goes there, so a hit costs nothing. The cache is emptied before the first
-body, and whenever a body has an earlier mark than the one before it.
+So a struct notes how many functions come before its body, and it is incomplete for those (`wf_opt_struct_is_late`). The
+tables and the cache of members always have the body, and every check asks. What needs the members or the size of an
+incomplete type is an error now, also if the type never gets a body: a member, a copy, pointer arithmetic, `sizeof *p`.
+`buster-wf-cc` accepts these until [#5564](https://github.com/buster14a/buster/issues/5564)'s next step.
 
-The error needs a message of its own. For an incomplete struct `wf_fail_no_member_cold` says nothing today, and the
-access becomes an `int` at offset 0. The check is missing in both drivers, also for a struct that is never completed
-([#5564](https://github.com/buster14a/buster/issues/5564#issuecomment-8000325715)), so it comes first.
+**What is parsed late** takes the names of the place where something needs it: struct bodies and prototypes that are
+stored as tokens. In `struct B* next;` the tag `B` may get its body later. If no `B` is declared at that place, the
+later one is meant (`wf_opt_later_tag_cold`).
 
-**What always comes from the end of the file:** linkage, `inline` and whether an external definition is needed, which
-are bits of the same binding; `weak` and visibility, the upper bits of `ident_ty_extra`; asm names and symbols; and the
-function's own name. What is given back is therefore the type, not the whole word. The log is off while bodies are read,
-and `wf_b1_import_unit_globals`, which registers the unit's symbols, runs before the first name is changed.
+**The check:** a build that compares what each identifier of each body means when the body is stored and when it is
+read. None of 1,305,982 differs, over SQLite, Lua, c-testsuite, the fixtures and the RAD Debugger. Without the log
+399 did. The `names` suite has 91 programs, and `orderfuzz.py` in [the prototype's
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-reader-prototype-6089-2026-12-24)
+shuffles declarations.
 
-**The same step, with a mark of their own,** goes to:
-
-- **the parameter list** of a held-back function, whose tokens are stored apart from the body;
-- **struct bodies and prototypes that are parsed late** (`wf_materialize_struct_cold`, `wf_materialize_fn_proto_cold`),
-  which take the names as they are at that moment.
-
-A callee whose finished rows #6090 copies into its caller needs nothing: its names are resolved already.
-
-**Errors come in the file's order.** If something outside the functions doesn't compile, its message waits, and the
-functions before it are checked first. The held-back ones aren't: `buster-wf-cc` doesn't read them then either. Today
-such an error hides an earlier one in a function, always in `buster-wf-opt`, and in `buster-wf-cc` if both are in the
-same tile.
+The alternative was to make the IR at the definition. It would save about 3 M cycles on `sqlite3.c` (estimate), because
+bodies needn't be stored. But #6090 needs a callee's rows before its caller's, also when the callee comes later in the
+file, and #6103 sizes its memory from the stored bodies.
 
 ## Errors and refusals
 
@@ -438,6 +425,8 @@ User and kernel cycles together, in millions, the means of four code placements:
 **On `main` the single reading saves as much** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-read-6089-2026-12-24),
 eight placements): 13.9% on `sqlite3.c`, 11.1% on `raddbg_main.c`, 12.1% on `lnk.c`, 9.5% on `radbin_main.c` and 8.4% on
 Lua.
+**The names as of the definition cost nothing that shows** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-names-at-definition-6089-2026-12-24)):
+0.998 on `sqlite3.c`, 1.004 on Lua, 1.001 on `radbin_main.c` and 1.000 on `lnk.c`, with a slowest placement of 1.009.
 
 It writes the same objects as its base, and none of the 144 errors is lost. The owner chose this design for that on
 2026-12-24, with the faster compiles first. It would have failed on any of these, and they stay its limits:
@@ -459,14 +448,14 @@ They are numbered as they were designed, and built in the order of this table. E
 | 1 | The tests below | | done |
 | 3, the walks | One walk over expressions and one over bodies | B1's own texts of `wf_sink_walk_expr` and `wf_sink_walk_body` | done |
 | 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations has the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, and #6090's for a callee | done |
-| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | next |
-| part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | |
+| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | done |
+| part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | next |
 | 3, the operations | The typed operations | most of what differs between the two copies of a walk, and B1's own readers of expressions and statements, about 4,000 lines | gets a plan of its own |
 | 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5996](https://github.com/buster14a/buster/issues/5996), and keeps [#5853](https://github.com/buster14a/buster/issues/5853)'s rule, which `value_type.c` tests | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
 
 - **Why 4, 5 and 6 were one:** while the first lowering ran, it found every error first. So no test could show whether
   B1's own checks work, and they would have cost up to 1% for nothing.
-- **Why the names waited:** 4, 5 and 6 don't need them. Until then a function sees later names as it did before (#6172).
+- **Why the names waited:** 4, 5 and 6 don't need them, and the faster compiles came first.
 
 `wf_opt_codegen_check` stays for [what B1 hasn't read to its end](#errors-and-refusals), and `wf_opt_codegen_rewind` for
 that and for a function that is refused in the last step.
@@ -529,5 +518,7 @@ reference, a lost `volatile`, a kind of state left out of the log.
 ## Left open
 
 - What the typed operations cost. Nothing of them is built.
-- `buster-wf-cc` also lets a function see some names that come after it (#6172). It has no log and must not get slower,
-  so it needs an answer of its own.
+- `buster-wf-cc` also lets a function see some names that come after it (#6172), if both are in the same tile. It has no
+  log and must not get slower, so it needs an answer of its own.
+- **Errors don't always come in the file's order.** One outside the functions hides an earlier one in a function, always
+  in `buster-wf-opt`, and in `buster-wf-cc` if both are in the same tile. The program is refused either way.

@@ -754,6 +754,21 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
 // 3. Opt Arena Allocation & Lifecycle (Opt-1.2)
 // ---------------------------------------------------------------------------
 
+// How many identifiers name_late takes. A vector more can be written behind them.
+#define BUSTER_WF_OPT_NAME_LATE 1024u
+
+static void wf_opt_take_late_names(WfOptUnitStore* s)
+{
+    uint8_t* const is = s->name_is;
+    const uint32_t* const late = s->name_late;
+    const uint32_t count = s->name_late_count;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        is[late[i]] = 1u;
+    }
+    s->name_late_count = 0u;
+}
+
 static inline size_t wf_opt_align_up(size_t off, size_t align)
 {
     return (off + (align - 1u)) & ~(align - 1u);
@@ -783,7 +798,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     s->fn_cap = BUSTER_WF_OPT_MAX_FNS;
     s->param_cap = BUSTER_WF_OPT_MAX_PARAMS;
     s->line_span_cap = BUSTER_WF_OPT_MAX_LINE_SPANS;
-    s->bind_log_cap = BUSTER_WF_OPT_MAX_BIND_LOG;
+    s->name_cap = BUSTER_WF_OPT_MAX_NAME_LOG;
     s->fallback_ref_cap = BUSTER_WF_OPT_MAX_FALLBACK_REFS;
     opt->type_cap = BUSTER_WF_OPT_MAX_TYPES;
     opt->type_hash_cap = BUSTER_WF_OPT_TYPE_HASH_INIT;
@@ -807,8 +822,14 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)s->param_cap * 3u * sizeof(uint32_t), 4096u);
     const size_t off_lines = off;
     off = wf_opt_align_up(off + (size_t)s->line_span_cap * sizeof(WfOptLineSpan), 4096u);
-    const size_t off_blog = off;
-    off = wf_opt_align_up(off + (size_t)s->bind_log_cap * sizeof(WfOptBindLog), 4096u);
+    const size_t off_nlog = off;
+    off = wf_opt_align_up(off + (size_t)s->name_cap * sizeof(WfOptNameLog), 4096u);
+    const size_t off_nis = off;
+    off = wf_opt_align_up(off + (size_t)BUSTER_WF_MAX_IDENTS + 1u, 4096u);
+    const size_t off_nlate = off;
+    off = wf_opt_align_up(off + (size_t)(BUSTER_WF_OPT_NAME_LATE + 16u) * sizeof(uint32_t), 4096u);
+    const size_t off_sfrom = off;
+    off = wf_opt_align_up(off + (size_t)BUSTER_WF_MAX_STRUCTS * sizeof(uint32_t), 4096u);
     const size_t off_frefs = off;
     off = wf_opt_align_up(off + (size_t)s->fallback_ref_cap * sizeof(uint32_t), 4096u);
     const size_t off_types = off;
@@ -864,7 +885,10 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         s->param_wf_tys = s->param_ids + s->param_cap;
         s->param_opt_tys = (WfOptTypeId*)(s->param_wf_tys + s->param_cap);
         s->line_spans = (WfOptLineSpan*)(base + off_lines);
-        s->bind_log = (WfOptBindLog*)(base + off_blog);
+        s->name_log = (WfOptNameLog*)(base + off_nlog);
+        s->name_is = base + off_nis;
+        s->name_late = (uint32_t*)(base + off_nlate);
+        s->name_fn = BUSTER_WF_OPT_NAMES_END;
         s->fallback_refs = (uint32_t*)(base + off_frefs);
         opt->types = (WfOptType*)(base + off_types);
         opt->type_hash = (uint32_t*)(base + off_thash);
@@ -874,6 +898,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->str_pool = (char*)(base + off_str);
         opt->ident_meta = (WfOptIdentMeta*)(base + off_imeta);
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
+        opt->struct_from = (uint32_t*)(base + off_sfrom);
         opt->field_meta = (WfOptFieldMeta*)(base + off_fmeta);
         opt->dirty_idents = (uint32_t*)(base + off_dident);
         opt->dirty_structs = (uint32_t*)(base + off_dstruct);
@@ -923,7 +948,7 @@ static inline uint32_t wf_opt_type_hash_val(const WfOptType* t)
 static inline void wf_opt_touch_ident(WfOptCtx* opt, uint32_t id)
 {
     const WfOptIdentMeta* const m = &opt->ident_meta[id];
-    if ((m->opt_ty | m->attr_idx | m->attr_flags | m->latest_bind_log) == 0u &&
+    if ((m->opt_ty | m->attr_idx | m->attr_flags | m->latest_name_log) == 0u &&
         opt->dirty_ident_count < opt->ident_meta_cap)
     {
         opt->dirty_idents[opt->dirty_ident_count++] = id;
@@ -1033,7 +1058,23 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->always_inline = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
-        s->bind_log_count = 0u;
+        s->name_count = 0u;
+        s->name_at = 0u;
+        s->name_fn = BUSTER_WF_OPT_NAMES_END;
+        s->name_mark = 0u;
+        s->name_own = 0u;
+        s->name_stored = 0u;
+        s->name_max = 0u;
+        s->name_top = 0u;
+        wf_opt_take_late_names(s);
+        memset(s->name_is, 0, (size_t)s->name_most + 1u);
+        s->name_most = 0u;
+        s->name_floor = 0u;
+        s->name_seen[0] = 0u;
+        s->name_seen[1] = 0u;
+        s->name_sid = 0u;
+        memset(opt->struct_from, 0, ((size_t)s->late_sid + 1u) * sizeof(uint32_t));
+        s->late_sid = 0u;
         s->fallback_ref_used = 0u;
         opt->type_count = 1u;
         opt->fn_sig_count = 1u;
@@ -1587,110 +1628,382 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
 }
 
 // ---------------------------------------------------------------------------
-// 5. Append-Only File-Scope Binding Journal (Opt-1.2 Shadowing / Redecl)
+// 5. The names of a function's definition
 // ---------------------------------------------------------------------------
 
-static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind)
+// Whether a stored function names identifier ID, or may. The lexer numbers names as they appear, a batch of tokens at a time, so a name that
+// is declared for the first time is mostly one of the last batches', of which each function's names are noted.
+static bool wf_opt_is_named(WfOptUnitStore* s, uint32_t id)
+{
+    if (id > s->name_floor && s->name_late_count != 0u)
+    {
+        wf_opt_take_late_names(s);
+    }
+    return id <= s->name_floor || s->name_is[id] != 0u;
+}
+
+// Keeps what identifier ID means now, which the next write to the tables changes, for the functions stored so far.
+BUSTER_WF_COLD
+static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && opt->capture_active && eng->undo_count == 0u && ident_id < opt->ident_meta_cap)
+    WfOptUnitStore* const s = &opt->store;
+    WfOptIdentMeta* const m = &opt->ident_meta[id];
+    if (m->latest_name_log > s->name_stored || !wf_opt_is_named(s, id))
     {
-        WfOptUnitStore* const s = &opt->store;
-        if (s->bind_log_count < s->bind_log_cap)
+        // The last function doesn't see what it means now, or none names it.
+    }
+    else if (s->name_count == s->name_cap)
+    {
+        wf_fail_cold(eng, "too many declarations change what an earlier function names");
+    }
+    else
+    {
+        wf_opt_touch_ident(opt, id);
+        s->name_log[s->name_count] = (WfOptNameLog){
+            .id = id,
+            .opt_ty = m->opt_ty,
+            .bind = eng->binds[id],
+            .tag = eng->tag_struct_id[id],
+            .ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
+            .proto = eng->fn_proto_idx[id],
+            .before = m->latest_name_log,
+        };
+        s->name_count += 1u;
+        s->name_at = s->name_count;
+        s->name_mark = s->name_count;
+        m->latest_name_log = s->name_count;
+    }
+}
+
+// Whether the binding B of a function declares it without a prototype, `int f();` or an old-style definition.
+static bool wf_opt_is_unprototyped(const WfEngine* eng, WfBind b)
+{
+    const uint32_t sig = wf_bind_fn_call_sig(b);
+    return sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
+}
+
+// The bits of A name's binding that are the end of the file's in every function: a function's linkage, whether an external definition is
+// needed, and where an object is.
+static uint64_t wf_opt_bind_kept(WfBind a, WfBind b)
+{
+    const uint32_t objects = 1u << WF_SYM_GLOBAL_DATA | 1u << WF_SYM_GLOBAL_RODATA | 1u << WF_SYM_GLOBAL_BSS | 1u << WF_SYM_TLS;
+    const uint32_t ka = wf_bind_sym_kind(a);
+    const uint32_t kb = wf_bind_sym_kind(b);
+    const bool are_objects = ka < 16u && kb < 16u && (objects >> ka & 1u) != 0u && (objects >> kb & 1u) != 0u;
+    return are_objects ? ~((uint64_t)BUSTER_WF_TY_MASK << 8) : ka == WF_SYM_FUNC && kb == WF_SYM_FUNC ? BUSTER_WF_FUNC_LINKAGE_MASK : 0u;
+}
+
+// The declarations of one function have compatible types (C17 6.7p4), so a later one changes nothing for calls that have had a prototype, and
+// one without a prototype changes nothing at all. A call before the first prototype has the default promotions.
+BUSTER_WF_COLD
+static void wf_opt_bind_changes_cold(WfEngine* eng, uint32_t id, WfBind val)
+{
+    const WfBind old = eng->binds[id];
+    const bool functions = wf_bind_sym_kind(old) == WF_SYM_FUNC && wf_bind_sym_kind(val) == WF_SYM_FUNC;
+    const bool same = functions ? wf_val_type(old) == wf_val_type(val) && (!wf_opt_is_unprototyped(eng, old) || wf_opt_is_unprototyped(eng, val))
+                                : ((old ^ val) & ~wf_opt_bind_kept(old, val)) == 0u;
+    if (!same)
+    {
+        wf_opt_log_name_cold(eng, id);
+    }
+}
+
+// Whether a declaration behind the place where the names are now changes identifier ID.
+static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id)
+{
+    return eng->opt != NULL && id < eng->opt->ident_meta_cap && eng->opt->ident_meta[id].latest_name_log > eng->opt->store.name_mark;
+}
+
+static inline bool wf_opt_name_is_stored(const WfEngine* eng, uint32_t id)
+{
+    return BUSTER_UNLIKELY(eng->opt != NULL && id <= eng->opt->store.name_max);
+}
+
+static inline void wf_opt_bind_changes(WfEngine* eng, uint32_t id, WfBind val)
+{
+    if (wf_opt_name_is_stored(eng, id))
+    {
+        wf_opt_bind_changes_cold(eng, id, val);
+    }
+}
+
+static inline void wf_opt_name_changes(WfEngine* eng, uint32_t id)
+{
+    if (wf_opt_name_is_stored(eng, id))
+    {
+        wf_opt_log_name_cold(eng, id);
+    }
+}
+
+// Prototype VAL, or none, takes the place of the one that is stored for ID as tokens.
+BUSTER_WF_COLD
+static void wf_opt_proto_changes_cold(WfEngine* eng, uint32_t id, uint16_t val)
+{
+    const uint16_t old = eng->fn_proto_idx[id];
+    const bool none = val != 0u && eng->lazy_protos[val].tok_len == 0u; // `int f();`
+    if (old != 0u ? eng->lazy_protos[old].tok_len == 0u && !none
+                  : val != 0u && (eng->binds[id] == 0u || (wf_opt_is_unprototyped(eng, eng->binds[id]) && !none)))
+    {
+        wf_opt_log_name_cold(eng, id);
+    }
+}
+
+static inline void wf_opt_proto_changes(WfEngine* eng, uint32_t id, uint16_t val)
+{
+    if (wf_opt_name_is_stored(eng, id))
+    {
+        wf_opt_proto_changes_cold(eng, id, val);
+    }
+}
+
+// Whether function ID's new signature, of NPARAMS parameters, can't take the place of its signature SIG, which a stored function may need:
+// one of them has no prototype.
+BUSTER_WF_COLD
+static bool wf_opt_keeps_sig(const WfEngine* eng, uint32_t id, uint32_t sig, uint32_t nparams, bool is_variadic)
+{
+    const bool stored = wf_opt_name_is_stored(eng, id) && sig != 0u && sig <= eng->fn_sig_count;
+    return stored && (eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig])) != (nparams == 0u && is_variadic);
+}
+
+// The body of struct SID, or of the one with this TAG, follows at file scope. A function that is stored already may know it only without one.
+static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t tag)
+{
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL && sid != 0u && (sid <= opt->store.name_sid || (tag != 0u && tag <= opt->store.name_max && wf_opt_is_named(&opt->store, tag))) &&
+        eng->local_scope_depth == 0u && eng->undo_count == 0u)
+    {
+        opt->struct_from[sid] = opt->store.fn_count;
+        opt->store.late_sid = sid > opt->store.late_sid ? sid : opt->store.late_sid;
+    }
+}
+
+// Whether the function that is being read comes before the body of struct SID, which the tables have.
+static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid)
+{
+    return eng->opt != NULL && eng->opt->struct_from[sid] > eng->opt->store.name_fn;
+}
+
+#if BUSTER_WF_OPT_CODEGEN
+BUSTER_WF_COLD static void wf_opt_forget_function_cold(uint32_t id);
+#else
+static inline void wf_opt_forget_function_cold(uint32_t id)
+{
+    BUSTER_UNUSED(id);
+}
+#endif
+
+// Exchanges entry E with the tables.
+BUSTER_WF_COLD
+static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
+{
+    WfOptIdentMeta* const m = &eng->opt->ident_meta[e->id];
+    const WfOptNameLog now = {
+        .id = e->id,
+        .opt_ty = m->opt_ty,
+        .bind = eng->binds[e->id],
+        .tag = eng->tag_struct_id[e->id],
+        .ex = (uint16_t)(eng->ident_ty_extra[e->id] & BUSTER_WF_IDENT_TY_MASK),
+        .proto = eng->fn_proto_idx[e->id],
+        .before = e->before,
+        .under = e->under,
+    };
+    const uint64_t kept = wf_opt_bind_kept(now.bind, e->bind);
+    m->opt_ty = e->opt_ty;
+    eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept);
+    eng->tag_struct_id[e->id] = e->tag;
+    eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_IDENT_TY_MASK) | e->ex);
+    eng->fn_proto_idx[e->id] = e->proto;
+    wf_opt_forget_function_cold(e->id);
+    *e = now;
+    eng->opt->stats.name_swaps += 1u;
+}
+
+// What tag ID, which isn't declared where the names are, stands for later, or 0. A struct's body and a prototype are kept as tokens and
+// parsed when something needs them, and `struct B* next;` in one of them declared the B that has its body later.
+BUSTER_WF_COLD
+static uint32_t wf_opt_later_tag_cold(WfEngine* eng, uint32_t id)
+{
+    uint32_t tag = 0u;
+    if (wf_opt_changes_later(eng, id))
+    {
+        tag = eng->opt->store.name_log[eng->opt->ident_meta[id].latest_name_log - 1u].tag;
+        tag = wf_tag_struct_sid_value(tag) != 0u ? tag : 0u;
+        eng->tag_struct_id[id] = tag;
+    }
+    return tag;
+}
+
+// Gives identifier ID the meaning that it has at name_mark, and no other one. It has few entries, which are exchanged from name_at on.
+BUSTER_WF_COLD
+static void wf_opt_own_name_cold(WfEngine* eng, uint32_t id)
+{
+    WfOptUnitStore* const s = &eng->opt->store;
+    const bool back = s->name_mark < s->name_at;
+    const uint32_t first = back ? s->name_mark : s->name_at;
+    const uint32_t last = back ? s->name_at : s->name_mark;
+    uint32_t next;
+    do
+    {
+        next = 0u;
+        for (uint32_t e = eng->opt->ident_meta[id].latest_name_log; e > first; e = s->name_log[e - 1u].before)
         {
-            wf_opt_touch_ident(opt, ident_id);
-            const uint32_t prev = opt->ident_meta[ident_id].latest_bind_log;
-            const uint32_t idx = s->bind_log_count++;
-            s->bind_log[idx] = (WfOptBindLog){
-                .ident_id = ident_id,
-                .opt_ty = opt->ident_meta[ident_id].opt_ty,
-                .attr_flags = opt->ident_meta[ident_id].attr_flags,
-                .prev_log_idx = prev,
-                .wf_bind = wf_bind,
-            };
-            opt->ident_meta[ident_id].latest_bind_log = idx + 1u;
+            next = e <= last && s->name_log[e - 1u].under == 0u && (next == 0u || !back) ? e : next;
+        }
+        if (next != 0u)
+        {
+            WfOptNameLog* const e = &s->name_log[next - 1u];
+            wf_opt_swap_name_cold(eng, e);
+            e->under = s->name_own != 0u ? s->name_own : BUSTER_WF_OPT_NAMES_END;
+            s->name_own = next;
+        }
+    } while (next != 0u);
+}
+
+// The same for the identifiers among the N tokens at KINDS and DATAS, if the tables aren't at name_mark. The function's own have it already,
+// and these are of a struct's body or a prototype that something in it needs.
+static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n)
+{
+    const WfOptUnitStore* const s = &eng->opt->store;
+    const uint32_t first = s->name_mark < s->name_at ? s->name_mark : s->name_at;
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    for (uint32_t i = 0u; i < n && s->name_mark != s->name_at; i += 16u)
+    {
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
+        const __mmask16 m = _mm_mask_cmpeq_epi8_mask(live, _mm_maskz_loadu_epi8(live, kinds + i), ident);
+        const __m512i id = _mm512_maskz_loadu_epi32(live, datas + i);
+        const __m512i latest = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), m, _mm512_slli_epi32(id, 1), &eng->opt->ident_meta[0].latest_name_log, 8);
+        for (uint32_t later = _mm512_mask_cmpgt_epu32_mask(m, latest, _mm512_set1_epi32((int)first)); later != 0u; later &= later - 1u)
+        {
+            wf_opt_own_name_cold(eng, datas[i + _tzcnt_u32(later)]);
+        }
+    }
+}
+_Static_assert(sizeof(WfOptIdentMeta) == 16u, "wf_opt_own_names scales an identifier by the size of its WfOptIdentMeta");
+
+BUSTER_WF_COLD
+static void wf_opt_set_names_cold(WfEngine* eng, uint32_t fi)
+{
+    WfOptUnitStore* const s = &eng->opt->store;
+    while (s->name_own != 0u)
+    {
+        WfOptNameLog* const e = &s->name_log[s->name_own - 1u];
+        wf_opt_swap_name_cold(eng, e);
+        s->name_own = e->under != BUSTER_WF_OPT_NAMES_END ? e->under : 0u;
+        e->under = 0u;
+    }
+    const WfOptFnDesc* const fn = fi != BUSTER_WF_OPT_NAMES_END ? &s->fns[fi] : NULL;
+    s->name_fn = fi;
+    s->name_mark = fn != NULL ? fn->name_mark : s->name_count;
+    const uint32_t distance = s->name_mark > s->name_at ? s->name_mark - s->name_at : s->name_at - s->name_mark;
+    if (fn != NULL && distance > fn->tok_count / BUSTER_WF_OPT_NAME_TOKENS)
+    {
+        wf_opt_own_name_cold(eng, fn->name_id);
+        wf_opt_own_names(eng, s->tok_kind + fn->tok_off, s->tok_data + fn->data_off, fn->tok_count);
+        if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
+        {
+            wf_opt_own_names(eng, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+    }
+    else
+    {
+        while (s->name_at > s->name_mark)
+        {
+            s->name_at -= 1u;
+            wf_opt_swap_name_cold(eng, &s->name_log[s->name_at]);
+        }
+        while (s->name_at < s->name_mark)
+        {
+            wf_opt_swap_name_cold(eng, &s->name_log[s->name_at]);
+            s->name_at += 1u;
         }
     }
 }
 
-// Rewrites the latest journal entry for an already-recorded file-scope binding (enum type finalization).
-static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfBind wf_bind)
+// Gives what function FI of the store names the meaning that it has where FI is defined, or for BUSTER_WF_OPT_NAMES_END every name the one at
+// the end of the file. Returns the function that the tables were for. If many entries lie between, only the ones of the names in FI's
+// tokens are exchanged, so that a function that goes into a distant caller costs no more than its own length. No block's names may be bound
+// (wf_opt_names_in_body).
+static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi)
 {
-    WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && opt->capture_active && ident_id < opt->ident_meta_cap)
+    const uint32_t was = eng->opt != NULL ? eng->opt->store.name_fn : BUSTER_WF_OPT_NAMES_END;
+    if (fi != was && eng->opt != NULL)
     {
-        WfOptUnitStore* const s = &opt->store;
-        const uint32_t cur = opt->ident_meta[ident_id].latest_bind_log;
-        if (cur != 0u && cur <= s->bind_log_count && s->bind_log[cur - 1u].ident_id == ident_id)
-        {
-            s->bind_log[cur - 1u].wf_bind = wf_bind;
-        }
-        else
-        {
-            wf_opt_bind_log_record(eng, ident_id, wf_bind);
-        }
+        wf_opt_set_names_cold(eng, fi);
     }
+    return was;
 }
 
-static inline void wf_opt_bind_log_update_meta(WfEngine* eng, uint32_t ident_id, WfOptTypeId opt_ty, uint32_t attr_flags, uint32_t attr_idx)
+// The same inside a function's body.
+BUSTER_WF_COLD
+static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
+{
+    const uint32_t saved_undo = eng->undo_count;
+    const uint32_t saved_tag_undo = eng->tag_undo_count;
+    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    const uint32_t was = wf_opt_names_for(eng, fi);
+    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    return was;
+}
+
+// Notes the identifiers among the N tokens at KINDS and DATAS, which a stored function has. The vectors there are aligned and may be read
+// to their end.
+static void wf_opt_note_idents(WfOptUnitStore* s, const uint8_t* kinds, const uint32_t* datas, uint32_t n)
+{
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i floor = _mm512_set1_epi32((int)s->name_floor);
+    __m512i top = _mm512_setzero_si512();
+    for (uint32_t from = 0u; from < n; from += BUSTER_WF_OPT_NAME_LATE / 2u)
+    {
+        const uint32_t end = n - from > BUSTER_WF_OPT_NAME_LATE / 2u ? from + BUSTER_WF_OPT_NAME_LATE / 2u : n;
+        if (s->name_late_count > BUSTER_WF_OPT_NAME_LATE / 2u)
+        {
+            wf_opt_take_late_names(s);
+        }
+        uint32_t* late = s->name_late + s->name_late_count;
+        for (uint32_t i = from; i < end; i += 16u)
+        {
+            const __m512i data = _mm512_loadu_si512((const void*)(datas + i));
+            const __mmask16 m = _mm_mask_cmpeq_epi8_mask((__mmask16)_bzhi_u32(0xffffu, end - i < 16u ? end - i : 16u), _mm_loadu_si128((const __m128i*)(const void*)(kinds + i)), ident);
+            const __mmask16 above = _mm512_mask_cmpgt_epu32_mask(m, data, floor);
+            top = _mm512_mask_max_epu32(top, m, top, data);
+            _mm512_storeu_si512((void*)late, _mm512_maskz_compress_epi32(above, data));
+            late += _mm_popcnt_u32(above);
+        }
+        s->name_late_count = (uint32_t)(late - s->name_late);
+    }
+    const uint32_t highest = _mm512_reduce_max_epu32(top);
+    s->name_top = highest > s->name_top ? highest : s->name_top;
+}
+
+// The last function in the store stands where the names are now, after its own is bound.
+static void wf_opt_store_names(WfEngine* eng)
+{
+    WfOptUnitStore* const s = &eng->opt->store;
+    s->name_max = s->name_top > s->name_max ? s->name_top : s->name_max;
+    s->name_sid = eng->struct_count;
+    s->name_stored = s->name_count;
+    s->fns[s->fn_count - 1u].name_mark = s->name_count;
+}
+
+// A declaration of ident_id gives it the optimizer's type OPT_TY and attributes.
+static inline void wf_opt_set_ident_meta(WfEngine* eng, uint32_t ident_id, WfOptTypeId opt_ty, uint32_t attr_flags, uint32_t attr_idx)
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->capture_active && ident_id < opt->ident_meta_cap)
     {
         wf_opt_touch_ident(opt, ident_id);
-        opt->ident_meta[ident_id].opt_ty = opt_ty;
-        opt->ident_meta[ident_id].attr_flags |= attr_flags;
-        if (attr_idx != 0u)
+        WfOptIdentMeta* const m = &opt->ident_meta[ident_id];
+        // Each declaration of a function makes a type of its own. wf_opt_bind_changes_cold says when that matters. The type of a name that
+        // isn't bound is no part of what it means.
+        if (m->opt_ty != opt_ty && eng->binds[ident_id] != 0u && wf_bind_sym_kind(eng->binds[ident_id]) != WF_SYM_FUNC)
         {
-            opt->ident_meta[ident_id].attr_idx = attr_idx;
+            wf_opt_name_changes(eng, ident_id);
         }
-        if (opt->capture_active && eng->undo_count == 0u)
-        {
-            WfOptUnitStore* const s = &opt->store;
-            const uint32_t cur = opt->ident_meta[ident_id].latest_bind_log;
-            if (cur != 0u && cur <= s->bind_log_count && s->bind_log[cur - 1u].ident_id == ident_id &&
-                s->bind_log[cur - 1u].wf_bind == eng->binds[ident_id])
-            {
-                s->bind_log[cur - 1u].opt_ty = opt_ty;
-                s->bind_log[cur - 1u].attr_flags |= attr_flags;
-            }
-            else if (s->bind_log_count < s->bind_log_cap)
-            {
-                const uint32_t idx = s->bind_log_count++;
-                s->bind_log[idx] = (WfOptBindLog){
-                    .ident_id = ident_id,
-                    .opt_ty = opt_ty,
-                    .attr_flags = opt->ident_meta[ident_id].attr_flags,
-                    .prev_log_idx = cur,
-                    .wf_bind = eng->binds[ident_id],
-                };
-                opt->ident_meta[ident_id].latest_bind_log = idx + 1u;
-            }
-        }
+        m->opt_ty = opt_ty;
+        m->attr_flags |= attr_flags;
+        m->attr_idx = attr_idx != 0u ? attr_idx : m->attr_idx;
     }
-}
-
-// Point-in-time O(1) lookup of an identifier's file-scope binding at a function's definition mark.
-BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
-static bool wf_opt_bind_lookup_at(const WfEngine* eng, uint32_t ident_id, uint32_t bind_log_mark, WfOptBindLog* out)
-{
-    bool found = false;
-    const WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && ident_id < opt->ident_meta_cap)
-    {
-        uint32_t cur = opt->ident_meta[ident_id].latest_bind_log;
-        const WfOptBindLog* const log = opt->store.bind_log;
-        while (cur != 0u && cur > bind_log_mark)
-        {
-            cur = log[cur - 1u].prev_log_idx;
-        }
-        if (cur != 0u)
-        {
-            *out = log[cur - 1u];
-            found = true;
-        }
-    }
-    return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -3928,7 +4241,7 @@ static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, ui
         const WfOptTypeId sty = wf_opt_intern_type(opt, st);
         opt->struct_meta[sid].opt_ty = sty;
         opt->struct_meta[sid].tbaa_class = opt->types[sty].tbaa_class;
-        wf_opt_bind_log_update_meta(eng, typedef_id, sty, 0u, 0u);
+        wf_opt_set_ident_meta(eng, typedef_id, sty, 0u, 0u);
     }
 }
 
@@ -4158,7 +4471,7 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                         if (name_id != 0u)
                         {
                             const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
-                            wf_opt_bind_log_update_meta(eng, name_id, fty, sp.attr.flags, aidx);
+                            wf_opt_set_ident_meta(eng, name_id, fty, sp.attr.flags, aidx);
                         }
                         fast_done = true;
                     }
@@ -4174,7 +4487,7 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                                 const WfOptTypeId full_ty =
                                     wf_opt_make_func(opt, fty, pl.tys, pl.nparams, pl.is_variadic, pl.is_kr);
                                 const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
-                                wf_opt_bind_log_update_meta(eng, name_id, full_ty, sp.attr.flags, aidx);
+                                wf_opt_set_ident_meta(eng, name_id, full_ty, sp.attr.flags, aidx);
                             }
                             fast_done = true;
                         }
@@ -4253,7 +4566,7 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                     if (dp.ok && dp.name_id != 0u)
                     {
                         const uint32_t aidx = wf_opt_record_attr(opt, &dp.attr);
-                        wf_opt_bind_log_update_meta(eng, dp.name_id, dp.full_ty, dp.attr.flags, aidx);
+                        wf_opt_set_ident_meta(eng, dp.name_id, dp.full_ty, dp.attr.flags, aidx);
                     }
                     if (item_end >= decl_end || kinds[item_end] != WF_TOK_COMMA)
                     {
@@ -4342,7 +4655,7 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uin
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
-// definition-time pragma/FP state, and O(1) bind_log_mark.
+// definition-time pragma/FP state, and the place of its names in the log.
 static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
@@ -4396,7 +4709,7 @@ static bool wf_opt_capture_fn_cold(
                 attr.flags |= BUSTER_WF_OPT_ATTR_USED;
             }
             const uint32_t aidx = wf_opt_record_attr(opt, &attr);
-            wf_opt_bind_log_update_meta(eng, name_id, opt_fn_ty != 0u ? opt_fn_ty : opt_ret, attr.flags, aidx);
+            wf_opt_set_ident_meta(eng, name_id, opt_fn_ty != 0u ? opt_fn_ty : opt_ret, attr.flags, aidx);
             // By this declaration or one before.
             s->always_inline = s->always_inline || (wf_decl_always_inline_bit(eng) | (eng->binds[name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) != 0u;
 
@@ -4525,7 +4838,7 @@ static bool wf_opt_capture_fn_cold(
                 // Earlier declarations count too: `static int f(int) __attribute__((noinline));`.
                 .attr_flags = attr.flags | (name_id < opt->ident_meta_cap ? opt->ident_meta[name_id].attr_flags : 0u),
                 .attr_idx = aidx,
-                .bind_log_mark = s->bind_log_count,
+                .name_mark = s->name_count,
                 .fallback_ref_off = 0u,
                 .fallback_ref_count = 0u,
                 .flags = flags,
@@ -4544,6 +4857,19 @@ static bool wf_opt_capture_fn_cold(
             opt->stats.captured_body_toks += tok_count;
             opt->stats.captured_params += params_lazy ? 0u : nparams;
             opt->stats.captured_line_spans += ls_cnt;
+            if (eng->ident_count != s->name_seen[0])
+            {
+                s->name_floor = s->name_seen[1];
+                s->name_seen[1] = s->name_seen[0];
+                s->name_seen[0] = eng->ident_count;
+            }
+            s->name_top = 0u;
+            wf_opt_note_idents(s, s->tok_kind + toff, s->tok_data + doff, tok_count);
+            if (params_lazy)
+            {
+                wf_opt_note_idents(s, eng->lazy_tok_k + poff, eng->lazy_tok_d + poff, stored_nparams);
+            }
+            s->name_most = s->name_top > s->name_most ? s->name_top : s->name_most;
             ok = true;
         }
         else
@@ -4619,7 +4945,8 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
 typedef struct WfOptCodegen WfOptCodegen;
 static WfOptCodegen wf_opt_cg;
 static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
-static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn);
 static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
 static void wf_opt_codegen_end(WfOptCodegen* cg);
 #endif
@@ -4735,6 +5062,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
 static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
 {
     WfOptCtx* const opt = eng->opt;
+    (void)wf_opt_names_for(eng, fn->fn_index);
     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
     const char* incompat_reason = NULL;
     const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
@@ -4812,6 +5140,8 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
     {
         opt->unit_finished = true;
         WfOptUnitStore* const s = &opt->store;
+        s->name_max = 0u; // nothing is declared any more
+        s->name_sid = 0u;
         WfTile* const tile = eng->tile;
         uint8_t* const own_kind = tile->kind;
         uint32_t* const own_data = tile->data;
@@ -4846,6 +5176,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             }
 
             // Pass 2: Mark alias targets and `used`-declared deferred functions.
+            (void)wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
             for (uint32_t ai = 0u; ai < eng->sym_alias_count && !eng->failed; ai += 1u)
             {
                 const uint32_t tid = eng->sym_aliases[ai].target_id;
@@ -4887,10 +5218,17 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             }
             for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
             {
-                const WfOptFnDesc* const fn = &s->fns[fi];
-                if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE)) ==
-                        (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE) &&
-                    wf_bind_fn_needs_extdef(eng->binds[fn->name_id]) && eng->ident_sym_idx[fn->name_id] == 0u)
+                WfOptFnDesc* const fn = &s->fns[fi];
+                if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE)) !=
+                    (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE))
+                {
+                    // It has code of its own, or gets it when something refers to it.
+                }
+                else if (!wf_bind_fn_needs_extdef(eng->binds[fn->name_id]))
+                {
+                    fn->flags |= BUSTER_WF_OPT_FN_NO_EXTDEF;
+                }
+                else if (eng->ident_sym_idx[fn->name_id] == 0u)
                 {
                     wf_name_deferred_fn_cold(eng, fn->name_id);
                 }
@@ -4914,8 +5252,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     {
                         continue;
                     }
-                    if ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u &&
-                        !wf_bind_fn_needs_extdef(eng->binds[fn->name_id]))
+                    if ((fn->flags & BUSTER_WF_OPT_FN_NO_EXTDEF) != 0u)
                     {
                         continue;
                     }
@@ -4926,14 +5263,17 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                         wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
                     }
 #if BUSTER_WF_OPT_CODEGEN
-                    else if (rest && sid == 0u && wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data))
+                    else if (rest && sid == 0u && wf_opt_codegen_is_left(&wf_opt_cg, fn))
                     {
                         progress = true;
+                        (void)wf_opt_names_for(eng, fi);
+                        wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data);
                     }
 #endif
                 }
             }
             eng->emitting_deferred = false;
+            (void)wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
             tile->kind = own_kind;
             tile->data = own_data;
 #if BUSTER_WF_OPT_CODEGEN
@@ -4942,7 +5282,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         }
 
         // Finalize capture telemetry stats (Opt-1.2).
-        opt->stats.bind_log_entries = s->bind_log_count;
+        opt->stats.name_log_entries = s->name_count;
         opt->stats.type_count = opt->type_count > 0u ? (opt->type_count - 1u) : 0u;
         opt->stats.fn_sig_count = opt->fn_sig_count > 0u ? (opt->fn_sig_count - 1u) : 0u;
         opt->stats.attr_count = opt->attr_count > 0u ? (opt->attr_count - 1u) : 0u;
@@ -4952,7 +5292,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             (uint64_t)s->fn_count * sizeof(WfOptFnDesc) +
             (uint64_t)s->param_used * 3u * sizeof(uint32_t) +
             (uint64_t)s->line_span_used * sizeof(WfOptLineSpan) +
-            (uint64_t)s->bind_log_count * sizeof(WfOptBindLog) +
+            (uint64_t)s->name_count * sizeof(WfOptNameLog) +
             (uint64_t)s->fallback_ref_used * sizeof(uint32_t) +
             (uint64_t)opt->type_count * sizeof(WfOptType) +
             (uint64_t)opt->fn_sig_count * sizeof(WfOptFnSig) +
@@ -4987,10 +5327,10 @@ static void wf_opt_report_stats_cold(const WfEngine* eng, FILE* out)
     {
         const WfOptCaptureStats* const st = &opt->stats;
         fprintf(out,
-                "wf_opt_capture: fns=%u deferred=%u body_toks=%u params=%u line_spans=%u bind_log=%u "
+                "wf_opt_capture: fns=%u deferred=%u body_toks=%u params=%u line_spans=%u name_log=%u name_swaps=%llu "
                 "types=%u fn_sigs=%u attrs=%u fallback_fns=%u fallback_refs=%u tok_bytes=%llu total_bytes=%llu\n",
                 st->captured_fns, st->captured_deferred_fns, st->captured_body_toks, st->captured_params,
-                st->captured_line_spans, st->bind_log_entries, st->type_count, st->fn_sig_count,
+                st->captured_line_spans, st->name_log_entries, (unsigned long long)st->name_swaps, st->type_count, st->fn_sig_count,
                 st->attr_count, st->fallback_fns, st->fallback_refs_total,
                 (unsigned long long)st->tok_bytes_used, (unsigned long long)st->capture_total_bytes);
     }

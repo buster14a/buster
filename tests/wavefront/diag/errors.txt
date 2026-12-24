@@ -236,6 +236,25 @@ array_string_incremented|unexpected '++' after '"..."'||int f(void) { char s[] =
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }
 array_of_void_element|a void expression cannot be used as a value||union U { double v; void e[2]; }; double f(union U* u, int i) { return u->e[i]; }
 declaration_of_known_function_with_value|a function's parameter has no known type|cc accepts, #5564|int g(int, int); int f(int x) { long g(x, 8); return 0; }
+# What needs the members or the size of a struct or union that has no body yet.
+incomplete_member|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(struct T* p) { return p->a; }
+incomplete_member_dot|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(struct T* p) { return (*p).a; }
+incomplete_union_member|a member of an incomplete struct or union|cc accepts, #5564|union T; void f(union T* p) { p->a = 1; }
+incomplete_member_address|a member of an incomplete struct or union|cc accepts, #5564|struct T; int* f(struct T* p) { return &p->a; }
+incomplete_member_of_object|a member of an incomplete struct or union|cc accepts, #5564|struct T; extern struct T t; int f(void) { return t.a; }
+incomplete_offsetof|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(void) { return __builtin_offsetof(struct T, a); }
+incomplete_copy|an incomplete struct or union has no value|cc accepts, #5564|struct T; void f(struct T* p, struct T* q) { *p = *q; }
+incomplete_returned|an incomplete struct or union has no value|cc accepts, #5564|struct T; struct T f(struct T* p) { return *p; }
+incomplete_argument|an incomplete struct or union has no value|cc accepts, #5564|struct T; void g(int, ...); void f(struct T* p) { g(1, *p); }
+incomplete_step|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p, int n) { return p + n; }
+incomplete_step_back|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { p -= 1; return p; }
+incomplete_increment|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { return p++; }
+incomplete_element|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { return &p[1]; }
+incomplete_difference|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; long f(struct T* p, struct T* q) { return p - q; }
+incomplete_sizeof_deref|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return sizeof *p; }
+incomplete_sizeof_element|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return sizeof p[0]; }
+incomplete_alignof_deref|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return _Alignof(*p); }
+incomplete_behind_inner_type|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(struct T* p) { struct T { int a; }; return p->a; }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-wf-opt has -O0's code for them.
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
