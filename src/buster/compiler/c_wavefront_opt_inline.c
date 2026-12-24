@@ -2057,31 +2057,28 @@ static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id)
     return fi != UINT32_MAX && (mc->inl.fns[fi].state != WF_INL_CALLED || (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u);
 }
 
-static void wf_inl_no_check(void* data, uint32_t fi)
+static void wf_inl_read_only(void* data, const uint32_t* fns, uint32_t at)
 {
-    BUSTER_UNUSED(data);
-    BUSTER_UNUSED(fi);
+    wf_inl_lower((WfB1ModuleCtx*)data, fns[at]);
 }
 
-// A function whose callees are being lowered before it.
+// How far the callees of a function are lowered before it.
 typedef struct WfInlStep WfInlStep;
 struct WfInlStep
 {
-    uint32_t fn;
     uint32_t at;  // the call, or the token, that comes next
     bool through; // a callee calls through a pointer
     bool names;   // the tokens are looked through, for names without a call
     WfInlRoom room;
 };
 
-// Adds what a call of function FI may bring to the room of STEP. The bodies that its calls through a pointer take are mostly small, and one that
-// needs more has another try with eight times the room.
-static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlStep* step)
+// Adds what a call of function FI may bring to the ROOM of function CALLER. The bodies that its calls through a pointer take are mostly small,
+// and one that needs more has another try with eight times the room.
+static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t caller, uint32_t fi, WfInlRoom* room)
 {
-    WfInlRoom* const room = &step->room;
     const WfInlFn* const f = &mc->inl.fns[fi];
     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
-    if (f->state == WF_INL_TAKEN && (always || room->ordinary <= wf_inl_most(mc->eng->opt->store.fns[step->fn].tok_count)))
+    if (f->state == WF_INL_TAKEN && (always || room->ordinary <= wf_inl_most(mc->eng->opt->store.fns[caller].tok_count)))
     {
         const WfOptFunc* const g = &mc->mod->funcs[f->func];
         room->insts += g->inst_count + 32u + f->through * 16u;
@@ -2092,19 +2089,22 @@ static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlSt
     }
 }
 
-// Lowers function ROOT if it hasn't been, after every function that may go into it, each one's callees first. CHECK is called
-// for each of them before. A function that is only named may go into it as well, where a callee calls through a pointer.
-static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, void* data)
+// Lowers function ROOT with LOWER if it hasn't been, after every function that may go into it, each one's callees first. A function that
+// is only named may go into it as well, where a callee calls through a pointer.
+static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, void* data)
 {
     WfInline* const inl = &mc->inl;
+    uint32_t fns[BUSTER_WF_INL_DEPTH]; // each goes into the one before it
     WfInlStep steps[BUSTER_WF_INL_DEPTH];
     uint32_t depth = inl->fns[root].state == WF_INL_NEW ? 1u : 0u;
-    steps[0] = (WfInlStep){ .fn = root };
+    fns[0] = root;
+    steps[0] = (WfInlStep){ 0 };
     inl->fns[root].state = depth != 0u ? WF_INL_OPEN : inl->fns[root].state;
     while (depth != 0u && !mc->eng->failed)
     {
+        const uint32_t fn = fns[depth - 1u];
         WfInlStep* const step = &steps[depth - 1u];
-        const uint32_t callee = step->names ? wf_inl_next_name(mc, step->fn, &step->at) : wf_inl_next_call(inl, step->fn, &step->at);
+        const uint32_t callee = step->names ? wf_inl_next_name(mc, fn, &step->at) : wf_inl_next_call(inl, fn, &step->at);
         if (callee == UINT32_MAX && step->through && !step->names)
         {
             step->names = true;
@@ -2114,24 +2114,24 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, 
         {
             depth -= 1u;
             inl->needs = step->room;
-            wf_inl_lower(mc, step->fn);
+            lower(data, fns, depth);
             inl->needs = (WfInlRoom){ 0 };
             if (depth != 0u && !steps[depth - 1u].names)
             {
-                wf_inl_add_room(mc, step->fn, &steps[depth - 1u]);
-                steps[depth - 1u].through = steps[depth - 1u].through || inl->fns[step->fn].through != 0u;
+                wf_inl_add_room(mc, fns[depth - 1u], fn, &steps[depth - 1u].room);
+                steps[depth - 1u].through = steps[depth - 1u].through || inl->fns[fn].through != 0u;
             }
         }
         else if (inl->fns[callee].state == WF_INL_NEW && depth < BUSTER_WF_INL_DEPTH)
         {
             inl->fns[callee].state = WF_INL_OPEN;
-            check(data, callee);
-            steps[depth] = (WfInlStep){ .fn = callee };
+            fns[depth] = callee;
+            steps[depth] = (WfInlStep){ 0 };
             depth += 1u;
         }
         else if (!step->names)
         {
-            wf_inl_add_room(mc, callee, step);
+            wf_inl_add_room(mc, fn, callee, &step->room);
             step->through = step->through || (inl->fns[callee].state == WF_INL_TAKEN && inl->fns[callee].through != 0u);
         }
     }

@@ -229,13 +229,13 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -no-pie -lm
 clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
-clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
 
-The first two lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
-for each driver, the C++ one ([guide](cxx.md)) included ([#5964](https://github.com/buster14a/buster/issues/5964)). `wf_gates`, `tools/ci/build-benchmarks.c` and
+The first three lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
+for each driver, the C++ one ([guide](cxx.md)) included ([#5964](https://github.com/buster14a/buster/issues/5964), [#5965](https://github.com/buster14a/buster/issues/5965)). `wf_gates`, `wf_bench --sweep`, `same-code`, `tools/ci/build-benchmarks.c` and
 CI's analyzer job read that file, so change a flag there and copy it here: the selector's self-test
 (`tools/ci/changes.c`) fails when the two differ. To compare a flag change by hand, build each tree with its own list.
 
@@ -250,9 +250,14 @@ CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
 it runs none of them (`tools/ci/wavefront-build.c`). It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([the speed guide](wavefront-throughput.md#start-up-a-compile-ends-before-glibc-starts-4961)),
-and its analysis covers `wf_cc.c` and `wf_driver.c` with their lists' compile flags (#5465). The engine builds with
-`-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
-does not assume the trampoline clobbers nothing (#5746).
+and its analysis covers `wf_cc.c` and `wf_driver.c` with their lists' compile flags (#5465). The `-O0` drivers
+(`buster-wf`, `buster-wf-cc`, `buster-wf-cxx`) build with `-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the
+naked start trampoline through a volatile pointer so IPRA does not assume the trampoline clobbers nothing (#5746).
+Timed per driver on the 9700X (#5965, [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-enable-ipra-5965-2026-12-24)),
+`-enable-ipra` speeds up `buster-wf-cc` by 0.43% across seven corpora (0.9939–0.9986, fewer user cycles on all seven),
+while on `buster-wf-opt --wf-opt -O2` it gains nothing (1.0009 mean across 12 cells, Lua 1.0029, musl slower at all
+three placements, +0.12% to +1.13% user cycles and +0.43% to +0.64% branch misses at `p0`), so `buster-wf-opt` builds
+without `-enable-ipra`.
 `-fno-pie`: the drivers are linked at a fixed address, and clang compiles for any address by default. With it a table's
 address is part of the load that reads it, not an instruction and a register of its own: 1.1 to 1.3% fewer instructions
 and 0.4% less time on average over seven corpora (#5820). A dynamically linked driver also needs `-no-pie` at its link.
@@ -260,8 +265,7 @@ The four `-mllvm` options after `-enable-ipra` turn more small branches into str
 folding thresholds), order blocks by the ext-TSP model and inline less: 0.3 to 0.6% less time on average over
 the seven corpora, with the same objects (#5819). They are hidden LLVM options, so re-time them when the pinned clang
 changes: a removed one fails the build, but one whose meaning changes fails nothing.
-`buster-wf-opt` keeps its flags without them: with `--wf-opt -O2` they gained nothing on `sqlite3.c` and Lua and cost
-0.4 to 0.7% on musl.
+`buster-wf-opt` keeps its flags without those four or `-enable-ipra` (#5819, #5965).
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([the timing guide](wavefront-timing.md#data-movement-by-stage-and-buffer-wf_memtrace-5687)). It also builds `wf_bench` and runs its
 `--self-test` (#5936), which needs no `perf`, AVX-512 or pinned CPU.

@@ -370,9 +370,10 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
-**Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
-function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
-where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
+**Each function is read once** ([one front end](../wavefront-one-front-end.md)). B1 checks it while it builds the IR. Where
+it finds an error, `-O0`'s copy of the reader reads the function again and words it. If that copy finds none, it makes the
+function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
+that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and

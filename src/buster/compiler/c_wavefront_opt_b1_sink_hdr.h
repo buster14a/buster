@@ -96,8 +96,7 @@ struct WfB1SinkSwitchRec
     uint32_t case_head;
     uint32_t case_count;
     uint32_t bb_end;
-    uint8_t cond_ir_ty;
-    uint8_t pad0[3];
+    uint32_t cond_ty; // the controlling expression's, promoted
 };
 
 typedef struct WfB1SinkCaseNode WfB1SinkCaseNode;

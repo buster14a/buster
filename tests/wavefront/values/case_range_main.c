@@ -10,6 +10,8 @@ int cr_uint(unsigned);
 int cr_long(long);
 int cr_ulong(unsigned long);
 int cr_uchar(unsigned char);
+int cr_converted(int);
+int cr_converted_long(unsigned long);
 int cr_schar(signed char);
 int cr_large(int);
 int cr_nested(int, int);
@@ -52,6 +54,14 @@ int main(void)
     for (unsigned i = 0; i < sizeof ulg / sizeof ulg[0]; i += 1)
     {
         printf("ulong %lu %d\n", ulg[i], cr_ulong(ulg[i]));
+    }
+    const int wv[] = { -9, -8, -7, -6, -5, -3, -2, -1, 0, 1, 2, 4, 5, 6, 7, 8 };
+    static const unsigned long wlv[] = { 4UL, 5UL, 7UL, 8UL, 0x7ffffffffffffffdUL, 0x7ffffffffffffffeUL, 0x8000000000000000UL, 0xfffffffffffffffeUL,
+                                         0xffffffffffffffffUL };
+    probes_int("converted", cr_converted, wv, sizeof wv / sizeof wv[0]);
+    for (unsigned i = 0; i < sizeof wlv / sizeof wlv[0]; i += 1)
+    {
+        printf("converted long %lu %d\n", wlv[i], cr_converted_long(wlv[i]));
     }
     const int chv[] = { 249, 250, 253, 254, 255 };
     for (unsigned i = 0; i < sizeof chv / sizeof chv[0]; i += 1)
