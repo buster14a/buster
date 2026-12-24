@@ -12,6 +12,7 @@
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
 // address as a name and an offset), what the program printed in a matrix that runs, or `broken: ...`. CLANG links those.
+// A matrix's programs can have a common rest, a file beside EXPECTED that CLANG compiles, whatever the driver.
 // `5` is a number of four bytes, `5 (8 bytes)` one of eight. Every program runs twice: it can have crashed (`ends: ...`), or
 // not have answered the same (`unsteady`).
 // Where the right answer is a refusal, a driver that accepts the unit answers `accepted`: its value would mean nothing.
@@ -30,14 +31,16 @@
 // that fits decides.
 //
 // Layout: cells (SemaCell, sema_expand); text and files; one object (SemaObject, sema_find_s, sema_answer); one cell (sema_compile,
-// sema_run_program, sema_run_once); all cells (sema_run); the files (sema_load, sema_load_picks, sema_write_lines); the judge
+// sema_run_program, sema_run_once); all cells (sema_compile_rests, sema_run); the files (sema_load, sema_load_picks, sema_write_lines); the judge
 // (sema_outcome); the modes; main.
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,12 +48,15 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "wf_sema_cells.c"
 
-#define BUSTER_SEMA_ANSWER_BYTES 224u
+#define BUSTER_SEMA_ANSWER_BYTES 768u
 #define BUSTER_SEMA_UNIT_BYTES 16384u
 #define BUSTER_SEMA_PATH_BYTES 4096u
 #define BUSTER_SEMA_MAX_JOBS 64u
@@ -566,30 +572,88 @@ struct SemaDriver
     const char* path;
     const char* arguments[BUSTER_SEMA_MAX_ARGUMENTS];
     uint32_t argument_count;
-    const char* linker;       // clang, which links the cells that run
-    const char* link_argument; // what their link needs beside the object, or NULL
+    const char* linker;        // clang, which links the cells that run
+    const char* link_argument; // the sanitizer that their link needs, or NULL
+    const char* expected;      // EXPECTED's path, or NULL: the files with the rest of a matrix's programs stand beside it
 };
 
-// Runs argv with its output in log, for at most `seconds`. Its wait status, or -1.
-static int sema_spawn(const char* const* argv, const char* log, uint32_t seconds)
+// The directory that holds a driver's EXPECTED.
+static void sema_directory(const SemaDriver* driver, char dst[static BUSTER_SEMA_PATH_BYTES])
+{
+    const char* const path = driver->expected != NULL ? driver->expected : "";
+    const char* const slash = strrchr(path, '/');
+    snprintf(dst, BUSTER_SEMA_PATH_BYTES, "%.*s", slash != NULL ? (int)(slash - path) : 1, slash != NULL ? path : ".");
+}
+
+static int64_t sema_milliseconds(void)
+{
+    struct timespec now = { 0 };
+    (void)clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// Waits for the process for at most LIMIT milliseconds, then ends it with SIGALRM, and after as long again with SIGKILL. PIDFD is
+// readable once the process has ended; without one (-1) this looks every millisecond. A signal only makes it look again: the
+// deadline stays. The wait status, or -1.
+static int sema_wait(pid_t pid, int pidfd, uint32_t limit)
+{
+    static const int endings[] = {
+        SIGALRM,
+        SIGKILL,
+    };
+    int status = -1;
+    int64_t deadline = sema_milliseconds() + limit;
+    uint32_t sent = 0u;
+    pid_t got = waitpid(pid, &status, WNOHANG);
+    while (got == 0 || (got < 0 && errno == EINTR))
+    {
+        const int64_t left = deadline - sema_milliseconds();
+        if (left <= 0 && sent < BUSTER_SEMA_COUNT(endings))
+        {
+            (void)kill(pid, endings[sent]);
+            sent += 1u;
+            deadline += limit;
+        }
+        else
+        {
+            struct pollfd ended = {
+                .fd = pidfd,
+                .events = POLLIN,
+            };
+            (void)poll(&ended, pidfd >= 0 ? 1u : 0u, pidfd >= 0 && left > 0 ? (int)left : 1);
+        }
+        got = waitpid(pid, &status, WNOHANG);
+    }
+    return got == pid ? status : -1;
+}
+
+// Runs argv with its output in log, for at most LIMIT milliseconds. Its wait status, or -1. A fork would copy the page tables of
+// all the lists for each of these 50,000 processes; posix_spawn doesn't.
+static int sema_spawn_by(const char* const* argv, const char* log, uint32_t limit, bool with_pidfd)
 {
     int status = -1;
-    const pid_t pid = fork();
-    if (pid == 0)
+    pid_t pid = -1;
+    posix_spawn_file_actions_t files;
+    if (posix_spawn_file_actions_init(&files) == 0)
     {
-        const int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0 && dup2(fd, 1) == 1 && dup2(fd, 2) == 2)
+        const bool ready = posix_spawn_file_actions_addopen(&files, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 && posix_spawn_file_actions_adddup2(&files, 1, 2) == 0;
+        if (ready && posix_spawnp(&pid, argv[0], &files, NULL, (char* const*)argv, environ) == 0)
         {
-            // The alarm outlives the exec, so a program that hangs is killed.
-            (void)alarm(seconds);
-            execvp(argv[0], (char* const*)argv);
+            const int pidfd = with_pidfd ? (int)syscall(SYS_pidfd_open, pid, 0u) : -1;
+            status = sema_wait(pid, pidfd, limit);
+            if (pidfd >= 0)
+            {
+                (void)close(pidfd);
+            }
         }
-        _exit(127);
-    }
-    while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
-    {
+        (void)posix_spawn_file_actions_destroy(&files);
     }
     return status;
+}
+
+static int sema_spawn(const char* const* argv, const char* log, uint32_t seconds)
+{
+    return sema_spawn_by(argv, log, seconds * 1000u, true);
 }
 
 // Runs a program: the line it prints, or how it ended.
@@ -619,21 +683,26 @@ static void sema_run_once(const char* const* run, const char* log, SemaText* out
     free(text);
 }
 
-// Links the object and runs it twice, the second time with a larger environment and so with its stack in another place. A
-// program that doesn't answer the same prints an address or what was left in memory, and is right by luck at best: the
-// answer is `unsteady`. That holds for a driver's programs and for the reference compilers'.
-static void sema_run_program(const SemaDriver* driver, const char* object, const char* program, const char* log, SemaText* out)
+// Links the object, with the matrix's rest if it has one, and runs it twice, the second time with a larger environment and so
+// with its stack in another place. A program that doesn't answer the same prints an address or what was left in memory, and is
+// right by luck at best: the answer is `unsteady`. That holds for a driver's programs and for the reference compilers'.
+static void sema_run_program(const SemaDriver* driver, const char* object, const char* rest, const char* program, const char* log, SemaText* out)
 {
-    const char* const link[] = {
+    const char* link[10] = {
         driver->linker,
         "-w",
         "-no-pie",
         object,
         "-o",
         program,
-        driver->link_argument,
-        NULL,
     };
+    uint32_t links = 6u;
+    if (rest != NULL)
+    {
+        link[links++] = rest;
+        link[links++] = "-latomic";
+    }
+    link[links] = driver->link_argument;
     const char* const run[] = {
         "env",
         "-u",
@@ -664,10 +733,19 @@ static void sema_run_program(const SemaDriver* driver, const char* object, const
     }
 }
 
-// Compiles text with the driver in dir, whose files are named after job, and stores its answer. `right` is the right one,
-// or NULL while it isn't known.
-static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job, const char* text, bool runs, const char* right, SemaText* out)
+// The object of a matrix's rest in dir.
+static void sema_rest_object(const char* dir, const char* rest, char dst[static BUSTER_SEMA_PATH_BYTES])
 {
+    snprintf(dst, BUSTER_SEMA_PATH_BYTES, "%s/%s.o", dir, rest);
+}
+
+// Compiles text with the driver in dir, whose files are named after job, and stores its answer. `right` is the right one,
+// or NULL while it isn't known. REST is the matrix's.
+static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job, const char* text, bool runs, const char* rest, const char* right, SemaText* out)
+{
+    char directory[BUSTER_SEMA_PATH_BYTES];
+    char include[BUSTER_SEMA_PATH_BYTES + 2u];
+    char rest_object[BUSTER_SEMA_PATH_BYTES];
     char unit[BUSTER_SEMA_PATH_BYTES];
     char object[BUSTER_SEMA_PATH_BYTES];
     char log[BUSTER_SEMA_PATH_BYTES];
@@ -681,7 +759,7 @@ static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job
     const size_t n = strlen(text);
     const bool written = file != NULL && fwrite(text, 1u, n, file) == n;
     const bool closed = file != NULL && fclose(file) == 0;
-    const char* argv[BUSTER_SEMA_MAX_ARGUMENTS + 8u] = { driver->path };
+    const char* argv[BUSTER_SEMA_MAX_ARGUMENTS + 9u] = { driver->path };
     uint32_t argc = 1u;
     for (uint32_t i = 0u; i < driver->argument_count; i += 1u)
     {
@@ -693,6 +771,13 @@ static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job
     argv[argc++] = unit;
     argv[argc++] = "-o";
     argv[argc++] = object;
+    if (rest != NULL)
+    {
+        sema_directory(driver, directory);
+        snprintf(include, sizeof(include), "-I%s", directory);
+        argv[argc++] = include;
+        sema_rest_object(dir, rest, rest_object);
+    }
     const int status = written && closed ? sema_spawn(argv, log, BUSTER_SEMA_TIMEOUT_SECONDS) : -1;
     struct stat st;
     const bool message = stat(log, &st) == 0 && st.st_size > 0;
@@ -704,7 +789,7 @@ static void sema_compile(const SemaDriver* driver, const char* dir, uint32_t job
     }
     else if (status == 0 && bytes != NULL && runs)
     {
-        sema_run_program(driver, object, program, log, out);
+        sema_run_program(driver, object, rest != NULL ? rest_object : NULL, program, log, out);
     }
     else if (status == 0 && bytes != NULL)
     {
@@ -740,6 +825,63 @@ static void sema_remove_files(const char* dir, uint32_t job)
     }
 }
 
+// Compiles in dir what the matrices' programs have in common, with the sanitizer that their link has.
+static bool sema_compile_rests(const SemaDriver* driver, const char* dir)
+{
+    char directory[BUSTER_SEMA_PATH_BYTES];
+    char log[BUSTER_SEMA_PATH_BYTES];
+    bool ok = true;
+    sema_directory(driver, directory);
+    snprintf(log, sizeof(log), "%s/rest.txt", dir);
+    for (uint32_t i = 0u; i < BUSTER_SEMA_MATRICES && ok; i += 1u)
+    {
+        const char* const rest = sema_matrices[i].rest;
+        if (rest != NULL)
+        {
+            char source[2u * BUSTER_SEMA_PATH_BYTES];
+            char object[BUSTER_SEMA_PATH_BYTES];
+            snprintf(source, sizeof(source), "%s/%s", directory, rest);
+            sema_rest_object(dir, rest, object);
+            const char* const argv[] = {
+                driver->linker,
+                "-w",
+                "-std=gnu17",
+                "-O1",
+                "-c",
+                source,
+                "-o",
+                object,
+                driver->link_argument,
+                driver->link_argument != NULL ? "-fno-sanitize-recover=all" : NULL,
+                NULL,
+            };
+            ok = access(object, F_OK) == 0 || sema_spawn(argv, log, BUSTER_SEMA_TIMEOUT_SECONDS) == 0;
+            if (!ok)
+            {
+                size_t size = 0u;
+                char* const text = (char*)sema_read(log, &size);
+                fprintf(stderr, "sema: %s does not compile:\n%s\n", source, text != NULL ? text : "");
+                free(text);
+            }
+        }
+    }
+    (void)unlink(log);
+    return ok;
+}
+
+static void sema_remove_rests(const char* dir)
+{
+    for (uint32_t i = 0u; i < BUSTER_SEMA_MATRICES; i += 1u)
+    {
+        if (sema_matrices[i].rest != NULL)
+        {
+            char object[BUSTER_SEMA_PATH_BYTES];
+            sema_rest_object(dir, sema_matrices[i].rest, object);
+            (void)unlink(object);
+        }
+    }
+}
+
 // The cells' answers from the driver, computed by `jobs` processes in memory shared with them; NULL if that fails. `right`
 // has the right ones, or is NULL. With runs_only, only those of the matrices that run.
 static SemaText* sema_run(const SemaDriver* driver, uint32_t jobs, const SemaText* right, bool runs_only)
@@ -747,7 +889,8 @@ static SemaText* sema_run(const SemaDriver* driver, uint32_t jobs, const SemaTex
     const uint32_t total = sema_matrix_base(BUSTER_SEMA_MATRICES);
     char dir[] = "/tmp/wf_sema.XXXXXX";
     void* const map = mmap(NULL, (size_t)total * sizeof(SemaText), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    SemaText* result = map != MAP_FAILED && mkdtemp(dir) != NULL ? map : NULL;
+    const bool made = mkdtemp(dir) != NULL;
+    SemaText* result = map != MAP_FAILED && made && sema_compile_rests(driver, dir) ? map : NULL;
     pid_t pids[BUSTER_SEMA_MAX_JOBS];
     for (uint32_t j = 0u; result != NULL && j < jobs; j += 1u)
     {
@@ -758,14 +901,14 @@ static SemaText* sema_run(const SemaDriver* driver, uint32_t jobs, const SemaTex
             for (uint32_t i = j; i < total; i += jobs)
             {
                 const SemaCell cell = sema_cell_at(i);
-                const bool runs = sema_matrices[cell.matrix].runs;
+                const SemaMatrix* const m = &sema_matrices[cell.matrix];
                 if (!sema_unit(cell, unit, sizeof(unit)))
                 {
                     snprintf(result[i].bytes, sizeof(result[i].bytes), "broken: the unit is too long");
                 }
-                else if (runs || !runs_only)
+                else if (m->runs || !runs_only)
                 {
-                    sema_compile(driver, dir, j, unit, runs, right != NULL ? right[i].bytes : NULL, &result[i]);
+                    sema_compile(driver, dir, j, unit, m->runs, m->rest, right != NULL ? right[i].bytes : NULL, &result[i]);
                 }
             }
             _exit(0);
@@ -778,8 +921,9 @@ static SemaText* sema_run(const SemaDriver* driver, uint32_t jobs, const SemaTex
         ok = pids[j] > 0 && waitpid(pids[j], &status, 0) == pids[j] && status == 0 && ok;
         sema_remove_files(dir, j);
     }
-    if (result != NULL)
+    if (made)
     {
+        sema_remove_rests(dir);
         (void)rmdir(dir);
     }
     if (!ok)
@@ -1532,7 +1676,7 @@ static void sema_version(const char* cc, char* dst, uint32_t cap)
 }
 
 // A reference compiler's answers. A program has to print the same at -O0 and -O2 and where undefined behaviour ends it.
-static SemaText* sema_reference(const char* path, const char* clang, uint32_t jobs)
+static SemaText* sema_reference(const char* path, const char* clang, const char* expected, uint32_t jobs)
 {
     static const char* const flags[3][2] = {
         { "-O0", "-O0" },
@@ -1549,6 +1693,7 @@ static SemaText* sema_reference(const char* path, const char* clang, uint32_t jo
             .argument_count = 2u,
             .linker = clang,
             .link_argument = k == 2u ? flags[k][0] : NULL,
+            .expected = expected,
         };
         SemaText* const answers = sema_run(&driver, jobs, NULL, k != 0u);
         for (uint32_t i = 0u; k != 0u && answers != NULL && i < total; i += 1u)
@@ -1572,8 +1717,8 @@ static bool sema_usable(const char* answer)
 static int sema_refresh(const char* clang, const char* gcc, const char* path, const char* picks_path, uint32_t jobs)
 {
     const uint32_t total = sema_matrix_base(BUSTER_SEMA_MATRICES);
-    SemaText* const a = sema_reference(clang, clang, jobs);
-    const SemaText* const b = a != NULL ? sema_reference(gcc, clang, jobs) : NULL;
+    SemaText* const a = sema_reference(clang, clang, path, jobs);
+    const SemaText* const b = a != NULL ? sema_reference(gcc, clang, path, jobs) : NULL;
     bool* const keep = calloc(total, sizeof(*keep));
     SemaText* const picked = calloc(total, sizeof(*picked));
     SemaPicks* const picks = calloc(1u, sizeof(*picks));
@@ -1662,7 +1807,7 @@ static bool sema_answers(const char* path, const char* clang, const char* dir, c
         .linker = clang,
     };
     SemaText got = { { 0 } };
-    sema_compile(&driver, dir, 0u, unit, runs, right, &got);
+    sema_compile(&driver, dir, 0u, unit, runs, NULL, right, &got);
     const bool ok = sema_starts_with(got.bytes, want) && (want[0] == 'b' || strcmp(got.bytes, want) == 0);
     if (!ok)
     {
@@ -1759,6 +1904,61 @@ static bool sema_test_files(void)
     return ok;
 }
 
+static void sema_do_nothing(int signal)
+{
+    (void)signal;
+}
+
+// The time limit, with a pidfd and without, and while signals keep interrupting the wait: a process that hangs is ended after
+// its time, also one that ignores SIGALRM, and one that takes a while is left alone.
+static bool sema_test_wait(void)
+{
+    static const char* const hangs[] = {
+        "sleep",
+        "60",
+        NULL,
+    };
+    static const char* const ignores[] = {
+        "sh",
+        "-c",
+        "trap '' ALRM; exec sleep 60",
+        NULL,
+    };
+    static const char* const slow[] = {
+        "sh",
+        "-c",
+        "sleep 0.1; exit 7",
+        NULL,
+    };
+    const struct sigaction act = {
+        .sa_handler = sema_do_nothing,
+    };
+    const struct itimerval often = {
+        .it_interval = { .tv_usec = 20000 },
+        .it_value = { .tv_usec = 20000 },
+    };
+    const struct itimerval never = { 0 };
+    struct sigaction before;
+    bool ok = sigaction(SIGALRM, &act, &before) == 0;
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        const bool pidfd = (i & 1u) == 0u;
+        ok = setitimer(ITIMER_REAL, i >= 2u ? &often : &never, NULL) == 0 && ok;
+        const int64_t start = sema_milliseconds();
+        const int hung = sema_spawn_by(hangs, "/dev/null", 200u, pidfd);
+        const int64_t took = sema_milliseconds() - start;
+        const int done = sema_spawn_by(slow, "/dev/null", 5000u, pidfd);
+        ok = sema_expect(hung > 0 && WIFSIGNALED(hung) && WTERMSIG(hung) == SIGALRM && took >= 200 && took < 2000, "a process that hangs must be ended after its time") && ok;
+        ok = sema_expect(done > 0 && WIFEXITED(done) && WEXITSTATUS(done) == 7, "a process within its time must end by itself") && ok;
+    }
+    (void)setitimer(ITIMER_REAL, &never, NULL);
+    (void)sigaction(SIGALRM, &before, NULL);
+    const int stubborn = sema_spawn_by(ignores, "/dev/null", 200u, true);
+    ok = sema_expect(stubborn > 0 && WIFSIGNALED(stubborn) && WTERMSIG(stubborn) == SIGKILL, "a process that ignores SIGALRM must be killed") && ok;
+    ok = sema_expect(sema_spawn_by(hangs, "/no/such/directory/log", 200u, true) != 0, "a process without its log must not count as run") && ok;
+    return ok;
+}
+
 // Each planted fault has to be found as what it is, and a driver that does nothing must not read as one that refuses.
 static int sema_self_test(const char* clang)
 {
@@ -1766,6 +1966,7 @@ static int sema_self_test(const char* clang)
     bool ok = sema_expect(mkdtemp(dir) != NULL, "a scratch directory");
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
+    ok = sema_test_wait() && ok;
     ok = sema_answers("true", clang, dir, "int s = 1;\n", false, NULL, "broken") && ok;
     ok = sema_answers("false", clang, dir, "int s = 1;\n", false, NULL, "broken") && ok;
     ok = sema_answers(clang, clang, dir, "int s = -2;\n", false, NULL, "-2") && ok;
@@ -1835,11 +2036,13 @@ int main(int argc, char** argv)
     if (count == 7 && strcmp(argv[1], "--check") == 0)
     {
         driver.linker = argv[6];
+        driver.expected = argv[3];
         result = sema_check(&driver, argv[3], argv[4], argv[5], (uint32_t)jobs, false);
     }
     else if (count == 7 && strcmp(argv[1], "--list") == 0)
     {
         driver.linker = argv[6];
+        driver.expected = argv[3];
         result = sema_check(&driver, argv[3], argv[4], strcmp(argv[5], "-") != 0 ? argv[5] : NULL, (uint32_t)jobs, true);
     }
     else if (count == 6 && strcmp(argv[1], "--refresh") == 0)

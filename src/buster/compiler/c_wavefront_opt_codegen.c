@@ -717,7 +717,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         }
         else if (verify)
         {
-            // Not before K-Emit: it refuses functions with vector values, whose spills B2's checker doesn't know.
+            // Not before K-Emit: a function that it refuses takes -O0's code, whatever B2 made of it.
             wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
         }
         cg->mod.arena.used = mark;

@@ -362,12 +362,12 @@ are read only for the attributes that change the object.
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,548 cells in 19 matrices, and judges each cell for itself. A cell is a
+`wf_sema` therefore crosses forms with places, 22,818 cells in 21 matrices, and judges each cell for itself. A cell is a
 unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
 unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both. They take 13 and 24 seconds on four CPUs. clang only links the 394 programs.
+  both. They take 11 and 23 seconds on four CPUs. clang links the 664 programs, and compiles only `convert.c` for them.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |
@@ -380,12 +380,17 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
 - **The check counts five kinds of failure apart:** a wrong value, a missing refusal, a false refusal, an abnormal end, and a
   driver that breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails.
   So does a wrong cell that isn't listed, and a listed one that is right or wrong in another way.
+- **Conversions at run time** (#6089) are the matrices `convert` and `into`. A cell is a program for one form of expression in
+  one place, which converts it from each of 15 arithmetic types, or of 7 bit-fields, to each destination. The operands with
+  their ten values and the other side of every call are in `tests/wavefront/sema/convert.c`, so the driver sees no value to
+  fold and no callee of its own. The answer has a checksum for each source, then one for each destination, so a wrong pair shows
+  in both halves. `convert.c`'s first comment says how to print the values behind them.
 - **After a fix,** delete the lines of the cells that are right now. `wf_sema --list DRIVER EXPECTED PICKS KNOWN CLANG` prints them
   with `right` for an answer, and new wrong cells with `?` for the issue and the slice.
 - **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
 - **`wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]`** prints a cell's unit, with the names that a report gives.
 - **To add a form or a place,** edit the tables in `wf_sema_cells.c` and run
-  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four minutes. It
+  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four and a half minutes. It
   fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
   at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
 - **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does or

@@ -2318,6 +2318,8 @@ static void wf_interp_set_result(WfOptInterpResult* res, const WfInterpVal* rval
     res->ret_hi64 = wide ? rval->v.u128[1] : rval->ty == WF_IR_TY_F80 ? rval->v.u128[1] & 0xFFFFu : 0u;
     res->ret_f64 = rval->ty == WF_IR_TY_F64 ? rval->v.f64 : (rval->ty == WF_IR_TY_F32 ? (double)rval->v.f32 : (double)rval->v.f80);
     res->exit_code = (int32_t)wf_interp_sext_i64(rval->ty, rval->v.u64);
+    memset(res->ret_vec, 0, sizeof(res->ret_vec));
+    memcpy(res->ret_vec, rval->v.bytes, wf_ir_type_is_wide_vec(rval->ty) ? wf_ir_type_bytes(rval->ty) : 0u);
 }
 
 // ---------------------------------------------------------------------------

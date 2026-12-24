@@ -6,6 +6,9 @@
 // borrowed register whose value nothing reads again, or a wrong register that holds the right one. The test decides that with its own walk over the unchanged stream (B2FaultState),
 // not by asking the checker, and it checks after each function's faults that the output is accepted again.
 // A class with more sites than its budget is sampled at an even stride over the whole module.
+//
+// The eight classes with values of more than 16 bytes have no site in a C program (#6125): wf_opt_b2_test --exec runs them, and a few
+// faults of each other class, on its generated functions with such values (b2_run_wide_faults).
 #pragma once
 
 enum B2FaultClass
@@ -35,6 +38,15 @@ enum B2FaultClass
     B2_FAULT_RA_ARG_SIGN,
     B2_FAULT_RA_PARAM,
     B2_FAULT_RA_SCRATCH,
+    // K-RA's output for values of more than 16 bytes
+    B2_FAULT_RA_WIDE_SLOT,
+    B2_FAULT_RA_WIDE_PLACE,
+    B2_FAULT_RA_WIDE_ENTRY,
+    B2_FAULT_RA_WIDE_BYTES,
+    B2_FAULT_RA_WIDE_EDGE,
+    B2_FAULT_RA_WIDE_APART,
+    B2_FAULT_RA_WIDE_BANK,
+    B2_FAULT_RA_WIDE_CALL,
     // K-Match's output
     B2_FAULT_MATCH_DROP_STORE,
     B2_FAULT_MATCH_ADD_SUB,
@@ -62,6 +74,7 @@ enum B2FaultClass
 };
 
 #define BUSTER_B2_FAULT_BUDGET 600u
+#define BUSTER_B2_FAULT_WIDE_BUDGET 60u // in the generated functions with wide values, for each class that C programs have as well
 
 typedef struct B2FaultRow B2FaultRow;
 struct B2FaultRow
@@ -70,6 +83,12 @@ struct B2FaultRow
     uint32_t kernel; // whose checker must reject it, alone
     uint32_t budget;
 };
+
+// Whether class C needs a value of more than 16 bytes.
+static bool b2_fault_is_wide(uint32_t c)
+{
+    return c >= B2_FAULT_RA_WIDE_SLOT && c <= B2_FAULT_RA_WIDE_CALL;
+}
 
 static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_SRC0] = { "K-RA: wrong src0 register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
@@ -96,6 +115,14 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_ARG_SIGN] = { "K-RA: argument extended the other way", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_PARAM] = { "K-RA: another parameter", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_SCRATCH] = { "K-RA: a copy's or table's scratch register is its source's", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_SLOT] = { "K-RA: 16 bytes of a wide value or register spilled or reloaded", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_PLACE] = { "K-RA: 16 bytes spilled to a wide slot or reloaded from one", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_ENTRY] = { "K-RA: a slot of the other size in a block's entry state", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_BYTES] = { "K-RA: another size for the wide slots", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_EDGE] = { "K-RA: half of a wide register saved or put back on an edge", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_APART] = { "K-RA: wide spill slots half as far apart", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_BANK] = { "K-RA: a value in one of xmm16 to xmm31 that can't be there", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_CALL] = { "K-RA: a wide value from the register that it had before a call", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_DROP_STORE] = { "K-Match: dropped store", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ADD_SUB] = { "K-Match: ADD_RR as SUB_RR", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_CONDITION] = { "K-Match: inverted condition", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -150,8 +177,23 @@ typedef struct B2FaultState B2FaultState;
 struct B2FaultState
 {
     uint32_t reg[BUSTER_WF_B2_PHYS_REG_COUNT];
+    uint32_t lost[BUSTER_WF_B2_PHYS_REG_COUNT]; // what the last call took from a register that nothing has written since
     uint32_t slot[BUSTER_B2_FAULT_SLOTS];
 };
+
+// How many slots OUT may name: those of 16 bytes, and the wide ones behind them.
+static uint32_t b2_fault_slots(const WfOptB2FuncOut* out)
+{
+    const uint32_t narrow = out->spill_slot_count + BUSTER_B2_FAULT_SAVED_SLOTS;
+    const uint32_t wide = (uint32_t)out->wide_slot_first + out->wide_slot_count;
+    return wide > narrow ? wide : narrow;
+}
+
+static uint32_t b2_fault_value_width(const B2Faults* f, uint32_t v)
+{
+    const uint32_t ni = f->fn->inst_count;
+    return v < ni ? wf_b2_type_width(f->fn->insts[v].ty) : v < f->out->val_count ? wf_b2_type_width(f->fn->home_tys[v - ni]) : 0u;
+}
 
 static bool b2_fault_accepts(const B2Faults* f, uint32_t kernel)
 {
@@ -211,7 +253,8 @@ static void b2_fault_enter(const B2Faults* f, uint32_t b, B2FaultState* st)
 {
     const WfOptB2FuncOut* const out = f->out;
     memset(st->reg, 0xFF, sizeof(st->reg));
-    memset(st->slot, 0xFF, ((size_t)out->spill_slot_count + BUSTER_B2_FAULT_SAVED_SLOTS) * sizeof(uint32_t));
+    memset(st->lost, 0xFF, sizeof(st->lost));
+    memset(st->slot, 0xFF, (size_t)b2_fault_slots(out) * sizeof(uint32_t));
     for (uint32_t k = 0u; k < out->bb_entry_cnt[b]; k += 1u)
     {
         const WfOptB2EntryLoc* const el = &out->bb_entries[out->bb_entry_off[b] + k];
@@ -237,6 +280,10 @@ static uint32_t* b2_fault_move(B2FaultState* st, const WfOptPhysMop* pm, const W
 
 static void b2_fault_step(const B2Faults* f, const WfOptPhysMop* pm, const WfOptPhysCert* pc, B2FaultState* st)
 {
+    if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+    {
+        st->lost[pm->dst_reg] = BUSTER_WF_IR_VAL_NONE;
+    }
     if (pc->vmop == BUSTER_WF_B2_VMOP_NONE)
     {
         uint32_t v = 0u;
@@ -252,11 +299,13 @@ static void b2_fault_step(const B2Faults* f, const WfOptPhysMop* pm, const WfOpt
         const uint32_t dst = f->out->vmops[pc->vmop].v_dst;
         const bool call = pm->op == WF_MOP2_CALL_REL || pm->op == WF_MOP2_CALL_IND || pm->op == WF_MOP2_MEMCPY ||
                           pm->op == WF_MOP2_MEMMOVE || pm->op == WF_MOP2_MEMSET || pm->op == WF_MOP2_ATOMIC_RMW ||
-                          pm->op == WF_MOP2_VA_START || pm->op == WF_MOP2_VA_ARG || pm->op == WF_MOP2_VA_COPY || pm->op == WF_MOP2_WIDE;
+                          pm->op == WF_MOP2_VA_START || pm->op == WF_MOP2_VA_ARG || pm->op == WF_MOP2_VA_COPY || pm->op == WF_MOP2_WIDE ||
+                          pm->op == WF_MOP2_X86_SYS;
         const bool div = pm->op >= WF_MOP2_IDIV && pm->op <= WF_MOP2_UREM;
         for (uint32_t r = 0u; call && r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
         {
             const bool kept = r == 3u || (r >= 12u && r <= 15u);
+            st->lost[r] = kept || r == pm->dst_reg ? BUSTER_WF_IR_VAL_NONE : st->reg[r];
             st->reg[r] = kept ? st->reg[r] : BUSTER_WF_IR_VAL_NONE;
         }
         if (div || pm->op == WF_MOP2_ATOMIC_CAS)
@@ -272,7 +321,7 @@ static void b2_fault_step(const B2Faults* f, const WfOptPhysMop* pm, const WfOpt
         {
             if (dst >= f->fn->inst_count)
             {
-                const uint32_t slots = f->out->spill_slot_count + BUSTER_B2_FAULT_SAVED_SLOTS;
+                const uint32_t slots = b2_fault_slots(f->out);
                 for (uint32_t r = 0u; r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
                 {
                     st->reg[r] = st->reg[r] == dst ? BUSTER_WF_IR_VAL_NONE : st->reg[r];
@@ -353,6 +402,156 @@ static bool b2_fault_has_imm(uint8_t op)
            op == WF_MOP2_SHL_RI;
 }
 
+// Operation K of a list, which moves more than 16 bytes between a register and a spill slot, as one of WIDTH bytes, in the first slot
+// of 16 bytes past the values' if it has no more. HARMLESS where what is lost isn't needed.
+static void b2_fault_narrow(B2Faults* f, uint32_t c, uint32_t b, uint32_t k, WfOptPhysMop* pm, WfOptPhysCert* pc, uint8_t width, bool harmless)
+{
+    const WfOptPhysMop pm0 = *pm;
+    const WfOptPhysCert pc0 = *pc;
+    pm->width = width;
+    if (width <= 16u)
+    {
+        pc->slot = (uint16_t)f->out->spill_slot_count;
+        pm->disp = -(int32_t)(((f->out->static_alloca_bytes + 15u) & ~15u) + (pc->slot + 1u) * 16u);
+    }
+    b2_fault_try(f, c, b, k, harmless);
+    *pm = pm0;
+    *pc = pc0;
+}
+
+// The faults in allocated operation K of block B, whose state before it is ST, that only a wide value makes possible.
+static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2FaultState* st)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptPhysMop* const pm = &out->pmops[out->bb_pmop_off[b] + k];
+    WfOptPhysCert* const pc = &out->pcerts[out->bb_pmop_off[b] + k];
+    const bool moves = pc->vmop == BUSTER_WF_B2_VMOP_NONE && pm->width > 16u && (pm->op == WF_MOP2_SPILL_STORE || pm->op == WF_MOP2_RELOAD_LOAD);
+    if (moves && b2_fault_take(f, B2_FAULT_RA_WIDE_SLOT))
+    {
+        const bool borrows = b2_fault_borrows(f, pm - k, pc - k, k, out->bb_pmop_cnt[b]);
+        b2_fault_narrow(f, B2_FAULT_RA_WIDE_SLOT, b, k, pm, pc, 16u, borrows);
+    }
+    if (moves && b2_fault_take(f, B2_FAULT_RA_WIDE_PLACE))
+    {
+        // Whatever the register holds: K-Emit looks for a move of 16 bytes among the slots below rbp.
+        const uint8_t width = pm->width;
+        pm->width = 16u;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_PLACE, b, k, false);
+        pm->width = width;
+    }
+    // The value is taken from a register that had it before the last call, which may be the one that it comes back to.
+    uint8_t from = BUSTER_WF_B2_REG_NONE;
+    for (uint32_t r = BUSTER_WF_B2_XMM_BASE; moves && pm->op == WF_MOP2_RELOAD_LOAD && r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
+    {
+        from = st->lost[r] != BUSTER_WF_IR_VAL_NONE && st->lost[r] == st->slot[pc->slot] ? (uint8_t)r : from;
+    }
+    if (from == pm->dst_reg && from != BUSTER_WF_B2_REG_NONE)
+    {
+        if (b2_fault_take(f, B2_FAULT_RA_WIDE_CALL))
+        {
+            b2_fault_drop(f, B2_FAULT_RA_WIDE_CALL, b, pm - k, pc - k, k, &out->bb_pmop_cnt[b], false);
+        }
+    }
+    else if (from != BUSTER_WF_B2_REG_NONE && b2_fault_take(f, B2_FAULT_RA_WIDE_CALL))
+    {
+        const WfOptPhysMop pm0 = *pm;
+        const WfOptPhysCert pc0 = *pc;
+        pm->op = WF_MOP2_MOV_RR;
+        pm->flags = pm0.flags & BUSTER_WF_PMOP_F_EDGE_MOVE;
+        pm->src0_reg = from;
+        pm->disp = 0;
+        pc->slot = BUSTER_WF_B2_SLOT_NONE;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_CALL, b, k, false);
+        *pm = pm0;
+        *pc = pc0;
+    }
+}
+
+// Exchanges registers A and B in all of OUT.
+static void b2_fault_exchange(WfOptB2FuncOut* out, uint8_t a, uint8_t b)
+{
+    for (uint32_t k = 0u; k < out->pmop_count + out->edge_mop_count; k += 1u)
+    {
+        WfOptPhysMop* const pm = k < out->pmop_count ? &out->pmops[k] : &out->edge_mops[k - out->pmop_count];
+        uint8_t* const fields[4] = { &pm->dst_reg, &pm->src0_reg, &pm->src1_reg, &pm->idx_reg };
+        for (uint32_t r = 0u; r < 4u; r += 1u)
+        {
+            *fields[r] = *fields[r] == a ? b : *fields[r] == b ? a : *fields[r];
+        }
+    }
+    for (uint32_t k = 0u; k < out->bb_entry_total; k += 1u)
+    {
+        WfOptB2EntryLoc* const el = &out->bb_entries[k];
+        el->reg = el->reg == a ? b : el->reg == b ? a : el->reg;
+    }
+}
+
+// Moves every wide spill slot of OUT to half its distance from the first, or BACK. Returns whether there are two.
+static bool b2_fault_squeeze(WfOptB2FuncOut* out, bool back)
+{
+    bool two = false;
+    for (uint32_t k = 0u; k < out->pmop_count + out->edge_mop_count; k += 1u)
+    {
+        WfOptPhysMop* const pm = k < out->pmop_count ? &out->pmops[k] : &out->edge_mops[k - out->pmop_count];
+        const uint16_t slot = k < out->pmop_count ? out->pcerts[k].slot : out->edge_certs[k - out->pmop_count].slot;
+        if (out->wide_slot_count != 0u && slot != BUSTER_WF_B2_SLOT_NONE && slot >= out->wide_slot_first)
+        {
+            two = two || slot != out->wide_slot_first;
+            pm->disp = back ? pm->disp * 2 : pm->disp / 2;
+        }
+    }
+    return two;
+}
+
+// The faults that a function with wide values has as a whole.
+static void b2_fault_wide_tables(B2Faults* f)
+{
+    WfOptB2FuncOut* const out = f->out;
+    const bool two = b2_fault_squeeze(out, false);
+    if (two && b2_fault_take(f, B2_FAULT_RA_WIDE_APART))
+    {
+        b2_fault_try(f, B2_FAULT_RA_WIDE_APART, 0u, 0u, false);
+    }
+    (void)b2_fault_squeeze(out, true);
+    if (b2_fault_take(f, B2_FAULT_RA_WIDE_BYTES))
+    {
+        const uint8_t was = out->wide_bytes;
+        out->wide_bytes = was == 64u ? 32u : 64u;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_BYTES, 0u, 0u, false);
+        out->wide_bytes = was;
+    }
+    for (uint32_t k = 0u; k < out->bb_entry_total; k += 1u)
+    {
+        WfOptB2EntryLoc* const el = &out->bb_entries[k];
+        const bool wide = el->slot != BUSTER_WF_B2_SLOT_NONE && el->slot >= out->wide_slot_first;
+        const bool other = wide ? out->spill_slot_count != 0u : out->wide_slot_count != 0u;
+        if (el->slot != BUSTER_WF_B2_SLOT_NONE && other && b2_fault_take(f, B2_FAULT_RA_WIDE_ENTRY))
+        {
+            const uint16_t was = el->slot;
+            el->slot = wide ? 0u : out->wide_slot_first;
+            b2_fault_try(f, B2_FAULT_RA_WIDE_ENTRY, 0u, k, false);
+            el->slot = was;
+        }
+    }
+    // One of xmm8 to xmm15, in which no call passes anything, holds a value of up to 16 bytes, or a wide one where the target has no
+    // xmm16, and becomes one of xmm24 to xmm31.
+    uint8_t reg = BUSTER_WF_B2_REG_NONE;
+    const bool upper = (wf_ir_type_isa(WF_IR_TY_V512) & ~f->fn->isa) == 0u;
+    for (uint32_t k = 0u; k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const bool there = pm->dst_reg >= BUSTER_WF_B2_XMM_BASE + 8u && pm->dst_reg < BUSTER_WF_B2_KMASK_BASE;
+        reg = there && (upper ? pm->width <= 16u : pm->width > 16u) && out->pcerts[k].vmop != BUSTER_WF_B2_VMOP_NONE ? pm->dst_reg : reg;
+    }
+    if (reg != BUSTER_WF_B2_REG_NONE && b2_fault_take(f, B2_FAULT_RA_WIDE_BANK))
+    {
+        const uint8_t other = (uint8_t)(reg - BUSTER_WF_B2_XMM_BASE + BUSTER_WF_B2_XMM_HIGH_BASE);
+        b2_fault_exchange(out, reg, other);
+        b2_fault_try(f, B2_FAULT_RA_WIDE_BANK, 0u, reg, false);
+        b2_fault_exchange(out, reg, other);
+    }
+}
+
 // The faults in allocated operation K of block B, whose state before it is ST.
 static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
 {
@@ -365,6 +564,10 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     const uint8_t op = pm0.op;
     const bool selected = certs[k].vmop != BUSTER_WF_B2_VMOP_NONE;
     const bool in_blk_edge = !selected && (pm0.flags & BUSTER_WF_PMOP_F_EDGE_MOVE) != 0u;
+    if (out->wide_bytes != 0u)
+    {
+        b2_fault_wide_pmop(f, b, k, st);
+    }
     if (selected)
     {
         b2_fault_operand(f, B2_FAULT_RA_SRC0, b, k, &pm->src0_reg, st);
@@ -650,7 +853,7 @@ static void b2_fault_edges(B2Faults* f, uint32_t b, const B2FaultState* st, B2Fa
         if (!f->counting && out->edge_mop_cnt[e] != 0u)
         {
             memcpy(walk->reg, st->reg, sizeof(walk->reg));
-            memcpy(walk->slot, st->slot, ((size_t)out->spill_slot_count + BUSTER_B2_FAULT_SAVED_SLOTS) * sizeof(uint32_t));
+            memcpy(walk->slot, st->slot, (size_t)b2_fault_slots(out) * sizeof(uint32_t));
         }
         for (uint32_t k = 0u; k < out->edge_mop_cnt[e]; k += 1u)
         {
@@ -660,6 +863,15 @@ static void b2_fault_edges(B2Faults* f, uint32_t b, const B2FaultState* st, B2Fa
                 const uint32_t* const to = b2_fault_move(walk, &list[k], &certs[k], &v);
                 const bool same = *to == v || b2_fault_borrows(f, list, certs, k, out->edge_mop_cnt[e]);
                 b2_fault_drop(f, c, b, list, certs, k, &out->edge_mop_cnt[e], same);
+            }
+            const bool in_slot = list[k].op == WF_MOP2_SPILL_STORE || list[k].op == WF_MOP2_RELOAD_LOAD;
+            if (in_slot && list[k].width > 16u && b2_fault_take(f, B2_FAULT_RA_WIDE_EDGE))
+            {
+                // A register that is only lent may hold less than what is saved, or nothing.
+                const uint32_t v = list[k].op == WF_MOP2_SPILL_STORE ? walk->reg[list[k].src0_reg] : walk->slot[certs[k].slot];
+                const uint8_t half = list[k].width / 2u;
+                const bool enough = half > 16u ? b2_fault_value_width(f, v) <= half : b2_fault_borrows(f, list, certs, k, out->edge_mop_cnt[e]);
+                b2_fault_narrow(f, B2_FAULT_RA_WIDE_EDGE, b, k, &list[k], &certs[k], half, enough);
             }
             if (!f->counting)
             {
@@ -727,14 +939,15 @@ static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
     for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
     {
         const uint32_t b = out->rpo_order[ri];
-        if (!f->counting)
+        const bool walks = !f->counting || out->wide_bytes != 0u;
+        if (walks)
         {
             b2_fault_enter(f, b, st);
         }
         for (uint32_t k = 0u; k < out->bb_pmop_cnt[b]; k += 1u)
         {
             b2_fault_pmop(f, b, k, st);
-            if (!f->counting)
+            if (walks)
             {
                 b2_fault_step(f, &out->pmops[out->bb_pmop_off[b] + k], &out->pcerts[out->bb_pmop_off[b] + k], st);
             }
@@ -746,11 +959,17 @@ static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
         }
     }
     b2_fault_tables(f);
+    if (out->wide_bytes != 0u)
+    {
+        b2_fault_wide_tables(f);
+    }
 }
 
-// Seed every class of fault across the module, first counting the sites. EVERY_CLASS asks that each class has one.
+// Seed every class of fault across the module, first counting the sites. EVERY_CLASS asks that each class has one that a C program
+// can have. With SKIPPED, a flag for each function, only the others get faults, few of the classes that C programs have, and each
+// class for wide values must have one.
 static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, WfOptB2Work* work, WfOptIrArena* arena,
-                          bool every_class, bool quiet)
+                          const uint8_t* skipped, bool every_class, bool quiet)
 {
     B2Faults f;
     memset(&f, 0, sizeof(f));
@@ -764,14 +983,19 @@ static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, Wf
         f.counting = pass == 0u;
         for (uint32_t c = 0u; c < B2_FAULT_COUNT; c += 1u)
         {
-            f.tally[c].stride = f.tally[c].sites / b2_fault_rows[c].budget + 1u;
+            const uint32_t budget = skipped != NULL && !b2_fault_is_wide(c) ? BUSTER_B2_FAULT_WIDE_BUDGET : b2_fault_rows[c].budget;
+            f.tally[c].stride = f.tally[c].sites / budget + 1u;
         }
         for (uint32_t fi = 0u; fi < mod->func_count && ran; fi += 1u)
         {
             WfOptB2FuncOut out;
+            if (skipped != NULL && skipped[fi] != 0u)
+            {
+                continue;
+            }
             memset(&out, 0, sizeof(out));
             ran = wf_b2_soa_run_func(work, &smod->funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
-                  out.spill_slot_count + 2u <= BUSTER_B2_FAULT_SLOTS;
+                  b2_fault_slots(&out) <= BUSTER_B2_FAULT_SLOTS;
             if (ran)
             {
                 f.fn = &mod->funcs[fi];
@@ -794,13 +1018,13 @@ static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, Wf
         const B2FaultTally* const t = &f.tally[c];
         tried += t->tried;
         caught += t->caught;
-        if (!quiet)
+        if (!quiet && (!b2_fault_is_wide(c) || skipped != NULL))
         {
-            printf("%-60s sites=%7llu tried=%5llu caught=%5llu harmless=%4llu\n", b2_fault_rows[c].name,
+            printf("%-66s sites=%7llu tried=%5llu caught=%5llu harmless=%4llu\n", b2_fault_rows[c].name,
                    (unsigned long long)t->sites, (unsigned long long)t->tried, (unsigned long long)t->caught,
                    (unsigned long long)t->harmless);
         }
-        if (every_class && t->caught == 0u)
+        if ((skipped != NULL ? b2_fault_is_wide(c) : every_class && !b2_fault_is_wide(c)) && t->caught == 0u)
         {
             fprintf(stderr, "wf_opt_b2_test: no fault caught for '%s'\n", b2_fault_rows[c].name);
             f.ok = false;

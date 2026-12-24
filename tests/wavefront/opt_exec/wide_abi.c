@@ -4,7 +4,8 @@
 // compiled twice, once with -DSIDE=a -DOTHER=b and once the other way round, by any two compilers and one -march of
 // x86-64-v3 or x86-64-v4, and abi_main.c links the two. Each side passes the other vectors, and structs and unions that hold
 // one, in and out of ymm and zmm registers, past the eighth register, unnamed, without a prototype and through a pointer.
-// With -DPSABI it also passes what clang alone passes in another way than the psABI says, for a pair without clang.
+// With -DPSABI it also passes what clang alone passes in another way than the psABI says, for a pair without clang, and with
+// -DCLEAN it asks its own compiler for clear upper halves wherever it calls something without such a vector.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -330,9 +331,67 @@ Array32 MINE(scoped_array)(Array32 v)
     return v;
 }
 
+// Of these functions one takes a vector in a register, one returns one, one does both and one neither (#6125). A vzeroupper before a
+// call or a return that has one there would lose its upper half. Before every other call, buster-wf-opt puts one if the function has
+// used an upper half, so upper_halves(), which abi_main.c has, finds none then: from here, and from the last function at its start.
+int upper_halves(void);
+#ifdef CLEAN
+#define IS_CLEAN 1
+#else
+#define IS_CLEAN 0
+#endif
+#define CHECK_CLEAN() CHECK(!IS_CLEAN || upper_halves() == 0)
+#ifdef __AVX512F__
+#define EACH_HALVED_TYPE(X) X(V32) X(V64)
+#else
+#define EACH_HALVED_TYPE(X) X(V32)
+#endif
+int THEIRS(neither)(int i, int clean);
+int MINE(neither)(int i, int clean)
+{
+    CHECK(!clean || upper_halves() == 0);
+    return i * 3;
+}
+#define DEFINE_HALVES(T)                                                                                                     \
+    int THEIRS(takes##T)(T v, int i);                                                                                        \
+    T THEIRS(returns##T)(int i);                                                                                             \
+    T THEIRS(both##T)(T v, int i);                                                                                           \
+    int MINE(takes##T)(T v, int i)                                                                                           \
+    {                                                                                                                        \
+        CHECK_CLEAN();                                                                                                       \
+        return v[i] + THEIRS(neither)(i, IS_CLEAN);                                                                          \
+    }                                                                                                                        \
+    T MINE(returns##T)(int i)                                                                                                \
+    {                                                                                                                        \
+        T v = make##T(i);                                                                                                    \
+        CHECK_CLEAN();                                                                                                       \
+        return v;                                                                                                            \
+    }                                                                                                                        \
+    T MINE(both##T)(T v, int i)                                                                                              \
+    {                                                                                                                        \
+        CHECK_CLEAN();                                                                                                       \
+        return THEIRS(neither)(i, IS_CLEAN) == 6 ? v : make##T(9);                                                           \
+    }                                                                                                                        \
+    static void checkHalves##T(void)                                                                                         \
+    {                                                                                                                        \
+        const T first = make##T(4);                                                                                          \
+        const T passed = THEIRS(both##T)(first, 2);                                                                          \
+        CHECK_CLEAN();                                                                                                       \
+        const T returned = THEIRS(returns##T)(7);                                                                            \
+        const int plain = THEIRS(neither)(5, IS_CLEAN);                                                                      \
+        CHECK(holds(&passed, 0, sizeof(T), 4) && holds(&returned, 0, sizeof(T), 7) && plain == 15);                          \
+        const T again = THEIRS(both##T)(THEIRS(returns##T)(8), 2);                                                           \
+        const int taken = THEIRS(takes##T)(first, 7);                                                                        \
+        CHECK_CLEAN();                                                                                                       \
+        CHECK(holds(&again, 0, sizeof(T), 8) && taken == first[7] + 21);                                                     \
+    }
+EACH_HALVED_TYPE(DEFINE_HALVES)
+
 int CAT(run_, SIDE)(void);
 int CAT(run_, SIDE)(void)
 {
+#define RUN_HALVES(T) checkHalves##T();
+    EACH_HALVED_TYPE(RUN_HALVES)
 #define RUN_TAKE(T, from, to) checkTake##T();
     EACH_TYPE(RUN_TAKE)
 #define RUN_UNNAMED(T, from, to) checkUnnamed##T();

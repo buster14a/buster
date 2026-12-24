@@ -63,13 +63,16 @@ static const char* b1_refuse_name(uint8_t r)
     return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
 }
 
+// The target (-march=), by the names that the IR's text form has too: the driver's own option isn't read here.
+static uint8_t b1_arch = WF_OPT_ARCH_X86_64;
+
 static WfOptCfg b1_default_opt_cfg(void)
 {
     WfOptCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.opt_active = true;
     cfg.opt_level = WF_OPT_O1;
-    cfg.arch = WF_OPT_ARCH_X86_64;
+    cfg.arch = b1_arch;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
     cfg.capture_only = true;
     return cfg;
@@ -1798,6 +1801,44 @@ static bool b1_run_inlined_goto(void)
     return ok;
 }
 
+// Suite 1g: a function has the features of the command line's target (#6125).
+static bool b1_run_function_features(void)
+{
+    static const char* const src = "int one(int x) { return x + 1; }\nint loop(int n) { int s = 0; while (n > 0) { s += n; n -= 1; } return s; }\n";
+    static const uint64_t want[5] = { BUSTER_WF_ISA_MASK_X86_64, BUSTER_WF_ISA_MASK_V2, BUSTER_WF_ISA_MASK_V3, BUSTER_WF_ISA_MASK_V4, BUSTER_WF_ISA_MASK_ZNVER5 };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [function_features]: allocation failed\n");
+    }
+    else
+    {
+        ok = true;
+        for (uint32_t a = 0u; a < 5u && ok; a += 1u)
+        {
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            b1_arch = (uint8_t)(WF_OPT_ARCH_X86_64 + a);
+            ok = b1_compile_and_build_mem("function_features", src, &mod, &ssa, &st) && mod.func_count == 2u && mod.funcs[0].isa == want[a] && mod.funcs[1].isa == want[a];
+        }
+        b1_arch = WF_OPT_ARCH_X86_64;
+        if (ok)
+        {
+            printf("[function_features] PASS (two functions have the features of each of five targets)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [function_features]: a function has other features than its target\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
 // alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
 static bool b1_run_label_diff_refusal(void)
@@ -2724,6 +2765,13 @@ int main(int argc, char** argv)
         {
             batch_file = argv[++i];
         }
+        else if (strncmp(argv[i], "-march=", 7u) == 0)
+        {
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                b1_arch = strcmp(argv[i] + 7, wf_ir_isa_levels[k].name) == 0 ? (uint8_t)(WF_OPT_ARCH_V2 + k) : b1_arch;
+            }
+        }
         else if (extra_argc < 96u)
         {
             extra_args[extra_argc++] = argv[i];
@@ -2755,6 +2803,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_tls_symbols())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_function_features())
         {
             all_ok = false;
         }
