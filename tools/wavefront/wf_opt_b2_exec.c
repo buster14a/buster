@@ -3,6 +3,7 @@
 // Runs B2's machine operations and the IR they were selected from side by side (#5833, #5524 Opt-3.3b).
 #pragma once
 
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -1282,7 +1283,15 @@ static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
         for (uint32_t w = 0u; w < workers; w += 1u)
         {
             int status = w == 0u ? 0 : -1;
-            const bool ended = w == 0u || (pids[w] > 0 && waitpid(pids[w], &status, 0) == pids[w]);
+            pid_t waited = 0;
+            if (pids[w] > 0)
+            {
+                do
+                {
+                    waited = waitpid(pids[w], &status, 0);
+                } while (waited < 0 && errno == EINTR);
+            }
+            const bool ended = w == 0u || (pids[w] > 0 && waited == pids[w]);
             if (!ended || status != 0 || !shared[w].done)
             {
                 fprintf(stderr, "[exec] FAIL: process %u of %u, which runs every %uth function, ended with wait status 0x%x\n", w, workers, workers, (unsigned)status);

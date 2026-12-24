@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -223,6 +224,7 @@ struct WfProcLimit
 {
     pid_t pid;
     uint32_t sec;
+    double start;
     char command[200];
 };
 static WfProcLimit wf_proc_limits[BUSTER_WF_LIMIT_SLOTS];
@@ -235,6 +237,7 @@ static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
         const char* const slash = strrchr(argv[0], '/');
         limit->pid = pid;
         limit->sec = timeout_sec;
+        limit->start = wf_now_sec();
         size_t n = 0u;
         for (uint32_t i = 0u; argv[i] != NULL && n < sizeof(limit->command); i += 1u)
         {
@@ -244,28 +247,44 @@ static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
     }
 }
 
-// Says that PID was ended by its time limit's alarm: its log is often empty, and the caller's message reads as a failed check.
-static void wf_limit_report(pid_t pid)
+// Whether PID, which SIGALRM has just ended, ran out of its time: not when it had no limit or had not reached it.
+static bool wf_limit_reached(pid_t pid)
 {
     const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
-    if (limit->pid == pid)
+    return limit->pid == pid && limit->sec != 0u && wf_now_sec() - limit->start >= (double)limit->sec - 0.05;
+}
+
+// Says that SIGALRM ended PID, TIMED_OUT if as its time limit: its log is often empty, and the caller's message reads as a failed
+// check.
+static void wf_limit_report(pid_t pid, bool timed_out)
+{
+    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+    if (timed_out)
     {
         fprintf(stderr, "[time] FAIL: ran out of time after %u s, before it could pass or fail: %s\n", limit->sec, limit->command);
     }
     else
     {
-        fprintf(stderr, "[time] FAIL: process %d ran out of time, before it could pass or fail\n", (int)pid);
+        fprintf(stderr, "[time] FAIL: ended by a SIGALRM that is not known to be its time limit's: %s\n", limit->pid == pid ? limit->command : "an earlier command");
     }
 }
 
+// Starts ARGV in a process group of its own, which wf_wait_proc_end clears when a signal ends the command: its alarm is the
+// command's alone, not its children's. It dies with this process, which a terminal's Ctrl-C reaches without it.
 static pid_t wf_spawn_proc(
     char* const* argv, const char* cwd, const char* stdin_path,
     const char* stdout_path, const char* stderr_path,
     const char* const* env_kv, uint32_t env_cnt, uint32_t timeout_sec)
 {
+    const pid_t self = getpid();
     const pid_t pid = fork();
     if (pid == 0)
     {
+        (void)setpgid(0, 0);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != self)
+        {
+            _exit(126);
+        }
         if (timeout_sec > 0u)
         {
             alarm(timeout_sec);
@@ -315,59 +334,78 @@ static pid_t wf_spawn_proc(
         execvp(argv[0], argv);
         _exit(127);
     }
+    if (pid > 0)
+    {
+        // Here too, so that the group exists before anything can want to end it.
+        (void)setpgid(pid, pid);
+    }
     wf_limit_note(pid, argv, timeout_sec);
     return pid;
 }
 
-// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1; says so when that was its time limit. CPU_SEC, if not NULL, gets the CPU
-// time of the process and of the children it waited for.
-static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+// Kills what is left of PID's process group once a signal has ended PID, which is not reaped yet, so that its number is still its own.
+static void wf_group_kill(pid_t pid)
+{
+    siginfo_t info = { 0 };
+    int rc;
+    do
+    {
+        rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0 && info.si_code != CLD_EXITED)
+    {
+        (void)kill(-pid, SIGKILL);
+    }
+}
+
+// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. After a signal, nothing of its process group runs
+// on. CPU_SEC, if not NULL, gets the CPU time of the process and of the children it waited for; TIMED_OUT whether its time limit
+// ended it.
+static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
 {
     struct rusage usage = { 0 };
-    int result;
-    bool done = false;
-    if (pid < 0)
-    {
-        result = -1;
-    }
-    else
+    int result = -1;
+    *timed_out = false;
+    if (pid >= 0)
     {
         int status = 0;
-        while (wait4(pid, &status, 0, &usage) < 0)
+        pid_t ended;
+        wf_group_kill(pid);
+        do
         {
-            if (errno != EINTR)
-            {
-                result = -1;
-                done = true;
-                break;
-            }
+            ended = wait4(pid, &status, 0, &usage);
+        } while (ended < 0 && errno == EINTR);
+        if (ended == pid && WIFEXITED(status))
+        {
+            result = WEXITSTATUS(status);
         }
-        if (!done)
+        else if (ended == pid && WIFSIGNALED(status))
         {
-            if (WIFEXITED(status))
+            result = 128 + WTERMSIG(status);
+            *timed_out = WTERMSIG(status) == SIGALRM && wf_limit_reached(pid);
+            // The others were killed and are init's to reap: 2 s for that at most, as an init may not.
+            const struct timespec pause = { .tv_nsec = 1000000 };
+            for (uint32_t i = 0u; i < 2000u && kill(-pid, 0) == 0; i += 1u)
             {
-                result = WEXITSTATUS(status);
-            }
-            else
-            {
-                if (WIFSIGNALED(status))
-                {
-                    result = 128 + WTERMSIG(status);
-                    if (WTERMSIG(status) == SIGALRM)
-                    {
-                        wf_limit_report(pid);
-                    }
-                }
-                else
-                {
-                    result = -1;
-                }
+                (void)nanosleep(&pause, NULL);
             }
         }
     }
     if (cpu_sec != NULL)
     {
         *cpu_sec = (double)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + (double)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6;
+    }
+    return result;
+}
+
+// As wf_wait_proc_end, and says so when a SIGALRM ended PID.
+static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+{
+    bool timed_out = false;
+    const int result = wf_wait_proc_end(pid, cpu_sec, &timed_out);
+    if (result == 128 + SIGALRM)
+    {
+        wf_limit_report(pid, timed_out);
     }
     return result;
 }
@@ -2963,6 +3001,57 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
     return ok;
 }
 
+// A command that reaches its time limit is known as such and leaves no child running, one that outlives it here; a SIGALRM of
+// another kind is no time limit (#6245).
+static bool wf_gate_self_limit(const WfGateCfg* cfg)
+{
+    static const struct
+    {
+        const char* script;
+        uint32_t limit;
+        bool timed_out;
+    } cases[] = {
+        { "sleep 60 & echo $! > limit.pid; wait", 1u, true },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 60u, false },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 0u, false },
+    };
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/limit.pid", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        char* av[] = { "bash", "-c", (char*)cases[i].script, NULL };
+        (void)unlink(path);
+        bool timed_out = false;
+        const int rc = wf_wait_proc_end(wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, cases[i].limit), NULL, &timed_out);
+        int child = 0;
+        FILE* const fp = fopen(path, "rb");
+        const bool started = fp != NULL && fscanf(fp, "%d", &child) == 1 && child > 0;
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        // Gone, or dead and not reaped by this machine's init.
+        char stat_path[64];
+        char state = 'X';
+        snprintf(stat_path, sizeof(stat_path), "/proc/%d/stat", child);
+        FILE* const sp = fopen(stat_path, "rb");
+        if (sp != NULL)
+        {
+            (void)fscanf(sp, "%*d %*s %c", &state);
+            fclose(sp);
+        }
+        const bool ended = state == 'X' || state == 'Z';
+        if (rc != 128 + SIGALRM || timed_out != cases[i].timed_out || !started || !ended)
+        {
+            fprintf(stderr, "[self] FAIL: time limit control %u: exit %d, %s as a time limit, child %d %s\n", i, rc, timed_out ? "taken" : "not taken", child, !started ? "not started" : ended ? "ended" : "still running");
+            ok = false;
+        }
+    }
+    (void)unlink(path);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     bool ok = cfg->ld_clang || wf_build_wait(cfg, 3u);
@@ -3028,6 +3117,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
     }
     // The include, --wf-opt dispatch and #5488 TLS+label-capacity fixtures run in this process meanwhile.
+    const bool limit_ok = wf_gate_self_limit(cfg);
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
@@ -3065,6 +3155,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 wf_print_file_lines(log[i], "self", "not qualified: ");
             }
         }
+        if (i == 0u && limit_ok)
+        {
+            printf("  [self] time limits (#6245: a command that reaches its own is named and leaves no child running; another SIGALRM is not taken for one) PASS\n");
+        }
         if (i == 4u && include_ok)
         {
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
@@ -3082,7 +3176,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -6255,7 +6349,7 @@ static int wf_gates_main(int argc, char** argv)
             else if (wf_build_pending[i] >= 0)
             {
                 // An earlier gate failed before a gate that uses this build waited for it.
-                kill(wf_build_pending[i], SIGKILL);
+                (void)kill(-wf_build_pending[i], SIGKILL);
                 (void)wf_wait_proc(wf_build_pending[i]);
                 wf_build_pending[i] = -1;
             }
