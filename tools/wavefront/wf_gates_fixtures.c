@@ -2146,6 +2146,36 @@ static uint32_t wf_fx_parse_stat(const char* path, const char* key)
     return val;
 }
 
+static bool wf_fx_write_padded_c(const char* path, const char* head, const char* tail, size_t pad_bytes)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        static char spaces[4096];
+        if (spaces[0] == '\0')
+        {
+            memset(spaces, ' ', sizeof(spaces));
+        }
+        const size_t hlen = strlen(head);
+        const size_t tlen = strlen(tail);
+        ok = (hlen == 0u || fwrite(head, 1u, hlen, fp) == hlen) && fwrite("/*", 1u, 2u, fp) == 2u;
+        size_t rem = pad_bytes;
+        while (ok && rem > 0u)
+        {
+            const size_t chunk = rem < sizeof(spaces) ? rem : sizeof(spaces);
+            ok = fwrite(spaces, 1u, chunk, fp) == chunk;
+            rem -= chunk;
+        }
+        ok = ok && fwrite("*/\n", 1u, 3u, fp) == 3u && (tlen == 0u || fwrite(tail, 1u, tlen, fp) == tlen);
+        if (fclose(fp) != 0)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // First-seen preamble bucketing on unordered large CLI batches (>=256 units, #6333):
 // 1. Interleaved 260-unit batch across two directories (distinct quoted headers with the same name,
 //    #define-prefixed preambles, shared angled headers, and no-block units) boosts sticky hits from 0 to >=200
@@ -2153,6 +2183,8 @@ static uint32_t wf_fx_parse_stat(const char* path, const char* key)
 // 2. Duplicate .o basenames fall back to CLI order so the later unit still wins.
 // 3. A missing file falls back to CLI order, stopping at the missing file without compiling later units.
 // 4. @manifest with 260 interleaved jobs preserves strict manifest order (sticky=0).
+// 5. Two 4.5 MiB units exercise >64 KiB multi-read/fstat buffering and the 8 MiB source-cap fallback,
+//    preserving CLI order (sticky=0) and byte-identical .o and -MD .d outputs for buffered and post-cap units.
 static void wf_fx_preamble_bucket(WfFx* fx)
 {
     enum
@@ -2405,6 +2437,80 @@ static void wf_fx_preamble_bucket(WfFx* fx)
             {
                 wf_fx_fail(fx, "preamble bucket: @manifest reordered jobs (expected sticky=0):");
                 wf_fx_print_file(fx->log);
+            }
+        }
+
+        // 5. Source-cap fallback (>8 MiB cumulative sources): unit 10 (4.5 MiB) exercises >64 KiB multi-read/fstat
+        // buffering, unit 11 (4.5 MiB) trips the 8 MiB cap, and all 260 units compile in exact CLI order (sticky=0)
+        // with byte-identical .o and -MD .d outputs across buffered (0..10) and post-cap (11..259) units.
+        char cap_src_dir[BUSTER_WF_FX_PATH], big10[BUSTER_WF_FX_PATH], big11[BUSTER_WF_FX_PATH];
+        char cap_pool[BUSTER_WF_FX_PATH], cap_np[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, cap_src_dir, "bkt/cap_src");
+        wf_fx_out(fx, big10, "bkt/cap_src/u010.c");
+        wf_fx_out(fx, big11, "bkt/cap_src/u011.c");
+        wf_fx_out(fx, cap_pool, "bkt/cap_pooled");
+        wf_fx_out(fx, cap_np, "bkt/cap_nopool");
+        const size_t pad_4_5m = (size_t)4500u * 1024u;
+        if (wf_fx_need(fx, (wf_mkdir_p(cap_src_dir) && wf_mkdir_p(cap_pool) && wf_mkdir_p(cap_np) &&
+                            wf_fx_write_padded_c(big10, "#include <h2.h>\n", "int bkt_f010(void) { return 10 + BKT_H2_V; }\n", pad_4_5m) &&
+                            wf_fx_write_padded_c(big11, "#define BKT_TEST_FEAT 1\n#include <h3.h>\n", "int bkt_f011(void) { return 11 + BKT_H3_V; }\n", pad_4_5m))
+                               ? 0
+                               : 1,
+                       "writing bkt/cap_src big units"))
+        {
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            argv[n++] = "-MD";
+            argv[n++] = "--preamble-stats";
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                argv[n++] = i == 10u ? big10 : (i == 11u ? big11 : src[i]);
+            }
+            argv[n] = NULL;
+            const bool cap_ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, cap_pool, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT),
+                                           "preamble bucket cap-fallback -MD");
+            if (cap_ok && !wf_file_has(fx->log, "sticky=0 "))
+            {
+                wf_fx_fail(fx, "preamble bucket: >8 MiB cap fallback did not preserve CLI order (expected sticky=0):");
+                wf_fx_print_file(fx->log);
+            }
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            argv[n++] = "-MD";
+            argv[n++] = "--no-preamble-pool";
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                argv[n++] = i == 10u ? big10 : (i == 11u ? big11 : src[i]);
+            }
+            argv[n] = NULL;
+            const bool cap_np_ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, cap_np, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT),
+                                              "preamble bucket cap-fallback nopool -MD");
+            if (cap_ok && cap_np_ok)
+            {
+                for (uint32_t i = 0u; i < BKT_N; i += 1u)
+                {
+                    char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                    wf_fx_out(fx, a, "bkt/cap_pooled/u%03u.o", i);
+                    wf_fx_out(fx, b, "bkt/cap_nopool/u%03u.o", i);
+                    if (!wf_files_equal(a, b))
+                    {
+                        wf_fx_fail(fx, "preamble bucket: cap-fallback u%03u.o differs from --no-preamble-pool", i);
+                        break;
+                    }
+                    wf_fx_out(fx, a, "bkt/cap_pooled/u%03u.d", i);
+                    wf_fx_out(fx, b, "bkt/cap_nopool/u%03u.d", i);
+                    if (!wf_files_equal(a, b))
+                    {
+                        wf_fx_fail(fx, "preamble bucket: cap-fallback u%03u.d differs from --no-preamble-pool", i);
+                        break;
+                    }
+                }
             }
         }
     }
