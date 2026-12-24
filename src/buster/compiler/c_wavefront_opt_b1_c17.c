@@ -1424,6 +1424,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
+            wf_data_reloc_index_cut(eng);
             eng->data_reloc_max_off = reloc_max_off;
         }
     }

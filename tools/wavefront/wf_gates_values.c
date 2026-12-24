@@ -232,6 +232,7 @@ struct WfVlUnit
 // init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -518,6 +519,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "index_first", true },
     { "init_addr", true },
     { "init_arith", true },
+    { "init_outer", true },
     { "init_string", true },
     { "init_walk", true },
     { "kr_call", true },
