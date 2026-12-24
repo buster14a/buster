@@ -1,7 +1,8 @@
 # What wf_gates' equiv gate (#6249) expects of wf_equiv beside proofs: the unit, cc, opt or both, the function, the class and
 # the reason, with a tab between (docs/commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249).
 #
-#   at least             how many functions of a group must be proved for every input
+#   at least             how many functions of a group must be proved for every input. One that our object leaves out, because
+#                        all its calls are inlined, counts as well
 #   at least to 3 turns  how many for every input that goes round each loop at most 3 times, the former among them
 #   refused              clang doesn't compile the unit
 #   differs              a difference that is no fault of ours, or the issue that has it
@@ -113,15 +114,26 @@ lua/lstrlib	both	add_s	order	argument 3 of memchr: what is read around a call or
 lua/ltable	both	mainpositionTV	order	the result: what is read around a call
 lua/ltm	both	luaT_init	order	argument 2 of luaC_fix: what is read around a call
 lua/luac	opt	cannot	order	argument 1 of fprintf: what is read around a call
+lua/lundump	both	symbol table	differs	#6319: a call that never runs
 lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around a call
 musl/__stack_chk_fail	both	__init_ssp	order	memory at the end: what is read around a call
 musl/__tz	both	do_tzset	order	argument 2 of strcmp: what is read around a call
 musl/aio	both	io_thread_func	order	it calls _pthread_cleanup_pop where clang's code calls ___errno_location: what is read around a call
+musl/atoi	both	symbol table	differs	#6319: a call that never runs
+musl/atol	both	symbol table	differs	#6319: a call that never runs
+musl/atoll	both	symbol table	differs	#6319: a call that never runs
+musl/cacosh	both	symbol table	differs	#6319: a call that never runs
+musl/cacoshf	both	symbol table	differs	#6319: a call that never runs
 musl/duplocale	both	__duplocale	order	memory at the end: what is read around a call or store
 musl/duplocale	both	duplocale	order	memory at the end: what is read around a call or store
+musl/finite	both	symbol table	differs	#6319: a call that never runs
+musl/finitef	both	symbol table	differs	#6319: a call that never runs
 musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
 musl/ftrylockfile	both	__unlist_locked_file	order	memory at the end: what is read around a call
 musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
+musl/inet_pton	both	symbol table	differs	#6319: a call that never runs
+musl/isalnum	both	symbol table	differs	#6319: a call that never runs
+musl/iswctype	both	symbol table	differs	#6319: a call that never runs
 musl/lio_listio	both	notify_signal	order	memory at the call of syscall: what is read around a call
 musl/lite_malloc	opt	traverses_stack_p	differs	the result depends on where locals are
 musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
@@ -129,6 +141,7 @@ musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a cal
 musl/pthread_create	both	__do_cleanup_pop	order	memory at the end: what is read around a call
 musl/random	both	random	order	memory at the call of __unlock: what is read around a call
 musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
+musl/strfmon	both	symbol table	differs	#6319: a call that never runs
 musl/vfscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00189	opt	main	order	the function called: what is read around a call
@@ -154,6 +167,7 @@ ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 rad/raddbg_main	both	rd_cmd_list_menu_buttons	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	sock_session_open	differs	#6261: a pointer for a transparent union is read
+rad/raddbg_main	both	symbol table	differs	#6319: a call that never runs
 rad/raddbg_main	both	XXH3_mix2Accs	order	the result: what is read around a call
 rad/raddbg_main	both	access_open	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 rad/raddbg_main	both	async_thread_entry_point	order	argument 1 of pthread_cond_timedwait: what is read around a call
@@ -244,4 +258,5 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/sizeof_operand	both	fr	order	memory at the end: what is read around a call or store
 values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/x86_builtins	cc	xb_converted	differs	#5996: __builtin_popcountll takes a short as 32 bits

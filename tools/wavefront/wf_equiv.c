@@ -542,53 +542,116 @@ static bool eq_same_data(const EqObject* a, uint32_t sym, const EqObject* b, uin
     return why[0] == '\0';
 }
 
-// The next of OB's symbols from I on that other objects can use, or 0.
-static uint32_t eq_next_public(const EqObject* ob, uint32_t i)
+// How an object has a name. If it has several symbols of one name, the first of these counts.
+typedef enum EqHolds EqHolds;
+enum EqHolds
 {
-    while (i < ob->o.sym_count && (ob->o.syms[i].st_shndx == SHN_UNDEF || ELF64_ST_BIND(ob->o.syms[i].st_info) == STB_LOCAL))
+    EQ_HOLDS_PUBLIC, // others can use it
+    EQ_HOLDS_USED,   // another object has to have it, for a function that both compilers' objects have
+    EQ_HOLDS_OPEN,   // another object has to have it, for anything else or for nothing
+    EQ_HOLDS_LOCAL,
+    EQ_HOLDS_NOT,
+};
+
+// Marks in USED the symbols of OB that its code names, in the functions that OTHER has as well.
+static void eq_mark_used(const EqObject* ob, const EqObject* other, bool* used)
+{
+    uint32_t f = 0u;
+    for (uint32_t i = 0u; i < ob->rel_count; i += 1u)
     {
-        i += 1u;
+        const EqRel* const r = &ob->rels[i];
+        const bool code = r->section == ob->o.text_section;
+        while (code && f < ob->function_count && ob->functions[f].end <= r->offset)
+        {
+            f += 1u;
+        }
+        const bool inside = code && f < ob->function_count && ob->functions[f].start <= r->offset;
+        used[r->sym] = used[r->sym] || (inside && eq_function_by_name(other, ob->functions[f].name) != UINT32_MAX);
     }
-    return i < ob->o.sym_count ? i : 0u;
 }
 
-// Whether both objects have the same symbols for others, each of one kind. WHY has the first that differs.
+// Puts OB's names into SORTED, each with how the object has it and what others see of it. Returns how many there are.
+static uint32_t eq_sort_symbols(const EqObject* ob, const bool* used, EqSite* sorted)
+{
+    uint32_t count = 0u;
+    for (uint32_t i = 1u; i < ob->o.sym_count; i += 1u)
+    {
+        const Elf64_Sym* const y = &ob->o.syms[i];
+        const char* const name = eq_symbol_name(ob, i);
+        const uint32_t binding = ELF64_ST_BIND(y->st_info);
+        const uint32_t type = ELF64_ST_TYPE(y->st_info) == STT_COMMON ? STT_OBJECT : ELF64_ST_TYPE(y->st_info);
+        const bool open = y->st_shndx == SHN_UNDEF;
+        // Of one that another object has, the linker only wants to know whether it is a thread's.
+        const uint32_t seen = open && type != STT_TLS ? STT_NOTYPE : type;
+        const EqHolds holds = open ? (used[i] ? EQ_HOLDS_USED : EQ_HOLDS_OPEN) : binding == STB_LOCAL ? EQ_HOLDS_LOCAL : EQ_HOLDS_PUBLIC;
+        sorted[count] = (EqSite){ .name = name, .length = (uint32_t)strlen(name), .order = holds, .what = binding * 64u + seen * 4u + ELF64_ST_VISIBILITY(y->st_other) };
+        count += name[0] != '\0' ? 1u : 0u;
+    }
+    qsort(sorted, count, sizeof(EqSite), eq_by_site);
+    return count;
+}
+
+// The first symbol after I that has another name.
+static uint32_t eq_next_name(const EqSite* sorted, uint32_t count, uint32_t i)
+{
+    uint32_t next = i + 1u;
+    while (next < count && eq_compare_names(sorted[i].name, sorted[i].length, sorted[next].name, sorted[next].length) == 0)
+    {
+        next += 1u;
+    }
+    return next;
+}
+
+// Whether both objects have the same symbols for others, each of one kind, and ours needs none that clang's has itself or whose
+// name it doesn't have. A name that ours only declares may stay: #6318. WHY has the first symbol that is wrong.
 static bool eq_same_symbols(const EqObject* a, const EqObject* b, char* why, size_t cap)
 {
-    const EqObject* const obs[2] = { a, b };
-    EqSite* sorted[2] = { NULL, NULL };
-    uint32_t count[2] = { 0u, 0u };
-    why[0] = '\0';
-    for (uint32_t s = 0u; s < 2u; s += 1u)
+    static const EqSite none = { .order = EQ_HOLDS_NOT };
+    EqSite* const theirs = (EqSite*)calloc((size_t)a->o.sym_count + 1u, sizeof(EqSite));
+    EqSite* const own = (EqSite*)calloc((size_t)b->o.sym_count + 1u, sizeof(EqSite));
+    bool* const used = (bool*)calloc((size_t)a->o.sym_count + b->o.sym_count + 1u, sizeof(bool)); // clang's stay unmarked
+    const bool have = theirs != NULL && own != NULL && used != NULL;
+    if (have)
     {
-        sorted[s] = (EqSite*)calloc((size_t)obs[s]->o.sym_count + 1u, sizeof(EqSite));
-        for (uint32_t i = eq_next_public(obs[s], 1u); i != 0u && sorted[s] != NULL; i = eq_next_public(obs[s], i + 1u))
-        {
-            const Elf64_Sym* const y = &obs[s]->o.syms[i];
-            const uint32_t type = ELF64_ST_TYPE(y->st_info) == STT_COMMON ? STT_OBJECT : ELF64_ST_TYPE(y->st_info);
-            const char* const name = eq_symbol_name(obs[s], i);
-            sorted[s][count[s]] = (EqSite){ .name = name, .length = (uint32_t)strlen(name), .what = ELF64_ST_BIND(y->st_info) * 64u + type * 4u + ELF64_ST_VISIBILITY(y->st_other) };
-            count[s] += 1u;
-        }
-        if (sorted[s] != NULL)
-        {
-            qsort(sorted[s], count[s], sizeof(EqSite), eq_by_site);
-        }
+        eq_mark_used(b, a, &used[a->o.sym_count]);
     }
-    for (uint32_t i = 0u, k = 0u; sorted[0] != NULL && sorted[1] != NULL && why[0] == '\0' && (i < count[0] || k < count[1]); i += 1u, k += 1u)
+    const uint32_t their_count = have ? eq_sort_symbols(a, used, theirs) : 0u;
+    const uint32_t own_count = have ? eq_sort_symbols(b, &used[a->o.sym_count], own) : 0u;
+    snprintf(why, cap, "%s", have ? "" : "out of memory");
+    for (uint32_t i = 0u, k = 0u; why[0] == '\0' && (i < their_count || k < own_count);)
     {
-        const int c = i == count[0] ? 1 : k == count[1] ? -1 : eq_compare_names(sorted[0][i].name, sorted[0][i].length, sorted[1][k].name, sorted[1][k].length);
-        if (c != 0)
+        const int c = i == their_count ? 1 : k == own_count ? -1 : eq_compare_names(theirs[i].name, theirs[i].length, own[k].name, own[k].length);
+        const EqSite* const x = c <= 0 ? &theirs[i] : &none;
+        const EqSite* const y = c >= 0 ? &own[k] : &none;
+        const char* const name = c <= 0 ? x->name : y->name;
+        const bool needs = y->order == EQ_HOLDS_USED || y->order == EQ_HOLDS_OPEN;
+        const bool same = x->order == EQ_HOLDS_PUBLIC ? y->order == EQ_HOLDS_PUBLIC : x->order == EQ_HOLDS_OPEN && needs;
+        if (x->order != y->order && x->order == EQ_HOLDS_PUBLIC)
         {
-            snprintf(why, cap, "our object %s %.100s", c < 0 ? "doesn't have" : "also has", c < 0 ? sorted[0][i].name : sorted[1][k].name);
+            snprintf(why, cap, "our object doesn't have %.100s", name);
         }
-        else if (sorted[0][i].what != sorted[1][k].what)
+        else if (x->order != y->order && y->order == EQ_HOLDS_PUBLIC)
         {
-            snprintf(why, cap, "the type, binding or visibility of %.100s", sorted[0][i].name);
+            snprintf(why, cap, "our object also has %.100s", name);
         }
+        else if (x->order == EQ_HOLDS_LOCAL && needs)
+        {
+            snprintf(why, cap, "our object needs %.100s and doesn't have it", name);
+        }
+        else if (x->order == EQ_HOLDS_NOT && y->order == EQ_HOLDS_USED && eq_library_entry(name) == BUSTER_EQ_LIBRARY)
+        {
+            snprintf(why, cap, "our code names %.100s, and clang's object doesn't", name);
+        }
+        else if (same && x->what != y->what)
+        {
+            snprintf(why, cap, "the type, binding or visibility of %.100s", name);
+        }
+        i = c <= 0 ? eq_next_name(theirs, their_count, i) : i;
+        k = c >= 0 ? eq_next_name(own, own_count, k) : k;
     }
-    free(sorted[0]);
-    free(sorted[1]);
+    free(theirs);
+    free(own);
+    free(used);
     return why[0] == '\0';
 }
 
@@ -897,6 +960,7 @@ struct EqResult
     uint8_t verdict;
     uint8_t about; // an EqAbout
     bool used;
+    bool left_out; // clang's object has the function and ours doesn't
 };
 
 enum EqAbout
@@ -1026,8 +1090,9 @@ static void eq_judge_one(EqRun* run, const EqLoaded* l, uint32_t i, const char* 
     {
         const char* const name = a->functions[i].name;
         const uint32_t ours = eq_function_by_name(b, name);
-        // One that ours doesn't have is static, or the symbols differ.
+        // One that ours doesn't have is static and nothing needs it, or the symbols differ.
         r->used = ours != UINT32_MAX && (only == NULL || strcmp(only, name) == 0);
+        r->left_out = ours == UINT32_MAX;
         snprintf(r->name, sizeof(r->name), "%s", name);
         if (r->used)
         {
@@ -1199,8 +1264,9 @@ enum
     EQ_K_FIELDS,
 };
 
-#define BUSTER_EQ_FLOOR "at least"                  // how many functions of a group must be proved for every input
-#define BUSTER_EQ_FLOOR_TURNS "at least to 3 turns" // and how many for up to 3 turns of each loop, those among them
+// How many functions of a group must be proved for every input or left out, and how many of them or proved to 3 turns.
+#define BUSTER_EQ_FLOOR "at least"
+#define BUSTER_EQ_FLOOR_TURNS "at least to 3 turns"
 
 // A line of the file of --known.
 typedef struct EqKnown EqKnown;
@@ -1339,12 +1405,12 @@ static uint32_t eq_check_known(const EqOptions* opt, const EqKnown* known, uint3
             for (uint32_t n = 0u; n < count && floor && asked; n += 1u)
             {
                 const EqResult* const r = &results[n];
-                const bool counts = r->used && r->about == EQ_ABOUT_FUNCTION && r->compiler == c && (r->verdict == EQ_PROVED || (turns && r->verdict == EQ_PROVED_TURNS));
+                const bool counts = r->about == EQ_ABOUT_FUNCTION && r->compiler == c && (r->left_out || (r->used && (r->verdict == EQ_PROVED || (turns && r->verdict == EQ_PROVED_TURNS))));
                 proved += counts && eq_is_unit(k, units[r->unit].name, true) ? 1u : 0u;
             }
             if (asked && floor && proved < strtoul(k->field[EQ_K_REASON], NULL, 10))
             {
-                printf("%.*s, %s: %u functions proved%s, and not at least %s\n", (int)k->length[EQ_K_UNIT], k->field[EQ_K_UNIT], eq_compilers[c], proved, turns ? " to 3 turns or more" : " for every input", k->field[EQ_K_REASON]);
+                printf("%.*s, %s: %u functions proved%s or left out, and not at least %s\n", (int)k->length[EQ_K_UNIT], k->field[EQ_K_UNIT], eq_compilers[c], proved, turns ? " to 3 turns or more" : " for every input", k->field[EQ_K_REASON]);
                 wrong += 1u;
             }
             else if (asked && !floor && (k->wanted != 0u ? k->times[c] != k->wanted : k->times[c] == 0u))
@@ -1362,6 +1428,7 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
 {
     uint32_t totals[2][EQ_VERDICTS] = { { 0u } };
     uint32_t objects[2][2] = { { 0u } };
+    uint32_t left_out[2] = { 0u };
     uint32_t outside = 0u;
     EqKnown* known = NULL;
     const uint32_t known_count = opt->known != NULL ? eq_read_known(opt->known, &known) : 0u;
@@ -1381,6 +1448,11 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         const EqResult* const r = &results[i];
+        left_out[r->compiler] += r->left_out ? 1u : 0u;
+        if (r->left_out && opt->all)
+        {
+            printf("%s\t%s\t%s\tleft out\t\n", units[r->unit].name, eq_compilers[r->compiler], r->name);
+        }
         if (r->used)
         {
             const bool unproved = r->verdict == EQ_DIFFERS || r->verdict == EQ_ORDER || r->verdict == EQ_UNREADABLE;
@@ -1410,12 +1482,12 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
             {
                 printf(" %u %s (%.1f%%)%s", totals[c][v], eq_verdict_names[v], sum != 0u ? 100.0 * totals[c][v] / sum : 0.0, v + 1u < EQ_VERDICTS ? "," : "");
             }
-            printf("; static objects: %u equal, %u different\n", objects[c][0], objects[c][1]);
+            printf("; %u that ours leaves out; static objects: %u equal, %u different\n", left_out[c], objects[c][0], objects[c][1]);
         }
     }
     if (outside != 0u)
     {
-        printf("  left out  %5u: outside .text\n", outside);
+        printf("  not compared %5u: outside .text\n", outside);
     }
     eq_report_reasons(results, count);
     free(known);

@@ -784,7 +784,7 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
 // The report and the list of known differences
 // ---------------------------------------------------------------------------
 
-// Results of five functions, and whether they are as eq_report_list expects.
+// Results of five functions, EQ_VERDICTS for one that ours leaves out, and whether they are as eq_report_list expects.
 typedef struct EqReportCase EqReportCase;
 struct EqReportCase
 {
@@ -801,6 +801,7 @@ static const char eq_report_list[] = "# a comment\n"
 
 static const EqReportCase eq_report_cases[] = {
     { "just what the list has", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, true },
+    { "a function that ours leaves out", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_VERDICTS, EQ_PROVED_TURNS }, true },
     { "a function more that differs", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_DIFFERS }, false },
     { "one fewer of a name with *", { EQ_DIFFERS, EQ_PROVED, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, false },
     { "another class than the line's", { EQ_DIFFERS, EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS }, false },
@@ -846,6 +847,7 @@ static bool eq_test_reports(const EqOptions* opt)
     snprintf(list, sizeof(list), "%s/known", opt->dir);
     snprintf(unit.source, sizeof(unit.source), "%s/report.c", opt->dir);
     bool ok = eq_write_file(list, eq_report_list) && eq_write_file(unit.source, text);
+    uint32_t planted = 0u;
     uint32_t caught = 0u;
     for (uint32_t i = 0u; i < cases; i += 1u)
     {
@@ -853,13 +855,15 @@ static bool eq_test_reports(const EqOptions* opt)
         memset(results, 0, sizeof(results));
         for (uint32_t k = 0u; k < 5u; k += 1u)
         {
-            results[k].used = true;
             results[k].verdict = eq_report_cases[i].verdicts[k];
+            results[k].left_out = results[k].verdict == EQ_VERDICTS;
+            results[k].used = !results[k].left_out;
             snprintf(results[k].name, sizeof(results[k].name), "%s", names[k]);
         }
         const EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .known = list };
         const bool right = eq_is_fine(&o, &unit, results, 5u) == eq_report_cases[i].expected;
         ok = ok && right;
+        planted += eq_report_cases[i].expected ? 0u : 1u;
         caught += right && !eq_report_cases[i].expected ? 1u : 0u;
         if (!right)
         {
@@ -872,13 +876,89 @@ static bool eq_test_reports(const EqOptions* opt)
         snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
         const bool right = eq_is_fine(&o, &unit, NULL, 0u) == (spoils[i] == NULL);
         ok = ok && right;
+        planted += spoils[i] != NULL ? 1u : 0u;
         caught += right && spoils[i] != NULL ? 1u : 0u;
         if (!right)
         {
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
-    printf("  reports    %u of %u planted faults fail the run\n", caught, cases + files - 2u);
+    printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Symbols
+// ---------------------------------------------------------------------------
+
+// Two files, and whether the second one's object has the right symbols and needs no wrong one.
+typedef struct EqSymbolCase EqSymbolCase;
+struct EqSymbolCase
+{
+    const char* what;
+    const char* theirs;
+    const char* ours;
+    bool expected;
+};
+
+#define BUSTER_EQ_STATIC "static int h(int x) { return x + 1; } int f(int x) { return h(x); }"
+
+static const EqSymbolCase eq_symbol_cases[] = {
+    { "a function that ours inlines", BUSTER_EQ_STATIC, "int f(int x) { return x + 1; }", true },
+    { "a function that ours calls and doesn't have", BUSTER_EQ_STATIC, "int h(int); int f(int x) { return h(x); }", false },
+    { "a function that ours makes public", BUSTER_EQ_STATIC, "int h(int x) { return x + 1; } int f(int x) { return h(x); }", false },
+    { "a public function that ours leaves out", "int h(void) { return 1; } int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "an object that ours uses and doesn't have", "static int v[9]; int* f(void) { return v; }", "extern int v[]; int* f(void) { return v; }", false },
+    { "a call that never runs", "int h(int); int f(int x) { return x; }", "int h(int); int f(int x) { while (0) { h(x); } return x; }", false },
+    { "a call in a function that only ours has", "int f(int x) { return x; }", "int h(int); static __attribute__((used)) int g(int x) { return h(x); } int f(int x) { return x; }", true },
+    { "a call of memcpy instead of loads", "void f(long* a, long* b) { *a = *b; }", "void f(long* a, long* b) { __builtin_memcpy(a, b, *b); }", true },
+    { "a weak function that ours makes strong", "__attribute__((weak)) int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "a weak function of others that ours has to have", "__attribute__((weak)) int h(void); int f(void) { return h != 0 ? h() : 0; }", "int h(void); int f(void) { return h(); }", false },
+    { "a hidden function that ours shows", "__attribute__((visibility(\"hidden\"))) int f(void) { return 2; }", "int f(void) { return 2; }", false },
+    { "an object that ours makes a thread's", "int v; int f(void) { return v; }", "_Thread_local int v; int f(void) { return v; }", false },
+};
+
+static bool eq_test_symbols(const EqOptions* opt)
+{
+    const uint32_t cases = sizeof(eq_symbol_cases) / sizeof(eq_symbol_cases[0]);
+    char source[PATH_MAX + 16];
+    char object[PATH_MAX + 16];
+    uint32_t refused = 0u;
+    bool ok = true;
+    snprintf(source, sizeof(source), "%s/symbols.c", opt->dir);
+    snprintf(object, sizeof(object), "%s/symbols.o", opt->dir);
+    for (uint32_t i = 0u; i < cases; i += 1u)
+    {
+        const EqSymbolCase* const p = &eq_symbol_cases[i];
+        char* argv[] = { (char*)opt->clang, "-w", "-c", source, "-o", object, NULL };
+        EqObject obs[2];
+        char why[160] = "an object can't be read";
+        bool have = true;
+        memset(obs, 0, sizeof(obs));
+        for (uint32_t s = 0u; s < 2u && have; s += 1u)
+        {
+            have = eq_write_file(source, s == 0u ? p->theirs : p->ours) && eq_run_tool(argv, NULL, NULL);
+            obs[s].o.file = have ? wf_corpus_read_file(object, &obs[s].o.file_bytes) : NULL;
+            const uint32_t symtab = obs[s].o.file != NULL ? eq_read_sections(&obs[s]) : 0u;
+            have = symtab != 0u;
+            if (have)
+            {
+                eq_read_symbols(&obs[s]);
+                eq_read_relocations(&obs[s], symtab);
+                have = obs[s].o.error[0] == '\0';
+            }
+        }
+        const bool right = have && eq_same_symbols(&obs[0], &obs[1], why, sizeof(why)) == p->expected;
+        ok = ok && right;
+        refused += right && !p->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: %s is %s: %s\n", p->what, p->expected ? "refused" : "accepted", why);
+        }
+        eq_close_object(&obs[0]);
+        eq_close_object(&obs[1]);
+    }
+    printf("  symbols    %u pairs of objects, %u of them refused\n", cases, refused);
     return ok;
 }
 
@@ -889,6 +969,7 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     ok = eq_test_pairs(opt, &l) && ok;
     ok = eq_test_layout(&l) && ok;
     ok = eq_test_reports(opt) && ok;
+    ok = eq_test_symbols(opt) && ok;
     ok = eq_test_processor(opt, &l, units, unit_count) && ok;
     printf("[SELF-TEST wf_equiv] %s\n", ok ? "PASS" : "FAIL");
     return ok;

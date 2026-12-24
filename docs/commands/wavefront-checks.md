@@ -151,8 +151,10 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
   for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
   Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
-- **Static objects** must have the same first value, down to what their pointers lead to, and the two symbol tables must define
-  the same for other files.
+- **Static objects** must have the same first value, down to what their pointers lead to.
+- **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What
+  a file only declares is in our symbol tables, too (#6318), and isn't looked at.
 - **What it can't see:** what clang gets wrong too, more than 3 turns of a loop, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
   functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each
@@ -162,9 +164,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 Of 15,355 functions a compiler, 74% are proved and 9% more to 3 turns; 12% are undecided. It takes 22 s on the 9700X and
 75 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
-functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`). Anything else
-fails: a line that no longer happens, too, and an object or a report of clang's that can't be read (`unreadable`). When it
-fails:
+functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our
+object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a report of
+clang's that can't be read (`unreadable`). When it fails:
 
 - **A new line** has the file's form. If our code is wrong, fix it or file it. If C allows it, add the line with the reason.
   A new fixture may need some. A name that ends in `*` and a number, `update_or_b_*12`, is that many functions that begin so.
@@ -182,9 +184,9 @@ fails:
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
 
 **The self-test** checks every rule for values against numbers in random worlds, about a hundred pairs of functions or static
-objects of which most must be refused, clang's report of a frame, what the tool says of each form of instruction against the
-processor, and that a run fails for each planted fault in its results and its input files. With C files, it tests all forms of
-their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
+objects of which most must be refused, clang's report of a frame, pairs of symbol tables, what the tool says of each form of
+instruction against the processor, and that a run fails for each planted fault in its results and its input files. With C
+files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
 
 ## Generated expressions and initializers (`wf_gen`, #5638)
 
