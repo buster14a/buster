@@ -459,7 +459,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `always_inline_scope.c`: functions that nothing defines but inline
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
-- `tests/wavefront/opt_exec/inline.c`, `inline_blocks.c`, `inline_objects.c`, `inline_small.c` and `inline_sizes.c`:
+- `tests/wavefront/opt_exec/inline.c`, `inline_blocks.c`, `inline_objects.c`, `inline_small.c`, `inline_unity.c` and `inline_sizes.c`:
   [the inliner's programs](wavefront-inlining.md#tests).
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an

@@ -103,8 +103,9 @@ A function's size is the number of its lowered rows, each of which is an operati
 
 - **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
   constants, calls, and the functions that stay calls. `opt_exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,
-  little and nothing of them, and `inline_objects.c` has what bodies do with objects, initializers and functions that something refers to. All
-  run at each level with `--opt-strict`, against clang's output.
+  little and nothing of them, `inline_objects.c` has what bodies do with objects, initializers and functions that something refers to, and
+  `inline_unity.c` has a unity unit, whose static functions get code only once something refers to them. All run at each level and with
+  `-fno-inline`, with `--opt-strict`, against clang's output.
 - **The rule:** `opt_exec/inline_small.c` has a caller for each condition, on both sides of each limit. The caller's name says whether its call
   stays at `-O1`, at `-O2` and with the two options, and the gate reads it from the object. Two planted callers that say the wrong thing have to
   be found.

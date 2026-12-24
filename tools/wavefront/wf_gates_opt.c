@@ -708,12 +708,12 @@ static bool wf_opt_pragmas(const WfGateCfg* cfg)
 // Functions that nothing defines but inline need no other definition (#6080), whichever of a unit's functions are optimized.
 // opt_exec/inline_late.c calls its own before it defines them, which buster-wf-cc can't. An item is a program and a number:
 // the levels first, and then -O2 with --bisect-fn leaving out all functions after the first ones, one more with each number.
-// The inliner's programs (#6090), opt_exec/inline.c, inline_blocks.c, inline_small.c and inline_objects.c, have only the levels, with
-// --opt-strict: their bodies are also such that -O0's lowering can't expand.
-#define BUSTER_WF_OPT_INLINE_LEVELS 3u
+// The inliner's programs (#6090), opt_exec/inline.c, inline_blocks.c, inline_small.c, inline_objects.c and inline_unity.c, have only the levels,
+// with --opt-strict: their bodies are also such that -O0's lowering can't expand. The last level is -O2 with ordinary functions left out.
+#define BUSTER_WF_OPT_INLINE_LEVELS 4u
 static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
 {
-    static const char* const levels[BUSTER_WF_OPT_INLINE_LEVELS] = { "-O2", "-O1", "-O3" };
+    static const char* const levels[BUSTER_WF_OPT_INLINE_LEVELS] = { "-O2", "-O1", "-O3", "-O2" };
     const WfGateCfg* const cfg = pool->cfg;
     char name[128], range[64], src[PATH_MAX], main_o[PATH_MAX + 160], want[PATH_MAX + 160], base[PATH_MAX + 160], obj[PATH_MAX + 168], out[PATH_MAX + 168], log[PATH_MAX + 168];
     unsigned number = 0u;
@@ -728,13 +728,13 @@ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
     snprintf(out, sizeof(out), "%s.out", base);
     snprintf(log, sizeof(log), "%s.log", base);
     snprintf(range, sizeof(range), "--bisect-fn=0..%u", number >= BUSTER_WF_OPT_INLINE_LEVELS ? number - BUSTER_WF_OPT_INLINE_LEVELS : UINT32_MAX - 1u);
-    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", strict ? "--opt-strict" : range, "--opt-verify", "-c", src, "-o", obj, NULL };
+    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", number == 3u ? "-fno-inline" : "-finline", strict ? "--opt-strict" : range, "--opt-verify", "-c", src, "-o", obj, NULL };
     char* ld[] = { obj, late ? "-lm" : main_o, "-lm", "-o", base, NULL };
     const bool ok = read && wf_run_proc(cc, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, false, pool->dir, log, 30u) &&
                     wf_opt_run_to(base, pool->dir, out) == 0 && wf_files_equal(want, out);
     if (!ok)
     {
-        fprintf(stderr, "[self] FAIL: %s.c, %s %s: it doesn't compile, link or print what clang's code does:\n", name, cc[3], range);
+        fprintf(stderr, "[self] FAIL: %s.c, %s %s %s: it doesn't compile, link or print what clang's code does:\n", name, cc[3], cc[4], range);
         wf_print_file_tail(log, 1024u);
     }
     (void)unlink(base);
@@ -761,11 +761,12 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
 
 static bool wf_opt_inline_only(const WfGateCfg* cfg)
 {
-    static const char* const fixtures[8] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects" };
+    static const char* const fixtures[9] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects",
+                                             "inline_unity" };
     static char found[BUSTER_WF_OPT_ITEMS][64];
     WfOptPool pool;
     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
-    for (uint32_t f = 0u; f < 8u && ok; f += 1u)
+    for (uint32_t f = 0u; f < 9u && ok; f += 1u)
     {
         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
         const bool late = f >= 3u;
@@ -798,8 +799,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     ok = ok && wf_opt_pool_run(&pool, wf_opt_inline_item);
     if (ok)
     {
-        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls), at -O1 to -O3 and with "
-               "--bisect-fn after each function, and the inliner's four (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
+        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls), at -O1 to -O3, with -fno-inline and with "
+               "--bisect-fn after each function, and the inliner's five (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
     }
     wf_opt_pool_close(&pool);
     return ok;
