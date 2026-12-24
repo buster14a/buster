@@ -192,7 +192,8 @@ fully audited merely because this rule was added.
 
 - Optimize the host implementation for Zen 5: use AVX-512 intrinsics and
   `ext_vector_type` directly where they pay for themselves. Do not create a
-  cross-architecture SIMD abstraction.
+  cross-architecture SIMD abstraction: the source uses AVX-512's names, and
+  [the vector layer](hosts.md#the-vector-layer) gives them to hosts without it.
 - A shipped executable (`buster-wf-cc`, `buster-wf-opt`, `buster-ld`) picks
   its version of the engine **once, when it starts**, from CPUID and XCR0
   (the owner's decisions of 2026-12-21,
@@ -202,15 +203,14 @@ fully audited merely because this rule was added.
   a CPU with neither gets a message, not SIGILL. Each version is the whole
   engine compiled for its target. Never dispatch per function: no ifunc, no
   function pointer, no feature test in a path that compiles. The code that
-  asks the CPU is `BUSTER_HOST_BASELINE` and calls nothing else. Until #5672's
-  shim and two-clone build land, a build holds the Zen 5 version alone and
-  refuses an x86-64-v3 CPU by name.
-- The x86-64-v3 version comes from the same source, through a shim that gives
-  the AVX-512 intrinsics in use on AVX2 (#5672). A stage gets a hand-written
-  AVX2 kernel beside its AVX-512 one only once the owner has approved it on
-  its own issue, with its measurement on the 9700X; it is chosen when the
-  x86-64-v3 version is compiled, never at run time. That is the only twin the
-  next two items allow.
+  asks the CPU is `BUSTER_HOST_BASELINE` and calls nothing else. Until the
+  steps Host 1 to 3 of [the hosts' design](hosts.md#the-steps) land, a build
+  holds the Zen 5 version alone and refuses an x86-64-v3 CPU by name.
+- The x86-64-v3 version comes from the same source, through the vector layer
+  (#5672). A stage gets a hand-written AVX2 kernel beside its AVX-512 one only
+  once the owner has picked it from the ranked list of step Host 4, with its
+  measurement on the 9700X; it is chosen when the x86-64-v3 version is
+  compiled, never at run time. That is the only twin the next two items allow.
 - Design every stage data-parallel, vectorized, and branch-free first, as
   the encoder (until #5396 deleted it) and the linker (`link.c`,
   `foreign*.c`) are built. The tools
