@@ -150,7 +150,10 @@ static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const 
             {
                 const AtomId atom = imported->section_atoms[section];
                 const Elf64_Shdr header = import_section_header(&object->elf, section);
-                if (atom != 0 && (header.sh_flags & SHF_GNU_RETAIN) != 0)
+                // Nothing refers to a note, which a program finds through PT_NOTE. One of a group stays or goes with its
+                // group, as with GNU ld and lld.
+                const bool note = header.sh_type == SHT_NOTE && (header.sh_flags & SHF_GROUP) == 0;
+                if (atom != 0 && ((header.sh_flags & SHF_GNU_RETAIN) != 0 || note))
                 {
                     atoms[state->roots.retained_count] = atom;
                     state->roots.retained_count += 1;

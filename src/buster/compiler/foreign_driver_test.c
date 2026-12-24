@@ -9252,6 +9252,71 @@ static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* 
     }
 }
 
+// What the release links of mold's benchmark suite found (#6363): a version script makes an executable's names local in
+// .symtab too, garbage collection keeps a note outside a group, and a shared library's own libraries may refer to a name that
+// nothing on the line defines, unless --no-allow-shlib-undefined is given.
+static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
+{
+    static const char* const names[] = { "fdriver_links_main", "fdriver_links_library", "fdriver_links_user" };
+    static const char* const texts[] = {
+        "__asm__(\".pushsection .note.fdriver_kept,\\\"a\\\",@note\\n.long 4,8,1\\n.asciz \\\"FDN\\\"\\n.ascii \\\"FDRVKEPT\\\"\\n.popsection\\n\"\n"
+        "        \".pushsection .note.fdriver_gone,\\\"aG\\\",@note,fdriver_group,comdat\\n.long 4,8,1\\n.asciz \\\"FDN\\\"\\n.ascii \\\"FDRVGONE\\\"\\n.popsection\\n\");\n"
+        "int fdriver_links_global(void) { return 40; }\n"
+        "int fdriver_links_local(void) { return 1; }\n"
+        "__attribute__((weak)) int fdriver_links_weak(void) { return 1; }\n"
+        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak(); }\n",
+        "int fdriver_links_nowhere(void);\nint fdriver_links_used(void) { return fdriver_links_nowhere(); }\n",
+        "int fdriver_links_used(void);\nint fdriver_links_user(void) { return fdriver_links_used(); }\n",
+    };
+    static const char* const flags[] = { "-O0", "-fPIC" };
+    ForeignTestPath objects[3];
+    bool ready = true;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(texts); i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/%s.c", directory, names[i]);
+        snprintf(objects[i], sizeof(objects[i]), "%s/%s.o", directory, names[i]);
+        ready = foreign_driver_test_compile_c(tally, "compile what the suite's links found", source, objects[i], texts[i], flags, BUSTER_ARRAY_LENGTH(flags)) && ready;
+    }
+    ForeignTestPath script;
+    snprintf(script, sizeof(script), "%s/fdriver_links.map", directory);
+    static const char* const scripts[] = { "{ global: *_global; main; local: *; };\n", "V1 { global: *_global; main; local: *; };\n" };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    for (uint32_t c = 0; ready && c < 4; c += 1)
+    {
+        ready = foreign_test_write(script, scripts[c >> 1], strlen(scripts[c >> 1]));
+        char* arguments[] = {
+            (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)lanes[c & 1], start_object, objects[0], (char*)"--version-script", script, (char*)"--gc-sections",
+        };
+        // The last without garbage collection, where the group's note is there too.
+        const uint32_t count = BUSTER_ARRAY_LENGTH(arguments) - (c == 3 ? 1 : 0);
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "suite_links", "-o", arguments, count, true, 42, arena);
+        const uint32_t global = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "fdriver_links_global").st_info);
+        const uint32_t local = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "fdriver_links_local").st_info);
+        const uint32_t weak = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "fdriver_links_weak").st_info);
+        foreign_test_expect(tally, global == STB_GLOBAL && local == STB_LOCAL && weak == STB_LOCAL, "a version script's local names are local in an executable", lanes[c & 1]);
+        const bool kept = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVKEPT", 8) != 0;
+        const bool grouped = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVGONE", 8) != 0;
+        foreign_test_expect(tally, kept, "a note is in the output", lanes[c & 1]);
+        foreign_test_expect(tally, grouped == (c == 3), "garbage collection drops a note with its group", lanes[c & 1]);
+    }
+    ForeignTestPath library;
+    ForeignTestPath user;
+    snprintf(library, sizeof(library), "%s/libfdriver_links.so", directory);
+    snprintf(user, sizeof(user), "%s/libfdriver_links_user.so", directory);
+    ready = ready && foreign_driver_test_link_shared(tally, directory, "suite_links_library", library, (char*[]){ objects[1] }, 1);
+    if (ready)
+    {
+        char* arguments[] = { objects[2], library, (char*)"-z", (char*)"defs", (char*)"--no-allow-shlib-undefined" };
+        foreign_driver_test_link_shared(tally, directory, "suite_links_user", user, arguments, 2);
+        foreign_driver_test_link_shared(tally, directory, "suite_links_user_defs", user, arguments, 4);
+        char* refused[] = { (char*)"-shared", objects[2], library, (char*)"--no-allow-shlib-undefined" };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "suite_links_refused", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'fdriver_links_nowhere'"),
+                            "--no-allow-shlib-undefined checks a shared library's libraries", diagnostic.pointer);
+    }
+}
+
 // Covers issues #5553, #5554, #5555, #5581 and #5579 against ordinary compiled fixtures.
 static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
@@ -10313,6 +10378,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_data_start(tally, directory, arena, interpreter);
+        foreign_driver_test_suite_links(tally, directory, arena, interpreter, start_object);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
     arena_pop_to(arena, saved);

@@ -1226,10 +1226,11 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         {
             hide = true;
         }
-        if (kind == RUNTIME_KIND_SHARED && !foreign_link_export_kept(output, names->bytes[name], names->length[name]))
+        if (output->version_node_count + output->version_local_count != 0 && !foreign_link_export_kept(output, names->bytes[name], names->length[name]))
         {
             // --version-script localizes the definition (#5147): not exported (foreign_link_shared_finish's `kept`),
-            // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of.
+            // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of. In an
+            // executable too, whose .symtab has the name as a local one then, as GNU ld, lld and mold write it.
             hide = true;
         }
         if (!known)
@@ -1351,7 +1352,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const bool unreferenced = !defined && source == BUSTER_LINK_SOURCE_NONE && !regular;
     const bool discarded_only = !bounded && !relaxed &&
                                 (discarded_shared || unreferenced || (resolution == FOREIGN_RESOLUTION_UNDEFINED && source == BUSTER_LINK_SOURCE_NONE && (required == 0 || required[name] == 0)));
-    if (version == 0 && defined && output->version_node_count != 0 &&
+    if (version == 0 && defined && !hide && output->version_node_count != 0 &&
         (kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(kind)))
     {
         // A version script node's globals give the definition its version (#5025).

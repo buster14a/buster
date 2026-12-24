@@ -79,6 +79,9 @@ struct ForeignDriver
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
+    // Whether the last of those options was --no-allow-shlib-undefined: with -shared only that asks for the check, as with
+    // GNU ld, lld and mold.
+    bool refuse_shlib_undefined_asked;
     // --require-defined's names, in order given (#5034).
     String8* required;
     uint32_t required_count;
@@ -1754,10 +1757,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = true;
+            driver->refuse_shlib_undefined_asked = true;
         }
         else if (strcmp(argument, "--allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = false;
+            driver->refuse_shlib_undefined_asked = false;
         }
         else if (strcmp(argument, "--no-dynamic-linker") == 0)
         {
@@ -1996,7 +2001,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = false;
         }
         driver->command.elf32 = driver->elf32;
-        if (valid && driver->refuse_shlib_undefined)
+        if (valid && driver->refuse_shlib_undefined && (driver->kind != RUNTIME_KIND_SHARED || driver->refuse_shlib_undefined_asked))
         {
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
