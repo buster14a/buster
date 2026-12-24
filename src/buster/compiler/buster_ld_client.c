@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define BUSTER_LD_MAGIC 0x36444C42u // "BLD6"
+#define BUSTER_LD_MAGIC 0x37444C42u // "BLD7"
 #define BUSTER_LD_MAX_PAYLOAD (32u << 20)
 #define BUSTER_LD_STACK_WIRE 65536u
 #define BUSTER_LD_MAX_CWD 4096u
@@ -436,6 +436,15 @@ static const char* bld_find_env(char** envp, const char* key)
     return found;
 }
 
+// Writes a string of a request at `cursor`, its length, its bytes and a NUL: where the next one starts.
+static size_t bld_put(uint8_t* wire, size_t cursor, const char* text)
+{
+    const uint32_t length = (uint32_t)bld_strlen(text);
+    bld_copy(wire + cursor, &length, sizeof(length));
+    bld_copy(wire + cursor + sizeof(length), text, (size_t)length + 1);
+    return cursor + sizeof(length) + length + 1;
+}
+
 int buster_ldc_entry(int argc, char** argv, char** envp);
 
 int buster_ldc_entry(int argc, char** argv, char** envp)
@@ -503,11 +512,18 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
         else
         {
             char cwd_buf[BUSTER_LD_MAX_CWD];
-            const char* cwd = bld_getcwd(cwd_buf, sizeof(cwd_buf));
-            const uint32_t cwd_len = (uint32_t)bld_strlen(cwd);
-            uint64_t payload = 4ull + cwd_len + 1ull;
+            const char* const run_path = bld_find_env(envp, "LD_RUN_PATH=");
+            const char* const library_path = bld_find_env(envp, "LD_LIBRARY_PATH=");
+            // What decides the link beside its arguments, in the order of DaemonClientString (buster_ld_daemon.c).
+            const char* const strings[3] = { bld_getcwd(cwd_buf, sizeof(cwd_buf)), run_path != 0 ? run_path : "", library_path != 0 ? library_path : "" };
+            uint64_t strings_bytes = 0;
+            for (uint32_t s = 0; s < 3; s += 1)
+            {
+                strings_bytes += 4ull + bld_strlen(strings[s]) + 1ull;
+            }
+            uint64_t payload = strings_bytes;
             uint32_t fwd_argc = 0;
-            bool ok = true;
+            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD;
             const int start_i = argc > 1 && bld_streq(argv[1], "link-foreign") ? 2 : 1;
             for (int i = start_i; ok && i < argc; i += 1)
             {
@@ -528,7 +544,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
             if (kind != 0)
             {
                 fwd_argc = 0;
-                payload = 4ull + cwd_len + 1ull;
+                payload = strings_bytes;
             }
             const size_t total = sizeof(BldWireRequest) + (size_t)payload;
             uint8_t stack_buf[BUSTER_LD_STACK_WIRE];
@@ -544,10 +560,10 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                 };
                 bld_copy(wire, &req, sizeof(req));
                 size_t cursor = sizeof(req);
-                bld_copy(wire + cursor, &cwd_len, 4);
-                cursor += 4;
-                bld_copy(wire + cursor, cwd, cwd_len + 1);
-                cursor += cwd_len + 1;
+                for (uint32_t s = 0; s < 3; s += 1)
+                {
+                    cursor = bld_put(wire, cursor, strings[s]);
+                }
                 if (kind == 0)
                 {
                     for (int i = start_i; i < argc; i += 1)
@@ -561,11 +577,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                         }
                         else
                         {
-                            const uint32_t alen = (uint32_t)bld_strlen(argv[i]);
-                            bld_copy(wire + cursor, &alen, 4);
-                            cursor += 4;
-                            bld_copy(wire + cursor, argv[i], alen + 1);
-                            cursor += alen + 1;
+                            cursor = bld_put(wire, cursor, argv[i]);
                         }
                     }
                 }

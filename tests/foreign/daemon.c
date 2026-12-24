@@ -21,7 +21,7 @@
 // link does, while it keeps the output as long as nothing that the link read or missed has changed.
 //
 // What one client gives must not reach another's link, nor the daemon's own state stand in for a client's (#6312): an
-// interpreter that a line named.
+// interpreter that a line named, and the client's LD_LIBRARY_PATH and LD_RUN_PATH.
 //
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
@@ -74,7 +74,7 @@ extern char** environ;
 // pause twice as long as the last, up to 10 ms.
 #define DAEMON_TEST_START_TIMEOUT 30000000000LL
 // BUSTER_LD_MAGIC, the first word of a request and of its response.
-#define DAEMON_TEST_MAGIC 0x36444C42u
+#define DAEMON_TEST_MAGIC 0x37444C42u
 // The turns that two files take (daemon_test_beside_turns): this many at least, and on coarse times on until as many were
 // hidden, at most the second number.
 #define DAEMON_TEST_TURNS 20
@@ -1632,8 +1632,9 @@ static int daemon_test_beside_link(const DaemonTest* test, const DaemonTestBesid
 static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBeside* beside, const char* output)
 {
     char wire[4096];
-    const char* words[11] = { test->directory, "-o", output };
-    uint32_t count = 3;
+    // The client's directory, its LD_RUN_PATH and LD_LIBRARY_PATH, then the arguments.
+    const char* words[13] = { test->directory, "", "", "-o", output };
+    uint32_t count = 5;
     for (uint32_t i = 0; i < 8 && beside->line[i] != NULL; i += 1)
     {
         words[count] = beside->line[i];
@@ -1650,7 +1651,7 @@ static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBe
         }
         length += sizeof(bytes) + bytes + 1;
     }
-    const uint32_t header[4] = { DAEMON_TEST_MAGIC, 0, count - 1, (uint32_t)(length - sizeof(header)) };
+    const uint32_t header[4] = { DAEMON_TEST_MAGIC, 0, count - 3, (uint32_t)(length - sizeof(header)) };
     memcpy(wire, header, sizeof(header));
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", test->socket);
@@ -1908,6 +1909,36 @@ static void daemon_test_beside(DaemonTest* test)
     }
 }
 
+// The test and its daemon's clients with the variable `set`, as NAME=VALUE, or null, and none of the two that a link reads:
+// `environment`, which holds a client's variables, and the process's own for a link without the daemon.
+static DaemonTest daemon_test_with(const DaemonTest* test, const char* set)
+{
+    DaemonTest result = *test;
+    uint32_t count = 0;
+    unsetenv("LD_RUN_PATH");
+    unsetenv("LD_LIBRARY_PATH");
+    if (set != NULL)
+    {
+        const char* const value = strchr(set, '=') + 1;
+        char name[32];
+        snprintf(name, sizeof(name), "%.*s", (int)(value - 1 - set), set);
+        setenv(name, value, 1);
+        result.client_environment[count] = (char*)set;
+        count += 1;
+    }
+    for (uint32_t i = 0; test->client_environment[i] != NULL && count + 1 < DAEMON_TEST_ENVIRONMENT; i += 1)
+    {
+        char* const variable = test->client_environment[i];
+        if (strncmp(variable, "LD_RUN_PATH=", 12) != 0 && strncmp(variable, "LD_LIBRARY_PATH=", 16) != 0)
+        {
+            result.client_environment[count] = variable;
+            count += 1;
+        }
+    }
+    result.client_environment[count] = NULL;
+    return result;
+}
+
 // Links a line (its first words alone given) through the daemon into `client`, and without it into `client-fresh`: whether
 // both succeed and write the same bytes, or, `refused`, whether neither succeeds.
 static bool daemon_test_client_same(const DaemonTest* test, const DaemonTestBeside* line, bool refused)
@@ -1932,6 +1963,27 @@ static void daemon_test_client(DaemonTest* test)
     daemon_test_expect(test, daemon_test_client_same(test, &given, false), "a line's interpreter is its own", "the first line, which gives one");
     daemon_test_expect(test, daemon_test_client_same(test, &none, false), "a line's interpreter is its own", "a line without one after it");
     daemon_test_expect(test, daemon_test_client_same(test, &other, false), "a line's interpreter is its own", "a line that gives another");
+    // user.so needs libdeep.so, which conf-1 has without the function and conf-2 has whole. The daemon's own variables name
+    // conf-2, so that a line which uses them links where a fresh one doesn't.
+    static const DaemonTestBeside user = { .line = { "-pie", "beside-main.o", "user.so" } };
+    static const char* const names[] = { "LD_RUN_PATH", "LD_LIBRARY_PATH" };
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        char whole[64];
+        char flat[64];
+        bool full = false;
+        snprintf(whole, sizeof(whole), "%s=conf-2", names[i]);
+        snprintf(flat, sizeof(flat), "%s=conf-1", names[i]);
+        DaemonTest client = daemon_test_with(test, NULL);
+        daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "without the client's variable the library isn't found", names[i]);
+        client = daemon_test_with(test, whole);
+        daemon_test_expect(test, daemon_test_client_same(&client, &user, false), "the client's variable finds the library", names[i]);
+        daemon_test_expect(test, daemon_test_beside_link(&client, &user, true, "client", &full) == 0 && !full, "the daemon keeps the output for the same variable", names[i]);
+        client = daemon_test_with(test, flat);
+        daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "another value of the client's variable is another link", names[i]);
+        client = daemon_test_with(test, NULL);
+        daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "a client without the variable is another link", names[i]);
+    }
 }
 
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
@@ -2098,13 +2150,6 @@ int main(int argc, char** argv)
         }
         daemon_test_expect(&test, !beside_started || daemon_test_stop(&test), "the daemon for what else decides a link stops with status 0", "after its links");
         unsetenv("BUSTER_TEST_LD_SO_CONF");
-        const bool client_started = beside_started && daemon_test_start(&test, NULL);
-        daemon_test_expect(&test, client_started, "the daemon for what a client has of its own starts", test.socket);
-        if (client_started)
-        {
-            daemon_test_client(&test);
-        }
-        daemon_test_expect(&test, !client_started || daemon_test_stop(&test), "the daemon for what a client has of its own stops with status 0", "after its links");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or
         // reseeded; its output must still be the fresh link's.
         const bool started = daemon_test_start(&test, "2");
@@ -2149,6 +2194,18 @@ int main(int argc, char** argv)
             daemon_test_version_keeps(&test, "-static", object, false);
         }
         daemon_test_expect(&test, !full_started || daemon_test_stop(&test), "the daemon of one entry stops with status 0", "after its requests");
+        // Last, since it leaves the test without the two variables.
+        setenv("LD_RUN_PATH", "conf-2", 1);
+        setenv("LD_LIBRARY_PATH", "conf-2", 1);
+        const bool client_started = beside_started && daemon_test_start(&test, NULL);
+        unsetenv("LD_RUN_PATH");
+        unsetenv("LD_LIBRARY_PATH");
+        daemon_test_expect(&test, client_started, "the daemon for what a client has of its own starts", test.socket);
+        if (client_started)
+        {
+            daemon_test_client(&test);
+        }
+        daemon_test_expect(&test, !client_started || daemon_test_stop(&test), "the daemon for what a client has of its own stops with status 0", "after its links");
         printf("buster-ld daemon: %u checks, %u failures\n", test.checks, test.failures);
         if (test.failures == 0)
         {
