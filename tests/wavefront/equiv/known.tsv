@@ -247,4 +247,3 @@ values/volatile_unused	cc	vu_cast_pointer_away	differs	nobody uses the value, an
 values/volatile_unused	cc	vu_cast_pointer_void	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_member_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
-values/x86_builtins	cc	xb_converted	differs	#5996: __builtin_popcountll takes a short as 32 bits
