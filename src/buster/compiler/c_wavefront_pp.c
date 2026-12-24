@@ -18210,10 +18210,11 @@ static inline void wf_flat_lead_space(WfFlatSoA* flat, uint32_t pos, uint8_t fro
     flat->flags[pos] = (uint8_t)((flat->flags[pos] & ~BUSTER_WF_PP_SPACE) | (from & BUSTER_WF_PP_SPACE));
 }
 
-// Adds the names among tokens [lo, hi) of cur, a nested call's arguments, to a plan's dependencies: `#`, `##` or a parameter
-// that the callee doesn't use takes them out of the plan, which must still end when one of them is defined.
+// Adds the names among tokens [lo, hi) of cur, an argument that `#` or `##` takes, to a plan's dependencies: they leave the
+// plan, which must still end when one of them is defined. An argument that nothing takes can't change the plan: Lua's
+// asserts drop so many names that recording them grew a unit's table by a huge page (#6326).
 BUSTER_WF_COLD
-static void wf_pp_pdep_add_args_cold(
+static void wf_pp_pdep_add_operand_cold(
     const WfFlatSoA* cur, uint32_t lo, uint32_t hi, uint32_t self_id,
     uint32_t* pdeps, uint32_t* io_npdeps, uint64_t pdep_bloom[4], bool* io_pdep_ovf, uint32_t pdep_cache[64])
 {
@@ -18351,6 +18352,10 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
                                 {
                                     c_ok = false;
                                     break;
+                                }
+                                if (is_paste_adj_p)
+                                {
+                                    wf_pp_pdep_add_operand_cold(cur, as, ae, self_id, pdeps, io_npdeps, pdep_bloom, io_pdep_ovf, pdep_cache);
                                 }
                                 wf_flat_copy_slice_or_hs(nxt, wn, cur, as, alen, nhs);
                                 wf_flat_lead_space(nxt, wn, sbfl);
@@ -18978,7 +18983,6 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 }
                 const uint32_t nhs = t_hs | (1u << slot);
                 const uint32_t sub_start = wn;
-                wf_pp_pdep_add_args_cold(cur, i + 2u, ai, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
 
                 // Symbolic template composition (#5270): splice an already-compiled callee template (cm=4/5/7)
                 // directly instead of re-expanding its raw nested token tree across multiple passes.
@@ -19077,6 +19081,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                                 }
                                 if (const_ok && wn < BUSTER_WF_FLAT_MAX)
                                 {
+                                    wf_pp_pdep_add_operand_cold(cur, as, ae, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
                                     const WfPpTok st_tok = wf_pp_stringify_cold(eng, tmp_st, ae - as, 0u, sbfl & BUSTER_WF_PP_SPACE);
                                     wf_flat_set(nxt, wn, st_tok.kind, st_tok.len, st_tok.flags, 0u, st_tok.data, nhs);
                                     wn += 1u;
@@ -19112,6 +19117,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             if (!used_param_in_nested_call && wf_flat_range_has_non_str_param(cur, as, ae))
                             {
                                 used_param_in_nested_call = true;
+                            }
+                            if (is_raw_p)
+                            {
+                                wf_pp_pdep_add_operand_cold(cur, as, ae, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
                             }
                             wf_flat_copy_slice_or_hs(nxt, wn, cur, as, alen, nhs);
                             wf_flat_lead_space(nxt, wn, sbfl);
