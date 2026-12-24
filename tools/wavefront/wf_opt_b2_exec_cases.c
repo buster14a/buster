@@ -586,6 +586,16 @@ static void b2x_gen_memory(B2xGen* g)
         b2x_def(g, B2X_INDEX, "agg_copy_$a", "ptr", "void", "  %1:ptr = symaddr @out\n  %2:agg = agg.load %0 size $a align 1 alias 0\n  agg.store %1, %2 size $a align 1 alias 0\n  ret\n",
                 BUSTER_B2X_ARGS(l == 0u ? "24" : lens[l]));
     }
+    // The bytes of a vector move 16 at a time from 16 on, in whichever of the three rows says so.
+    static const char* const whole[7] = { "3", "15", "16", "17", "31", "32", "33" };
+    for (uint32_t l = 0u; l < 7u; l += 1u)
+    {
+        b2x_def(g, B2X_INDEX, "memcpy_whole_$a", "ptr", "void", "  %1:ptr = symaddr @out\n  %2:i64 = iconst $a\n  memcpy %1, %0, %2 piece 16\n  ret\n", BUSTER_B2X_ARGS(whole[l]));
+        b2x_def(g, B2X_INDEX, "agg_whole_$a", "ptr", "void",
+                "  %1:ptr = symaddr @big\n  %2:agg = agg.load %0 size $a piece 16 align 1 alias 0\n  agg.store %1, %2 size $a align 1 alias 0\n"
+                "  %3:agg = agg.load %1 size $a align 1 alias 0\n  %4:i64 = iconst 40\n  %5:ptr = ptradd %1, %4\n  agg.store %5, %3 size $a piece 16 align 1 alias 0\n  ret\n",
+                BUSTER_B2X_ARGS(whole[l]));
+    }
     b2x_def(g, B2X_INDEX, "memmove_var", "ptr, i64", "void",
             "  %2:i64 = iconst 8\n  %3:i64 = add %1, %2\n  %4:ptr = ptradd %0, %2\n  memmove %4, %0, %3\n  %5:i32 = trunc %3\n  memmove %0, %4, %5\n  ret\n", BUSTER_B2X_ARGS(""));
     static const char* const subs[7] = { "xchg", "add", "sub", "and", "or", "xor", "nand" };
@@ -763,6 +773,77 @@ static void b2x_gen_crowded_calls(B2xGen* g)
     }
 }
 
+// Aggregates in variables (#6086), whose registers B2 may store there and load from there, without a copy. Each variable is written
+// after it was passed, and each of a function's two parameters too, so a place that two of them shared would show. $g is the
+// offset of a byte that arrives in every class. The variables are compared in the end, and no register brings a padding eightbyte, so
+// $e and $h write over it.
+static void b2x_gen_homes(B2xGen* g, const B2xAggregate* a)
+{
+    const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory, a->padded ? "  store %3, %4 align 8 alias 0\n  store %9, %4 align 8 alias 0\n" : "",
+                                                    g->isa != NULL ? g->isa : "", a->padded ? "8" : "0",
+                                                    a->padded ? "  store %3, %5 align 8 alias 0\n  store %4, %5 align 8 alias 0\n" : "");
+    // A parameter in its variable, which the function changes; the result is one of the two variables.
+    b2x_fill(g, "fn @h_home_$a(agg $b, i64, agg $b) -> agg $b $d[auto$f] {\nbb0:\n  %0:agg = param 0 size $b abi $c\n  %1:i64 = param 1\n  %2:agg = param 2 size $b abi $c\n"
+                "  %3:ptr = alloca size $b align 8\n  agg.store %3, %0 size $b align 8 alias 0\n  %4:ptr = alloca size $b align 8\n  agg.store %4, %2 size $b align 8 alias 0\n"
+                "  %5:i64 = iconst $g\n  %6:ptr = ptradd %3, %5\n  %7:ptr = ptradd %4, %5\n  %8:i8 = trunc %1\n  store %6, %8 align 1 alias 0\n$h  %9:i8 = load %7 align 1 alias 0\n"
+                "  %10:ptr = symaddr @slot\n  store %10, %9 align 1 alias 0\n  %11:i64 = iconst 0\n  %12:i1 = icmp slt %1, %11\n  cond_br %12, bb1, bb2\n"
+                "bb1:\n  %13:agg = agg.load %3 size $b align 8 alias 0\n  ret %13 abi $c\nbb2:\n  %14:agg = agg.load %4 size $b align 8 alias 0\n  ret %14 abi $c\n}\n"
+                // One parameter in two variables; the first is changed, the second returned after a store that could be to it.
+                "fn @h_twice_$a(agg $b, i8, ptr) -> agg $b $d[auto$f] {\nbb0:\n  %0:agg = param 0 size $b abi $c\n  %1:i8 = param 1\n  %2:ptr = param 2\n"
+                "  %3:ptr = alloca size $b align 8\n  agg.store %3, %0 size $b align 8 alias 0\n  %4:ptr = alloca size $b align 8\n  agg.store %4, %0 size $b align 8 alias 0\n"
+                "  %5:i64 = iconst $g\n  %6:ptr = ptradd %3, %5\n  store %6, %1 align 1 alias 0\n$h  %7:agg = agg.load %4 size $b align 8 alias 0\n  store %2, %1 align 1 alias 0\n  ret %7 abi $c\n}\n"
+                // A variable that is written and read before the parameter goes there, and the same with a part of a variable.
+                "fn @h_used_$a(agg $b, i8, agg $b) -> agg $b $d[auto$f] {\nbb0:\n  %0:agg = param 0 size $b abi $c\n  %1:i8 = param 1\n  %2:agg = param 2 size $b abi $c\n"
+                "  %3:ptr = alloca size $b align 8\n  %4:i64 = iconst $g\n  %5:ptr = ptradd %3, %4\n  store %5, %1 align 1 alias 0\n  %6:i8 = load %5 align 1 alias 0\n"
+                "  agg.store %3, %0 size $b align 8 alias 0\n  %7:ptr = alloca size 136 align 8\n  %8:i64 = iconst 8\n  %18:ptr = ptradd %7, %8\n  %19:ptr = ptradd %18, %4\n  store %19, %1 align 1 alias 0\n"
+                "  %20:i8 = load %19 align 1 alias 0\n  %9:ptr = ptradd %7, %8\n  store %7, %4 align 8 alias 0\n"
+                "  agg.store %9, %2 size $b align 8 alias 0\n$e  %10:i64 = load %7 align 8 alias 0\n  %21:i8 = trunc %10\n  %11:i8 = xor %20, %21\n  %12:i8 = xor %6, %11\n  %13:ptr = symaddr @slot\n  store %13, %12 align 1 alias 0\n"
+                "  %14:i8 = load %5 align 1 alias 0\n  %15:i1 = icmp slt %14, %6\n  cond_br %15, bb1, bb2\n"
+                "bb1:\n  %16:agg = agg.load %3 size $b align 8 alias 0\n  ret %16 abi $c\nbb2:\n  %22:ptr = ptradd %7, %8\n  %17:agg = agg.load %22 size $b align 8 alias 0\n  ret %17 abi $c\n}\n",
+             args);
+    static const char* const variables = "  %50:ptr = alloca size $b align 8\n  %51:ptr = alloca size 136 align 8\n  %52:i64 = iconst 8\n  %53:ptr = ptradd %51, %52\n  %54:ptr = symaddr @buf\n"
+                                         "  %55:agg = agg.load %0 size $b align 1 alias 0\n  agg.store %50, %55 size $b align 8 alias 0\n  %56:agg = agg.load %54 size $b align 1 alias 0\n"
+                                         "  agg.store %53, %56 size $b align 8 alias 0\n  %57:i64 = iconst $g\n  %58:ptr = ptradd %50, %57\n  %59:ptr = ptradd %53, %57\n  %49:i8 = trunc %1\n  %48:i8 = trunc %2\n";
+    char body[4096];
+    char first[1024];
+    char second[1024];
+    char third[1024];
+    b2x_keep_aggregate(first, sizeof(first), a, 70u, 0u);
+    b2x_keep_aggregate(second, sizeof(second), a, 71u, 1u);
+    b2x_keep_aggregate(third, sizeof(third), a, 72u, 2u);
+    const char* const over = a->padded ? "  store %50, %2 align 8 alias 0\n  store %53, %2 align 8 alias 0\n" : "";
+    // Results in a variable that is an argument, and in a member; each call's arguments come straight from variables.
+    snprintf(body, sizeof(body), "%s  %%60:agg = agg.load %%50 size $b align 8 alias 0\n  %%61:agg = agg.load %%53 size $b align 8 alias 0\n"
+                                 "  %%62:agg = call @h_home_$a(%%60, %%2, %%61) abi $b:$c, $b:$c, $b:$c\n  agg.store %%50, %%62 size $b align 8 alias 0\n"
+                                 "  %%63:agg = agg.load %%53 size $b align 8 alias 0\n  %%64:agg = call @h_twice_$a(%%63, %%49, %%59) abi $b:$c, $b:$c\n  agg.store %%53, %%64 size $b align 8 alias 0\n"
+                                 "  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n", variables, first, second, over);
+    b2x_def(g, B2X_MEMORY, "agg_home_$a", "ptr, i32, i64, f64", "i64", body, args);
+    // A variable that changes between its load and the call, and one that is read, or written, between the call and the store.
+    snprintf(body, sizeof(body), "%s  %%60:agg = agg.load %%50 size $b align 8 alias 0\n  store %%58, %%49 align 1 alias 0\n  %%61:agg = agg.load %%53 size $b align 8 alias 0\n"
+                                 "  %%62:agg = call @h_used_$a(%%60, %%49, %%61) abi $b:$c, $b:$c, $b:$c\n  %%65:i8 = load %%58 align 1 alias 0\n  agg.store %%50, %%62 size $b align 8 alias 0\n"
+                                 "  %%63:agg = agg.load %%50 size $b align 8 alias 0\n  %%64:agg = call @h_twice_$a(%%63, %%65, %%58) abi $b:$c, $b:$c\n  store %%59, %%49 align 1 alias 0\n"
+                                 "  %%66:i8 = load %%59 align 1 alias 0\n  agg.store %%53, %%64 size $b align 8 alias 0\n  %%67:ptr = symaddr @mid\n  store %%67, %%66 align 1 alias 0\n"
+                                 "  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n", variables, first, second, over);
+    b2x_def(g, B2X_MEMORY, "agg_used_$a", "ptr, i32, i64, f64", "i64", body, args);
+    // volatile ones keep their accesses, and a result that two rows read keeps its copy.
+    snprintf(body, sizeof(body), "%s  %%60:agg = agg.load.volatile %%50 size $b align 8 alias 0\n  %%62:agg = call @h_twice_$a(%%60, %%49, %%59) abi $b:$c, $b:$c\n"
+                                 "  agg.store.volatile %%50, %%62 size $b align 8 alias 0\n  %%72:agg = agg.load %%50 size $b align 8 alias 0\n%s  %%63:agg = agg.load %%53 size $b align 8 alias 0\n  %%64:agg = call @h_twice_$a(%%63, %%49, %%58) abi $b:$c, $b:$c\n"
+                                 "  agg.store %%53, %%64 size $b align 8 alias 0\n  store %%59, %%48 align 1 alias 0\n  agg.store %%50, %%64 size $b align 8 alias 0\n"
+                                 "  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n", variables, third, first, second, over);
+    b2x_def(g, B2X_MEMORY, "agg_volatile_$a", "ptr, i32, i64, f64", "i64", body, args);
+    // Loaded, passed and returned in one block, but read or stored in another, with a block that uses the variable in between, though
+    // its rows come last. (A padded one is kept by way of an alloca, which only the entry block can have.)
+    snprintf(body, sizeof(body), "%s  %%60:agg = agg.load %%50 size $b align 8 alias 0\n  %%40:i64 = iconst 0\n  %%41:i1 = icmp slt %%2, %%40\n  cond_br %%41, bb1, bb3\n"
+                                 "bb1:\n  %%62:agg = call @h_twice_$a(%%60, %%49, %%59) abi $b:$c, $b:$c\n  cond_br %%41, bb2, bb4\n"
+                                 "bb2:\n  agg.store %%50, %%62 size $b align 8 alias 0\n  %%70:agg = agg.load %%50 size $b align 8 alias 0\n  %%71:agg = agg.load %%53 size $b align 8 alias 0\n%s%s%s  ret %%2\n"
+                                 "bb3:\n  store %%58, %%48 align 1 alias 0\n  br bb1\n"
+                                 "bb4:\n  %%42:i8 = load %%58 align 1 alias 0\n  %%43:ptr = symaddr @mid\n  store %%43, %%42 align 1 alias 0\n  br bb2\n", variables, first, second, over);
+    if (!a->padded)
+    {
+        b2x_def(g, B2X_MEMORY, "agg_across_$a", "ptr, i32, i64, f64", "i64", body, args);
+    }
+}
+
 static void b2x_gen_aggregates(B2xGen* g)
 {
     for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(b2x_aggregates); i += 1u)
@@ -838,6 +919,7 @@ static void b2x_gen_aggregates(B2xGen* g)
         // Copied out of the way of a store to where it came from.
         snprintf(body, sizeof(body), "  %%60:agg = agg.load %%0 size $b align 1 alias 0\n  store %%0, %%1 align 1 alias 0\n%s  ret\n", keep);
         b2x_def(g, B2X_MEMORY, "agg_kept_$a", "ptr, i64", "void", body, args);
+        b2x_gen_homes(g, a);
     }
     g->isa = NULL;
     // __int128 in two registers, in one and memory (which System V doesn't split), and in memory; and long double.

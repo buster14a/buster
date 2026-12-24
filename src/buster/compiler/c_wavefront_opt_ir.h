@@ -545,6 +545,10 @@ struct WfOptInstAux
 };
 _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 bytes");
 
+// The high half of imm_u64 of AGG_LOAD and AGG_STORE, whose low half is the size, and of MEMCPY: this if the bytes are written and
+// read 16 at a time, as a vector's are and those of what holds one, else 0. It is about speed alone (wf_b2_copy_piece).
+#define BUSTER_WF_IR_PIECE 16u
+
 // WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
 // x86-64 wants the number of vector registers used in al.
 #define BUSTER_WF_IR_CALL_MAYBE_VARIADIC UINT32_C(1)
@@ -611,6 +615,12 @@ static inline uint32_t wf_ir_abi_copy_bytes(uint8_t cls)
 {
     const uint32_t part = wf_ir_abi_part_bytes(cls);
     return part > 16u ? part : 16u;
+}
+
+// The bytes from the aggregate's start that the registers of class CLS hold, 0 for a class without registers.
+static inline uint32_t wf_ir_abi_reg_bytes(uint8_t cls)
+{
+    return wf_ir_abi_part(cls, 1u) != 0u ? 16u : wf_ir_abi_part(cls, 0u) != 0u ? wf_ir_abi_part_bytes(cls) : 0u;
 }
 
 // Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
