@@ -1019,7 +1019,7 @@ struct WfOptAccess
     uint32_t count_cc; // from buster-wf-cc
     bool fence;        // an xchg with memory or an mfence
     bool lock;         // an instruction with a lock, not on the stack's top, where it would be a fence
-    bool call;         // or a call of a copied_update_ function
+    bool call;         // or a call: calls_X_copied calls copied_update_X
 };
 
 static const WfOptAccess wf_opt_accesses[] = {
@@ -1041,16 +1041,17 @@ struct WfOptAccesses
     bool ok;                                 // the object could be read to its end
 };
 
-// Reads OBJ's functions with objdump, as wf_opt_inline_calls does.
+// Reads OBJ's functions with objdump, as wf_opt_inline_calls does. A call that has a relocation names its callee there.
 static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, const char* log)
 {
     WfOptAccesses found = { 0 };
-    char out[PATH_MAX], line[1024], fn[128] = "";
+    char out[PATH_MAX], line[1024], fn[128] = "", helper[128] = "", callee[256];
     bool fence = false;
     bool lock = false;
-    bool call = false;
+    bool call = false;    // of HELPER, the function that has FN's update
+    bool is_call = false; // the last instruction was one
     snprintf(out, sizeof(out), "%s/opt_atomic.dis", cfg->tmp_dir);
-    char* av[] = { "objdump", "-d", "--no-show-raw-insn", (char*)obj, NULL };
+    char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
     FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
     bool more = fp != NULL;
     while (more)
@@ -1073,16 +1074,26 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
                 }
             }
             snprintf(fn, sizeof(fn), "%.*s", name != NULL ? (int)strcspn(name + 1, ">") : 0, name != NULL ? name + 1 : "");
+            const size_t length = strlen(fn);
+            const size_t around = strlen("calls_") + strlen("_copied");
+            const bool calls = length > around && strncmp(fn, "calls_", strlen("calls_")) == 0 && strcmp(fn + length - strlen("_copied"), "_copied") == 0;
+            snprintf(helper, sizeof(helper), "copied_update_%.*s", calls ? (int)(length - around) : 0, calls ? fn + strlen("calls_") : "");
             fence = false;
             lock = false;
             call = false;
+            is_call = false;
+        }
+        else if (strstr(line, "R_X86_64_") != NULL)
+        {
+            call = call || (is_call && sscanf(strstr(line, "R_X86_64_"), "%*s %255[^-+\n]", callee) == 1 && strcmp(callee, helper) == 0);
         }
         else
         {
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
-            call = call || (strstr(line, "call ") != NULL && strstr(line, "<copied_update_") != NULL);
+            is_call = strstr(line, "\tcall ") != NULL;
+            call = call || (is_call && sscanf(strstr(line, "\tcall "), "\tcall %*x <%255[^>]>", callee) == 1 && strcmp(callee, helper) == 0);
         }
     }
     found.ok = fp != NULL && ferror(fp) == 0;
@@ -1094,7 +1105,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
 }
 
 // The rules have to tell apart what looks alike: a load and a fenced store aren't an update, a plain store isn't a store of an
-// _Atomic object, and a call of any other function doesn't stand for a lock. None of these functions has what its name asks for.
+// _Atomic object, and a call of another function's helper doesn't stand for a lock. None of these functions has what its name asks
+// for.
 static bool wf_opt_atomic_control(const WfGateCfg* cfg)
 {
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
@@ -1103,12 +1115,12 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
     snprintf(obj, sizeof(obj), "%s/opt_atomic_control.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
     char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
-    static const char* const names[BUSTER_WF_OPT_ACCESSES] = { "update_split", "store_plain", "plain_store", "calls_other", "copied_update_split" };
+    static const char* const names[BUSTER_WF_OPT_ACCESSES] = { "update_split", "store_plain", "plain_store", "calls_other_copied", "copied_update_split" };
     if (wf_write_text(src, "int update_split(_Atomic int* p) { return *p = *p + 1; }\n"
                            "int store_plain(int* p) { return *p = 1; }\n"
                            "int plain_store(_Atomic int* p) { return *p = 1; }\n"
-                           "int calls_other(_Atomic int* p) { return update_split(p); }\n"
-                           "int copied_update_split(_Atomic int* p) { return *p = *p + 1; }\n") &&
+                           "int copied_update_split(_Atomic int* p) { return *p = *p + 1; }\n"
+                           "int calls_other_copied(_Atomic int* p) { return copied_update_split(p); }\n") &&
         wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
     {
         found = wf_opt_count_atomic(cfg, obj, log);
