@@ -42,6 +42,11 @@ discard_no_member_for|no member named 'm'||typedef struct { int a; } I; typedef 
 discard_no_member_nested|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ({ (void)(1, (2, ((I)p).m)); 1; }); }
 discard_va_arg|expected a type name in va_arg||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_arg(ap, 3)[1]; }
 discard_va_arg_nested|expected a type name in va_arg||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); (void)(n, ({ (__builtin_va_arg(ap, 3)[1], 1), 2; })); }
+# Those that stand beside an assignment or a call, or more than 64 tokens behind one, for which wf_leaves_no_read answers.
+discard_beside_assignment|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, S a, S b) { a = b, ((I)p).m; }
+discard_beside_call|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; S g(int); void f(S* p) { (g(1), (((I)p).m)); }
+discard_beside_conditional|no member named 's'||typedef struct { int a; } I; typedef struct { int m; } S; typedef struct { S s; } W; void f(W* p, int c, S a, S b) { c ? a = b : ((I)p).s; }
+discard_beside_long|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, int c) { c = c + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, ((I)p).m; }
 void_value|a void expression cannot be used as a value||void g(void); int f(void) { int a = g(); return a; }
 void_value_cast|a void expression cannot be used as a value||void g(void); int f(void) { return (int)g(); }
 vla_init|an array of variable length cannot be initialized||int f(int n) { int a[n] = { 1 }; return a[0]; }

@@ -5,6 +5,10 @@
 // pages that it closes and prints which ones each function reads and writes, in order.
 #include "volatile_unused.h"
 
+// 56 tokens. The quick look at an unused value (wf_leaves_no_read) takes at most 64, so the cutoff rows have 63 to 67.
+#define VU_8 +1 + 1 + 1 + 1
+#define VU_56 VU_8 VU_8 VU_8 VU_8 VU_8 VU_8 VU_8
+
 #define VU_FORMS(X)                                                                                                  \
     /* An object as a whole statement. */                                                                            \
     X(object, v;)                                                                                                    \
@@ -112,6 +116,16 @@
     X(behind_comma, (pin2 = in2, in); 1, (*pin = in2); (in, pin2 = in2); ((*pin = in2), (d));)                       \
     X(behind_commas, ((v, (ld = 1))); (1, ((l, (pin2 = in2)))); ((1, (pin2 = in2)), in);)                            \
     X(selected_arm, 1 ? v : l; 0 ? (void)v : (void)d; 1 ? (void)c : (void)h; plain ? (void)0 : (void)v;)             \
+    /* What an assignment or a call left isn't read, but what stands beside one is. */                               \
+    X(cutoff_assignment, plain = plain VU_56 + 1, in; plain = -plain VU_56 + 1, in; plain = - -plain VU_56 + 1, in;) \
+    X(cutoff_behind, plain = - - -plain VU_56 + 1, in; plain = - - - -plain VU_56 + 1, in; (1, one);)                \
+    X(cutoff_call, one_more(plain VU_56), in; one_more(plain VU_56 + 1), in; one_more(plain VU_56 + 1 + 1), in;)     \
+    X(cutoff_destination, *pin = (i VU_56, in2); pvs->in = (i VU_56, in2); *pin = (- -i VU_56, in2);)                \
+    X(beside_brackets, s.owns[plain = 1]; s.owns[1, plain = 1]; (1, s.owns[(1, plain = 0)]); pvs[plain = 0].in;)     \
+    X(beside_conditional, !i ? pin2 = in2 : in; !i ? 1, pin2 = in2 : pvs->in; !i ? d, give_in() : in;)               \
+    X(beside_operands, pin2 = !i ? pin2 : in2, in; !i ? in2 : (one, pvs->in); i ? in : (in2); !i ? 1 : (one, 2);)    \
+    X(beside_block, ({ plain, pin2 = in2; in; }); ({ one; pin2 = in2; }); (1, ({ int x, y = 1; in; }));)             \
+    X(beside_destination, (*pin = in2); pvs->in = in2, in; ((1, (*pin = give_in()))); pvs->in = in2;)                \
     X(logical, i && v; i || v; v && 1; v || l; !v;)                                                                  \
     X(arithmetic, v + 1; v * 0; v & 0; v - v; +v; -d; ~l; 0 * v;)                                                    \
     X(generic, _Generic(i, int: v, default: l); (void)_Generic(1.0, int: v, default: l); _Generic(i, int: *p), 1;)   \
