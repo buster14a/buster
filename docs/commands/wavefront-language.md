@@ -198,7 +198,8 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
     tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
     and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
   - `body.c`: the pragmas inside function bodies, with both drivers: a push and its pop in one body, in two and at file
-    scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration.
+    scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration. A batch of it at five
+    tile targets gives the unit's own object.
   - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
   - 15 refused units each fail with a diagnostic and leave no object.
