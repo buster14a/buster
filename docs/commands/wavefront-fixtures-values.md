@@ -258,7 +258,7 @@ Part of [the wavefront guide](wavefront.md).
   parameters with `[0]` in them, and `[0]` beside `[]` in `?:`; and the types of real parts and of unsigned bit-fields.
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
-- `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 131 values about members of structs and unions, one after the other
+- `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other
   with a `char` between them, for the plain ones that `wf_fs_member` reads at once and those that it has to leave alone: where
   each lies, its size, its alignment and its type.
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that

@@ -102,7 +102,8 @@ union mixed
     M(m53, __float128, quad m53;) \
     M(m54, _Atomic long, counter m54;) \
     M(m55, struct empty, struct empty m55;) \
-    M(m56, union mixed, union mixed m56;)
+    M(m56, union mixed, union mixed m56;) \
+    M(m57, int[3], list m57;)
 
 #define DECLARE(name, type, declaration) \
     char name##_before; \
