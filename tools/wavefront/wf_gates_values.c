@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
+// is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
 // stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
 // shapes with clang's ordinary numeric-literal diagnostic.
@@ -484,6 +486,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
     { "elvis_wide", false },
