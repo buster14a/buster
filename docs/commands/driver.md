@@ -48,6 +48,17 @@ are a separate cache, which a link's eviction leaves. A line with `-v`, `-V` or
 standard output, which a response doesn't carry (#5844). Such a line takes no
 link's room.
 
+`buster-ldc` (`buster_ld_client.c`) is the client alone, 9 KB without a C
+library. Where no daemon serves the link, it starts the `buster-ld` beside it
+with the same arguments, and that one asks the daemon once more before it links
+by itself. Without a `buster-ld` beside it, it says so and ends with 127.
+So a daemon that never serves shows in no output. `tests/foreign/client.c`, a
+correctness block, therefore puts a relay between each client and the daemon,
+which must have handed on one whole request, and runs `buster-ldc` alone in a
+directory. It also tries each client with no socket, a dead one and six false
+daemons, which close their listening socket with the first connection, so that
+nothing serves the second request.
+
 **What it checks before it serves a kept output**
 ([#6107](https://github.com/buster14a/buster/issues/6107)): the output, by its
 identity, size and time of modification; each input, by those and its time of
