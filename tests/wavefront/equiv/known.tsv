@@ -33,10 +33,10 @@ rad	cc	-	at least	1547
 rad	cc	-	at least to 3 turns	1870
 rad	opt	-	at least	1566
 rad	opt	-	at least to 3 turns	1878
-values	cc	-	at least	6881
-values	cc	-	at least to 3 turns	7052
-values	opt	-	at least	6821
-values	opt	-	at least to 3 turns	6999
+values	cc	-	at least	7051
+values	cc	-	at least to 3 turns	7223
+values	opt	-	at least	6991
+values	opt	-	at least to 3 turns	7169
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
