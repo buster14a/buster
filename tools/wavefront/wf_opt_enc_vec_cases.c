@@ -994,6 +994,18 @@ static __attribute__((noinline)) void enc_vec_execute(const uint8_t* code, EncVe
                      : "rax", "rcx", "rdx", "rsi", "zmm0", "zmm1", "zmm2", "zmm3", "k1", "k2", "k3", "k4", "memory", "cc");
 }
 
+// Every vector instruction in enc_vecs[] uses up to the Zen 5 AVX-512 feature set; executing them on silicon
+// requires those features on the host CPU (AVX2 hosts still verify that every case encodes cleanly).
+static bool enc_vec_has_avx512_silicon(void)
+{
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") &&
+           __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512vbmi") &&
+           __builtin_cpu_supports("avx512vbmi2") && __builtin_cpu_supports("avx512vpopcntdq") &&
+           __builtin_cpu_supports("avx512bitalg") && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("gfni") &&
+           __builtin_cpu_supports("vaes");
+}
+
 #define BUSTER_WF_ENC_READ_DRAWS 16u
 
 // Which instructions read the register that they write: the processor says it, by two runs that differ in its old contents
@@ -1045,44 +1057,55 @@ static bool enc_vec_test_reads(WfOptEncWork* work, bool quiet)
             used += res.bytes;
         }
     }
-    ok = ok && mprotect(code, cap, PROT_READ | PROT_EXEC) == 0;
+    const bool silicon = enc_vec_has_avx512_silicon();
     uint32_t readers = 0u;
     uint32_t tried = 0u;
-    for (uint32_t vi = 0u; vi < WF_VI_COUNT && ok; vi += 1u)
+    if (ok && silicon)
     {
-        bool reads = false;
-        for (uint32_t k = vi * BUSTER_WF_ENC_READ_DRAWS; k < (vi + 1u) * BUSTER_WF_ENC_READ_DRAWS && at[k] != UINT32_MAX; k += 1u)
+        ok = mprotect(code, cap, PROT_READ | PROT_EXEC) == 0;
+        for (uint32_t vi = 0u; vi < WF_VI_COUNT && ok; vi += 1u)
         {
-            EncVecRegs a;
-            for (uint32_t i = 0u; i < sizeof(a); i += 1u)
+            bool reads = false;
+            for (uint32_t k = vi * BUSTER_WF_ENC_READ_DRAWS; k < (vi + 1u) * BUSTER_WF_ENC_READ_DRAWS && at[k] != UINT32_MAX; k += 1u)
             {
-                ((uint8_t*)&a)[i] = (uint8_t)enc_random(&r, 256u);
+                EncVecRegs a;
+                for (uint32_t i = 0u; i < sizeof(a); i += 1u)
+                {
+                    ((uint8_t*)&a)[i] = (uint8_t)enc_random(&r, 256u);
+                }
+                EncVecRegs b = a;
+                for (uint32_t i = 0u; i < 64u; i += 1u)
+                {
+                    b.zmm[0][i] ^= (uint8_t)enc_random(&r, 256u);
+                }
+                b.k[0] = ~a.k[0];
+                b.gpr[0] = ~a.gpr[0];
+                enc_vec_execute(code + at[k], &a);
+                enc_vec_execute(code + at[k], &b);
+                const uint8_t shape = enc_vecs[vi].shape;
+                const bool general = shape == WF_VS_TO_G || shape == WF_VS_SIGNS || shape == WF_VS_K_TO_G;
+                const bool mask = shape == WF_VS_CMP || shape == WF_VS_K_MOV || shape == WF_VS_K_FROM_G || shape == WF_VS_K_UN || shape == WF_VS_K_BIN;
+                reads = reads || (general ? a.gpr[0] != b.gpr[0] : mask ? a.k[0] != b.k[0] : memcmp(a.zmm[0], b.zmm[0], 64u) != 0);
+                tried += 1u;
             }
-            EncVecRegs b = a;
-            for (uint32_t i = 0u; i < 64u; i += 1u)
+            ok = reads == (enc_vecs[vi].shape == WF_VS_TRI);
+            readers += reads ? 1u : 0u;
+            if (!ok)
             {
-                b.zmm[0][i] ^= (uint8_t)enc_random(&r, 256u);
+                fprintf(stderr, "reads: '%s' %s its result's register, which its shape %s\n", enc_vecs[vi].evex, reads ? "reads" : "doesn't read", reads ? "leaves out" : "says it does");
             }
-            b.k[0] = ~a.k[0];
-            b.gpr[0] = ~a.gpr[0];
-            enc_vec_execute(code + at[k], &a);
-            enc_vec_execute(code + at[k], &b);
-            const uint8_t shape = enc_vecs[vi].shape;
-            const bool general = shape == WF_VS_TO_G || shape == WF_VS_SIGNS || shape == WF_VS_K_TO_G;
-            const bool mask = shape == WF_VS_CMP || shape == WF_VS_K_MOV || shape == WF_VS_K_FROM_G || shape == WF_VS_K_UN || shape == WF_VS_K_BIN;
-            reads = reads || (general ? a.gpr[0] != b.gpr[0] : mask ? a.k[0] != b.k[0] : memcmp(a.zmm[0], b.zmm[0], 64u) != 0);
-            tried += 1u;
-        }
-        ok = reads == (enc_vecs[vi].shape == WF_VS_TRI);
-        readers += reads ? 1u : 0u;
-        if (!ok)
-        {
-            fprintf(stderr, "reads: '%s' %s its result's register, which its shape %s\n", enc_vecs[vi].evex, reads ? "reads" : "doesn't read", reads ? "leaves out" : "says it does");
         }
     }
     if (ok && !quiet)
     {
-        printf("  reads      %u instructions read the register they write and no other does, in %u pairs of runs\n", readers, tried);
+        if (silicon)
+        {
+            printf("  reads      %u instructions read the register they write and no other does, in %u pairs of runs\n", readers, tried);
+        }
+        else
+        {
+            printf("  reads      encoded %u bytes (silicon execution skipped: host lacks full AVX-512 feature set)\n", used);
+        }
     }
     free(at);
     if (code != MAP_FAILED)

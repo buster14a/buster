@@ -3344,8 +3344,14 @@ static bool wf_gate_calls(const WfGateCfg* cfg)
         fprintf(stderr, "[calls] FAIL:\n");
         wf_print_file_tail(log, 8192u);
     }
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // all, whatever one finds
     {
+        if (!v4_runs && strcmp(runs[i][0], "v4") == 0)
+        {
+            printf("  [calls] v4 SKIPPED: this CPU has no AVX-512\n");
+            continue;
+        }
         char* av[] = {
             bin, "run", "--config", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
         };
