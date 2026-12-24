@@ -79,6 +79,11 @@ be an exception, which hides the fault. So a change of names is proved in anothe
 For everything else, such as where the hot functions lie and all timings, the base stays the unchanged one: new names can
 move code too.
 
+## The objects that the drivers write
+
+`wf_gates` compares those of two revisions, for every corpus and at both levels
+([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)). `revisions` leaves the base's drivers in `base.out/`.
+
 ## What it doesn't see
 
 - A difference that comes from the compiler, the linker or the C library: both revisions are built with the ones here.

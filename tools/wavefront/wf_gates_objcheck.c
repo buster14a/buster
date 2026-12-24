@@ -4,7 +4,8 @@
 // raddbg_main.c and the value fixtures, and clang -O0's for Lua and c-testsuite, are well formed but for what
 // tests/wavefront/objcheck/expected.tsv lists, and the checker rejects every fault seeded in shapes.c's objects. buster-wf-opt
 // also writes its own record of each object (#6014), and the two records of an object must have its hash and count the same
-// functions.
+// functions. With --parent-cc and --parent-opt the drivers of another revision compile the same units, and their objects must
+// be the same bytes (#6269).
 
 // ---------------------------------------------------------------------------
 // Gate 10: the objects (#5837)
@@ -13,6 +14,10 @@
 #define BUSTER_WF_OC_UNITS 4096u
 #define BUSTER_WF_OC_CHUNK 32u
 #define BUSTER_WF_OC_MODES 3u
+// The other revision's two modes stand behind this tree's and clang's, in the order of this tree's.
+#define BUSTER_WF_OC_PARENT 3u
+#define BUSTER_WF_OC_LEVELS 2u
+#define BUSTER_WF_OC_ALL_MODES (BUSTER_WF_OC_PARENT + BUSTER_WF_OC_LEVELS)
 
 enum WfOcGroup
 {
@@ -27,7 +32,7 @@ enum WfOcGroup
     WF_OC_GROUPS,
 };
 static const char* const wf_oc_groups[WF_OC_GROUPS] = { "shapes", "values", "values_c17", "ctest", "lua", "sqlite", "musl", "rad" };
-static const char* const wf_oc_modes[BUSTER_WF_OC_MODES] = { "O0", "O2", "clang-O0" };
+static const char* const wf_oc_modes[BUSTER_WF_OC_ALL_MODES] = { "O0", "O2", "clang-O0", "parent-O0", "parent-O2" };
 
 typedef struct WfOcUnit WfOcUnit;
 struct WfOcUnit
@@ -73,8 +78,8 @@ static void wf_oc_object(const char* source, char out[256])
     snprintf(out, 256u, "%.*s.o", (int)(strlen(base) - 2u), base);
 }
 
-// Splits the units into runs. Those of a group are next to each other.
-static uint32_t wf_oc_split(void)
+// Splits the units into runs, with the other revision's if PARENT. Those of a group are next to each other.
+static uint32_t wf_oc_split(bool parent)
 {
     uint32_t runs = 0u;
     for (uint32_t i = 0u; i < wf_oc_count;)
@@ -85,9 +90,9 @@ static uint32_t wf_oc_split(void)
         {
             n += 1u;
         }
-        for (uint32_t m = 0u; m < BUSTER_WF_OC_MODES; m += 1u)
+        for (uint32_t m = 0u; m < (parent ? BUSTER_WF_OC_ALL_MODES : BUSTER_WF_OC_MODES); m += 1u)
         {
-            if (((u->modes >> m) & 1u) != 0u && runs < BUSTER_WF_OC_UNITS)
+            if (((u->modes >> (m < BUSTER_WF_OC_PARENT ? m : m - BUSTER_WF_OC_PARENT)) & 1u) != 0u && runs < BUSTER_WF_OC_UNITS)
             {
                 wf_oc_runs[runs] = (WfOcRun){ .mode = m, .first = i, .count = n };
                 runs += 1u;
@@ -136,7 +141,7 @@ static void wf_oc_add_dir(const char* dir, enum WfOcGroup group, uint32_t modes)
 // The file that buster-wf-opt leaves run ITEM's records in.
 static void wf_oc_run_record(const WfOptPool* pool, uint32_t item, char out[PATH_MAX])
 {
-    snprintf(out, PATH_MAX, "%.3000s/%s/%u.jsonl", pool->dir, wf_oc_modes[1], item);
+    snprintf(out, PATH_MAX, "%.3000s/%s/%u.jsonl", pool->dir, wf_oc_modes[wf_oc_runs[item].mode], item);
 }
 
 // Adds the flags that GROUP's units need to AV, from K on. DIRS has the texts made for them. Returns the count.
@@ -190,11 +195,13 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     uint32_t k = 0u;
     wf_oc_dir(pool, r->mode, u->group, dir);
     snprintf(log, sizeof(log), "%s/objcheck.log", cfg->tmp_dir); // the worker's own: wf_opt_pool_run gives it another tmp_dir
-    av[k++] = (char*)(r->mode == 0u ? cfg->wf_cc_bin : r->mode == 1u ? cfg->wf_opt_cc_bin : cfg->clang_bin);
+    const bool parent = r->mode >= BUSTER_WF_OC_PARENT;
+    const bool optimizing = r->mode == 1u || r->mode == BUSTER_WF_OC_PARENT + 1u;
+    av[k++] = (char*)(r->mode == 2u ? cfg->clang_bin : optimizing ? (parent ? cfg->parent_opt_bin : cfg->wf_opt_cc_bin) : parent ? cfg->parent_cc_bin : cfg->wf_cc_bin);
     av[k++] = "-w";
     av[k++] = "-c";
-    av[k++] = r->mode == 1u ? "-O2" : "-O0";
-    if (r->mode == 1u)
+    av[k++] = optimizing ? "-O2" : "-O0";
+    if (optimizing)
     {
         wf_oc_run_record(pool, item, record);
         snprintf(verify, sizeof(verify), "--opt-verify=%s", record);
@@ -570,12 +577,127 @@ static bool wf_oc_collect(const WfGateCfg* cfg)
     return ok;
 }
 
+// How many files DIR has.
+static uint32_t wf_oc_files_in(const char* dir)
+{
+    uint32_t count = 0u;
+    DIR* const d = opendir(dir);
+    const struct dirent* de = NULL;
+    while (d != NULL && (de = readdir(d)) != NULL)
+    {
+        count += de->d_name[0] != '.' ? 1u : 0u;
+    }
+    if (d != NULL)
+    {
+        closedir(d);
+    }
+    return count;
+}
+
+// Whether the units of the mode LEVEL have one object from this tree's driver and one from the other revision's, with the same
+// bytes, and neither has another one. COMPARED counts them. Unless QUIET it names the first ten that differ.
+static bool wf_oc_same_level(const WfOptPool* pool, uint32_t level, bool quiet, uint32_t* compared)
+{
+    uint32_t wrong = 0u;
+    *compared = 0u;
+    for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
+    {
+        char dirs[2][PATH_MAX];
+        uint32_t units = 0u;
+        wf_oc_dir(pool, level, (enum WfOcGroup)g, dirs[0]);
+        wf_oc_dir(pool, BUSTER_WF_OC_PARENT + level, (enum WfOcGroup)g, dirs[1]);
+        for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
+        {
+            if (wf_oc_units[i].group == (enum WfOcGroup)g && ((wf_oc_units[i].modes >> level) & 1u) != 0u)
+            {
+                char name[256], paths[2][PATH_MAX + 260];
+                wf_oc_object(wf_oc_units[i].source, name);
+                snprintf(paths[0], sizeof(paths[0]), "%s/%s", dirs[0], name);
+                snprintf(paths[1], sizeof(paths[1]), "%s/%s", dirs[1], name);
+                const bool there = wf_path_exists(paths[0]) && wf_path_exists(paths[1]);
+                const bool same = there && wf_files_equal(paths[0], paths[1]);
+                if (!same && !quiet && wrong < 10u)
+                {
+                    fprintf(stderr, "[objcheck] FAIL: %s/%s/%s %s the other revision's\n", wf_oc_modes[level], wf_oc_groups[g], name, there ? "isn't" : "is missing, or");
+                }
+                wrong += same ? 0u : 1u;
+                units += 1u;
+            }
+        }
+        for (uint32_t side = 0u; side < 2u; side += 1u)
+        {
+            const uint32_t files = wf_oc_files_in(dirs[side]);
+            if (files != units)
+            {
+                wrong += 1u;
+                if (!quiet)
+                {
+                    fprintf(stderr, "[objcheck] FAIL: %s has %u objects for %u units\n", dirs[side], files, units);
+                }
+            }
+        }
+        *compared += units;
+    }
+    return wrong == 0u && *compared != 0u;
+}
+
+// Whether wf_oc_same_level finds what is wrong with one of the other revision's objects: a changed byte, a missing object, and
+// one that no unit has.
+static bool wf_oc_same_control(const WfOptPool* pool, uint32_t level)
+{
+    char dir[PATH_MAX], object[PATH_MAX + 32], elsewhere[PATH_MAX + 32], another[PATH_MAX + 32];
+    uint32_t compared = 0u;
+    wf_oc_dir(pool, BUSTER_WF_OC_PARENT + level, WF_OC_SHAPES, dir);
+    snprintf(object, sizeof(object), "%s/shapes.o", dir);
+    snprintf(another, sizeof(another), "%s/another.o", dir);
+    snprintf(elsewhere, sizeof(elsewhere), "%.3000s/kept.o", pool->dir);
+    bool ok = wf_copy_file(object, elsewhere);
+    FILE* const fp = fopen(object, "r+b");
+    const int first = fp != NULL ? fgetc(fp) : EOF;
+    ok = ok && first != EOF && fseek(fp, 100L, SEEK_SET) == 0;
+    const int byte = ok ? fgetc(fp) : EOF;
+    ok = ok && byte != EOF && fseek(fp, 100L, SEEK_SET) == 0 && fputc(byte ^ 1, fp) != EOF;
+    ok = (fp == NULL || fclose(fp) == 0) && ok;
+    ok = ok && !wf_oc_same_level(pool, level, true, &compared);
+    ok = ok && unlink(object) == 0 && !wf_oc_same_level(pool, level, true, &compared);
+    ok = ok && wf_copy_file(elsewhere, object) && wf_oc_same_level(pool, level, true, &compared);
+    ok = ok && wf_copy_file(elsewhere, another) && !wf_oc_same_level(pool, level, true, &compared) && unlink(another) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: the comparison with the other revision's objects misses a changed byte, a missing object or one too many at %s\n", wf_oc_modes[level]);
+    }
+    return ok;
+}
+
+// The objects of both revisions' drivers, at both levels.
+static bool wf_oc_same(const WfOptPool* pool)
+{
+    uint32_t compared[BUSTER_WF_OC_LEVELS] = { 0u };
+    bool ok = true;
+    for (uint32_t level = 0u; level < BUSTER_WF_OC_LEVELS; level += 1u)
+    {
+        ok = wf_oc_same_level(pool, level, false, &compared[level]) && ok;
+    }
+    for (uint32_t level = 0u; ok && level < BUSTER_WF_OC_LEVELS; level += 1u)
+    {
+        ok = wf_oc_same_control(pool, level);
+    }
+    if (ok)
+    {
+        printf("  [objcheck] the other revision's drivers give the same objects, byte for byte: %u at -O0 and %u at -O2; a changed byte, a missing object and one too many "
+               "are rejected PASS\n",
+               compared[0], compared[1]);
+    }
+    return ok;
+}
+
 static bool wf_gate_objcheck(const WfGateCfg* cfg)
 {
     WfOptPool pool;
     char clang[PATH_MAX], dir[PATH_MAX], log[BUSTER_WF_OC_MODES + 1u][PATH_MAX], shapes[2][PATH_MAX + 16];
+    const bool parent = cfg->parent_cc_bin[0] != '\0';
     bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 19u) && wf_oc_collect(cfg);
-    for (uint32_t m = 0u; m < BUSTER_WF_OC_MODES; m += 1u)
+    for (uint32_t m = 0u; m < BUSTER_WF_OC_ALL_MODES; m += 1u)
     {
         for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
         {
@@ -590,8 +712,10 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
         char* av[] = { "/bin/sh", "-c", "command -v \"$1\" | tr -d '\\n'", "sh", (char*)cfg->clang_bin, NULL };
         ok = ok && wf_capture(cfg, av, NULL, 0u, clang, sizeof(clang));
     }
-    pool.count = ok ? wf_oc_split() : 0u;
+    pool.count = ok ? wf_oc_split(parent) : 0u;
     ok = ok && wf_opt_pool_run(&pool, wf_oc_compile);
+    // The checks below read each side's records beside its objects, so the comparison comes first and leaves all as it was.
+    ok = ok && (!parent || wf_oc_same(&pool));
     if (ok)
     {
         const char* const producers[BUSTER_WF_OC_MODES] = { cfg->wf_cc_bin, cfg->wf_opt_cc_bin, clang };

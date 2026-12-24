@@ -55,6 +55,16 @@ The gate also checks that a missing or doubled unit is rejected. What doesn't pa
 function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
 
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-wf-cc` and `buster-wf-opt`, for a
+change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
+have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
+byte, a missing object and one too many. It adds 4 s. [`same-code`](same-code.md) leaves the drivers of a base behind:
+
+```sh
+build/same-code revisions build/same
+build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-wf-cc --parent-opt build/same/base.out/buster-wf-opt
+```
+
 **Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
 that passes, and each must be rejected by its rule. `tests/wavefront/objcheck/shapes.c` has a place for every one, and a
 fault without a place fails too.

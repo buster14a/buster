@@ -61,6 +61,10 @@ struct WfGateCfg
     char wf_opt_enc_test_san_bin[PATH_MAX];
     char wf_objcheck_bin[PATH_MAX];
     char wf_equiv_bin[PATH_MAX];
+    // --parent-cc and --parent-opt: another revision's buster-wf-cc and buster-wf-opt, whose objects the objcheck gate compares
+    // with this tree's (#6269). Empty without them.
+    char parent_cc_bin[PATH_MAX];
+    char parent_opt_bin[PATH_MAX];
     char wf_san_bin[PATH_MAX];
     // The C++ driver, for the cxx gate (#6135): with its own flags, and with ASan+UBSan; and its checker.
     char wf_cxx_bin[PATH_MAX];
@@ -6514,6 +6518,15 @@ static int wf_gates_main(int argc, char** argv)
         {
             linker = argv[++i];
         }
+        else if ((strcmp(argv[i], "--parent-cc") == 0 || strcmp(argv[i], "--parent-opt") == 0) && i + 1 < argc)
+        {
+            char* const parent = strcmp(argv[i], "--parent-cc") == 0 ? cfg.parent_cc_bin : cfg.parent_opt_bin;
+            if (realpath(argv[++i], parent) == NULL || access(parent, X_OK) != 0)
+            {
+                fprintf(stderr, "fatal: %s: no such program: %s\n", argv[i - 1], argv[i]);
+                usage = true;
+            }
+        }
         else if (strcmp(argv[i], "--require-qemu") == 0)
         {
             cfg.require_qemu = true;
@@ -6550,6 +6563,16 @@ static int wf_gates_main(int argc, char** argv)
             p = comma != NULL ? comma + 1 : NULL;
         }
     }
+    if (!usage && (cfg.parent_cc_bin[0] != '\0') != (cfg.parent_opt_bin[0] != '\0'))
+    {
+        fprintf(stderr, "fatal: --parent-cc and --parent-opt go together\n");
+        usage = true;
+    }
+    if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck"))
+    {
+        fprintf(stderr, "fatal: --parent-cc and --parent-opt are for the objcheck gate, which --only or --except leaves out\n");
+        usage = true;
+    }
     if (cfg.lua_scripts[0] == '\0')
     {
         snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s/tests/wavefront/lua", cfg.repo);
@@ -6570,7 +6593,7 @@ static int wf_gates_main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--except GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
                         "[--lua-scripts DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
-                        "[--linker built|clang|PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
+                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
                         "       wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]\n");
         result = 2;
     }
