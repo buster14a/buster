@@ -299,7 +299,8 @@ enum WfOptMopOp
 
     // Calls, inline asm, variadics
     WF_MOP2_CALL_REL = 107, // cc_scale: 0, or 1 + the vector registers used when the callee may be variadic (al); and
-                            // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers
+                            // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers; or
+                            // BUSTER_WF_B2_CALL_KERNEL for the instruction syscall, which has no symbol
     WF_MOP2_CALL_IND = 108, // the same; the callee is in src0 or, with MEM_FRAME, in the spill slot [rbp + disp]
     WF_MOP2_INLINE_ASM = 109,
     WF_MOP2_VA_START = 110,
@@ -327,7 +328,7 @@ enum WfOptMopOp
     WF_MOP2_RESULT = 124,   // the aggregate the call just before returned in registers, of class cc_scale, to [rbp + disp]
 
     WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
-                            // for a prefetch or pause
+                            // for a prefetch or pause, and no src0 for one of x86.nul's
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
     WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, by its opcode, src1 and the third,
                             // a mask; cc_scale is src0's width for vec.un and where there is a mask, else 0. A comparison
@@ -368,6 +369,7 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_ARG_AT 1
 #define BUSTER_WF_B2_ARG_HALF 2
 #define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+#define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
 

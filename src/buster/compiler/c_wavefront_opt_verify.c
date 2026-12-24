@@ -347,7 +347,7 @@ static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc
             result = wf_ir_aux_lo(fn->aux[cur].imm_u64);
             done = true;
         }
-        else if (inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_HELPER)
+        else if (inst->op == WF_IR_OP_CALL)
         {
             const WfOptFunc* const callee = wf_verify_defined(mod, fn->aux[cur].alias_id);
             result = callee != NULL ? callee->ret_agg_size : UINT32_MAX;
@@ -891,7 +891,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     const bool takes_two = insn > WF_X86_LAST_UN && insn <= WF_X86_LAST_BIN;
                     const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN
                                       : op == WF_IR_OP_X86_BIN ? takes_two
-                                                               : insn > WF_X86_LAST_BIN && insn < WF_X86_COUNT;
+                                                               : insn > WF_X86_LAST_BIN && insn <= WF_X86_LAST_SYS;
                     const bool typed = op == WF_IR_OP_X86_SYS ? ty == WF_IR_TY_VOID : ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64;
                     if (!fits || !typed || wf_ir_vec_imm(word) > (insn == WF_X86_VPCMPUB ? 7u : 0u))
                     {
@@ -960,8 +960,36 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     }
                 }
                 break;
+            case WF_IR_OP_SYSCALL:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                if (cnt == 0u || cnt > BUSTER_WF_IR_SYSCALL_ARGS || aux->meta != 0u)
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "a system call has a number and up to six arguments, and no convention but the kernel's");
+                }
+                else if ((uint64_t)off + cnt > fn->call_arg_count)
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "syscall arg range out of bounds");
+                }
+                for (uint32_t k = 0u; k < cnt && res->ok; k += 1u)
+                {
+                    const uint32_t arg = fn->call_args[off + k];
+                    wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, arg);
+                    if (res->ok && wf_verify_val_ty(fn, arg) != WF_IR_TY_I64)
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "a system call's number and arguments are i64");
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_X86_NUL:
+                if (res->ok && (aux->imm_u64 <= WF_X86_LAST_SYS || aux->imm_u64 >= WF_X86_COUNT))
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction without operands");
+                }
+                break;
             case WF_IR_OP_CALL:
-            case WF_IR_OP_CALL_HELPER:
             {
                 const uint32_t sid = aux->alias_id;
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
@@ -1392,7 +1420,7 @@ static void wf_verify_module_classes(WfOptVerifyResult* res, const WfOptModule* 
         {
             const WfOptInst* const inst = &fn->insts[i];
             const WfOptInstAux* const aux = &fn->aux[i];
-            const bool direct = inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_HELPER;
+            const bool direct = inst->op == WF_IR_OP_CALL;
             const uint32_t described = direct ? aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             const WfOptFunc* const callee = described != 0u ? wf_verify_defined(mod, aux->alias_id) : NULL;
             if (callee != NULL)

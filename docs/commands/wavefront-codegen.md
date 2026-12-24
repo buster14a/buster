@@ -194,6 +194,9 @@ name doesn't record `volatile` (#5862).
   local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
   refused in those forms too.
 
+`tests/wavefront/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero to six
+arguments and reads the thread pointer.
+
 `tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
 bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
 `gcc -O0`; the `values` suite compares it with clang and checks the refusals.

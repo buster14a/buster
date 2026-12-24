@@ -505,6 +505,11 @@ struct WfB1FnCtx
 
     uint32_t decl_align; // the largest alignment that the attributes of the declaration being read ask for, or 0
 
+    // The locals that are bound to a register, by the system call's argument that is in it (wf_sink_read_register_cold).
+    uint32_t bound_var[12];
+    uint8_t bound_arg[12];
+    uint32_t bound_count;
+
     // Current block terminator tracking (prevents emitting instructions after terminator in a block)
     bool cur_terminated;
 
@@ -1798,6 +1803,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->vec_written_count = 0u;
     fc->vec_scanned = false;
     fc->decl_align = 0u;
+    fc->bound_count = 0u;
     fc->cur_terminated = false;
     fc->func_name_mod_sym = BUSTER_WF_IR_SYM_NONE;
     fc->refused = WF_B1_OK;
@@ -5784,6 +5790,27 @@ static void wf_b1_emit_x86_sys(WfB1FnCtx* fc, uint32_t insn, uint32_t ptr)
 {
     (void)wf_b1_emit_checked(fc, WF_IR_OP_X86_SYS, WF_IR_TY_VOID, 0u, ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                              wf_ir_aux_pack(insn, 0u), 0u, 0u);
+}
+
+// The system call whose number and arguments the COUNT values at WORDS are, all i64. What it returns.
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_syscall(WfB1FnCtx* fc, const uint32_t* words, uint32_t count)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    const uint32_t at = ssa->call_arg_count;
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (wf_b1_ok(fc) && at + count > ssa->call_arg_cap)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many arguments of calls");
+    }
+    else if (wf_b1_ok(fc))
+    {
+        memcpy(ssa->call_args + at, words, (size_t)count * sizeof(uint32_t));
+        ssa->call_arg_count = at + count;
+        id = wf_b1_emit_checked(fc, WF_IR_OP_SYSCALL, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                wf_ir_aux_pack(at, count), 0u, 0u);
+    }
+    return id;
 }
 
 // The 8 bytes at PTR + AT.
