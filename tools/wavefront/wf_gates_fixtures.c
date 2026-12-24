@@ -1322,22 +1322,21 @@ static void wf_fx_align_batch(WfFx* fx)
     }
 }
 
-// Constructors and destructors with priorities of one to five digits (#6009): each unit has clang's sections, and the same object
+// Constructors and destructors without a priority and with one at each length's ends (#6009; 65535 is the default, which has no
+// name of its own): each unit has clang's sections, and the same object
 // alone and after dense.c, whose larger object leaves its bytes in the output buffer.
 static void wf_fx_priority_batch(WfFx* fx)
 {
     static const char* const kinds[2] = { "constructor", "destructor" };
-    static const uint32_t priorities[5] = { 7u, 42u, 101u, 2048u, 65534u };
+    static const char* const priorities[12] = { "", "(0)", "(9)", "(10)", "(99)", "(100)", "(999)", "(1000)", "(9999)", "(10000)", "(65534)", "(65535)" };
     char before[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
     snprintf(before, sizeof(before), "%s/tests/wavefront/values/dense.c", fx->repo);
     wf_fx_out(fx, batch, "prio_batch");
     bool ok = wf_fx_need(fx, wf_mkdir_p(batch) ? 0 : 1, "making the priority batch's directory");
-    for (uint32_t i = 0u; i < 10u && ok; i += 1u)
+    for (uint32_t i = 0u; i < 24u && ok; i += 1u)
     {
         char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], after[BUSTER_WF_FX_PATH], text[128], what[64];
-        const char* const kind = kinds[i / 5u];
-        const uint32_t priority = priorities[i % 5u];
-        snprintf(what, sizeof(what), "%s(%u)", kind, priority);
+        snprintf(what, sizeof(what), "%s%s", kinds[i / 12u], priorities[i % 12u]);
         snprintf(text, sizeof(text), "__attribute__((%s)) void prio_fn(void) { }\n", what);
         wf_fx_out(fx, src, "prio_%u.c", i);
         wf_fx_out(fx, clang_o, "prio_%u.clang.o", i);
