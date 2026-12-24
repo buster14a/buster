@@ -494,6 +494,12 @@ static inline bool wf_tok_is_stray(uint8_t k)
     return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
 }
 
+// A control byte that begins no C token (#5914), as to clang and gcc. NUL, tab, LF, VT, FF and CR are white space.
+static inline bool wf_is_control_stray(uint8_t c)
+{
+    return (c != 0u && c < ' ' && (c < '\t' || c > '\r')) || c == 0x7fu;
+}
+
 // The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
 // (#5912). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
@@ -506,6 +512,10 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '`')
     {
         reason = "stray '`' in program";
+    }
+    else if (wf_is_control_stray(c))
+    {
+        reason = "stray control character in program";
     }
     else if (c == '\\')
     {
@@ -3423,8 +3433,18 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
 
 #if BUSTER_WF_OPT
-static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
-static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
+static inline void wf_opt_bind_changes(WfEngine* eng, uint32_t id, WfBind val);
+static inline void wf_opt_name_changes(WfEngine* eng, uint32_t id);
+static inline void wf_opt_proto_changes(WfEngine* eng, uint32_t id, uint16_t val);
+static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t tag);
+static uint32_t wf_opt_later_tag_cold(WfEngine* eng, uint32_t id);
+static bool wf_opt_keeps_sig(const WfEngine* eng, uint32_t id, uint32_t sig, uint32_t nparams, bool is_variadic);
+static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi);
+static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi);
+static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n);
+static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
+static void wf_opt_store_names(WfEngine* eng);
+static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
@@ -3784,6 +3804,12 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
             wf_pre_undo_tag_cold(eng, tid, val);
         }
     }
+#if BUSTER_WF_OPT
+    if (tags[tid] != val)
+    {
+        wf_opt_name_changes(eng, tid);
+    }
+#endif
     tags[tid] = val;
 }
 
@@ -3813,19 +3839,19 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
             wf_pre_undo_bind_cold(eng, id, val);
         }
     }
-    binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_record(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    binds[id] = val;
 }
 
 // Rewrites a binding whose earlier value is already journaled by this declaration; adds no dirty/undo work.
 static inline void wf_update_bind_quiet(WfEngine* eng, uint32_t id, WfBind val)
 {
-    eng->binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_replace(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    eng->binds[id] = val;
 }
 
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
@@ -3854,10 +3880,10 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
             wf_pre_undo_bind_cold(eng, id, val);
         }
     }
-    binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_record(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    binds[id] = val;
 }
 
 static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val)
@@ -3886,6 +3912,12 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
             wf_pre_undo_ty_extra_cold(eng, id, val);
         }
     }
+#if BUSTER_WF_OPT
+    if (((ty_extra[id] ^ val) & BUSTER_WF_IDENT_TY_MASK) != 0u)
+    {
+        wf_opt_name_changes(eng, id);
+    }
+#endif
     ty_extra[id] = val;
 }
 
@@ -4096,6 +4128,12 @@ static inline __attribute__((always_inline)) void wf_set_fn_proto_idx(WfEngine* 
     {
         wf_pre_undo_proto_cold(eng, id, val);
     }
+#if BUSTER_WF_OPT
+    if (old != val)
+    {
+        wf_opt_proto_changes(eng, id, val);
+    }
+#endif
     eng->fn_proto_idx[id] = val;
 }
 

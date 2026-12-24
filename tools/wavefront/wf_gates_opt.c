@@ -266,6 +266,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
+    { "bitfield_promote", 1u, "", 0u },
     { "builtin_args", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
@@ -527,7 +528,7 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] System V calls between compilers (#5829: 21 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
+        printf("  [self] System V calls between compilers (#5829: 24 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
                "%u pairings of clang -O0 and -O2, buster-wf-cc and buster-wf-opt -O2 PASS\n", pairs);
     }
     return ok;
@@ -611,8 +612,6 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
           "B1 alone finds an error: an imaginary constant is not" },
         { "int fine(int x) { return x + 1; }\nstruct S { char a[2147450000]; };\nvoid take(struct S);\nvoid l(struct S* p) { take(*p); }\n", "'l'",
           "a frame of 2^31 bytes or more" },
-        { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
-          "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/opt_refusal.c", cfg->tmp_dir);
@@ -625,11 +624,10 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const bool strict = i % 2u == 0u;
         (void)unlink(obj);
         ok = wf_write_text(src, cases[i / 2u].text);
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", i / 2u == count - 1u ? "-march=x86-64-v3" : "-march=x86-64",
-                       "-c", src, "-o", obj, NULL };
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-march=x86-64", "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
         ok = ok && (rc != 0) == strict && wf_path_exists(obj) != strict && wf_file_has(log, cases[i / 2u].function) &&
-             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'") && !wf_file_has(log, "'kept'");
+             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'");
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 %s must %s %s for %s (rc=%d):\n", strict ? "--opt-strict" : "--opt-report",
@@ -2271,7 +2269,54 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// 7. Generated expressions and initializers
+// 7. Generated calls
+// ---------------------------------------------------------------------------
+
+// Every pairing of buster's drivers, clang and gcc on wf_calls' cases (#6284), after wf_calls' own checks. The cases are fixed, and what
+// isn't right has a line in tests/wavefront/calls/known.tsv. gcc is on the PATH.
+static bool wf_gate_calls(const WfGateCfg* cfg)
+{
+    static const char* const runs[][2] = {
+        { "base", "1..1500" },
+        { "v3", "1..600" },
+        { "v4", "1..600" },
+    };
+    char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tools/wavefront/wf_calls.c", cfg->repo);
+    snprintf(bin, sizeof(bin), "%s/wf_calls", cfg->tmp_dir);
+    snprintf(known, sizeof(known), "%s/tests/wavefront/calls/known.tsv", cfg->repo);
+    snprintf(log, sizeof(log), "%s/calls.log", cfg->tmp_dir);
+    char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, NULL };
+    char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
+    const bool ready = ok;
+    if (!ready)
+    {
+        fprintf(stderr, "[calls] FAIL:\n");
+        wf_print_file_tail(log, 8192u);
+    }
+    for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // all, whatever one finds
+    {
+        char* av[] = {
+            bin, "run", "--config", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+        };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 900u) == 0)
+        {
+            wf_print_file_lines(log, "calls", "");
+        }
+        else
+        {
+            ok = false;
+            fprintf(stderr, "[calls] FAIL: %s (a fix changes or removes its lines in tests/wavefront/calls/known.tsv)\n", runs[i][0]);
+            wf_print_file_tail(log, 16384u);
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Generated expressions and initializers
 // ---------------------------------------------------------------------------
 
 // buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a

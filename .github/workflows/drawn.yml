@@ -12,7 +12,7 @@ name: Drawn AVX-512 job
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.c's table, whose name is its records' and its
 # jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
 # (9700x.yml's two items, fl1 running the expanded linker campaigns and fw1 the Wavefront C17 fuzzer) and `wavefront`
-# (9700x.yml's wavefront gates: w1 and w2, which share tools/wavefront/wf_gates.c's thirteen gates between them, #5466,
+# (9700x.yml's wavefront gates: w1 and w2, which share tools/wavefront/wf_gates.c's fourteen gates between them, #5466,
 # #5966; and, where the caller's `configurations` adds them, m1 and
 # t1, its MemorySanitizer and ThreadSanitizer gates, #5467). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants

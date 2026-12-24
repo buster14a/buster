@@ -361,8 +361,7 @@ A refused function leaves nothing in the object. Only the last step writes there
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
-16 (vectors are not), with an AVX target a packed structure of a 32- or 64-byte vector as a named argument (its place on the
-stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
+16 (vectors are not), [two rare shapes of arguments](https://github.com/buster14a/buster/issues/6352), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
 and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
 and that [can't be inlined](wavefront-inlining.md). The report names the assembly's template and

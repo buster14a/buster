@@ -727,7 +727,7 @@ static bool b2n_dirties(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b
     for (uint32_t k = 0u; k < fn->param_count; k += 1u)
     {
         const WfB2iSpot* const s = &n->suite.pair.machine.spots[fn->param_off + k];
-        dirties = dirties || (s->in_regs && (s->cls == WF_IR_ABI_VEC32 || s->cls == WF_IR_ABI_VEC64));
+        dirties = dirties || (s->in_regs && wf_ir_abi_part_bytes(s->cls) > 16u);
     }
     return dirties;
 }

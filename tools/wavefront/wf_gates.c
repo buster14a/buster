@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -1039,7 +1040,7 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249) and the gen gate (#5638) run only where the list names them: `all` is
-// the thirteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, and equiv run
+// the fourteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, and equiv run
 // beside tsan, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1451,12 +1452,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,tsan,csmith,equiv,gen",
+    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,equiv,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,csmith,equiv",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv",
     "opt",
     "san",
     "opt",
@@ -1476,7 +1477,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "equiv",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "msan", "tsan", "csmith", "equiv", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -3385,10 +3386,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", "self-driver.log", 300u, "driver files (depfiles, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
+        { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-wf-cc, buster-wf and buster-wf-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
-        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
+        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 107 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
@@ -6623,6 +6624,7 @@ static int wf_gates_main(int argc, char** argv)
             { "opt", wf_gate_opt },
             { "san", wf_gate_san },
             { "cxx", wf_gate_cxx },
+            { "calls", wf_gate_calls },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },

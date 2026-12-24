@@ -1017,7 +1017,7 @@ static WfB2iSpot wf_b2i_next_arg(WfB2iAbi* abi, uint8_t ty, uint8_t cls, uint32_
 static WfB2iVal wf_b2i_from_regs(const WfB2iVal* regs, const WfB2iSpot* s)
 {
     WfB2iVal x = wf_b2i_undef();
-    if (s->cls == WF_IR_ABI_VEC16)
+    if (wf_ir_abi_base(s->cls) == WF_IR_ABI_VEC16)
     {
         x = regs[s->reg[0]];
     }

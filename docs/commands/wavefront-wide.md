@@ -146,7 +146,8 @@ With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte ve
 - **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
 - **Optimized code** has the value in memory, as every vector but a 16-byte one (#5994), and moves it to and from the register
   at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`). A packed
-  structure of one as a named argument is the exception: a function that passes or takes it falls back.
+  structure of one goes in the same register, and at the next eightbyte on the stack: its class has `BUSTER_WF_IR_ABI_AT8` too (#6099). In
+  the same way `BUSTER_WF_IR_ABI_AT16` places a structure of integers or doubles that is aligned to 16 (#6284).
 
 `buster-wf-cc` ignores `-march` and has none of this code.
 

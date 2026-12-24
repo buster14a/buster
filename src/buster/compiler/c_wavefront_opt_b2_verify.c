@@ -1629,7 +1629,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
         {
             WfOptMop want = wf_b2v_want(WF_MOP2_STK_ARG, w, none, v, none, none);
             want.disp = (int32_t)at;
-            want = agg ? wf_b2v_copy(none, v, size, wf_ir_abi_align(cls), 0u, BUSTER_WF_B2_OUTGOING, (int32_t)at) : want;
+            want = agg ? wf_b2v_copy(none, v, size, wf_ir_abi_align(wf_ir_abi_base(cls)), 0u, BUSTER_WF_B2_OUTGOING, (int32_t)at) : want;
             ok = stack_at < stacked && wf_b2v_same(c, &m[stack_at], want);
             if (!ok && stack_at < stacked && agg && wf_b2v_absorbs_aggregate(c, b, i, v))
             {

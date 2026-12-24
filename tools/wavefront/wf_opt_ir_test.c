@@ -1575,7 +1575,7 @@ struct WfScopeStressSample
 {
     uint64_t cpu_ns;
     uint64_t capture_bytes;
-    uint64_t bind_log_entries;
+    uint64_t name_log_entries;
     uint64_t body_toks;
 };
 
@@ -1882,7 +1882,7 @@ static bool wf_run_nested_scope_opt1_stress(uint32_t depth, WfScopeStressSample*
             const uint64_t t1 = wf_test_thread_cpu_ns();
             out->cpu_ns = t1 - t0;
             out->capture_bytes = ir_t_opt.stats.capture_total_bytes;
-            out->bind_log_entries = ir_t_opt.stats.bind_log_entries;
+            out->name_log_entries = ir_t_opt.stats.name_log_entries;
             out->body_toks = ir_t_opt.stats.captured_body_toks;
             ok = true;
         }
@@ -1961,7 +1961,13 @@ static bool test_linear_complexity_guards(void)
         checks = wf_test_check_linear_ratio("verify_edges_checked", ir_s.metrics.verify_edges_checked, ir_l.metrics.verify_edges_checked, max_4x) && checks;
         checks = wf_test_check_linear_ratio("verify_phi_args_checked", ir_s.metrics.verify_phi_args_checked, ir_l.metrics.verify_phi_args_checked, max_4x) && checks;
         checks = wf_test_check_linear_ratio("scopes_capture_bytes", sc_s.capture_bytes, sc_l.capture_bytes, max_4x) && checks;
-        checks = wf_test_check_linear_ratio("scopes_bind_log", sc_s.bind_log_entries, sc_l.bind_log_entries, max_4x) && checks;
+        if (sc_s.name_log_entries != 0u || sc_l.name_log_entries != 0u)
+        {
+            // Only a declaration at file scope that changes what an earlier function names has an entry.
+            fprintf(stderr, "FAIL [linear_complexity/scopes_name_log]: %llu and %llu entries for the names of blocks\n",
+                    (unsigned long long)sc_s.name_log_entries, (unsigned long long)sc_l.name_log_entries);
+            checks = false;
+        }
         checks = wf_test_check_linear_ratio("scopes_body_toks", sc_s.body_toks, sc_l.body_toks, max_4x) && checks;
 
         if (checks)

@@ -1654,7 +1654,7 @@ static void wf_inl_return(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, uint32_t v)
         if (op != BUSTER_WF_IR_VAL_NONE && b->g->ret_agg_size != 0u && b->g->insts[op].op != WF_IR_OP_UNDEF)
         {
             // One that holds a vector is aligned as it is, which the row's class says.
-            b->piece = wf_ir_abi_align(b->g->aux[b->last].meta >> BUSTER_WF_IR_ABI_SHIFT) >= 16u ? BUSTER_WF_IR_PIECE : 0u;
+            b->piece = wf_ir_abi_align(wf_ir_abi_base(b->g->aux[b->last].meta >> BUSTER_WF_IR_ABI_SHIFT)) >= 16u ? BUSTER_WF_IR_PIECE : 0u;
             (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, wf_b1_emit_ptradd_const(fc, b->object, b->object_off), v, BUSTER_WF_IR_VAL_NONE,
                                      wf_ir_aux_pack(b->g->ret_agg_size, b->piece), 0u, wf_ir_meta_pack(1u, 0u));
         }
@@ -2102,6 +2102,7 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, v
     while (depth != 0u && !mc->eng->failed)
     {
         const uint32_t fn = fns[depth - 1u];
+        (void)wf_opt_names_for(mc->eng, fn);
         WfInlStep* const step = &steps[depth - 1u];
         const uint32_t callee = step->names ? wf_inl_next_name(mc, fn, &step->at) : wf_inl_next_call(inl, fn, &step->at);
         if (callee == UINT32_MAX && step->through && !step->names)

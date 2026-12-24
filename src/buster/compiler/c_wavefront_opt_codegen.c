@@ -90,6 +90,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
     const size_t mod_arena_sz = tok_tot > 800000u ? (UINT64_C(1) << 31) : (UINT64_C(256) << 20);
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
+    const uint32_t names = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END); // the unit's symbols are those of its end
     memset(cg, 0, sizeof(*cg));
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
     bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
@@ -136,6 +137,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         }
         cg->ready = true;
     }
+    (void)wf_opt_names_for(eng, names);
     return ok;
 }
 
@@ -298,15 +300,25 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
 
 // Checks FN, a static or inline function that no code in the object refers to, where -O0's code of another one did and so
 // would have had it lowered. False when it did not, or FN has been checked.
-static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn)
 {
-    const bool left = cg->ready && fn->name_id < cg->referred_cap && cg->referred[fn->name_id] == WF_OPT_REFERRED_TO;
-    if (left)
+    return cg->ready && fn->name_id < cg->referred_cap && cg->referred[fn->name_id] == WF_OPT_REFERRED_TO;
+}
+
+static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+    wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+}
+
+// The meaning of function ID's name changes, which the optimizer's front end keeps with what a call needs.
+BUSTER_WF_COLD
+static void wf_opt_forget_function_cold(uint32_t id)
+{
+    if (wf_opt_cg.ready && id < wf_opt_cg.mc.ident_cap)
     {
-        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        wf_opt_cg.mc.ident_fn_cache[id] = 0u;
     }
-    return left;
 }
 
 // ---------------------------------------------------------------------------
@@ -669,6 +681,7 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     {
         if (k < at || who != WF_B1_ERROR_STANDS)
         {
+            (void)wf_opt_names_for(eng, fns[k]);
             wf_opt_codegen_check(cg, eng, &store[fns[k]], c->own_kind, c->own_data);
         }
     }
@@ -684,8 +697,8 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     }
 }
 
-// Reads function FNS[AT] of the store, whose callers are the ones before it, into rows that are the next in the module. This is the
-// one reading of its tokens, except where B1 can't lower it or has stepped over some.
+// Reads function FNS[AT] of the store, whose callers are the ones before it: with the names of its definition, into rows that are the next in
+// the module. This is the one reading of its tokens, except where B1 can't lower it or has stepped over some.
 static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
 {
     const WfOptReader* const c = (const WfOptReader*)data;
@@ -694,6 +707,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     WfB1ModuleCtx* const mc = &cg->mc;
     const uint32_t fi = fns[at];
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    (void)wf_opt_names_for(eng, fi);
     // B1 writes parameters into the tile, which may still be a body in the store.
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;

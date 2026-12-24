@@ -55,7 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
-| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_equiv`, `wf_gen`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
+| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_equiv`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 
 Each holds at most 60,000 bytes, which `tools/ci/guide-size.c` checks. When one is full, split it by subject, or move what a
@@ -82,6 +82,7 @@ fixture or a function does into its own comment.
 | `wf_equiv` | `tools/wavefront/wf_equiv.c`, `wf_equiv_*.c` | Whether our machine code does what clang `-O0`'s does, for every input of each function (#6249), without running it ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
+| `wf_calls` | `tools/wavefront/wf_calls.c` | Generated signatures, every caller and callee among both drivers, clang and gcc linked and run ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)); run by `wf_gates`' `calls` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([the preprocessor guide](wavefront-preprocessor.md#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_sema` | `tools/wavefront/wf_sema.c`, `wf_sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([the checks guide](wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
@@ -114,7 +115,7 @@ with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_s
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
 `-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
 
-**Depfiles** (`wf_cli_write_depfile`): after a unit's object, `-MD`/`-MMD` write one make rule to `-MF`'s file or
+**Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
 then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
@@ -130,8 +131,15 @@ The preamble pool captures and restores `dep_extra` with the rest of the unit's 
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
-for byte (`wf_gates --fixture driver` compares). The rule goes to a temporary file renamed over the depfile;
-a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
+for byte (`wf_gates --fixture driver` compares). The rule is written in place without `O_TRUNC` and cut with `ftruncate`
+only when an existing regular depfile was longer (#5826), matching clang 23 and `wf_write_elf_file`: an existing symlink
+is followed and preserved (its target is updated) and a hard-linked depfile updates the shared inode rather than
+replacing the directory entry (manifest preflight still refuses aliases against inputs and other outputs). Unlike
+temp-file + `rename`, an interrupted in-place write (`SIGKILL` mid-write/truncate, or a multi-chunk flush) can leave a
+partly updated depfile visible to an independent reader, matching clang 23; writing the depfile before `wf_write_elf_file`
+protects coordinated readers on non-mapped compiles, whereas direct-mapped single-unit compiles (`wf_elf_map_begin_cold`)
+already write through the object mapping while compiling (aborting and removing both files on compile or depfile errors).
+A failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
 refused with more than one input.
 
 A depfile needs `hdr_cache` and `dep_extra` to hold every file the unit lists. A replayed variant's guard effects
@@ -312,7 +320,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san`, `cxx` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -326,7 +334,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the thirteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
   ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
@@ -347,6 +355,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     be another part of that program, as `wf_opt_ir_test.c` is.
   - `cxx` ([#6135](https://github.com/buster14a/buster/issues/6135)) holds the C++ driver's tokens and declarations against
     clang's ([guide](cxx.md#checks)).
+  - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
+    both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
