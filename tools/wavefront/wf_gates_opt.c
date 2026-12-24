@@ -1227,6 +1227,55 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
+// A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case moves it to and
+// from the frame, one store and one load, however the loop is made. A volatile one has just the accesses that the program makes.
+// When its old value lived on, the case that only calls moved it too, which no output shows.
+static bool wf_opt_dead_locals(const WfGateCfg* cfg)
+{
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const functions[4] = { "<in_for>:", "<by_goto>:", "<volatile_in_for>:", "<volatile_by_goto>:" };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_dead_locals.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_dead_locals.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_dead_locals.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, "void g(void); int h(double*, int); extern double out;\n"
+                                 "#define CASES(Q) switch (code[i++]) { case 0: return i; case 1: { Q double n; if (h(v, i) ? (n = v[i], 1) : 0) out = n * 2.0; break; } case 2: g(); break; }\n"
+                                 "int in_for(const int* code, double* v) { int i = 0; for (;;) { CASES() } }\n"
+                                 "int by_goto(const int* code, double* v) { int i = 0; again: CASES() goto again; }\n"
+                                 "int volatile_in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(volatile) } }\n"
+                                 "int volatile_by_goto(const int* code, double* v) { int i = 0; again: CASES(volatile) goto again; }\n");
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        uint32_t moves[4] = { 0u, 0u, 0u, 0u };
+        uint32_t seen = 0u; // functions so far, in the source's order
+        (void)unlink(obj);
+        FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? popen(cmd, "r") : NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            seen += seen < 4u && strstr(line, functions[seen]) != NULL ? 1u : 0u;
+            if (seen != 0u && strstr(line, "%xmm") != NULL && strstr(line, "(%rbp)") != NULL)
+            {
+                moves[seen - 1u] += 1u;
+            }
+        }
+        ok = fp != NULL && pclose(fp) == 0 && seen == 4u && moves[0] <= 2u && moves[1] <= 2u && moves[2] == 2u && moves[3] == 2u;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-opt %s moves a double without an initializer between a vector register and the frame %u times in a `for` loop and %u in one made by "
+                            "`goto`, not at most 2, and a volatile one %u and %u times, not 2:\n",
+                    levels[l], moves[0], moves[1], moves[2], moves[3]);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] a local's value ends where its lifetime does (#6074): no case of a loop moves another case's double, and a volatile one has the program's accesses alone, at -O1 to -O3 PASS\n");
+    }
+    return ok;
+}
+
 // What a function of values/atomic_paths.c has to have, by the start of its name, and how many each driver makes.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
@@ -1872,6 +1921,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool struct_copies = wf_opt_struct_copies(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
+    const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
@@ -1880,7 +1930,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && dead_locals && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
