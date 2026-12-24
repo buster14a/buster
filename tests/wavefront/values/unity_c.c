@@ -52,6 +52,11 @@ unsigned un_check_pack(void)
     return un_a_packed_size() * 1000u + un_a_plain_size();
 }
 
+unsigned un_check_body_pragmas(void)
+{
+    return un_b_pack_live() * 1000000u + (unsigned)(sizeof(struct UnBOpened) * 10000u + sizeof(struct UnBTwo) * 100u + sizeof(struct UnBShut));
+}
+
 unsigned un_check_sizeof(void)
 {
     return (unsigned)sizeof(un_b_sized());

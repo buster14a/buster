@@ -215,6 +215,7 @@ moves scan         src/buster/compiler/c_wavefront_lex.c wf_char3_mid_lut wf_iot
                    wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
                    wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
                    wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_if_ident_end \
+                   wf_pp_line_ends wf_pp_name_starts_cold wf_pp_params_check_cold wf_skip_hash_gap_cold \
                    wf_line_has_unclosed_bc* wf_tail_mask_* wf_skip_htab_simd16 wf_num_is_lazy_non_int_slow wf_classify_define_le64 \
                    wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
