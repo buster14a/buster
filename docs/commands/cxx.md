@@ -58,12 +58,9 @@ C's lexer, interner and preprocessor do the work. The C++ mode adds:
   macro call ends. For the second gcc has the line where the call starts, and so has C's mode.
 - **Larger limits:** 256 macro parameters, 4,096 headers, 524,288 identifiers, and room for the macros of Boost.Spirit and
   PCL.
-- **A directory with a header's name** is passed over: Qt's `<QtCore>` is the file `qt6/QtCore/QtCore`, and the directory
-  `qt6/QtCore` comes first.
 
 C's mode still has some of this wrong: `defined` from a macro ([#6197](https://github.com/buster14a/buster/issues/6197)),
-`__has_include(MACRO)` ([#6208](https://github.com/buster14a/buster/issues/6208)), the directories
-([#6217](https://github.com/buster14a/buster/issues/6217)), a `__LINE__` on a later line of a macro call
+`__has_include(MACRO)` ([#6208](https://github.com/buster14a/buster/issues/6208)), a `__LINE__` on a later line of a macro call
 ([#6237](https://github.com/buster14a/buster/issues/6237)), and expansions that only the C++ mode gets right
 ([#6207](https://github.com/buster14a/buster/issues/6207), [#6212](https://github.com/buster14a/buster/issues/6212),
 [#6213](https://github.com/buster14a/buster/issues/6213)). Once C has the fixes, the C++ mode's own code for them can go.
@@ -78,7 +75,6 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
 - `_Pragma("push_macro(...)")` is refused, and with it libc++, whose headers all use it.
 - A paste that makes `::`, `.*`, `->*` or `<=>` is refused.
 - A line splice inside a raw string's prefix, or directly beside a digit separator, isn't seen.
-- A directory whose name has a dot, such as `foo.h/`, is still read as an empty header.
 - `"a"b` is two tokens. The reader has to refuse it.
 
 ## The tape

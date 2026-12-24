@@ -206,6 +206,12 @@ expands to nothing (an undefined `CONFIG_HEADER` among them) or to a token that 
 unit compiled without the header. A computed include that names a header (a macro to `"x.h"` or `<x.h>`, an angled
 name built from macros or a function-like macro, a stringized one) is unchanged.
 
+A directory with the header's name is no match, and the search goes on with the next one, as in clang and gcc (#6217):
+with `-I qt6 -I qt6/QtCore`, `<QtCore>` is the file `qt6/QtCore/QtCore`. `wf_pp_header_fd` closes it where the search
+opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so an `#include` makes no system call more;
+a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
+`driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+
 - **Fixtures**: `tests/wavefront/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`): missing
   `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale object;
   and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
