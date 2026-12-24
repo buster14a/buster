@@ -137,7 +137,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 - <a id="running-b2s-operations-5833"></a>**Running B2's operations (`src/buster/compiler/c_wavefront_opt_b2_interp.c`,
   `tools/wavefront/wf_opt_b2_exec.c`, #5833):**
   ```sh
-  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (30 s)
+  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s on 4 CPUs)
+  ./build/wf_opt_b2_test --exec --every-fault         # and each planted mistake wherever it shows, after new functions (6 minutes)
   ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
   ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
@@ -193,9 +194,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
       as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Sixteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Nineteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eight in operations on vectors
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eleven in operations on vectors
       and masks](wavefront-wide.md#tests-of-all-these). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
@@ -204,8 +205,11 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
-    constants or with masks](wavefront-wide.md#tests-of-all-these), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
-    118 s, on 4 CPUs).
+    constants or with masks](wavefront-wide.md#tests-of-all-these), and nothing is planted. The operations and the native code run in a process
+    for each CPU, and the planted mistakes beside them.
+  - **After adding generated functions,** run `--exec --every-fault` once. A new function moves the others' numbers, so that the planted mistakes
+    go to other places than before. `b2n_shows` and the faults' own conditions say where one shows, and this tries all of these: 44,000 as
+    native code and 8.4 million for the checker. One that isn't found needs a better condition, or the next change of a number fails the gate.
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,

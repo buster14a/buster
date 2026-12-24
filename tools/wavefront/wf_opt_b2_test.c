@@ -1742,7 +1742,7 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
 
 // Whether B2's checker finds its own seeded faults (wf_opt_b2_faults.c) in the functions with values of more than 16 bytes or masks: all
 // that were written with them, and every eighth of the others' twins.
-static bool b2_run_wide_faults(B2xSuite* s)
+static bool b2_run_wide_faults(B2xSuite* s, bool every)
 {
     uint8_t* const skipped = (uint8_t*)malloc((size_t)s->mod.func_count + 1u);
     bool ok = skipped != NULL;
@@ -1757,17 +1757,17 @@ static bool b2_run_wide_faults(B2xSuite* s)
             const uint32_t fi = s->mod.syms[s->gen.cases[c].sym].func_idx;
             skipped[fi] = s->gen.cases[c].beside != 0u && c % 8u != 0u ? 1u : skipped[fi];
         }
-        ok = b2_run_faults(&s->mod, &s->code.soa, &s->code.work, &s->scratch, skipped, false, false);
+        ok = b2_run_faults(&s->mod, &s->code.soa, &s->code.work, &s->scratch, skipped, false, every, false);
     }
     free(skipped);
     return ok;
 }
 
 // Makes the generated functions and runs them over INPUTS inputs at most: with COVERED, a module whose shapes of operation they must
-// have, only as operations, and else as native code too, in a process beside this one. The usual number of inputs has the seeded
+// have, only as operations, and else as native code too, in processes beside this one, as the checker's faults are. The usual number of inputs has the seeded
 // faults with it, which fewer may miss, and a twin with wide values of every function. Fewer inputs are for a slow build, and have
-// a quarter of the twins.
-static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs)
+// a quarter of the twins. With EVERY, the checker's faults and the native code's are at each place where they may be, and not at some.
+static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
 {
     B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
     const uint64_t t0 = b2x_now_ns();
@@ -1784,12 +1784,17 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs)
         const pid_t native = covered == NULL ? fork() : 0;
         if (covered == NULL && native == 0)
         {
-            exit(b2n_run_suite(s, inputs, faults) ? 0 : 1);
+            exit(b2n_run_suite(s, inputs, faults, every) ? 0 : 1);
         }
+        const pid_t checked = faults ? fork() : 0;
+        if (faults && checked == 0)
+        {
+            exit(wf_opt_ir_arena_init(&s->scratch, UINT64_C(16) << 20) && b2_run_wide_faults(s, every) ? 0 : 1);
+        }
+        int status = 0;
         ok = b2x_run_suite(s, covered, inputs, faults);
-        ok = (!ok || !faults || b2_run_wide_faults(s)) && ok;
-        int status = -1;
-        ok = (covered != NULL || (native > 0 && waitpid(native, &status, 0) == native && WIFEXITED(status) && WEXITSTATUS(status) == 0)) && ok;
+        ok = (!faults || b2x_ended_well(checked, &status)) && ok;
+        ok = (covered != NULL || b2x_ended_well(native, &status)) && ok;
     }
     if (s != NULL)
     {
@@ -1913,13 +1918,18 @@ int main(int argc, char** argv)
         }
     }
 
-    if (arg_ok && do_faults && (do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
+    if (arg_ok && do_faults && !(do_exec && every_fault) && (do_self_test || do_verify || load_only || only_fn != NULL || dump_mop_path != NULL ||
                                 iters != 1u || kernel_mask != WF_B2_K_ALL))
     {
         fprintf(stderr, "wf_opt_b2_test: --faults and --every-fault take only --dump and --quiet\n");
         arg_ok = false;
     }
-    if (arg_ok && do_exec && (do_faults || do_self_test || do_verify || load_only || (only_fn != NULL && dump_path != NULL) || dump_mop_path != NULL ||
+    if (arg_ok && do_exec && every_fault && (dump_path != NULL || only_fn != NULL || exec_inputs != BUSTER_B2X_RUN_CAP))
+    {
+        fprintf(stderr, "wf_opt_b2_test: --exec --every-fault takes no --dump, --only-fn or --inputs\n");
+        arg_ok = false;
+    }
+    if (arg_ok && do_exec && ((do_faults && !every_fault) || do_self_test || do_verify || load_only || (only_fn != NULL && dump_path != NULL) || dump_mop_path != NULL ||
                               iters != 1u || kernel_mask != WF_B2_K_ALL))
     {
         fprintf(stderr, "wf_opt_b2_test: --exec takes only --dump or --only-fn, --inputs and --quiet\n");
@@ -1952,7 +1962,8 @@ int main(int argc, char** argv)
                         "       wf_opt_b2_test --dump <file.wfir> --faults|--every-fault [--quiet]\n"
                         "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n"
                         "       wf_opt_b2_test --exec [--dump <file.wfir>] [--inputs 1..1000]\n"
-                        "       wf_opt_b2_test --exec --only-fn NAME\n");
+                        "       wf_opt_b2_test --exec --only-fn NAME\n"
+                        "       wf_opt_b2_test --exec --every-fault\n");
         arg_ok = false;
     }
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
@@ -2011,7 +2022,7 @@ int main(int argc, char** argv)
     }
     else if (arg_ok && do_exec && dump_path == NULL)
     {
-        rc = b2_run_exec(NULL, exec_inputs) ? 0 : 1;
+        rc = b2_run_exec(NULL, exec_inputs, every_fault) ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {
@@ -2034,7 +2045,7 @@ int main(int argc, char** argv)
 
     if (mod_inited && do_exec)
     {
-        rc = b2_run_exec(&mod, exec_inputs) ? 0 : 1;
+        rc = b2_run_exec(&mod, exec_inputs, false) ? 0 : 1;
     }
     else if (mod_inited)
     {
@@ -2067,7 +2078,7 @@ int main(int argc, char** argv)
 
             if (all_ok && do_faults)
             {
-                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, NULL, every_fault, quiet);
+                all_ok = b2_run_faults(&mod, &smod, &work, &v_arena, NULL, every_fault, false, quiet);
             }
             else if (all_ok && do_verify)
             {

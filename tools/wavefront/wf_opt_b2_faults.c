@@ -942,9 +942,9 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     }
     if (pm0.width >= 4u && pm0.width <= 8u && b2_fault_take(f, B2_FAULT_RA_WIDTH))
     {
-        // A register that is lent is saved whole, and half of that can be enough for a mask.
+        // A register that is lent is saved whole, and half of that can be enough for a mask or a narrow integer.
         const bool store = op == WF_MOP2_SPILL_STORE;
-        const bool lent = !selected && (store || op == WF_MOP2_RELOAD_LOAD) && b2_fault_is_mask(store ? pm0.src0_reg : pm0.dst_reg);
+        const bool lent = !selected && (store || op == WF_MOP2_RELOAD_LOAD);
         const uint32_t v = !lent ? BUSTER_WF_IR_VAL_NONE : store ? st->reg[pm0.src0_reg] : st->slot[certs[k].slot];
         pm->width = pm0.width / 2u;
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, lent && b2_fault_value_width(f, v) <= pm->width);
@@ -1567,9 +1567,9 @@ static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
 
 // Seed every class of fault across the module, first counting the sites. EVERY_CLASS asks that each class has one that a C program
 // can have. With SKIPPED, a flag for each function, only the others get faults, few of the classes that C programs have, and each
-// class for wide values must have one.
+// class for wide values must have one. EVERY_SITE leaves none out.
 static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, WfOptB2Work* work, WfOptIrArena* arena,
-                          const uint8_t* skipped, bool every_class, bool quiet)
+                          const uint8_t* skipped, bool every_class, bool every_site, bool quiet)
 {
     B2Faults f;
     memset(&f, 0, sizeof(f));
@@ -1584,7 +1584,7 @@ static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, Wf
         for (uint32_t c = 0u; c < B2_FAULT_COUNT; c += 1u)
         {
             const uint32_t budget = skipped != NULL && !b2_fault_is_wide(c) ? BUSTER_B2_FAULT_WIDE_BUDGET : b2_fault_rows[c].budget;
-            f.tally[c].stride = f.tally[c].sites / budget + 1u;
+            f.tally[c].stride = every_site ? 1u : f.tally[c].sites / budget + 1u;
         }
         for (uint32_t fi = 0u; fi < mod->func_count && ran; fi += 1u)
         {

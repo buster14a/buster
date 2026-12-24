@@ -1473,8 +1473,8 @@ static const char* b2n_target_name(uint32_t target)
     return names[target];
 }
 
-// The child: runs the cases from FIRST to before LAST that have code, and never returns.
-static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap, bool quiet)
+// The child: runs every STEP-th case from FIRST to before LAST that has code, and never returns.
+static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t step, uint32_t cap, bool quiet)
 {
     static const int fatal[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGPROF, SIGABRT };
     const struct itimerval limit = { .it_value = { .tv_sec = BUSTER_B2N_SECONDS } };
@@ -1485,7 +1485,7 @@ static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap,
     }
     b2n_printing = &n->suite.pair.machine.st;
     b2n_running = n;
-    for (uint32_t i = first; i < last; i += 1u)
+    for (uint32_t i = first; i < last; i += step)
     {
         const uint32_t fi = b2n_func_of(n, i);
         enum B2nVerdict v = B2N_MATCHES;
@@ -1511,9 +1511,9 @@ static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap,
     _exit(0);
 }
 
-// Runs the cases from FIRST to before LAST in a child, and in another one behind each that ends it. How many of each verdict
+// Runs every STEP-th case from FIRST to before LAST in a child, and in another one behind each that ends it. How many of each verdict
 // there are is in n->shared.
-static void b2n_run(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap, bool quiet)
+static void b2n_run(B2nNative* n, uint32_t first, uint32_t last, uint32_t step, uint32_t cap, bool quiet)
 {
     memset(n->shared, 0, sizeof(*n->shared));
     for (uint32_t from = first; from < last;)
@@ -1529,7 +1529,7 @@ static void b2n_run(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap, b
         const pid_t child = fork();
         if (child == 0)
         {
-            b2n_child(n, from, last, cap, quiet);
+            b2n_child(n, from, last, step, cap, quiet);
         }
         int status = -1;
         const bool waited = child > 0 && waitpid(child, &status, 0) == child;
@@ -1551,9 +1551,58 @@ static void b2n_run(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap, b
                 }
                 fprintf(stderr, "\n");
             }
-            from = waited ? at + 1u : last;
+            from = waited ? at + step : last;
         }
     }
+}
+
+// Memory for the counts of COUNT processes and their children, or NULL.
+static B2nShared* b2n_share(uint32_t count)
+{
+    void* const at = mmap(NULL, count * sizeof(B2nShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    return at != MAP_FAILED ? (B2nShared*)at : NULL;
+}
+
+// As b2n_run for all the cases, in a process for each CPU, with the sums in n->shared. False, with a message, if one doesn't finish.
+static bool b2n_run_shares(B2nNative* n, uint32_t cap)
+{
+    const uint32_t workers = b2x_workers();
+    B2nShared* const shares = b2n_share(workers);
+    B2nShared* const sums = n->shared;
+    pid_t pids[BUSTER_B2X_WORKERS] = { 0 };
+    bool ok = shares != NULL;
+    memset(sums, 0, sizeof(*sums));
+    for (uint32_t w = 0u; w < workers && ok; w += 1u)
+    {
+        (void)fflush(NULL);
+        pids[w] = fork();
+        if (pids[w] == 0)
+        {
+            n->shared = &shares[w];
+            b2n_run(n, w, n->suite.gen.count, workers, cap, false);
+            _exit(0);
+        }
+    }
+    for (uint32_t w = 0u; w < workers && shares != NULL; w += 1u)
+    {
+        int status = 0;
+        const bool ended = b2x_ended_well(pids[w], &status);
+        if (!ended)
+        {
+            fprintf(stderr, "[exec] FAIL: process %u of %u, which runs every %uth function's code, ended with wait status 0x%x\n", w, workers, workers, (unsigned)status);
+        }
+        ok = ok && ended;
+        sums->runs += shares[w].runs;
+        for (uint32_t v = 0u; v < B2N_VERDICTS; v += 1u)
+        {
+            sums->counts[v] += shares[w].counts[v];
+        }
+    }
+    if (shares != NULL)
+    {
+        (void)munmap(shares, workers * sizeof(B2nShared));
+    }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,6 +1723,11 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
         // A scalar's register is saved whole as well, and may lose what is above it.
         shows = shows && f->wide_slots > 1u && b2n_only_wide(fn);
     }
+    else if (plant == B2N_PLANT_UNCLEARED)
+    {
+        // An instruction on 16 bytes, or a function that it calls, may have cleared the upper halves already.
+        shows = shows && !f->narrows;
+    }
     else if (plant >= B2N_PLANT_VECTOR)
     {
         // As for wf_opt_b2_exec.c's faults: elsewhere a later row can hide what a vector operation gives, or the few inputs of a twin beside
@@ -1682,16 +1736,27 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
     }
     for (uint32_t i = 0u; i < fn->inst_count && shows; i += 1u)
     {
-        // What stays in the frame isn't compared, and a gather of every lane leaves no old value.
         const WfOptInst* const in = &fn->insts[i];
-        shows = plant == B2N_PLANT_CONSTANT ? in->op != WF_IR_OP_ALLOCA : plant != B2N_PLANT_ZEROS || in->op != WF_IR_OP_VEC_GATHER || fn->insts[in->op2].op != WF_IR_OP_ICONST;
+        const bool pairs = (in->op == WF_IR_OP_VEC_LOAD || in->op == WF_IR_OP_VEC_STORE) &&
+                           wf_ir_vec_lanes[wf_ir_vec_what(wf_ir_aux_lo(fn->aux[i].imm_u64))] * 2u == wf_ir_type_bytes(in->op == WF_IR_OP_VEC_LOAD ? in->ty : fn->insts[in->op1].ty);
+        switch (plant)
+        {
+            case B2N_PLANT_UNCLEARED: shows = in->op != WF_IR_OP_CALL && in->op != WF_IR_OP_CALL_IND; break;
+            case B2N_PLANT_SLOT:
+            case B2N_PLANT_HALF: shows = in->op != WF_IR_OP_VEC_STORE && in->op != WF_IR_OP_VEC_SCATTER; break; // whose other lanes go nowhere
+            case B2N_PLANT_CONSTANT: shows = in->op != WF_IR_OP_ALLOCA; break; // what stays in the frame isn't compared
+            case B2N_PLANT_MASK: shows = !pairs; break; // with two lanes, two masks are often one
+            case B2N_PLANT_ZEROS: shows = in->op != WF_IR_OP_VEC_GATHER || fn->insts[in->op2].op != WF_IR_OP_ICONST; break; // of every lane: no old value stays
+            default: break;
+        }
     }
     return shows;
 }
 
 // Plants each kind of mistake in functions all over the suite, one at a time, and runs them. Each must be found, and as what it
-// is.
-static bool b2n_faults(B2nNative* n, uint32_t inputs)
+// is. With EVERY, all functions of which b2n_shows says that they show it get one: a new function moves the others' numbers, so that
+// eight others are picked.
+static bool b2n_faults(B2nNative* n, uint32_t inputs, bool every)
 {
     static const char* const names[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = "SUB for ADD",
@@ -1741,7 +1806,7 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         uint32_t planted = 0u;
         uint32_t seen = 0u;
         // A step that has no factor in common with the number of cases reaches all of them.
-        for (uint32_t k = 0u; k < n->suite.gen.count && planted < BUSTER_B2N_PLANTED; k += 1u)
+        for (uint32_t k = 0u; k < n->suite.gen.count && (every || planted < BUSTER_B2N_PLANTED); k += 1u)
         {
             const uint32_t i = (uint32_t)(((uint64_t)k * 1009u + plant) % n->suite.gen.count);
             const uint32_t fi = b2n_func_of(n, i);
@@ -1757,10 +1822,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
                     n->funcs[0][fi].may_clear = was.may_clear;
                     n->funcs[0][fi].narrows = was.narrows;
                     planted += 1u;
-                    b2n_run(n, i, i + 1u, inputs, true);
-                    // A lane that must not be touched can be on a page that isn't there.
-                    const bool lanes = plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED || plant >= B2N_PLANT_LANES;
-                    if (n->shared->counts[wanted[plant]] == 1u || (lanes && n->shared->counts[B2N_CRASHES] == 1u))
+                    b2n_run(n, i, i + 1u, 1u, inputs, true);
+                    // A lane that must not be touched can be on a page that isn't there, and a wrong index leads to one.
+                    if (n->shared->counts[wanted[plant]] == 1u || (plant >= B2N_PLANT_VECTOR && n->shared->counts[B2N_CRASHES] == 1u))
                     {
                         seen += 1u;
                     }
@@ -1776,9 +1840,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
             }
         }
         printf("[exec]   planted in native code %-29s %2u, found %2u\n", names[plant], planted, seen);
-        ok = ok && planted == BUSTER_B2N_PLANTED && seen == planted;
+        ok = ok && planted >= BUSTER_B2N_PLANTED && seen == planted;
     }
-    return ok;
+    return b2n_protect(n, false) && ok; // the last function may have had no place for the mistake
 }
 
 // Runs the code of ret_f80_tinier for ret_f80_tiny, whose results differ from its own in the exponent alone.
@@ -1796,7 +1860,7 @@ static bool b2n_fault_exponent(B2nNative* n, uint32_t inputs)
         B2nFunc* const f = &n->funcs[0][b2n_func_of(n, at[0])];
         const B2nFunc was = *f;
         *f = n->funcs[0][b2n_func_of(n, at[1])];
-        b2n_run(n, at[0], at[0] + 1u, inputs, true);
+        b2n_run(n, at[0], at[0] + 1u, 1u, inputs, true);
         seen = f->refused == NULL && n->shared->counts[B2N_DIFFERS] == 1u;
         *f = was;
     }
@@ -1811,8 +1875,8 @@ static bool b2n_fault_exponent(B2nNative* n, uint32_t inputs)
 #include "wf_opt_b2_native_as.c"
 
 // Every generated function of MADE, which this closes, as native code over INPUTS inputs at most and, with FAULTS, with mistakes
-// in some.
-static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults)
+// in some, or with EVERY in all that show them.
+static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bool every)
 {
     B2nNative* const n = (B2nNative*)calloc(1u, sizeof(B2nNative));
     const uint64_t t0 = b2x_now_ns();
@@ -1826,16 +1890,29 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults)
             const B2nFunc* const f = &n->funcs[i % B2N_TARGETS][b2n_func_of(n, i / B2N_TARGETS)];
             again[i % B2N_TARGETS] += f->refused == NULL && !f->same ? 1u : 0u;
         }
-        b2n_run(n, 0u, n->suite.gen.count, inputs, false);
+        // GNU as and the planted mistakes have processes of their own, beside the run.
+        (void)fflush(NULL);
+        const pid_t features = fork();
+        if (features == 0)
+        {
+            exit(b2n_check_features(n) ? 0 : 1);
+        }
+        const pid_t planted = faults ? fork() : 0;
+        if (faults && planted == 0)
+        {
+            n->shared = b2n_share(1u);
+            exit(n->shared != NULL && b2n_faults(n, inputs, every) && b2n_fault_exponent(n, inputs) ? 0 : 1);
+        }
+        const bool finished = b2n_run_shares(n, inputs);
         const uint32_t* const counts = n->shared->counts;
         printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
                n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
-        ok = counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
+        int status = 0;
+        ok = finished && counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
         ok = b2n_check_refusals(n) && ok;
-        ok = b2n_check_features(n) && ok;
-        ok = (!faults || b2n_faults(n, inputs)) && ok;
-        ok = (!faults || b2n_fault_exponent(n, inputs)) && ok;
+        ok = b2x_ended_well(features, &status) && ok;
+        ok = (!faults || b2x_ended_well(planted, &status)) && ok;
     }
     if (n != NULL)
     {
@@ -1867,7 +1944,7 @@ static bool b2n_show(const char* name)
                 }
                 printf("\n");
             }
-            b2n_run(n, i, i + 1u, BUSTER_B2X_RUN_CAP, false);
+            b2n_run(n, i, i + 1u, 1u, BUSTER_B2X_RUN_CAP, false);
             const uint32_t* const counts = n->shared->counts;
             ok = counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
             printf("[exec] %s as native code %s after %llu inputs\n", name, !ok ? "does something else" : counts[B2N_MATCHES] != 0u ? "matches" : "doesn't run",
