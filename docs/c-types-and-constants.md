@@ -804,7 +804,7 @@ positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "
 `[static N]` and "was an array" stay with each parameter in `WfOptUnitStore`, and `packed` with the struct or member,
 because no type has them: a parameter `a[static 256]`, `a[256]` and `*a` have one type.
 
-**No slice:** run-time arithmetic conversions in the lowering (#5853); what #5560 refuses on purpose, such as an
+**No slice:** run-time arithmetic conversions in the lowering, which are the other design's slice 7; what #5560 refuses on purpose, such as an
 array of variable length with `cleanup`; record layout (#6117, #6118, #6119); the order in which bodies are read
 (#6172); #5564's other groups; warnings.
 

@@ -333,6 +333,8 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
+// context that takes one (#5741, #5839, #5853); at every tile target too.
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
@@ -618,6 +620,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity", true },
     { "unity_grow", false },
     { "va_opt", true },
+    { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
     { "vector_div", true },

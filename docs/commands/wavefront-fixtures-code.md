@@ -187,6 +187,12 @@ Part of [the wavefront guide](wavefront.md).
   of a step and the load of a bit-field write no general register but their destination, and the conversions of an
   `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
   the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+- `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
+  the operation's type, already converted. An assignment to a `char` or `short` in memory, in 27 contexts and at seven
+  places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
+  which only a statement may see ([#5741](https://github.com/buster14a/buster/issues/5741)). A statement's walk has the
+  flags `BUSTER_WF_EXPR_UNUSED` and nothing else, and every other caller's are different. `+`, `-` and `~` of a `_Bool`
+  or of a narrow atomic object are an `int` ([#5839](https://github.com/buster14a/buster/issues/5839)).
 - `compound_wide.c` ([#6060](https://github.com/buster14a/buster/issues/6060)): `a op= b` with `b` wider than `a`. The
   operation has the common type of both (C17 6.5.16.2p3), but its result's low bits are all an integer object keeps, and
   `+`, `-`, `*`, `&`, `|` and `^` take those from the operands' low bits, so they stay at the object's width. `/=` and `%=`

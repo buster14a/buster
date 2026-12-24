@@ -14,8 +14,5 @@
 #6148	T1	run	one ? srow : (void *)0	right	step
 #6148	O1	run	one ? srow : vp	16	step
 #6169	T1	run	one ? fp : (void *)0	8	step
-#5839	-	convert	-g_##s	right	initializer	cast	argument	returned	used
-#5853	-	convert	-ga_##s	right	initializer	cast	argument	returned	used
-#5839	-	convert	~g_##s	right	initializer	cast	argument	returned	used
 #5996	-	into	g_##s	right	builtin
 #5996	-	into	*p_##s	right	builtin

@@ -9362,19 +9362,23 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                                 }
                                 else
                                 {
+                                    // An integer operand is promoted, and so the result is an `int` at least (C17 6.5.3.3p2 to p4, #5839).
+                                    // Any other type stays: whoever uses the value refuses a struct.
                                     const uint32_t sz = wf_ty_size_log2(rty);
                                     const uint32_t rsz = sz < 2u ? 2u : sz;
+                                    const uint32_t vty = wf_ty_strip_atomic(rty);
+                                    const uint32_t pty = sz < 2u && ((vty & ~7u) == 0u || wf_ty_is_bool(vty)) ? wf_ty_scalar(2u, false) : vty;
                                     if (kind == WF_TOK_MINUS)
                                     {
                                         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_NEG_R, rsz, dst_reg, 0u, 0u, 0u, 0));
-                                        result = wf_val_pack(dst_reg, 0u, rty, 0);
+                                        result = wf_val_pack(dst_reg, 0u, pty, 0);
                                     }
                                     else
                                     {
                                         if (kind == WF_TOK_BITNOT)
                                         {
                                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_NOT_R, rsz, dst_reg, 0u, 0u, 0u, 0));
-                                            result = wf_val_pack(dst_reg, 0u, rty, 0);
+                                            result = wf_val_pack(dst_reg, 0u, pty, 0);
                                         }
                                         else
                                         {
@@ -9386,7 +9390,7 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                                             }
                                             else
                                             {
-                                                result = wf_val_pack(dst_reg, 0u, rty, 0);
+                                                result = wf_val_pack(dst_reg, 0u, pty, 0);
                                             }
                                         }
                                     }
