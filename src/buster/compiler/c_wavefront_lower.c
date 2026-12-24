@@ -31715,6 +31715,7 @@ static uint32_t wf_parse_decl_item_cold(
 }
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* item, uint32_t flags);
+BUSTER_WF_COLD_OZ static void wf_next_declarator(WfEngine* eng);
 
 // Binds a file-scope object with an initializer before the initializer is read, where the object is in scope (C17
 // 6.2.1p7). An earlier declaration's binding stays, unless it is of an array of unknown size that this one completes:
@@ -31780,6 +31781,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 dims[nd++] = d;
             }
         }
+        const uint8_t lead_link = eng->decl_link_attrs;
         while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
         {
             if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -31791,6 +31793,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 wf_parse_asm_rename_cold(eng, &p, count, cur_name);
             }
         }
+        const uint8_t own_link = eng->decl_link_attrs & (uint8_t)~lead_link;
         wf_note_decl_link(eng, cur_name);
         if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
         {
@@ -32129,6 +32132,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         if (p < count && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
+            eng->decl_own_link = own_link;
             bool have_next_object = false;
             bool stop_list = false;
             while (!have_next_object && !stop_list)
@@ -32136,6 +32140,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 WfDeclItem item;
                 const uint32_t q0 = p;
                 eng->decl_alias_target_id = spec_alias;
+                wf_next_declarator(eng);
                 p = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, WF_DECL_MODE_FILE, &item);
                 if (!item.ok)
                 {
@@ -35075,12 +35080,14 @@ static void wf_register_sym_alias_cold(WfEngine* eng, uint32_t name_id, uint32_t
 }
 
 // The attributes and asm label after a function declarator. `aligned` there is this function's alone, so the request
-// of the declaration's specifiers, which its other declarators share, is kept apart and restored (#5861).
+// of the declaration's specifiers, which its other declarators share, is kept apart and restored (#5861). So are `noreturn`,
+// `weak` and the like: wf_next_declarator takes them back behind a comma.
 BUSTER_WF_COLD_OZ
 static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t name_id)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t lead_req = eng->decl_req_align;
+    const uint8_t lead_link = eng->decl_link_attrs;
     eng->decl_req_align = 0u;
     while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION))
     {
@@ -35110,7 +35117,17 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
         wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
     }
     eng->decl_req_align = lead_req;
+    eng->decl_own_link = kinds[p] == WF_TOK_COMMA ? eng->decl_link_attrs & (uint8_t)~lead_link : 0u;
     return p;
+}
+
+// Before the next declarator of a list: the last one's own attributes aren't this one's (`void a(void) __attribute__((noreturn)), b(void);`).
+BUSTER_WF_COLD_OZ
+static void wf_next_declarator(WfEngine* eng)
+{
+    eng->decl_link_attrs &= (uint8_t)~eng->decl_own_link;
+    eng->decl_is_weak = eng->decl_is_weak && (eng->decl_own_link & BUSTER_WF_LINK_WEAK) == 0u;
+    eng->decl_own_link = 0u;
 }
 
 // Registers one file-scope function declarator that appears in a comma-separated declaration list (#5609). The
@@ -35198,6 +35215,7 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
     bool done = false;
     while (!done && p < count)
     {
+        wf_next_declarator(eng);
         WfDeclItem item;
         const uint32_t q0 = p;
         const uint32_t item_end = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, WF_DECL_MODE_FILE, &item);
@@ -35269,7 +35287,7 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
         {
             wf_flush_queued_fns(eng);
         }
-        wf_note_ident_vis(eng, name_id, eng->pragma_visibility);
+        wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
         wf_set_ty_extra(eng, name_id, decl_ex);
         const WfBind prev_b = eng->binds[name_id];
         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
@@ -35344,6 +35362,7 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
     bool done = false;
     while (!done)
     {
+        wf_next_declarator(eng);
         uint32_t peek = p + 1u;
         if (p < count && kinds[p] == WF_TOK_IDENT)
         {
@@ -35370,6 +35389,10 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
                     wf_flush_queued_fns(eng);
                 }
                 (void)wf_apply_trailing_meta_cold(eng, p + 1u, peek, name_id);
+            }
+            else
+            {
+                wf_note_decl_link(eng, name_id);
             }
             if (BUSTER_UNLIKELY(req != 0u))
             {

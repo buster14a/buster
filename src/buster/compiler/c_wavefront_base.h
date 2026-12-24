@@ -3443,6 +3443,7 @@ struct WfEngine
     // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
     // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
     uint32_t outside_fns;
+    uint8_t decl_own_link; // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
     // The operands that wait in the integer constants being read (wf_eval_const_expr_named_cold), WfConsts: one stack for an
     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
     // tail so no hot field moves.
