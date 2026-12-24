@@ -7540,10 +7540,12 @@ static bool wf_eval_extra_builtin_cold(
                     {
                         if (blen == 22u && memcmp(bname, "nondeterministic_value", 22u) == 0 && nargs >= 1u)
                         {
-                            uint32_t xty = 0u;
-                            (void)wf_vec_eval_arg_slot_cold(eng, arg_s[0], arg_e[0], outer_live, &xty);
+                            // The argument gives its type and isn't evaluated (#6088).
+                            WfTyEx xex = 0u;
+                            const uint32_t xty = wf_ty_strip_bitfield(wf_infer_generic_type_cold(eng, arg_s[0], arg_e[0], &xex));
                             const uint32_t sz = wf_type_byte_size(eng, xty);
-                            if (wf_ty_is_vector(eng, xty))
+                            // An immediate has no more than 8 bytes: an __int128, long double or __float128 needs a slot too.
+                            if (wf_ty_is_vector(eng, xty) || sz > 8u)
                             {
                                 const int32_t rslot = wf_vec_alloc_slot_cold(eng, sz);
                                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
