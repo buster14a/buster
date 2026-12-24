@@ -48,6 +48,30 @@ are a separate cache, which a link's eviction leaves. A line with `-v`, `-V` or
 standard output, which a response doesn't carry (#5844). Such a line takes no
 link's room.
 
+**What it checks before it serves a kept output**
+([#6107](https://github.com/buster14a/buster/issues/6107)): the output, by its
+identity, size and time of modification; each input, by those and its time of
+its last change (`st_ctim`, which `touch -r` can't set back); and what else
+decided the link, which the link records as it looks (`foreign_ask` in
+`foreign.c`):
+
+- the files of `--version-script`, `--dynamic-list`,
+  `--export-dynamic-symbol-list`, `--symbol-ordering-file`, `-T` and `-dT`
+  (`foreign_driver_read_file`, which reads every option's file);
+- the thin archives' members that it read;
+- each place where a search found no file and went on: `-l`'s and a script's
+  inputs in the `-L` directories, a thin archive's member in the working
+  directory, the `.so` that would make the output dynamic, and `-R`'s argument;
+- what GNU ld's search for the `DT_NEEDED` names off the line read or missed,
+  with `/etc/ld.so.conf`, its includes and their directories.
+
+An input that changed is compared and patched or linked anew; one of the others
+that changed, or a place that has a file now, is a full link. A file changed in
+the kernel's clock tick in which the link that read it began (up to 10 ms) is
+read again by the next link, since another write in that tick would leave its
+times as they were. The environment's `LD_RUN_PATH` and `LD_LIBRARY_PATH` are
+the daemon's own, not the client's.
+
 On the 9700X (#5397), a sweep of 220 small executables took 93 ms a pass with
 16 entries and 32 ms once warm with the defaults, at 205 MB; 220 links of
 sqlite3's shell reached the byte budget at 743 MB of resident memory. With the
@@ -55,7 +79,9 @@ sqlite3's shell reached the byte budget at 743 MB of resident memory. With the
 reservations failed, so `buster-ld` reserves 64 GiB for it instead
 (`buster_ld.c`). `tests/foreign/daemon.c`, a correctness block, links through a
 daemon and checks every patched output against a fresh link: its bytes, or, where
-a section was patched at a new size, its runs, symbols and line tables.
+a section was patched at a new size, its runs, symbols and line tables. Its table
+of what else decides a link (`daemon_test_besides`) has a row for each of the
+above: an option that reads a file, or a new place to search, adds one.
 
 The patches read the link's atoms by the objects' section maps. The writer may
 reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot
