@@ -507,6 +507,67 @@ static const WfErVerdictCase wf_er_verdict_cases[] = {
     { "*", "opt accepts or crashes, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
 };
 
+// The functions that the report LOG gives -O0's code, each with a space behind it. False if the report can't be read to its end or there
+// is no room for them all: that is no empty report.
+static bool wf_er_fallbacks(const char* log, char* names, size_t size)
+{
+    static const char ending[] = "' takes -O0's code: ";
+    char text[8192];
+    FILE* const fp = fopen(log, "r");
+    const size_t n = fp != NULL ? fread(text, 1u, sizeof(text), fp) : sizeof(text);
+    bool whole = n < sizeof(text) && ferror(fp) == 0;
+    size_t used = 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    text[whole ? n : 0u] = '\0';
+    names[0] = '\0';
+    for (const char* end = strstr(text, ending); end != NULL && whole; end = strstr(end + 1, ending))
+    {
+        const char* start = end;
+        while (start > text && start[-1] != '\'')
+        {
+            start -= 1;
+        }
+        const int m = snprintf(names + used, size - used, "%.*s ", (int)(end - start), start);
+        whole = m > 0 && (size_t)m < size - used;
+        used += whole ? (size_t)m : 0u;
+    }
+    return whole;
+}
+
+// The reader of reports, on ones that it must take, and on ones that it must not: a missing one, one longer than its buffer, and more names
+// than there is room for.
+static void wf_er_test_reports(WfFx* fx)
+{
+    static const char line[] = "buster-wf-opt: 'g' takes -O0's code: a _Complex type\n";
+    char path[BUSTER_WF_FX_PATH];
+    char names[16];
+    char text[sizeof(line) * 160u] = { 0 };
+    wf_fx_out(fx, path, "report-control");
+    (void)unlink(path);
+    if (wf_er_fallbacks(path, names, sizeof(names)))
+    {
+        wf_fx_fail(fx, "the reader of reports takes a missing one for an empty one");
+    }
+    for (uint32_t lines = 0u; lines <= 160u; lines += lines < 9u ? 1u : 151u)
+    {
+        const bool fits = lines < 8u; // two bytes each, in 16 with the last one's zero
+        text[0] = '\0';
+        for (uint32_t i = 0u; i < lines; i += 1u)
+        {
+            memcpy(text + i * (sizeof(line) - 1u), line, sizeof(line));
+        }
+        wf_fx_need(fx, wf_write_text(path, text) ? 0 : 1, "writing a report");
+        const bool whole = wf_er_fallbacks(path, names, sizeof(names));
+        if (whole != fits || (whole && strlen(names) != lines * 2u))
+        {
+            wf_fx_fail(fx, "the reader of reports finds `%s` in one with %u functions, and says it is %s", names, lines, whole ? "whole" : "cut");
+        }
+    }
+}
+
 static void wf_er_test_verdicts(WfFx* fx)
 {
     static const char* const verdicts[] = { "wrong", "right", "known", "unqualified" };
@@ -556,32 +617,17 @@ static void wf_er_program(WfFx* fx, const WfErUnit* unit, const char* driver, co
     }
 }
 
-// Compares the functions that --opt-report gives -O0's code with the unit's.
+// Compares the functions that --opt-report gives -O0's code with the unit's. The object has to be a new one.
 static void wf_er_reported(WfFx* fx, const WfErUnit* unit, const char* src, const char* obj)
 {
-    static const char ending[] = "' takes -O0's code: ";
-    char text[4096] = { 0 };
-    char names[256] = { 0 };
+    char names[256];
+    (void)unlink(obj);
     const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->extra, "-O2", "--opt-report", "-c", src, "-o", obj);
-    FILE* const fp = fopen(fx->log, "r");
-    if (fp != NULL)
+    const bool read = wf_er_fallbacks(fx->log, names, sizeof(names));
+    if (rc != 0 || !read || !wf_path_exists(obj) || strcmp(names, unit->reported) != 0)
     {
-        (void)!fread(text, 1u, sizeof(text) - 1u, fp);
-        fclose(fp);
-    }
-    for (const char* end = strstr(text, ending); end != NULL; end = strstr(end + 1, ending))
-    {
-        const char* start = end;
-        while (start > text && start[-1] != '\'')
-        {
-            start -= 1;
-        }
-        const size_t n = strlen(names);
-        snprintf(names + n, sizeof(names) - n, "%.*s ", (int)(end - start), start);
-    }
-    if (rc != 0 || strcmp(names, unit->reported) != 0)
-    {
-        wf_fx_fail(fx, "%s: %s: opt --opt-report exits with %d and has -O0's code for `%s`, not `%s`:\n%s", unit->set, unit->name, rc, names, unit->reported, unit->text);
+        wf_fx_fail(fx, "%s: %s: opt --opt-report exits with %d, leaves %s object, and has -O0's code for `%s`%s, not `%s`:\n%s", unit->set, unit->name, rc, wf_path_exists(obj) ? "an" : "no",
+                   names, read ? "" : " in a report that can't be read whole", unit->reported, unit->text);
     }
 }
 
@@ -660,6 +706,7 @@ static void wf_er_run(WfFx* fx, const char* suite)
     uint32_t varies = 0u;
     uint32_t valid = 0u;
     wf_er_test_verdicts(fx);
+    wf_er_test_reports(fx);
     if (fx->extra[0] == '\0')
     {
         wf_fx_fail(fx, "--fixture %s compares BUSTER_WF_CC with a buster-wf-opt, the argument after clang", suite);
