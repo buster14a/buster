@@ -2982,9 +2982,10 @@ static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_
     if (input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
     {
         const ForeignArchive* archive = &foreign->archives[input->item];
-        if (object->member < archive->member_count)
+        // object->member counts from 1; 0 is an object that isn't a member.
+        if (object->member != 0 && object->member <= archive->member_count)
         {
-            const String8 member = archive->members[object->member].name;
+            const String8 member = archive->members[object->member - 1].name;
             fprintf(out, "(%.*s)", (int)member.length, member.pointer);
         }
     }

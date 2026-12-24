@@ -9335,6 +9335,46 @@ static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const
     }
 }
 
+// -Map names an archive member's object by its own member (#5910): every member of a three-member archive is taken,
+// the first and the last included, and each is listed under its name.
+static void foreign_driver_test_map_members(ForeignTestTally* tally, const char* directory, Arena* arena, char* start_object)
+{
+    static const char* const texts[4] = {
+        "int fdriver_map_f(void); int main(void) { return fdriver_map_f(); }\n",
+        "int fdriver_map_g(void); int fdriver_map_f(void) { return fdriver_map_g(); }\n",
+        "int fdriver_map_h(void); int fdriver_map_g(void) { return fdriver_map_h(); }\n",
+        "int fdriver_map_h(void) { return 42; }\n",
+    };
+    static const char* const names[4] = { "main", "first", "middle", "last" };
+    ForeignTestPath objects[4];
+    bool ready = true;
+    for (uint32_t i = 0; i < 4; i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/fdriver_map_%s.c", directory, names[i]);
+        snprintf(objects[i], sizeof(objects[i]), "%s/fdriver_map_%s.o", directory, names[i]);
+        ready = foreign_driver_test_compile_c(tally, "compile map member fixture", source, objects[i], texts[i], 0, 0) && ready;
+    }
+    ForeignTestPath archive;
+    ForeignTestPath map_path;
+    snprintf(archive, sizeof(archive), "%s/libfdriver_map.a", directory);
+    snprintf(map_path, sizeof(map_path), "%s/fdriver_map_members.map", directory);
+    char* members[3] = { objects[1], objects[2], objects[3] };
+    ready = ready && foreign_test_write_archive(archive, members, 3, false, arena);
+    foreign_test_expect(tally, ready, "write map member archive", archive);
+    if (ready)
+    {
+        char* arguments[] = { (char*)"-static", start_object, objects[0], archive, (char*)"-Map", map_path };
+        foreign_driver_test_invoke(tally, directory, "map_members", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 map = foreign_test_read(arena, map_path);
+        foreign_test_expect(tally, foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_first.o)(.text") &&
+                                         foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_middle.o)(.text") &&
+                                         foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_last.o)(.text") &&
+                                         !foreign_driver_test_contains(map, "libfdriver_map.a(.text"),
+                            "the map names each archive member", map.pointer);
+    }
+}
+
 // Issue fixtures from ordinary compiled C: canonical PLT entries (#5553, #5555), .symver aliases in a versioned shared
 // library (#5554), the large code model's sdata8 FDEs and GOT64 slots (#5581), and gnu2 TLS descriptors' module base
 // (#5579).
@@ -9360,6 +9400,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     if (start_made)
     {
         foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_map_members(tally, directory, arena, start_object);
     }
     arena_pop_to(arena, saved);
 }
