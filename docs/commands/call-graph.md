@@ -31,13 +31,13 @@ whose inputs changed), and runs `check-call-graph FILE.ll...` on them with
 `BUSTER_COMPILER`, which the parallel runner sets, or else the configuration's
 built executable (so it needs a build; `tools/codegen/build_step.c`).
 It captures the wavefront engine's drivers and optimizing-path test units (`tools/wavefront/wf_cc.c`, `wf_opt_cc.c`,
-`wf_opt_test.c`, `wf_opt_b1_test.c`, `wf_opt_b2_test.c`, `wf_opt_enc_wide_test.c`, `wf_opt_corpus_test.c`, `wf_opt_enc_test.c`, `wf_objcheck.c`, and `wf_driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
+`wf_opt_test.c`, `wf_opt_b1_test.c`, `wf_opt_b2_test.c`, `wf_opt_enc_wide_test.c`, `wf_opt_corpus_test.c`, `wf_opt_enc_test.c`, `wf_objcheck.c`, `wf_equiv.c`, and `wf_driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
 build of the engine with its own `main`, so each runs alone, as `check-call-graph --wavefront FILE.ll` against
 `call_graph_wavefront_allowed` (#5365) — `--wavefront-opt-b1` for `wf_opt_b1_test.ll` (#5523), whose `BUSTER_WF_IR_SINK`
 build replaces `wf_lower_local_decl_loop_cold` with iterative `wf_sink_local_decl` and therefore lists the
 pre-existing `#5443` floating-point initializer component separately from the `wf_eval_expr`-anchored component (the
 static compound-literal component went with #5443's explicit initializer stack), and `--no-allowlist`
-for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels), `wf_opt_enc_wide_test.ll` (#5525 wide-EVEX 16B-lane encoder parity fixture, zero cycles allowed), `wf_opt_corpus_test.ll` (#5525 encoder corpus checker, zero cycles allowed), `wf_opt_enc_test.ll` (#5829 encoder, zero cycles allowed), and `wf_objcheck.ll` (#5837 object checker, zero cycles allowed). It captures `buster-ld`'s unit,
+for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels), `wf_opt_enc_wide_test.ll` (#5525 wide-EVEX 16B-lane encoder parity fixture, zero cycles allowed), `wf_opt_corpus_test.ll` (#5525 encoder corpus checker, zero cycles allowed), `wf_opt_enc_test.ll` (#5829 encoder, zero cycles allowed), `wf_objcheck.ll` (#5837 object checker, zero cycles allowed), and `wf_equiv.ll` (#6249, zero cycles allowed). It captures `buster-ld`'s unit,
 `src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
 alone too, against the compiler's allowlist, whose cycles are all the
 linker's (#5465).

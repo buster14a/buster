@@ -953,6 +953,7 @@ static void step_call_graph(void)
         { "wf_opt_corpus_test", "--no-allowlist" },
         { "wf_opt_enc_test", "--no-allowlist" },
         { "wf_objcheck", "--no-allowlist" },
+        { "wf_equiv", "--no-allowlist" },
         { "wf_driver", "--wavefront" },
     };
     char* compiler = required("COMPILER");

@@ -38,6 +38,7 @@ struct WfObjInsn
     uint8_t rel_count;
     bool padding;
     bool lock;
+    bool rep; // rep, repe or repne
 };
 
 typedef struct WfObjFunc WfObjFunc;
@@ -321,6 +322,7 @@ static void wf_obj_read_listing(WfObj* o)
 {
     o->insns.count = 0u;
     bool lock = false;
+    bool rep = false;
     uint32_t own_line = 0u; // the lock prefix's byte, from the line before
     for (char* line = o->decoded; line != NULL && *line != '\0' && o->error[0] == '\0';)
     {
@@ -354,6 +356,7 @@ static void wf_obj_read_listing(WfObj* o)
             if (operands != NULL && operands[1] == '\t')
             {
                 lock = strncmp(mnemonic, "lock\t", 5u) == 0;
+                rep = strncmp(mnemonic, "rep", 3u) == 0;
                 mnemonic = operands + 2;
                 operands = strchr(mnemonic, '\t');
             }
@@ -385,9 +388,11 @@ static void wf_obj_read_listing(WfObj* o)
                     in->mnemonic = mnemonic;
                     in->operands = operands != NULL ? operands : "";
                     in->lock = lock;
+                    in->rep = rep;
                     in->padding = !lock && strncmp(mnemonic, "nop", 3u) == 0;
                 }
                 lock = false;
+                rep = false;
                 own_line = 0u;
             }
         }
@@ -399,24 +404,51 @@ static void wf_obj_read_listing(WfObj* o)
     }
 }
 
-// Decodes IMAGE, the object with the jump tables found so far replaced by no-ops.
+#define BUSTER_OBJ_BATCH 64u // objects for one llvm-objdump
+
+// Decodes COUNT objects, at most BUSTER_OBJ_BATCH, with one llvm-objdump, whose start costs more than most objects do. IMAGES
+// are the objects with the jump tables found so far replaced by no-ops. Returns whether it works.
+static bool wf_obj_decode(WfObj* const* os, const uint8_t* const* images, uint32_t count, const char* objdump)
+{
+    char paths[BUSTER_OBJ_BATCH][32];
+    char* argv[BUSTER_OBJ_BATCH + 5u] = { (char*)objdump, "-d", "-z", "--section=.text" };
+    int fds[BUSTER_OBJ_BATCH];
+    bool ok = count != 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        fds[i] = memfd_create("object", 0u);
+        ok = ok && fds[i] >= 0 && write(fds[i], images[i], os[i]->file_bytes) == (ssize_t)os[i]->file_bytes;
+        snprintf(paths[i], sizeof(paths[i]), "/proc/self/fd/%d", fds[i]);
+        argv[i + 4u] = paths[i];
+    }
+    argv[count + 4u] = NULL;
+    char* const text = ok ? wf_obj_run(argv, NULL, 0u) : NULL;
+    ok = text != NULL;
+    // Each object's part starts with a line "PATH:\tfile format elf64-x86-64".
+    char head[64] = "";
+    snprintf(head, sizeof(head), "%s:\tfile format", count != 0u ? paths[0] : "");
+    char* at = ok ? strstr(text, head) : NULL;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const bool last = i + 1u == count;
+        snprintf(head, sizeof(head), "%s:\tfile format", last ? "" : paths[i + 1u]);
+        char* const end = at == NULL ? NULL : last ? at + strlen(at) : strstr(at, head);
+        free(os[i]->decoded);
+        os[i]->decoded = end != NULL ? strndup(at, (size_t)(end - at)) : NULL;
+        ok = ok && os[i]->decoded != NULL;
+        at = end;
+        if (fds[i] >= 0)
+        {
+            (void)close(fds[i]);
+        }
+    }
+    free(text);
+    return ok;
+}
+
 static void wf_obj_disassemble(WfObj* o, const char* objdump, const uint8_t* image)
 {
-    free(o->decoded);
-    o->decoded = NULL;
-    const int fd = memfd_create("object", 0u);
-    if (fd >= 0 && write(fd, image, o->file_bytes) == (ssize_t)o->file_bytes)
-    {
-        char path[32];
-        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-        char* const argv[] = { (char*)objdump, "-d", "-z", "--section=.text", path, NULL };
-        o->decoded = wf_obj_run(argv, NULL, 0u);
-    }
-    if (fd >= 0)
-    {
-        (void)close(fd);
-    }
-    if (o->decoded == NULL)
+    if (!wf_obj_decode(&o, &image, 1u, objdump))
     {
         wf_obj_fail(o, "'%s' failed", objdump);
     }

@@ -32,7 +32,7 @@
 #include <time.h>
 
 #define BUSTER_OC_RULES_VERSION "1"
-#define BUSTER_OC_BATCH 64u
+#define BUSTER_OC_BATCH BUSTER_OBJ_BATCH
 #define BUSTER_OC_MAX_JOBS 64u
 #define BUSTER_OC_SLOTS 32u
 #define BUSTER_OC_OPERANDS 4u
@@ -857,67 +857,29 @@ static bool oc_has_code(const Oc* c)
     return oc_ok(c) && c->o.text_section != 0u && c->o.sections[c->o.text_section].sh_size != 0u;
 }
 
-// Decodes COUNT objects with one llvm-objdump, whose start costs more than most objects do.
+// Decodes those of COUNT objects that need it.
 static void oc_decode_once(Oc* const* cs, uint32_t count, const char* objdump)
 {
-    char paths[BUSTER_OC_BATCH][32];
-    char* argv[BUSTER_OC_BATCH + 5u];
-    int fds[BUSTER_OC_BATCH];
-    uint32_t who[BUSTER_OC_BATCH];
+    WfObj* os[BUSTER_OC_BATCH];
+    const uint8_t* images[BUSTER_OC_BATCH];
     uint32_t n = 0u;
-    uint32_t k = 0u;
-    argv[k++] = (char*)objdump;
-    argv[k++] = "-d";
-    argv[k++] = "-z";
-    argv[k++] = "--section=.text";
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         if (cs[i]->undecoded)
         {
-            fds[n] = memfd_create("object", 0u);
-            if (fds[n] >= 0 && write(fds[n], cs[i]->image, cs[i]->o.file_bytes) == (ssize_t)cs[i]->o.file_bytes)
-            {
-                snprintf(paths[n], sizeof(paths[n]), "/proc/self/fd/%d", fds[n]);
-                argv[k++] = paths[n];
-                who[n] = i;
-                n += 1u;
-            }
-            else
-            {
-                cs[i]->out_of_memory = true;
-                if (fds[n] >= 0)
-                {
-                    (void)close(fds[n]);
-                }
-            }
+            os[n] = &cs[i]->o;
+            images[n] = cs[i]->image;
+            n += 1u;
         }
     }
-    argv[k] = NULL;
-    char* const text = n != 0u ? wf_obj_run(argv, NULL, 0u) : NULL;
-    // Each object's part starts with a line "PATH:\tfile format elf64-x86-64".
-    char* at = text;
+    (void)wf_obj_decode(os, images, n, objdump);
     for (uint32_t i = 0u; i < n; i += 1u)
     {
-        char head[64];
-        snprintf(head, sizeof(head), "%s:\tfile format", paths[i]);
-        char* const start = at != NULL ? strstr(at, head) : NULL;
-        char next[64] = "";
-        if (i + 1u < n)
+        if (os[i]->decoded == NULL)
         {
-            snprintf(next, sizeof(next), "%s:\tfile format", paths[i + 1u]);
+            wf_obj_fail(os[i], "'%s' failed", objdump);
         }
-        char* const end = start != NULL && next[0] != '\0' ? strstr(start, next) : NULL;
-        WfObj* const o = &cs[who[i]]->o;
-        free(o->decoded);
-        o->decoded = start != NULL && (end != NULL || next[0] == '\0') ? strndup(start, end != NULL ? (size_t)(end - start) : strlen(start)) : NULL;
-        if (o->decoded == NULL)
-        {
-            wf_obj_fail(o, "'%s' failed", objdump);
-        }
-        at = end;
-        (void)close(fds[i]);
     }
-    free(text);
 }
 
 // Decodes COUNT objects, at most BUSTER_OC_BATCH, and finds their jump tables. A table's bytes also throw off the decoding
