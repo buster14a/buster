@@ -1543,7 +1543,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     bool done = false;
     if (BUSTER_UNLIKELY(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off))
     {
-        for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
+        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from; i -= 1u)
         {
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -1598,7 +1598,7 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 {
     if (!BUSTER_LIKELY(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off))
     {
-        for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
+        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from; i -= 1u)
         {
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))

@@ -90,11 +90,11 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
     memset(cg, 0, sizeof(*cg));
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
-    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz) &&
+    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
               wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
               wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
               wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
-              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) &&
+              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) && wf_inl_begin(&cg->mc) &&
               (!eng->opt->cfg.opt_verify || wf_opt_ir_arena_init(&cg->verify, (size_t)1u << 31));
     if (ok)
     {
@@ -268,6 +268,7 @@ static void wf_opt_codegen_rewind(WfOptCodegen* cg, WfEngine* eng, const WfOptMa
 static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
 {
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
     if (fn->tok_count > BUSTER_WF_TILE_MAX - 64u)
     {
         wf_fail_cold(eng, "captured function exceeds tile capacity");
@@ -281,6 +282,11 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
     if (!eng->failed)
     {
         wf_opt_codegen_rewind(cg, eng, &mark);
+        if (always != 0u)
+        {
+            // Finishing a function binds its name without it.
+            wf_set_bind(eng, fn->name_id, eng->binds[fn->name_id] | always);
+        }
     }
 }
 
@@ -297,28 +303,34 @@ static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfO
     return left;
 }
 
+// What the check of a callee needs that goes into its callers (wf_inl_prepare).
+typedef struct WfOptCheck WfOptCheck;
+struct WfOptCheck
+{
+    WfOptCodegen* cg;
+    WfEngine* eng;
+    uint8_t* own_kind;
+    uint32_t* own_data;
+};
+
+// Checks function FI before it is lowered for its callers. Its check comes once: not again for its own code, nor because a
+// caller's -O0 code refers to it.
+static void wf_opt_codegen_check_callee(void* data, uint32_t fi)
+{
+    const WfOptCheck* const c = (const WfOptCheck*)data;
+    const WfOptFnDesc* const fn = &c->eng->opt->store.fns[fi];
+    wf_opt_codegen_check(c->cg, c->eng, fn, c->own_kind, c->own_data);
+    c->eng->tile->kind = c->own_kind;
+    c->eng->tile->data = c->own_data;
+    if (fn->name_id < c->cg->referred_cap)
+    {
+        c->cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Symbols and data
 // ---------------------------------------------------------------------------
-
-// Whether FN calls a function that can return twice, as clang's returns_twice list has them.
-static bool wf_opt_codegen_returns_twice(const WfOptModule* mod, const WfOptFunc* fn)
-{
-    static const char* const names[] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
-    bool result = false;
-    for (uint32_t i = 0u; i < fn->inst_count && !result; i += 1u)
-    {
-        if (fn->insts[i].op == WF_IR_OP_CALL && fn->aux[i].alias_id < mod->sym_count)
-        {
-            const WfOptSymbol* const s = &mod->syms[fn->aux[i].alias_id];
-            for (uint32_t k = 0u; k < sizeof(names) / sizeof(names[0]); k += 1u)
-            {
-                result = result || (s->name_len == strlen(names[k]) && memcmp(mod->str_pool + s->name_off, names[k], s->name_len) == 0);
-            }
-        }
-    }
-    return result;
-}
 
 static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
 {
@@ -658,22 +670,31 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     {
         wf_flush_and_patch_tile(eng);
     }
-    // B1 reserves room by the token, and few functions need more than that.
-    bool built = wf_b1_sink_lower_fn(&cg->mc, fi);
-    if (!built && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
+    // With the inliner it has been lowered (wf_inl_prepare). One that B1 refused before another function is lowered again for
+    // the reason.
+    const bool lowered = cg->mc.inl.fns != NULL && (cg->mc.inl.fns[fi].func != UINT32_MAX || cg->mc.inl.last == fi);
+    uint32_t built = lowered ? cg->mc.inl.fns[fi].func : UINT32_MAX;
+    if (!lowered)
     {
-        cg->mc.roomy = true;
-        built = wf_b1_sink_lower_fn(&cg->mc, fi);
-        cg->mc.roomy = false;
+        // B1 reserves room by the token, and few functions need more than that.
+        bool ok = wf_b1_sink_lower_fn(&cg->mc, fi);
+        if (!ok && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
+        {
+            wf_b1_drop_rows(&cg->mc);
+            cg->mc.roomy = true;
+            ok = wf_b1_sink_lower_fn(&cg->mc, fi);
+            cg->mc.roomy = false;
+        }
+        built = ok && cg->mod.func_count == funcs + 1u ? funcs : UINT32_MAX;
     }
-    if (!built || cg->mod.func_count != funcs + 1u)
+    if (built == UINT32_MAX)
     {
         cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
     }
     const bool verify = eng->opt->cfg.opt_verify;
     if (verify && cg->why == NULL && !eng->failed)
     {
-        wf_opt_codegen_verify_ir(cg, eng, fn, funcs);
+        wf_opt_codegen_verify_ir(cg, eng, fn, built);
     }
     WfOptB2FuncOut b2;
     WfOptEmitOut emit;
@@ -682,11 +703,11 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     memset(&emit, 0, sizeof(emit));
     if (cg->why == NULL && !eng->failed)
     {
-        const WfOptFunc* const ir = &cg->mod.funcs[funcs];
+        const WfOptFunc* const ir = &cg->mod.funcs[built];
         const size_t mark = cg->mod.arena.used;
-        cg->b2.unshared_slots = wf_opt_codegen_returns_twice(&cg->mod, ir);
+        cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
-            !wf_b2_soa_run_func(&cg->b2, &soa, funcs, WF_B2_K_ALL, verify, &b2))
+            !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
         {
             cg->why = "B2 ran out of memory";
         }
@@ -697,7 +718,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         else if (verify)
         {
             // Not before K-Emit: it refuses functions with vector values, whose spills B2's checker doesn't know.
-            wf_opt_codegen_verify_b2(cg, eng, fn, funcs, &b2);
+            wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
         }
         cg->mod.arena.used = mark;
     }
@@ -750,6 +771,12 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             }
         }
     }
+    // The next function takes the place of this one's rows, unless they go into its callers. A function that was lowered early, for one
+    // that it didn't go into after all, lies below others and stays.
+    if (!lowered || (cg->mc.inl.last == fi && cg->mc.inl.fns[fi].state != WF_INL_TAKEN))
+    {
+        wf_b1_drop_rows(&cg->mc);
+    }
     const bool ok = cg->why == NULL && !eng->failed;
     cg->emitted += ok ? 1u : 0u;
     cg->refused += ok ? 0u : 1u;
@@ -769,20 +796,21 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
     }
     if (ok)
     {
-        eng->opt->needs_expansion = 0u;
-        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
+        const bool inlines = cg->mc.inl.fns != NULL;
+        if (!inlines || cg->mc.inl.fns[fi].state == WF_INL_NEW)
+        {
+            wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        }
+        // B1 writes parameters into the tile, which may still be a body in the store.
         eng->tile->kind = own_kind;
         eng->tile->data = own_data;
-        const uint32_t needed = eng->failed ? 0u : eng->opt->needs_expansion;
-        if (needed != 0u)
+        if (inlines && !eng->failed)
         {
-            // B1 has no inliner yet (#6090). -O0's lowering expands the call.
-            snprintf(cg->msg, sizeof(cg->msg), "it calls '%.*s', which has only an inline definition",
-                     (int)(eng->ident_str_len[needed] < 64u ? eng->ident_str_len[needed] : 64u), (const char*)wf_ident_ptr(eng, needed));
-            cg->why = cg->msg;
-            cg->refused += 1u;
+            WfOptCheck check = { cg, eng, own_kind, own_data };
+            wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_check_callee, &check);
         }
-        ok = !eng->failed && needed == 0u && wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
+        ok = !eng->failed && wf_opt_codegen_fn(cg, eng, fi);
         *why = eng->failed ? NULL : cg->why;
     }
     return ok;

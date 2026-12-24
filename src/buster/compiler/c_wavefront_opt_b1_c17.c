@@ -1126,6 +1126,7 @@ static uint32_t wf_b1d_func_name_mod_sym(WfB1FnCtx* fc)
                 {
                     fc->mc->mod->syms[result].flags |= BUSTER_WF_IR_SYM_STATIC;
                     fc->func_name_mod_sym = result;
+                    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
                 }
             }
         }
@@ -1265,6 +1266,8 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
             wf_bind_push(eng, id, bind, wf_ident_ex(eng, id));
         }
     }
+    // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
+    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_ex(eng, name_id));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
     eng->init_self_ty = wty;
@@ -1339,6 +1342,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     const uint32_t al = req_align > own_align ? req_align : own_align;
     char sname[64];
     const int sn = snprintf(sname, sizeof(sname), "__wf_sloc_%u_%u", fc->fn_desc->fn_index, fc->mc->static_loc_seq++);
+    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
     const uint32_t slen = sn > 0 ? (uint32_t)sn : 10u;
     (void)name_id;
 

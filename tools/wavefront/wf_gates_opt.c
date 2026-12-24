@@ -254,13 +254,12 @@ struct WfOptFallback
     uint32_t asked;
 };
 
-// The always_inline ones have functions that call what nothing defines but inline (C17 6.7.4p7), and the path has no inliner
-// yet (#6090). -O0's code of those functions has such calls expanded (#6080), and so nothing refers to the callee that the
-// path refuses in always_inline.c.
+// The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
+// the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
 static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline", 1u, "", 0u },
-    { "always_inline_c99", 5u, "", 0u },
-    { "always_inline_needed", 15u, "", 0u },
+    { "always_inline_c99", 1u, "", 0u },
+    { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
     { "atomic_paths", 66u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
@@ -282,6 +281,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 1u, "", 0u },
+    { "init_walk", 47u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
@@ -601,7 +601,8 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
-        { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return x; }\nint k(int x) { return only(x); }\n", "'k'",
+        { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return *(int*)__builtin_alloca(x) = x; }\n"
+          "int k(int x) { return only(x); }\n", "'k'",
           "it calls 'only', which has only an inline definition" },
         { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
           "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
@@ -701,6 +702,8 @@ static bool wf_opt_pragmas(const WfGateCfg* cfg)
 // Functions that nothing defines but inline need no other definition (#6080), whichever of a unit's functions are optimized.
 // opt_exec/inline_late.c calls its own before it defines them, which buster-wf-cc can't. An item is a program and a number:
 // the levels first, and then -O2 with --bisect-fn leaving out all functions after the first ones, one more with each number.
+// opt_exec/inline.c is the inliner's program (#6090). It has only the levels, with --opt-strict: its bodies are also such that
+// -O0's lowering can't expand.
 #define BUSTER_WF_OPT_INLINE_LEVELS 3u
 static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
 {
@@ -709,7 +712,8 @@ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
     char name[128], range[64], src[PATH_MAX], main_o[PATH_MAX + 160], want[PATH_MAX + 160], base[PATH_MAX + 160], obj[PATH_MAX + 168], out[PATH_MAX + 168], log[PATH_MAX + 168];
     unsigned number = 0u;
     const bool read = sscanf(pool->names[item], "%127s %u", name, &number) == 2;
-    const bool late = read && strcmp(name, "inline_late") == 0;
+    const bool strict = read && strcmp(name, "inline") == 0;
+    const bool late = read && (strict || strcmp(name, "inline_late") == 0);
     snprintf(src, sizeof(src), "%s/tests/wavefront/%s/%s.c", cfg->repo, late ? "opt_exec" : "values", name);
     snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool->dir, name);
     snprintf(want, sizeof(want), "%s/%s.want", pool->dir, name);
@@ -718,7 +722,7 @@ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
     snprintf(out, sizeof(out), "%s.out", base);
     snprintf(log, sizeof(log), "%s.log", base);
     snprintf(range, sizeof(range), "--bisect-fn=0..%u", number >= BUSTER_WF_OPT_INLINE_LEVELS ? number - BUSTER_WF_OPT_INLINE_LEVELS : UINT32_MAX - 1u);
-    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", range, "--opt-verify", "-c", src, "-o", obj, NULL };
+    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", strict ? "--opt-strict" : range, "--opt-verify", "-c", src, "-o", obj, NULL };
     char* ld[] = { obj, late ? "-lm" : main_o, "-lm", "-o", base, NULL };
     const bool ok = read && wf_run_proc(cc, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, false, pool->dir, log, 30u) &&
                     wf_opt_run_to(base, pool->dir, out) == 0 && wf_files_equal(want, out);
@@ -751,14 +755,14 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
 
 static bool wf_opt_inline_only(const WfGateCfg* cfg)
 {
-    static const char* const fixtures[4] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late" };
+    static const char* const fixtures[5] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late", "inline" };
     static char found[BUSTER_WF_OPT_ITEMS][64];
     WfOptPool pool;
     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
-    for (uint32_t f = 0u; f < 4u && ok; f += 1u)
+    for (uint32_t f = 0u; f < 5u && ok; f += 1u)
     {
         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
-        const bool late = f == 3u;
+        const bool late = f >= 3u;
         snprintf(src, sizeof(src), "%s/tests/wavefront/%s/%s.c", cfg->repo, late ? "opt_exec" : "values", fixtures[f]);
         snprintf(harness, sizeof(harness), "%s/tests/wavefront/values/%s_main.c", cfg->repo, fixtures[f]);
         snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool.dir, fixtures[f]);
@@ -771,8 +775,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
         char* ld[] = { unit_o, late ? "-lm" : main_o, "-lm", "-o", exe, NULL };
         ok = wf_run_proc(cc, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0 && (late || wf_run_proc(cc_main, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0) &&
              wf_link(cfg, ld, true, pool.dir, log, 60u) && wf_opt_run_to(exe, pool.dir, want) == 0;
-        const uint32_t functions = ok ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
-        ok = functions != 0u && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
+        const uint32_t functions = ok && f != 4u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
+        ok = ok && (functions != 0u || f == 4u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
         for (uint32_t n = 0u; n < BUSTER_WF_OPT_INLINE_LEVELS + functions && ok; n += 1u)
         {
             snprintf(found[pool.count], sizeof(found[0]), "%s %u", fixtures[f], n);
@@ -789,9 +793,167 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     if (ok)
     {
         printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls), at -O1 to -O3 and with "
-               "--bisect-fn after each function: %u builds link and print what clang's code does PASS\n", pool.count);
+               "--bisect-fn after each function, and the inliner's (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
     }
     wf_opt_pool_close(&pool);
+    return ok;
+}
+
+// The direct calls in OBJ, as objdump reads its instructions: "CALLER CALLEE" a line. A call that has a relocation names its callee there.
+static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, const char* log)
+{
+    WfFxLines calls = { 0 };
+    char out[PATH_MAX], line[1024], caller[256] = "", callee[256];
+    snprintf(out, sizeof(out), "%s/opt_inline_sizes.dis", cfg->tmp_dir);
+    char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
+    FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
+    calls.ok = fp != NULL;
+    bool is_call = false; // the last instruction was one
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        const char* const relocation = strstr(line, "R_X86_64_");
+        const char* const insn = strchr(line, '\t');
+        bool named = false;
+        if (relocation != NULL)
+        {
+            named = is_call && sscanf(relocation, "%*s %255[^-+\n]", callee) == 1;
+        }
+        else if (insn == NULL)
+        {
+            is_call = false;
+            (void)sscanf(line, "%*x <%255[^>]>:", caller);
+        }
+        else
+        {
+            is_call = strncmp(insn + 1, "call ", 5u) == 0;
+            named = is_call && sscanf(insn + 1, "call %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL;
+        }
+        if (named)
+        {
+            wf_fx_add(&calls, "%s %s", caller, callee);
+        }
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    calls.ok = calls.ok && calls.count != 0u;
+    return calls;
+}
+
+// Writes the names X of the COUNT functions CALLS, each a line "calls_X SIZE", that have no call of kept_X among CALLED: a space and the
+// name each, in the order of CALLS.
+static void wf_opt_inline_uncalled(char* const* calls, uint32_t count, const WfFxLines* called, char* missing, size_t cap)
+{
+    size_t used = 0u;
+    missing[0] = '\0';
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const char* const name = calls[i] + strlen("calls_");
+        const int length = (int)strcspn(name, " ");
+        char want[256];
+        snprintf(want, sizeof(want), "calls_%.*s kept_%.*s", length, name, length, name);
+        bool found = false;
+        for (uint32_t c = 0u; c < called->count && !found; c += 1u)
+        {
+            found = strcmp(called->line[c], want) == 0;
+        }
+        if (!found && used + (size_t)length + 2u <= cap)
+        {
+            used += (size_t)snprintf(missing + used, cap - used, " %.*s", length, name);
+        }
+    }
+}
+
+// What only the object shows of the inliner (#6090). opt_exec/inline_sizes.c has functions twice, `wrapped_` with intrinsics and
+// `written_` with the operators that they stand for, which must have the same size. No wrapper `_mm` may have code of its own. Its
+// functions `calls_` must each have a call of the one named `kept_` like it. With PLANTED two of them have the body instead, which the
+// check must see although their callees are there.
+static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
+{
+    enum
+    {
+        KEPT,
+        CALLS,
+        WRAPPED,
+        WRITTEN,
+        INTRINSIC,
+        KINDS,
+    };
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const prefixes[KINDS] = { "kept_", "calls_", "wrapped_", "written_", "_mm" };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/inline_sizes.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_inline_sizes.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_inline_sizes.log", cfg->tmp_dir);
+    uint32_t pairs = 0u;
+    uint32_t calls = 0u;
+    bool ok = true;
+    for (uint32_t l = 0u; l < 4u && ok; l += 1u)
+    {
+        const bool planted = l == 3u;
+        const char* const level = levels[planted ? 1u : l];
+        const char* const wrong = planted ? " loop weak" : "";
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)level, planted ? "-DPLANTED" : "-UPLANTED", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+        // Sorted, the ones of each kind follow each other in the same order.
+        WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
+        WfFxLines called = wf_opt_inline_calls(cfg, obj, log);
+        uint32_t first[KINDS] = { 0 };
+        uint32_t count[KINDS] = { 0 };
+        for (uint32_t i = lines.count; i > 0u; i -= 1u)
+        {
+            for (uint32_t k = 0u; k < KINDS; k += 1u)
+            {
+                const bool is = strncmp(lines.line[i - 1u], prefixes[k], strlen(prefixes[k])) == 0;
+                first[k] = is ? i - 1u : first[k];
+                count[k] += is ? 1u : 0u;
+            }
+        }
+        pairs = count[WRAPPED];
+        calls = count[KEPT];
+        ok = ok && lines.ok && called.ok && pairs != 0u && pairs == count[WRITTEN];
+        if (ok && (calls == 0u || calls != count[CALLS]))
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u functions `calls_` need as many `kept_` with code of their own, and there are %u\n", level, count[CALLS], calls);
+            ok = false;
+        }
+        char uncalled[512];
+        wf_opt_inline_uncalled(lines.line + first[CALLS], ok ? calls : 0u, &called, uncalled, sizeof(uncalled));
+        if (ok && strcmp(uncalled, wrong) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s %s: the functions `calls_` that don't call the `kept_` one are:%s; they should be:%s\n", level, av[3], uncalled, wrong);
+            ok = false;
+        }
+        if (ok && count[INTRINSIC] != 0u)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u intrinsics have code of their own, the first %s\n", level, count[INTRINSIC], lines.line[first[INTRINSIC]]);
+            ok = false;
+        }
+        for (uint32_t i = 0u; i < pairs && ok; i += 1u)
+        {
+            const char* const a = lines.line[first[WRAPPED] + i];
+            const char* const b = lines.line[first[WRITTEN] + i];
+            ok = strcmp(a + strlen(prefixes[WRAPPED]), b + strlen(prefixes[WRITTEN])) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: two functions and their sizes should agree: %s, %s\n", level, a, b);
+            }
+        }
+        wf_fx_free(&called);
+        wf_fx_free(&lines);
+    }
+    if (ok)
+    {
+        printf("  [self] what is inlined and what isn't (#6090): %u functions of opt_exec/inline_sizes.c with intrinsics and with operators have the same sizes, and %u others call "
+               "what they should, at -O1 to -O3; two planted ones that don't are found PASS\n", pairs, calls);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c with buster-wf-opt --opt-strict --opt-verify:\n");
+        wf_print_file_tail(log, 2048u);
+    }
     return ok;
 }
 
@@ -1415,6 +1577,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool refusals = wf_opt_refusals(cfg);
     const bool late = wf_opt_late_refusals(cfg);
     const bool inline_only = wf_opt_inline_only(cfg);
+    const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool atomic = wf_opt_atomic(cfg);
@@ -1425,7 +1588,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

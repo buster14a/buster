@@ -61,6 +61,7 @@ fixture or a function does into its own comment.
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c`, `wf_opt_cli.c`, `wf_opt_record.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([the optimizer guide](wavefront-optimizer.md#the-encoder-corpus-5525)), `--dump-baked-predefs` |
+| `buster-wf-cxx`, `wf_cxx_check` | `tools/wavefront/wf_cxx.c`, `wf_cxx_print.c`, `wf_cxx_check.c` | The C++ driver, which reads text and declarations so far, and its checks against clang (#6135, [guide](cxx.md)) |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test` (`--opt1`, `--ir`), `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `wf_opt_corpus_test`, `wf_opt_enc_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, B2's checker alone and its seeded faults (#5834), B2's operations and their native code run against the IR (#5833, #6125), SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, C3 skip census against four reviewed corpus lists, `wf_objcheck` on every corpus object, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [the checks guide](wavefront-checks.md#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test --opt1` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_test --ir` | `tools/wavefront/wf_opt_ir_test.c` | Part of `wf_opt_test.c`'s program, so that the engine is compiled once for both suites (#5966; no argument runs both). Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral binary dump with a version and CRC32C & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 74 negative verifier tests incl. call-signature checks (#5568) and how calls pass aggregates (#5829), an opcode-row consumer roundtrip/remap and wrong-operand-type control (#5679), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
@@ -227,7 +228,7 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
 
 The first two lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
-for each driver ([#5964](https://github.com/buster14a/buster/issues/5964)). `wf_gates`, `tools/ci/build-benchmarks.c` and
+for each driver, the C++ one ([guide](cxx.md)) included ([#5964](https://github.com/buster14a/buster/issues/5964)). `wf_gates`, `tools/ci/build-benchmarks.c` and
 CI's analyzer job read that file, so change a flag there and copy it here: the selector's self-test
 (`tools/ci/changes.c`) fails when the two differ. To compare a flag change by hand, build each tree with its own list.
 
@@ -299,7 +300,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `objcheck`, `opt`, `san`, `cxx` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -313,7 +314,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the twelve gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the thirteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
@@ -331,6 +332,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     which gate stood still for each. Read it before adding a test program that includes the whole engine, which costs
     a `-O3` and a sanitizer compile of all of it: a suite that builds the engine with `wf_opt_test.c`'s options can
     be another part of that program, as `wf_opt_ir_test.c` is.
+  - `cxx` ([#6135](https://github.com/buster14a/buster/issues/6135)) holds the C++ driver's tokens and declarations against
+    clang's ([guide](cxx.md#checks)).
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and

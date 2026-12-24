@@ -707,6 +707,11 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store requires size > 0");
                 }
+                else if (res->ok && inst->op1 < fn->inst_count && fn->insts[inst->op1].op == WF_IR_OP_UNDEF)
+                {
+                    // An aggregate's value is the address of its copy, and this one has none.
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store of an undefined aggregate, which has no address");
+                }
                 break;
             case WF_IR_OP_ATOMIC_RMW:
                 if (res->ok)

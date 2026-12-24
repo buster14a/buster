@@ -175,8 +175,8 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 ```
 
 - **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
-  `diag`, `attributes` and `pragma` suites have `buster-wf-cc` refuse, and `tests/wavefront/diag/errors.txt`. The valid units
-  beside them must compile.
+  `diag`, `attributes` and `pragma` suites have `buster-wf-cc` refuse, the `values` suite's `bf_int128` rows, and
+  `tests/wavefront/diag/errors.txt`. The valid units beside them must compile.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
   error `buster-wf-opt` would lose without it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid

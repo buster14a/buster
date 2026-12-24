@@ -80,6 +80,16 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #include <buster/compiler/c_wavefront_opt.h>
 #endif
 
+// The C++ front end's text (#6135): 1 in buster-wf-cxx, where the engine's lexer, interner and preprocessor read C++ and
+// a tile goes to cxx_text.c instead of the lowering. 0 everywhere else: C's drivers then compile the same tokens as
+// before, so that what stands under it can't change them.
+#ifndef BUSTER_WF_CXX
+#define BUSTER_WF_CXX 0
+#endif
+#if BUSTER_WF_CXX
+#include <buster/compiler/cxx.h>
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -202,7 +212,11 @@ __asm__(
 #ifndef BUSTER_WF_L2_SETS
 #define BUSTER_WF_L2_SETS 4096u
 #endif
+#if BUSTER_WF_CXX
+#define BUSTER_WF_L2_MASK (eng->cxx.long_name_mask) // the table grows (cxx_grow_long_names)
+#else
 #define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
+#endif
 
 // L1D 16 KB active-macro bloom filter (2048 * 64 = 131,072 bits).
 #define BUSTER_WF_BLOOM_WORDS 2048u
@@ -225,7 +239,11 @@ __asm__(
 // to 12.
 #define BUSTER_WF_REALIGN_BYTES_MAX 212u
 
+#if BUSTER_WF_CXX
+#define BUSTER_WF_MAX_IDENTS 524288u // 45 of clang's headers with their tables have over 131,072
+#else
 #define BUSTER_WF_MAX_IDENTS 131072u
+#endif
 #define BUSTER_WF_MAX_MACROS 32768u
 #define BUSTER_WF_MAX_STRUCTS 8192u
 #define BUSTER_WF_MAX_ARRAYS 2048u
@@ -414,6 +432,23 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_SIGNBIT = 144,
     WF_TOK_KW_BUILTIN_SIGNBITF = 145,
     WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+#if BUSTER_WF_CXX
+    // C++'s keywords have the kinds of cxx_token.h, from the same first one on; C's names above mean nothing there.
+    WF_TOK_KW_LAST = CXX_TOK_KW_LAST,
+    WF_TOK_MACRO_IDENT,
+    WF_TOK_PP_PARAM,
+    WF_TOK_PP_PASTE,
+    WF_TOK_PP_STR,
+    WF_TOK_PP_PLACEMARKER,
+    WF_TOK_PP_EMPTY,
+    WF_TOK_PP_NUMBER,
+    WF_TOK_PRAGMA_PACK,
+    WF_TOK_RAW_BYTES,
+    WF_TOK_PRAGMA_OP,
+    WF_TOK_STRAY,
+    WF_TOK_PP_VA_OPT_OPEN,
+    WF_TOK_PP_VA_OPT_CLOSE,
+#else
     WF_TOK_KW_LAST = 146,
     WF_TOK_MACRO_IDENT = 147,
     WF_TOK_PP_PARAM = 148,
@@ -428,6 +463,7 @@ enum WfTokKind
     WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+#endif
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -482,7 +518,11 @@ static inline const char* wf_stray_reason(uint8_t c)
     return reason;
 }
 
+#if BUSTER_WF_CXX
+#define BUSTER_WF_KW_COUNT BUSTER_CXX_WORD_COUNT
+#else
 #define BUSTER_WF_KW_COUNT 93u
+#endif
 // The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
 // names so baked and fresh engines agree without shifting any existing identifier id.
 #define BUSTER_WF_ASM_KW_ID 323u
@@ -1638,6 +1678,8 @@ struct WfFnSymFixup
 
 #define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
 #define BUSTER_WF_STRUCT_HAS_ANON 0x02u
+// A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
+#define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
 
 typedef struct WfStructInfo WfStructInfo;
@@ -1683,10 +1725,22 @@ enum WfMacroKind
 
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
+#if BUSTER_WF_CXX
+#define BUSTER_WF_MAX_HDR_CACHE 4096u // Boost.Geometry reaches 2,600
+#define BUSTER_WF_HDR_HT_SIZE 8192u
+#define BUSTER_WF_PP_MAX_PARAMS 256u // [implimits]; nlohmann/json has a macro with 66
+#define BUSTER_WF_PP_HS_CAP (32u << 20) // Boost.Spirit needs over 2 M, and PCL's lists of point types over 8 M
+#define BUSTER_WF_PP_WORK_CAP (4u << 20)
+#else
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
+#define BUSTER_WF_HDR_HT_SIZE 2048u
+#define BUSTER_WF_PP_MAX_PARAMS 64u
+#define BUSTER_WF_PP_HS_CAP 131072u
+#define BUSTER_WF_PP_WORK_CAP 524288u
+#endif
+_Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the header tables stay at most half full");
 #define BUSTER_WF_MAX_DEP_EXTRA 4096u
 #define BUSTER_WF_DEP_SEEN_SLOTS 8192u
-#define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
 #define BUSTER_WF_CUR_DIR_SLOTS 128u
@@ -2228,6 +2282,24 @@ static inline __attribute__((always_inline)) bool wf_fn_sig_is_variadic(const Wf
     return (sig->abi_meta & BUSTER_WF_SIG_META_VARIADIC) != 0u;
 }
 
+// The elements that the GNU ranges of one designator name, `[0 ... 3].x[1 ... 2] =`: the walk initializes the last one, where
+// it also goes on, and the others are copies of it. cnt[i] elements, stride[i] bytes apart, for each range.
+#define BUSTER_WF_INIT_RANGES 3u
+#define BUSTER_WF_INIT_REPS 256u
+typedef struct WfInitRep WfInitRep;
+struct WfInitRep
+{
+    uint32_t cnt[BUSTER_WF_INIT_RANGES];
+    uint32_t stride[BUSTER_WF_INIT_RANGES];
+    uint32_t n;
+    bool stale; // some of the others may have been initialized before
+    uint32_t relocs; // the element's own relocations and notes come after the first ones, as in a frame
+    uint32_t notes;
+};
+
+// An aggregate whose members an initializer walk is giving values. An earlier value for the same subobject is replaced
+// whole (C17 6.7.9p19), so a frame knows which of its bytes had one: seen_lo to seen_hi before its last designator,
+// and from run_lo to where it is now since then. Offsets are from base_off, and seen_hi is 0 when there are none.
 typedef struct WfInitFrame WfInitFrame;
 struct WfInitFrame
 {
@@ -2238,10 +2310,41 @@ struct WfInitFrame
     uint32_t count;
     uint32_t stride;
     uint32_t elem_ty;
+    uint32_t seen_lo;
+    uint32_t seen_hi;
+    uint32_t run_lo;
+    uint32_t last_fi; // the field that its last designator named
     uint8_t trailing_rparen;
     bool is_struct;
     bool is_array;
     bool has_brace;
+    uint32_t rep; // the elements to copy this one to when it ends: eng->init_reps[rep - 1], or none when 0
+    // What it holds came after the first `relocs` relocations of its section and the first `notes` notes, so that taking a
+    // value back looks at no others: a table that replaces a value in each element takes linear time.
+    uint32_t relocs;
+    uint32_t notes;
+};
+
+// A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
+// union's value (wf_init_union_switch_cold). Only structs with overlapping fields are noted.
+// They are kept for as long as the initializer is read: a table of 2^22, mapped at the first note, that fails the compile
+// when it is full. The notes that hash alike are a list, the last one first.
+#define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
+#define BUSTER_WF_INIT_NOTE_HEADS 16384u
+typedef struct WfInitNote WfInitNote;
+struct WfInitNote
+{
+    int32_t base;
+    uint32_t sid;
+    uint32_t fi; // 0: no longer true
+    uint32_t prev; // the number from 1 on of the one before it in the list, or 0
+};
+
+typedef struct WfInitNotes WfInitNotes;
+struct WfInitNotes
+{
+    uint32_t heads[BUSTER_WF_INIT_NOTE_HEADS]; // each list's last one, from 1 on, or 0
+    WfInitNote at[BUSTER_WF_INIT_NOTES];
 };
 
 typedef struct WfStreamInit WfStreamInit;
@@ -2280,18 +2383,17 @@ struct WfGlobalLit
     bool in_tls; // ptr_off is in .tdata
 };
 
-// A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
-// evaluate is `ri` (wf_init_global_scalar_run_cold).
+// A static initializer's scalar element, possibly the last of a GNU range, part way through: a compound literal that it
+// names is initialized before it ends (wf_init_global_scalar_run_cold).
 typedef struct WfGInitScalar WfGInitScalar;
 struct WfGInitScalar
 {
     uint32_t op;
     uint32_t target_off;
     uint32_t target_ty;
-    uint32_t range_cnt;
-    uint32_t range_stride;
     uint32_t val_p;
-    uint32_t ri;
+    uint32_t rep; // as a frame's
+    bool evaluated;
     bool scalar_braced;
 };
 
@@ -2651,6 +2753,7 @@ struct WfEngine
     WfObjReloc* data_relocs;
     uint32_t data_reloc_count;
     uint32_t data_reloc_max_off;
+    uint32_t data_reloc_from; // an initializer's frame: no relocation before this one is about its bytes
 
     // Lexer cross-tile brace/paren carry & status
     uint8_t carry_brace;
@@ -3109,6 +3212,14 @@ struct WfEngine
     // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
     // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
     // tail so no hot field moves.
+    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
+    uint32_t init_rep_count;
+    WfInitNotes* init_notes;
+    uint32_t init_note_count;
+    uint32_t init_note_from; // the first note of the initializer being read
+    bool init_note_inner; // B1's: an anonymous member had braces of its own, whose notes are gone
+    uint32_t init_whole_lo; // B1's: the bytes, from the list's object on, of the aggregates that got their value whole
+    uint32_t init_whole_hi;
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;
@@ -3201,6 +3312,9 @@ struct WfEngine
     // state holds for the unit whose number it has. At the tail so no hot field moves.
     struct WfAlwaysInline* always_inline;
     uint32_t always_inline_unit;
+#if BUSTER_WF_CXX
+    CxxUnit cxx;
+#endif
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

@@ -1206,21 +1206,6 @@
 #5607	C5	local	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	ends: signal 11	bytes
 #5607	C5	local	struct N19 @ = { 7 }	ends: signal 11	bytes
 #5607	C5	local	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	refused	bytes
-#6113	C5	init	struct S @[2] = { [0 ... 1] = { { 1, 2 }, 3 } }	{ 0100000002000000 0300000000000000 0000000000000000 }	file	static	block	thread
-#6113	C5	init	struct S @[3] = { [0 ... 2] = { { 1, 2 }, 3 }, [1].b = 9 }	{ 0100000002000000 0300000000000000 0000000009000000 0000000000000000 00000000 }	file	static	block	thread
-#6113	C5	init	short @[2][3] = { [0 ... 1] = { [0 ... 1] = 7, 8 } }	{ 0700070008000000 00000000 }	file	static	block	thread
-#6113	C5	init	char @[2][4] = { [0 ... 1] = "ab" }	25185 (8 bytes)	file	static	block	thread
-#6113	C5	local	struct S @[2] = { [0 ... 1] = { { 1, 2 }, 3 } }	010000000200000003000000000000000000000000000000	bytes
-#6113	C5	local	struct S @[3] = { [0 ... 2] = { { 1, 2 }, 3 }, [1].b = 9 }	010000000200000003000000000000000000000009000000000000000000000000000000	bytes
-#6113	C5	local	short @[2][4] = { [0 ... 1] = { [0 ... 1] = 7, 8 } }	07000700080000000000000000000000	bytes
-#6113	C5	local	char @[2][4] = { [0 ... 1] = "ab" }	6162000000000000	bytes
-#6114	C5	init	struct S @ = { { 1, 2 }, 3, .a = { 9 } }	{ 0900000002000000 03000000 }	file	static	block	thread
-#6114	C5	local	struct S @ = { { 1, 2 }, 3, .a = { 9 } }	090000000200000003000000	bytes
-#6114	C5	local	struct S @[2] = { { { 1, 2 }, 3 }, [0] = { { 9 } } }	090000000200000003000000000000000000000000000000	bytes
-#6115	C5	init	struct { union { unsigned f : 4; unsigned u; } k; int next; } @ = { 1, 7 }	7 (8 bytes)	file	static	block	thread
-#6115	C5	local	struct { union { unsigned f : 4; unsigned u; } k; int next; } @ = { 1, 7 }	0700000000000000	bytes
-#6120	C5	init	struct { struct { char s[2]; short n; }; } @ = { { "", 1 } }	refused	file	static	block	thread
-#6120	C5	local	struct { struct { char s[2]; short n; }; } @ = { { "", 1 } }	refused	bytes
 #6192	C5	local	int @[2] = (int[]){ 7, 8 }	unsteady	bytes
 //
 // No slice

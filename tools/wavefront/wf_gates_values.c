@@ -113,8 +113,11 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
-// bitfield_bounds.c reads and writes bit-fields of packed structs whose bits need one to seven bytes, fewer than their
-// type's unit has, right before a PROT_NONE page: no access may leave the struct (#6006). Every tile target too.
+// record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
+// and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
+// #6119); checked at every tile target too.
+// bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
+// than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -224,6 +227,9 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
+// init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
+// init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -386,6 +392,7 @@ struct WfVlUnit
 // and _Complex __float128 must fail with a diagnostic and no object, in functions and static initializers alike.
 // unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 // unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+// returns_twice.c (#6090) has values that only a second return needs, for a function that its declaration alone says returns twice.
 // request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
 // automatic objects against clang; unwind.c's uw_aligned throws and walks through a frame realigned for its local.
 // Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
@@ -508,6 +515,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_addr", true },
     { "init_arith", true },
     { "init_string", true },
+    { "init_walk", true },
     { "kr_call", true },
     { "label_diff", true },
     { "lazy_member", true },
@@ -539,7 +547,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "prefetch", false },
     { "builtin_args", false },
     { "paren_declarators", false },
+    { "record_layout", true },
     { "request_align", false },
+    { "returns_twice", true },
     { "return_expressions", false },
     { "scalar_excess", true },
     { "sizeof_operand", true },
@@ -1313,6 +1323,19 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
 };
 
+// A named one of any width is refused; one without a name only takes room (#6221).
+static const WfVlRow wf_vl_i128_bit_field[] = {
+    { "struct A { __int128 a : 70; }; long f(struct A* p) { return p->a >> 64; }", NULL, false },
+    { "struct A { int k; unsigned __int128 a : 40; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef __int128 T; union U { int k; const T a : 1; } u;", NULL, false },
+    { "typedef unsigned __int128 T; struct __attribute__((packed)) A { char c; T a : 128; } a;", NULL, false },
+    { "int f(void) { struct { int k : 3; __typeof__((__int128)1) a : 64; } s = { 1, 2 }; return s.k; }", NULL, false },
+    { "int f(int a) { struct S { __int128 b : 100; }; struct S s; s.b = a; return (int)s.b; }", NULL, false },
+    { "struct A { char c; __int128 : 70; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 10, \"d\");", NULL, true },
+    { "struct A { char c; unsigned __int128 : 0; char d; }; _Static_assert(__builtin_offsetof(struct A, d) == 16, \"d\");", NULL, true },
+    { "struct A { __int128 a; long b : 40; }; __int128 f(struct A* p) { return p->a + p->b; }", NULL, true },
+};
+
 static const WfVlRow wf_vl_generic_const[] = {
     { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
     { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
@@ -1831,6 +1854,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    { "bf_int128", BUSTER_WF_VL_ROWS(wf_vl_i128_bit_field), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "a named bit-field of type __int128 is not supported" },
     // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
     { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
     // Seventeen selections in each other, one more than generic_const.c's, which clang takes.
@@ -2252,6 +2276,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "init_range_gnu", BUSTER_WF_VL_SOURCE(fx, "init_range_gnu.c"));
     wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
 }

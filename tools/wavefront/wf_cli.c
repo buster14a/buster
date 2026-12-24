@@ -55,6 +55,12 @@ struct WfCli
     uint32_t include_count;
     uint32_t dep_target_count;
     bool nostdinc;
+#if BUSTER_WF_CXX
+    uint8_t dialect; // CxxDialect
+    bool no_library_dirs;
+    bool no_exceptions;
+    bool no_rtti;
+#endif
     bool strict_ansi;
     bool freestanding;
     bool pthread;
@@ -201,6 +207,7 @@ struct WfCliStd
     bool strict;
 };
 
+#if !BUSTER_WF_CXX // C++'s are cxx_dialect_names
 // -std= values the engine compiles: C17 as it is, C11 and C99 with their __STDC_VERSION__ (clang 23's values).
 static const WfCliStd wf_cli_stds[] = {
     { "c17", NULL, true },
@@ -221,6 +228,7 @@ static const WfCliStd wf_cli_stds[] = {
     { "gnu99", "__STDC_VERSION__=199901L", false },
     { "gnu9x", "__STDC_VERSION__=199901L", false },
 };
+#endif
 
 BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
 {
@@ -302,6 +310,16 @@ BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
 {
     const char* const value = a + 5;
     bool found = false;
+#if BUSTER_WF_CXX
+    for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(cxx_dialect_names) / sizeof(cxx_dialect_names[0])); i += 1u)
+    {
+        if (strcmp(value, cxx_dialect_names[i].name) == 0)
+        {
+            cli->dialect = cxx_dialect_names[i].dialect;
+            found = true;
+        }
+    }
+#else
     for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_stds) / sizeof(wf_cli_stds[0])); i += 1u)
     {
         if (strcmp(value, wf_cli_stds[i].name) == 0)
@@ -311,6 +329,7 @@ BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
             found = true;
         }
     }
+#endif
     if (!found)
     {
         wf_cli_error(cli, "unsupported option", a);
@@ -526,6 +545,20 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             }
         }
     }
+#if BUSTER_WF_CXX
+    else if (strcmp(a, "-nostdinc++") == 0)
+    {
+        cli->no_library_dirs = true;
+    }
+    else if (strcmp(a, "-fno-exceptions") == 0 || strcmp(a, "-fexceptions") == 0)
+    {
+        cli->no_exceptions = a[2] == 'n';
+    }
+    else if (strcmp(a, "-fno-rtti") == 0 || strcmp(a, "-frtti") == 0)
+    {
+        cli->no_rtti = a[2] == 'n';
+    }
+#endif
     else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
     {
         // Ignored: the object does not depend on it.
@@ -598,7 +631,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     else if (wf_cli_starts_with(a, "-x"))
     {
         const char* const language = wf_cli_operand(cli, argc, argv, io_i, 2u);
-        if (language != NULL && strcmp(language, "c") != 0 && strcmp(language, "none") != 0)
+        if (language != NULL && strcmp(language, BUSTER_WF_CXX ? "c++" : "c") != 0 && strcmp(language, "none") != 0)
         {
             fprintf(stderr, "%s: error: unsupported option '%s' (language '%s')\n", cli->tool, a, language);
             cli->error_count += 1u;
@@ -675,6 +708,11 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
+#if BUSTER_WF_CXX
+    eng->cxx.no_library_dirs = cli->no_library_dirs;
+    eng->cxx.no_exceptions = cli->no_exceptions;
+    eng->cxx.no_rtti = cli->no_rtti;
+#endif
     uint32_t dir_count = 0u;
     for (uint32_t kind = 0u; kind < BUSTER_WF_CLI_DIR_KINDS; kind += 1u)
     {
@@ -948,7 +986,7 @@ static inline const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_f
 }
 
 #define BUSTER_WF_CLI_DEP_ENTRIES (1u + BUSTER_WF_MAX_HDR_CACHE + BUSTER_WF_MAX_DEP_EXTRA)
-#define BUSTER_WF_CLI_DEP_SLOTS 16384u
+#define BUSTER_WF_CLI_DEP_SLOTS (BUSTER_WF_MAX_HDR_CACHE * 16u)
 _Static_assert(BUSTER_WF_CLI_DEP_SLOTS >= 2u * BUSTER_WF_CLI_DEP_ENTRIES, "the depfile path set stays at most half full");
 
 // The entries a depfile lists (a bit each) and the path set that finds repeats: slots hold (entry + 1) for the

@@ -993,27 +993,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     return result;
 }
 
-#if BUSTER_WF_OPT
-// A function that is only checked keeps its calls, since each called body gets a check of its own (wf_opt_codegen_check_left).
-// But a call of an inline definition without an external one is noted if the body can be expanded: the optimizer would call
-// it, and there is nothing to call (#6080).
-BUSTER_WF_AI_TEXT
-static void wf_ai_note_needed(WfEngine* eng, uint32_t id, WfBind bv)
-{
-    // The intrinsics are static: only another function's definition is worth reading.
-    if (eng->opt->needs_expansion == 0u && (bv & (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) == 0u)
-    {
-        WfAlwaysInline* const st = wf_ai_state_cold(eng);
-        bool ok = false;
-        const uint32_t fi = st != NULL ? wf_ai_fn(eng, st, id, &ok) : 0u;
-        if (ok && (st->fns[fi].flags & WF_AI_REFUSE) == 0u && (wf_ai_captured_def(eng, st->fns[fi].def).inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u)
-        {
-            eng->opt->needs_expansion = id;
-        }
-    }
-}
-#endif
-
 // A direct call of an always_inline function, after wf_eval_direct_call_hot's set-up: its expansion, or the call it would
 // have been.
 BUSTER_WF_PRESERVE_UNLIKELY
@@ -1028,11 +1007,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
     const bool traced = false;
 #endif
 #if BUSTER_WF_OPT
+    // A function that is only checked keeps its calls: each called body has a check of its own.
     const bool checked = wf_only_checking(eng);
-    if (checked && !eng->failed)
-    {
-        wf_ai_note_needed(eng, id, bv);
-    }
 #else
     const bool checked = false;
 #endif
