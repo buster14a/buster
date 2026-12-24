@@ -1100,24 +1100,24 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
             }
             eng->batch_rem_plus1 = m->job_count - fi;
             const bool built = wf_compile_unit_pooled(eng, job->source, false);
-            const bool wrote = built && wf_write_elf_file(eng, job->object);
             const bool want_dep = cli->dep_write || job->dep_path_len != 0u || job->dep_target_len != 0u;
-            bool dep_ok = wrote;
-            if (wrote && want_dep)
+            bool dep_ok = built;
+            if (built && want_dep)
             {
                 dep_ok = wf_cli_write_depfile_ex(cli, eng, job->source, job->object,
                                                  job->dep_path_len != 0u ? job->dep_path : NULL,
                                                  job->dep_target_len != 0u ? job->dep_target : NULL);
             }
-            if (built && wrote && dep_ok)
+            const bool wrote = dep_ok && wf_write_elf_file(eng, job->object);
+            if (built && dep_ok && wrote)
             {
                 job->status = BUSTER_WF_MANIFEST_STATUS_OK;
             }
             else
             {
                 const char* const diagnostic = !built ? (eng->fail_reason != NULL ? eng->fail_reason : "compile failed")
-                                                      : (!wrote ? (eng->fail_reason != NULL ? eng->fail_reason : "cannot write object file")
-                                                                : "cannot write depfile");
+                                                      : (!dep_ok ? "cannot write depfile"
+                                                                 : (eng->fail_reason != NULL ? eng->fail_reason : "cannot write object file"));
                 if (eng->elf_map != NULL)
                 {
                     wf_elf_map_abort_cold(eng, true);

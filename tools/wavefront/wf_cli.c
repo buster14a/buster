@@ -770,29 +770,167 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->cli_include_count = cli->include_count;
 }
 
-// A buffered writer for one depfile.
+// A buffered writer for one depfile (#5826): formats into buf and opens the depfile in place on first flush (so a
+// normal depfile is one open/write/close, and an existing one is cut with ftruncate only when the old file was longer).
 typedef struct WfCliDepWriter WfCliDepWriter;
 struct WfCliDepWriter
 {
-    int fd;
+    WfEngine* eng;
+    const char* path;
+    char* buf;
+    uint32_t cap;
     uint32_t used;
+    int fd;
+    bool opened;
+    bool is_fresh;
+    bool has_before;
+    bool before_reg;
     bool ok;
-    char buf[65536];
+    uint64_t before_size;
+    uint64_t total_written;
 };
 
-static WfCliDepWriter wf_cli_dep_writer;
+// Persistent batch state for depfile writes: the 64 KiB batch buffer (single units use a stack buffer so cold compiles
+// fault no BSS page) and per-directory EEXIST counters matching wf_open_elf_out_cold (#5826).
+static char wf_cli_dep_big_buf[65536];
+static uint8_t wf_cli_dep_cwd_eexist;
+static uint8_t wf_cli_dep_dir_eexist[8];
+static int wf_cli_dep_dir_fd_seen[8];
+
+// Opens a depfile in place without O_TRUNC (#5826). In batch mode, shares the engine's cached output directory fds and
+// uses an O_CREAT|O_EXCL fast path (switching to direct O_CREAT after two consecutive EEXIST hits in a directory, like
+// wf_open_elf_out_cold). Single-unit compiles open directly with O_CREAT so incremental rebuilds avoid a wasted EEXIST.
+BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, bool* out_is_fresh)
+{
+    int dir_fd = AT_FDCWD;
+    const char* rel_name = path;
+    uint8_t* eexist_cnt = &wf_cli_dep_cwd_eexist;
+    const char* const slash = strrchr(path, '/');
+    if (eng->batch_mode && slash != NULL && slash != path && slash[1] != '\0' && (size_t)(slash - path) < sizeof(eng->out_dir_path[0]))
+    {
+        const uint32_t dlen = (uint32_t)(slash - path);
+        int32_t slot = -1;
+        for (uint32_t i = 0u; i < 8u && slot < 0; i += 1u)
+        {
+            if (eng->out_dir_fd[i] > 0 && eng->out_dir_len[i] == dlen && memcmp(eng->out_dir_path[i], path, dlen) == 0)
+            {
+                slot = (int32_t)i;
+            }
+        }
+        if (slot < 0)
+        {
+            char dir[sizeof(eng->out_dir_path[0]) + 1u];
+            memcpy(dir, path, dlen);
+            dir[dlen] = '\0';
+            int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dfd == 0)
+            {
+                (void)close(dfd);
+                dfd = -1;
+            }
+            if (dfd > 0)
+            {
+                const uint32_t s = eng->out_dir_next & 7u;
+                eng->out_dir_next += 1u;
+                if (eng->out_dir_fd[s] > 0)
+                {
+                    (void)close(eng->out_dir_fd[s]);
+                }
+                eng->out_dir_fd[s] = dfd;
+                eng->out_dir_len[s] = (uint16_t)dlen;
+                eng->out_dir_eexist[s] = 0u;
+                memcpy(eng->out_dir_path[s], path, dlen);
+                wf_cli_dep_dir_eexist[s] = 0u;
+                wf_cli_dep_dir_fd_seen[s] = dfd;
+                slot = (int32_t)s;
+            }
+        }
+        if (slot >= 0)
+        {
+            dir_fd = eng->out_dir_fd[slot];
+            rel_name = slash + 1;
+            if (wf_cli_dep_dir_fd_seen[slot] != dir_fd)
+            {
+                wf_cli_dep_dir_eexist[slot] = 0u;
+                wf_cli_dep_dir_fd_seen[slot] = dir_fd;
+            }
+            eexist_cnt = &wf_cli_dep_dir_eexist[slot];
+        }
+        else
+        {
+            eexist_cnt = NULL;
+        }
+    }
+    int fd = -1;
+    bool is_fresh = false;
+    if (eng->batch_mode && (eexist_cnt == NULL || *eexist_cnt < 2u))
+    {
+        const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if (raw >= 0)
+        {
+            fd = (int)raw;
+            is_fresh = true;
+            if (eexist_cnt != NULL)
+            {
+                *eexist_cnt = 0u;
+            }
+        }
+        else if (raw == -EEXIST)
+        {
+            if (eexist_cnt != NULL && *eexist_cnt < 2u)
+            {
+                *eexist_cnt += 1u;
+            }
+            fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        }
+    }
+    else
+    {
+        fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    }
+    *out_is_fresh = is_fresh;
+    return fd;
+}
+
+BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
+{
+    if (!w->opened)
+    {
+        w->opened = true;
+        w->fd = wf_cli_open_dep_cold(w->eng, w->path, &w->is_fresh);
+        if (w->fd < 0)
+        {
+            w->ok = false;
+        }
+        else if (!w->is_fresh)
+        {
+            struct stat before;
+            if (fstat(w->fd, &before) == 0)
+            {
+                w->has_before = true;
+                w->before_reg = S_ISREG(before.st_mode);
+                w->before_size = (uint64_t)before.st_size;
+            }
+        }
+    }
+}
 
 BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
 {
+    if (w->ok && !w->opened)
+    {
+        wf_cli_dep_open_if_needed(w);
+    }
     uint32_t at = 0u;
     while (w->ok && at < w->used)
     {
-        const ssize_t n = write(w->fd, w->buf + at, (size_t)(w->used - at));
+        const long n = wf_sys_write_raw(w->fd, w->buf + at, (size_t)(w->used - at));
         if (n > 0)
         {
             at += (uint32_t)n;
+            w->total_written += (uint64_t)n;
         }
-        else
+        else if (n != -EINTR)
         {
             w->ok = false;
         }
@@ -803,7 +941,7 @@ BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
 // Makes room for n more bytes (n at most the buffer's size).
 static inline void wf_cli_dep_reserve(WfCliDepWriter* w, uint32_t n)
 {
-    if (w->used + n > (uint32_t)sizeof(w->buf))
+    if (w->used + n > w->cap)
     {
         wf_cli_dep_flush(w);
     }
@@ -1024,53 +1162,96 @@ static inline uint32_t wf_cli_dep_hash(const char* p, uint32_t len)
 
 // Marks the entries the depfile lists: each path once, at its first entry (the main file can recur among the entered
 // files, and an unentered file among any), and under -MMD only a path one of its entries holds no system header, as
-// clang lists a file one user inclusion enters. Returns how many it marked.
-BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const WfEngine* eng, const char* in_file, uint32_t in_len, uint32_t entry_count)
+// clang lists a file one user inclusion enters. Uses a small L1-resident stack table when entry_count <= 256 so cold
+// single-unit compiles and batches avoid faulting or scattering into the 128 KiB static table (#5826).
+BUSTER_WF_COLD static uint64_t* wf_cli_dep_mark_listed(const WfCli* cli, const WfEngine* eng, const char* in_file, uint32_t in_len, uint32_t entry_count, uint64_t small_listed[4])
 {
-    WfCliDepSet* const set = &wf_cli_dep_set;
-    set->gen += 1u;
-    if (set->gen == 0u)
+    uint64_t* listed = NULL;
+    if (entry_count <= 256u)
     {
-        memset(set->slot_gen, 0, sizeof(set->slot_gen));
-        set->gen = 1u;
-    }
-    memset(set->listed, 0, ((size_t)entry_count + 63u) / 64u * sizeof(uint64_t));
-    uint32_t marked = 0u;
-    for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
-    {
-        uint32_t flen = 0u;
-        bool sys = false;
-        const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
-        uint32_t slot = wf_cli_dep_hash(fp, flen) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
-        bool repeat = false;
-        bool placed = false;
-        uint32_t first = fi;
-        while (!repeat && !placed)
+        uint16_t slots[512];
+        memset(slots, 0, sizeof(slots));
+        memset(small_listed, 0, ((size_t)entry_count + 63u) / 64u * sizeof(uint64_t));
+        for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
         {
-            if (set->slot_gen[slot] != set->gen)
+            uint32_t flen = 0u;
+            bool sys = false;
+            const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
+            uint32_t slot = wf_cli_dep_hash(fp, flen) & 511u;
+            bool repeat = false;
+            bool placed = false;
+            uint32_t first = fi;
+            while (!repeat && !placed)
             {
-                set->slot_gen[slot] = set->gen;
-                set->slot_entry[slot] = fi + 1u;
-                placed = true;
+                if (slots[slot] == 0u)
+                {
+                    slots[slot] = (uint16_t)(fi + 1u);
+                    placed = true;
+                }
+                else
+                {
+                    uint32_t plen = 0u;
+                    bool psys = false;
+                    const char* const pp = wf_cli_dep_entry(eng, in_file, in_len, (uint32_t)slots[slot] - 1u, &plen, &psys);
+                    repeat = plen == flen && memcmp(pp, fp, flen) == 0;
+                    first = repeat ? (uint32_t)slots[slot] - 1u : fi;
+                    slot = (slot + 1u) & 511u;
+                }
             }
-            else
+            const uint64_t bit = UINT64_C(1) << (first & 63u);
+            if (!(cli->dep_user_only && sys) && (small_listed[first >> 6] & bit) == 0u)
             {
-                uint32_t plen = 0u;
-                bool psys = false;
-                const char* const pp = wf_cli_dep_entry(eng, in_file, in_len, set->slot_entry[slot] - 1u, &plen, &psys);
-                repeat = plen == flen && memcmp(pp, fp, flen) == 0;
-                first = repeat ? set->slot_entry[slot] - 1u : fi;
-                slot = (slot + 1u) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
+                small_listed[first >> 6] |= bit;
             }
         }
-        const uint64_t bit = UINT64_C(1) << (first & 63u);
-        if (!(cli->dep_user_only && sys) && (set->listed[first >> 6] & bit) == 0u)
-        {
-            set->listed[first >> 6] |= bit;
-            marked += 1u;
-        }
+        listed = small_listed;
     }
-    return marked;
+    else
+    {
+        WfCliDepSet* const set = &wf_cli_dep_set;
+        set->gen += 1u;
+        if (set->gen == 0u)
+        {
+            memset(set->slot_gen, 0, sizeof(set->slot_gen));
+            set->gen = 1u;
+        }
+        memset(set->listed, 0, ((size_t)entry_count + 63u) / 64u * sizeof(uint64_t));
+        for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
+        {
+            uint32_t flen = 0u;
+            bool sys = false;
+            const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
+            uint32_t slot = wf_cli_dep_hash(fp, flen) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
+            bool repeat = false;
+            bool placed = false;
+            uint32_t first = fi;
+            while (!repeat && !placed)
+            {
+                if (set->slot_gen[slot] != set->gen)
+                {
+                    set->slot_gen[slot] = set->gen;
+                    set->slot_entry[slot] = fi + 1u;
+                    placed = true;
+                }
+                else
+                {
+                    uint32_t plen = 0u;
+                    bool psys = false;
+                    const char* const pp = wf_cli_dep_entry(eng, in_file, in_len, set->slot_entry[slot] - 1u, &plen, &psys);
+                    repeat = plen == flen && memcmp(pp, fp, flen) == 0;
+                    first = repeat ? set->slot_entry[slot] - 1u : fi;
+                    slot = (slot + 1u) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
+                }
+            }
+            const uint64_t bit = UINT64_C(1) << (first & 63u);
+            if (!(cli->dep_user_only && sys) && (set->listed[first >> 6] & bit) == 0u)
+            {
+                set->listed[first >> 6] |= bit;
+            }
+        }
+        listed = set->listed;
+    }
+    return listed;
 }
 
 // Removes a regular file (or a path that no longer exists); special files such as /dev/null are left alone.
@@ -1137,48 +1318,57 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const ch
     wf_cli_remove_failed_unit(cli, dst);
 }
 
-// Writes the make rule of a unit compiled into obj_path, after its object: its targets (-MT/-MQ, or the object), then
-// the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it lists
-// unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
+// Writes the make rule of a unit compiled into obj_path, before its object is published: its targets (-MT/-MQ, or the
+// object), then the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it
+// lists unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
 // (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
 // hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
-// variant stands for (its guard effects and its kept files, #5368). The rule goes to a temporary file that is renamed
-// over the depfile, so a reader never sees part of one. True when it was written.
-BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path, const char* explicit_path, const char* explicit_target)
+// variant stands for (its guard effects and its kept files, #5368).
+//
+// In-place contract (#5826): the rule is written directly into path without O_TRUNC and cut with ftruncate only if an
+// existing regular depfile was longer (matching wf_write_elf_file). Opening path in place matches clang 23's link
+// semantics: an existing symlink is followed and preserved (its target is updated), and a hard-linked depfile updates
+// the shared inode rather than replacing the directory entry; manifest preflight still refuses symlink or hard-link
+// aliases against inputs and other outputs. Unlike temp-file + rename, an in-place write is not atomic against an
+// independent reader inspecting the depfile mid-write (a SIGKILL during write/ftruncate, or a multi-chunk flush, can
+// leave a partly updated depfile visible, matching clang 23). Writing the depfile before wf_write_elf_file protects
+// coordinated readers on non-mapped compiles (the object is not published until the depfile closes); direct-mapped
+// single-unit compiles (wf_elf_map_begin_cold) already write through the object mapping while compiling, aborting and
+// removing both files on compile or I/O failures. True when it was written.
+BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* eng, const char* in_file, const char* obj_path, const char* explicit_path, const char* explicit_target)
 {
     bool result = false;
     char path[BUSTER_WF_CLI_PATH_MAX + 32u];
-    char tmp[BUSTER_WF_CLI_PATH_MAX + 64u];
     wf_cli_dep_path_ex(cli, obj_path, explicit_path, path, (uint32_t)sizeof(path));
-    char digits[10];
-    const uint32_t digit_count = wf_str_u32(digits, (uint32_t)getpid());
-    const uint32_t path_len = (uint32_t)strlen(path);
-    (void)wf_str_put(tmp, (uint32_t)sizeof(tmp), wf_str_put(tmp, (uint32_t)sizeof(tmp), wf_str_put(tmp, (uint32_t)sizeof(tmp), 0u, path, path_len), ".wftmp", 6u), digits, digit_count);
     bool known = true;
     for (uint32_t hi = 0u; hi < eng->hdr_cache_count; hi += 1u)
     {
         known = known && eng->hdr_cache[hi].path_len != 0u;
     }
-    struct stat dep_st;
-    const bool dep_exists = stat(path, &dep_st) == 0;
-    const bool writable = !dep_exists || access(path, W_OK) == 0;
-    const bool direct = dep_exists && !S_ISREG(dep_st.st_mode);
     const bool one_target = explicit_target != NULL && explicit_target[0] != '\0';
     const uint32_t target_count = one_target ? 0u : cli->dep_target_count;
     if (!known)
     {
         fprintf(stderr, "%s: error: cannot write depfile %s: a header of %s has no recorded path\n", cli->tool, path, in_file);
     }
-    else if (!writable)
-    {
-        fprintf(stderr, "%s: error: cannot write depfile %s\n", cli->tool, path);
-    }
     else
     {
-        WfCliDepWriter* const w = &wf_cli_dep_writer;
-        w->fd = open(direct ? path : tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-        w->used = 0u;
-        w->ok = w->fd >= 0;
+        char stack_buf[4096];
+        WfCliDepWriter writer;
+        writer.eng = eng;
+        writer.path = path;
+        writer.buf = eng->batch_mode ? wf_cli_dep_big_buf : stack_buf;
+        writer.cap = eng->batch_mode ? (uint32_t)sizeof(wf_cli_dep_big_buf) : (uint32_t)sizeof(stack_buf);
+        writer.used = 0u;
+        writer.fd = -1;
+        writer.opened = false;
+        writer.is_fresh = false;
+        writer.has_before = false;
+        writer.before_reg = false;
+        writer.ok = true;
+        writer.before_size = 0u;
+        writer.total_written = 0u;
+        WfCliDepWriter* const w = &writer;
         uint32_t columns = 0u;
         if (one_target)
         {
@@ -1227,7 +1417,8 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, const WfEng
         // The main file, the files the unit entered, then those it lists unentered (wf_cli_dep_entry), each once.
         const uint32_t entry_count = 1u + eng->hdr_cache_count + eng->dep_extra_count;
         const uint32_t in_len = (uint32_t)strlen(in_file);
-        (void)wf_cli_dep_mark_listed(cli, eng, in_file, in_len, entry_count);
+        uint64_t small_listed[4];
+        const uint64_t* const listed_bits = wf_cli_dep_mark_listed(cli, eng, in_file, in_len, entry_count, small_listed);
         const uint32_t pass_count = cli->dep_phony ? 2u : 1u;
         for (uint32_t pass = 0u; pass < pass_count; pass += 1u)
         {
@@ -1236,7 +1427,7 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, const WfEng
                 uint32_t flen = 0u;
                 bool sys = false;
                 const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
-                const bool listed = ((wf_cli_dep_set.listed[fi >> 6] >> (fi & 63u)) & 1u) != 0u;
+                const bool listed = ((listed_bits[fi >> 6] >> (fi & 63u)) & 1u) != 0u;
                 if (listed && pass == 0u)
                 {
                     if (columns + flen + 3u > BUSTER_WF_CLI_DEP_COLUMNS)
@@ -1260,24 +1451,32 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, const WfEng
             }
         }
         wf_cli_dep_flush(w);
+        if (w->ok && !w->is_fresh)
+        {
+            const bool cut = !w->has_before || (w->before_reg && w->before_size > w->total_written);
+            if (cut && ftruncate(w->fd, (off_t)w->total_written) != 0)
+            {
+                struct stat st;
+                if (fstat(w->fd, &st) != 0 || S_ISREG(st.st_mode))
+                {
+                    w->ok = false;
+                }
+            }
+        }
         if (w->fd >= 0 && close(w->fd) != 0)
         {
             w->ok = false;
         }
-        result = w->ok && (direct || rename(tmp, path) == 0);
+        result = w->ok;
         if (!result)
         {
-            if (!direct)
-            {
-                (void)unlink(tmp);
-            }
             fprintf(stderr, "%s: error: cannot write depfile %s\n", cli->tool, path);
         }
     }
     return result;
 }
 
-BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
+BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, WfEngine* eng, const char* in_file, const char* obj_path)
 {
     return wf_cli_write_depfile_ex(cli, eng, in_file, obj_path, NULL, NULL);
 }
