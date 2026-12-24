@@ -1065,9 +1065,10 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
             WfOptPhysMop copy = wf_ke_mop(WF_MOP2_COPY, 0u, BUSTER_WF_B2_XMM_BASE, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI);
             copy.imm32 = m.imm32;
             copy.flags = BUSTER_WF_PMOP_F_HAS_IMM;
+            copy.width = wf_b2_copy_piece((uint32_t)m.imm32, wf_ir_abi_align(cls));
             if ((uint32_t)m.imm32 <= BUSTER_WF_B2_SMALL_COPY)
             {
-                copy.dst_reg = m.imm32 < 4 ? BUSTER_WF_EMIT_RAX : copy.dst_reg;
+                copy.dst_reg = copy.width == 16u ? copy.dst_reg : BUSTER_WF_EMIT_RAX;
                 wf_ke_copy(e, copy);
             }
             else
@@ -1150,12 +1151,11 @@ static void wf_ke_copy(WfEmit* e, WfOptPhysMop m)
     const uint8_t to = frame ? BUSTER_WF_EMIT_RBP : outgoing ? BUSTER_WF_EMIT_RSP : m.src0_reg;
     const int32_t base = frame ? m.disp - e->bias : outgoing ? m.disp : 0;
     const uint32_t count = (uint32_t)m.imm32;
-    const uint32_t most = m.dst_reg >= BUSTER_WF_B2_XMM_BASE ? 16u : 2u;
     for (uint32_t at = 0u; at < count;)
     {
         const uint32_t left = count - at;
-        uint32_t piece = most == 16u ? 4u : 1u; // a vector register moves 4 bytes or more
-        while (piece < most && piece < left && piece * 2u <= count)
+        uint32_t piece = m.width == 16u ? 4u : 1u; // a vector register moves 4 bytes or more
+        while (piece < m.width && piece < left && piece * 2u <= count)
         {
             piece *= 2u;
         }

@@ -55,6 +55,8 @@ typedef enum ForeignLinkError
     // A --defsym whose symbol has no place it can take (#5848): the result's name is the one defined, its symbol_name the
     // symbol and its place_section why.
     FOREIGN_LINK_ERROR_DEFSYM,
+    // An SHF_EXCLUDE section -r doesn't write (#5909): the result's object has it and its place_section names it.
+    FOREIGN_LINK_ERROR_EXCLUDED,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
