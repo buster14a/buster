@@ -2,8 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The program that `same-code --self-test` compiles (tools/ci/same-code.c, #6269): as it is, and once with each macro that
-// is asked for below, which plants one difference. LINKED=1 makes it a program without a C library, whose code starts
-// after PAD bytes.
+// is asked for below, which plants one difference. LINKED=1 makes it a program or a shared library without a C library,
+// whose code starts after PAD bytes.
 
 #ifdef OTHER_LINES
 #line 1000 "elsewhere.c"
@@ -74,6 +74,12 @@
 
 int visible(int x);
 
+#ifdef LARGER_VISIBLE_OBJECT
+int visible_table[5] = { 2, 4, 6, 8 };
+#else
+int visible_table[4] = { 2, 4, 6, 8 };
+#endif
+
 // All are kept as they stand: clang folds what it sees written nowhere, and drops what nothing reads.
 static const int table[4] __attribute__((aligned(TABLE_ALIGNMENT), used)) = { 3, 5, 7, 11 };
 static const unsigned char bytes[8] __attribute__((used)) = { 1, 2, 3, BYTE, 5, 6, 7, 8 };
@@ -120,6 +126,18 @@ KEPT int constant(int x, double* value)
     return x * 37 + added;
 }
 
+// Two functions of one size and code, so that only their names tell when they change places.
+#ifdef SWAPPED_TWINS
+KEPT int twin_two(int x)
+{
+    return x * x + counter;
+}
+
+KEPT int twin_one(int x)
+{
+    return x * x + counter;
+}
+#else
 KEPT int twin_one(int x)
 {
     return x * x + counter;
@@ -129,6 +147,7 @@ KEPT int twin_two(int x)
 {
     return x * x + counter;
 }
+#endif
 
 KEPT int branch(int x)
 {

@@ -21,9 +21,11 @@
 // undefined, must be the same, or its new name must be in --names' file.
 //
 // The linked programs are compared for what a text doesn't have: the entry, the segments, the sections' flags and
-// alignment, the dynamic names, and where each function lies in its cache line and its page. Code that only moves can cost
-// up to 1%, so a hot function (tools/wavefront/wf_hot_functions.h) that has moved is named, and then a comparison on the
-// 9700X belongs to the change.
+// alignment, the dynamic names with their sizes, the functions that run at start and exit in their order, and each
+// function's place. A function is the one of its name, or of the new name that the texts or --names have given it, never
+// just the next one: two of one size that changed places are two differences. Code that only moves can cost up to 1%, so a
+// hot function (tools/wavefront/wf_hot_functions.h) that has moved in its cache line or page is named, and then a
+// comparison on the 9700X belongs to the change.
 //
 // Exit status: 0 the same, 1 different, 2 a wrong command or an input that can't be read or built. A hot function that has
 // moved is reported and doesn't change it.
@@ -398,6 +400,10 @@ struct Rules
     size_t rename_count;
     size_t rename_capacity;
     Text allowed; // lines "PROGRAM/FUNCTION", each followed by its reasons
+    // What compare_listings found an internal function of the base to be called in the head, where that is another name.
+    Rename* learned;
+    size_t learned_count;
+    size_t learned_capacity;
 };
 
 typedef struct Difference Difference;
@@ -783,7 +789,47 @@ static void report_by_name(Comparison* c)
     free(head_places);
 }
 
-static bool compare_listings(const char* program, const char* base, const char* head, const Rules* rules, bool quiet)
+static Slice slice_kept(Slice text)
+{
+    char* bytes = malloc(text.length + 1);
+    if (!bytes)
+    {
+        same_die("out of memory");
+    }
+    memcpy(bytes, text.bytes, text.length);
+    bytes[text.length] = 0;
+    return (Slice){ .bytes = bytes, .length = text.length };
+}
+
+static void rules_forget(Rules* rules)
+{
+    for (size_t i = 0; i < rules->learned_count; i += 1)
+    {
+        free((char*)rules->learned[i].old_name.bytes);
+        free((char*)rules->learned[i].new_name.bytes);
+    }
+    rules->learned_count = 0;
+}
+
+// The new names of the base's functions, for the comparison of the linked programs.
+static void rules_learn(Rules* rules, const Comparison* c)
+{
+    rules_forget(rules);
+    for (size_t i = 0; i < c->base.piece_count; i += 1)
+    {
+        const Piece* piece = c->base.pieces + i;
+        const Symbol* symbol = piece->function ? c->base.symbols + listing_find(&c->base, piece->name) : NULL;
+        const Symbol* partner = symbol != NULL && symbol->partner != BUSTER_SAME_NONE ? c->head.symbols + symbol->partner : NULL;
+        if (partner != NULL && !slice_same(symbol->name, partner->name))
+        {
+            rules->learned = source_grow(rules->learned, &rules->learned_capacity, rules->learned_count + 1, sizeof(Rename));
+            rules->learned[rules->learned_count] = (Rename){ .old_name = slice_kept(symbol->name), .new_name = slice_kept(partner->name) };
+            rules->learned_count += 1;
+        }
+    }
+}
+
+static bool compare_listings(const char* program, const char* base, const char* head, Rules* rules, bool quiet)
 {
     Comparison c = { .base = listing_of(base), .head = listing_of(head), .rules = rules, .program = program };
     const size_t pieces = c.base.piece_count < c.head.piece_count ? c.base.piece_count : c.head.piece_count;
@@ -802,6 +848,7 @@ static bool compare_listings(const char* program, const char* base, const char* 
         }
     }
     const bool same = c.differences == 0 && c.base.piece_count == c.head.piece_count;
+    rules_learn(rules, &c);
     if (!quiet && same)
     {
         printf("%s: the same code: %u functions and %u other pieces", program, c.functions, c.objects);
@@ -836,6 +883,8 @@ struct Function
     uint64_t address;
     uint64_t size;
     const char* name;
+    bool another; // of an address that has a function before it here
+    bool taken;   // the partner of one of the other program's
 };
 
 typedef struct Image Image;
@@ -847,9 +896,10 @@ struct Image
     const Elf64_Phdr* segments;
     const Elf64_Shdr* sections;
     const char* section_names;
-    Function* functions; // one an address, by address
+    Function* functions; // by address
     size_t function_count;
     size_t function_capacity;
+    uint32_t* by_name; // the functions' order by name, then address
 };
 
 static const void* image_at(const Image* image, uint64_t offset, uint64_t size, uint64_t alignment)
@@ -868,6 +918,14 @@ static int function_order(const void* a, const void* b)
     int order = x->address < y->address ? -1 : x->address > y->address ? 1 : 0;
     order = order != 0 ? order : x->size > y->size ? -1 : x->size < y->size ? 1 : 0;
     return order != 0 ? order : strcmp(x->name, y->name);
+}
+
+static int by_name_order(const void* a, const void* b, void* functions)
+{
+    const uint32_t x = *(const uint32_t*)a;
+    const uint32_t y = *(const uint32_t*)b;
+    const int order = strcmp(((const Function*)functions)[x].name, ((const Function*)functions)[y].name);
+    return order != 0 ? order : x < y ? -1 : x > y ? 1 : 0;
 }
 
 static const char* image_string(const Image* image, const Elf64_Shdr* table, uint32_t offset)
@@ -917,17 +975,17 @@ static Image image_of(const char* path)
         same_die("%s names no function", path);
     }
     qsort(image.functions, image.function_count, sizeof(Function), function_order);
-    // The names of one address are one function.
-    size_t kept = 1;
-    for (size_t i = 1; i < image.function_count; i += 1)
+    image.by_name = malloc(image.function_count * sizeof(uint32_t));
+    if (!image.by_name)
     {
-        if (image.functions[i].address != image.functions[kept - 1].address)
-        {
-            image.functions[kept] = image.functions[i];
-            kept += 1;
-        }
+        same_die("out of memory");
     }
-    image.function_count = kept;
+    for (size_t i = 0; i < image.function_count; i += 1)
+    {
+        image.functions[i].another = i != 0 && image.functions[i].address == image.functions[i - 1].address;
+        image.by_name[i] = (uint32_t)i;
+    }
+    qsort_r(image.by_name, image.function_count, sizeof(uint32_t), by_name_order, image.functions);
     return image;
 }
 
@@ -935,6 +993,7 @@ static void image_free(Image* image)
 {
     free(image->bytes.bytes);
     free(image->functions);
+    free(image->by_name);
     *image = (Image){ 0 };
 }
 
@@ -962,8 +1021,8 @@ static uint32_t image_loaded(const Image* image, uint32_t section)
     return next;
 }
 
-// The names that the loader and other files see (.dynsym), each found in the other program with its binding, type and
-// visibility. A static program has none.
+// The names that the loader and other files see (.dynsym), each found in the other program with its binding, type,
+// visibility and size. A static program has none.
 static bool images_dynamic_differ(const Image* a, const Image* b, bool quiet)
 {
     bool differ = false;
@@ -983,7 +1042,7 @@ static bool images_dynamic_differ(const Image* a, const Image* b, bool quiet)
                 const Elf64_Sym* candidate = read ? image_at(b, other->sh_offset, other->sh_size, 8) : NULL;
                 for (uint64_t k = 1; read && !found && k < other->sh_size / sizeof(Elf64_Sym); k += 1)
                 {
-                    found = candidate[k].st_info == symbol[i].st_info && candidate[k].st_other == symbol[i].st_other &&
+                    found = candidate[k].st_info == symbol[i].st_info && candidate[k].st_other == symbol[i].st_other && candidate[k].st_size == symbol[i].st_size &&
                             (candidate[k].st_shndx == SHN_UNDEF) == (symbol[i].st_shndx == SHN_UNDEF) &&
                             strcmp(image_string(b, b->sections + other->sh_link, candidate[k].st_name), name) == 0;
                 }
@@ -1004,9 +1063,9 @@ struct Moves
     size_t hot;
 };
 
-static const Function* image_function(const Image* image, uint64_t address)
+static Function* image_function(const Image* image, uint64_t address)
 {
-    const Function* found = NULL;
+    Function* found = NULL;
     for (size_t i = 0; found == NULL && i < image->function_count; i += 1)
     {
         found = image->functions[i].address == address ? image->functions + i : NULL;
@@ -1014,27 +1073,111 @@ static const Function* image_function(const Image* image, uint64_t address)
     return found;
 }
 
-// The function of `b` for the `index`th of `a`: the one in its place, or where the programs have not as many, of its name.
-static const Function* image_partner(const Image* a, const Image* b, size_t index)
+// The name in the head of the base's function `name`.
+static const char* image_new_name(const Rules* rules, const char* name)
 {
-    const Function* found = a->function_count == b->function_count ? b->functions + index : NULL;
-    for (size_t i = 0; a->function_count != b->function_count && found == NULL && i < b->function_count; i += 1)
+    const char* result = name;
+    const Slice old_name = slice_of(name);
+    for (size_t i = 0; result == name && i < rules->learned_count; i += 1)
     {
-        found = strcmp(a->functions[index].name, b->functions[i].name) == 0 ? b->functions + i : NULL;
+        result = slice_same(rules->learned[i].old_name, old_name) ? rules->learned[i].new_name.bytes : name;
     }
-    return found;
+    return result;
 }
 
-static bool compare_images(const char* base_path, const char* head_path, const char* const* hot, size_t hot_count, bool same_file, bool quiet, Moves* moves)
+static bool image_renamed(const Rules* rules, const char* name, const char* other)
+{
+    return strcmp(name, other) == 0 || has_new_name(rules, slice_of(name), slice_of(other));
+}
+
+// The base's functions' partners in the head, each of the base's name or of its new one. Several files of the C library
+// have a static function of one name: the first one here is the first one there.
+static Function** image_partners(const Image* a, const Image* b, const Rules* rules)
+{
+    Function** partners = calloc(a->function_count, sizeof(Function*));
+    if (!partners)
+    {
+        same_die("out of memory");
+    }
+    for (size_t i = 0; i < a->function_count; i += 1)
+    {
+        const char* name = image_new_name(rules, a->functions[i].name);
+        size_t low = 0;
+        size_t high = b->function_count;
+        while (low < high)
+        {
+            const size_t middle = low + (high - low) / 2;
+            const bool before = strcmp(b->functions[b->by_name[middle]].name, name) < 0;
+            low = before ? middle + 1 : low;
+            high = before ? high : middle;
+        }
+        for (size_t k = low; partners[i] == NULL && k < b->function_count && strcmp(b->functions[b->by_name[k]].name, name) == 0; k += 1)
+        {
+            Function* candidate = b->functions + b->by_name[k];
+            partners[i] = candidate->taken ? NULL : candidate;
+        }
+        // --names' new names are few, and the C library's names are found above.
+        for (size_t r = 0; partners[i] == NULL && r < rules->rename_count; r += 1)
+        {
+            for (size_t k = 0; partners[i] == NULL && k < b->function_count; k += 1)
+            {
+                Function* candidate = b->functions + k;
+                partners[i] = !candidate->taken && strcmp(candidate->name, a->functions[i].name) != 0 && image_renamed(rules, a->functions[i].name, candidate->name) ? candidate : NULL;
+            }
+        }
+        if (partners[i] != NULL)
+        {
+            partners[i]->taken = true;
+        }
+    }
+    return partners;
+}
+
+// Whether `there` is where the base's function at `here` is now.
+static bool image_same_target(const Image* a, const Image* b, Function* const* partners, uint64_t here, uint64_t there)
+{
+    const Function* function = image_function(a, here);
+    const Function* partner = function != NULL ? partners[function - a->functions] : NULL;
+    return partner != NULL ? partner->address == there : function == NULL && image_function(b, there) == NULL && here == there;
+}
+
+// The word at an address of the loaded program: what a relocation puts there, or what the file has.
+static uint64_t image_word(const Image* image, uint64_t address)
+{
+    uint64_t word = 0;
+    bool found = false;
+    for (uint32_t s = 0; !found && s < image->header->e_shnum; s += 1)
+    {
+        const Elf64_Shdr* table = image->sections + s;
+        const bool read = table->sh_type == SHT_RELA && (table->sh_flags & SHF_ALLOC) != 0;
+        const Elf64_Rela* relocation = read ? image_at(image, table->sh_offset, table->sh_size, 8) : NULL;
+        for (uint64_t i = 0; read && !found && i < table->sh_size / sizeof(Elf64_Rela); i += 1)
+        {
+            found = relocation[i].r_offset == address && ELF64_R_TYPE(relocation[i].r_info) == R_X86_64_RELATIVE;
+            word = found ? (uint64_t)relocation[i].r_addend : word;
+        }
+    }
+    for (uint32_t i = 0; !found && i < image->header->e_phnum; i += 1)
+    {
+        const Elf64_Phdr* segment = image->segments + i;
+        found = segment->p_type == PT_LOAD && address >= segment->p_vaddr && address + 8 <= segment->p_vaddr + segment->p_filesz;
+        if (found)
+        {
+            memcpy(&word, image_at(image, segment->p_offset + (address - segment->p_vaddr), 8, 1), 8);
+        }
+    }
+    return word;
+}
+
+static bool compare_images(const char* base_path, const char* head_path, const Rules* rules, const char* const* hot, size_t hot_count, bool same_file, bool quiet, Moves* moves)
 {
     Image a = image_of(base_path);
     Image b = image_of(head_path);
+    Function** partners = image_partners(&a, &b, rules);
     const Elf64_Ehdr* x = a.header;
     const Elf64_Ehdr* y = b.header;
     bool differ = image_differs(quiet, x->e_type != y->e_type || x->e_machine != y->e_machine || x->e_flags != y->e_flags, "the ELF headers' type, machine or flags differ");
-    const Function* entry = image_function(&a, x->e_entry);
-    const bool same_entry = entry != NULL && image_partner(&a, &b, (size_t)(entry - a.functions)) == image_function(&b, y->e_entry);
-    differ = image_differs(quiet, !same_entry, "the entry is another function") || differ;
+    differ = image_differs(quiet, !image_same_target(&a, &b, partners, x->e_entry, y->e_entry), "the entry is another function") || differ;
     differ = image_differs(quiet, x->e_phnum != y->e_phnum, "%u segments became %u", x->e_phnum, y->e_phnum) || differ;
     for (uint32_t i = 0; i < x->e_phnum && i < y->e_phnum; i += 1)
     {
@@ -1060,30 +1203,48 @@ static bool compare_images(const char* base_path, const char* head_path, const c
                                "section %s: type %#x flags %#lx align %lu became %s: type %#x flags %#lx align %lu", name, p->sh_type, (unsigned long)p->sh_flags,
                                (unsigned long)p->sh_addralign, other, q->sh_type, (unsigned long)q->sh_flags, (unsigned long)q->sh_addralign) ||
                  differ;
-        const bool sized = p->sh_type == SHT_NOBITS || p->sh_type == SHT_INIT_ARRAY || p->sh_type == SHT_FINI_ARRAY || p->sh_type == SHT_PREINIT_ARRAY;
-        differ = image_differs(quiet, sized && p->sh_size != q->sh_size, "section %s: %lu bytes became %lu", name, (unsigned long)p->sh_size, (unsigned long)q->sh_size) || differ;
+        const bool calls = p->sh_type == SHT_INIT_ARRAY || p->sh_type == SHT_FINI_ARRAY || p->sh_type == SHT_PREINIT_ARRAY;
+        const bool resized = (calls || p->sh_type == SHT_NOBITS) && p->sh_size != q->sh_size;
+        differ = image_differs(quiet, resized, "section %s: %lu bytes became %lu", name, (unsigned long)p->sh_size, (unsigned long)q->sh_size) || differ;
+        for (uint64_t at = 0; calls && !resized && at + 8 <= p->sh_size; at += 8)
+        {
+            const uint64_t here = image_word(&a, p->sh_addr + at);
+            const uint64_t there = image_word(&b, q->sh_addr + at);
+            const Function* function = image_function(&a, here);
+            differ = image_differs(quiet, !image_same_target(&a, &b, partners, here, there), "section %s: call %lu isn't %s any more", name, (unsigned long)(at / 8),
+                                   function != NULL ? function->name : "the same address") ||
+                     differ;
+        }
         i = image_loaded(&a, i + 1);
         k = image_loaded(&b, k + 1);
     }
     differ = image_differs(quiet, (i < x->e_shnum) != (k < y->e_shnum), "one program has more loaded sections") || differ;
     differ = images_dynamic_differ(&a, &b, quiet) || differ;
     differ = images_dynamic_differ(&b, &a, quiet) || differ;
-    differ = image_differs(quiet, a.function_count != b.function_count, "%zu functions became %zu", a.function_count, b.function_count) || differ;
-    size_t sizes = 0;
+    // Each function of the base: there, of its size, and behind the one that it was behind.
+    size_t shown = 0;
+    size_t functions = 0;
+    uint64_t last = 0;
     *moves = (Moves){ 0 };
     for (size_t f = 0; f < a.function_count; f += 1)
     {
         const Function* p = a.functions + f;
-        const Function* q = image_partner(&a, &b, f);
+        const Function* q = partners[f];
         const uint64_t address = q != NULL ? q->address : p->address;
         const bool in_line = p->address % 64 != address % 64;
         const bool in_page = p->address % 4096 != address % 4096;
         const bool resized = q != NULL && p->size != q->size;
-        differ = image_differs(quiet || sizes >= BUSTER_SAME_SHOWN, resized, "function %s: %lu bytes became %lu", p->name, (unsigned long)p->size, q ? (unsigned long)q->size : 0) || differ;
-        sizes += resized ? 1 : 0;
-        moves->moved += p->address != address ? 1 : 0;
-        moves->in_line += in_line ? 1 : 0;
-        moves->in_page += in_page ? 1 : 0;
+        const bool passed = q != NULL && address < last;
+        const bool silent = quiet || shown >= BUSTER_SAME_SHOWN;
+        differ = image_differs(silent, q == NULL, "function %s isn't in the head; has it a new name?", p->name) || differ;
+        differ = image_differs(silent, resized, "function %s: %lu bytes became %lu", p->name, (unsigned long)p->size, q ? (unsigned long)q->size : 0) || differ;
+        differ = image_differs(silent, passed, "function %s stands before one that it was behind", p->name) || differ;
+        shown += q == NULL || resized || passed ? 1 : 0;
+        last = q != NULL && address > last ? address : last;
+        functions += p->another ? 0 : 1;
+        moves->moved += !p->another && p->address != address ? 1 : 0;
+        moves->in_line += !p->another && in_line ? 1 : 0;
+        moves->in_page += !p->another && in_page ? 1 : 0;
         for (size_t n = 0; n < hot_count; n += 1)
         {
             if ((in_line || in_page) && strcmp(hot[n], p->name) == 0)
@@ -1094,17 +1255,24 @@ static bool compare_images(const char* base_path, const char* head_path, const c
             }
         }
     }
-    if (sizes > BUSTER_SAME_SHOWN && !quiet)
+    for (size_t f = 0; f < b.function_count; f += 1)
     {
-        printf("    and %zu more functions of another size\n", sizes - BUSTER_SAME_SHOWN);
+        const Function* q = b.functions + f;
+        differ = image_differs(quiet || shown >= BUSTER_SAME_SHOWN, !q->taken, "function %s isn't in the base", q->name) || differ;
+        shown += q->taken ? 0 : 1;
+    }
+    if (shown > BUSTER_SAME_SHOWN && !quiet)
+    {
+        printf("    and %zu more functions that differ\n", shown - BUSTER_SAME_SHOWN);
     }
     const bool file = a.bytes.length == b.bytes.length && memcmp(a.bytes.bytes, b.bytes.bytes, a.bytes.length) == 0;
     differ = image_differs(quiet, same_file && !file, "the two files aren't the same") || differ;
     if (!quiet)
     {
         printf("  linked: %s, %zu functions, %zu at another address, %zu elsewhere in their line, %zu in their page\n",
-               file ? "the same file" : differ ? "different programs" : "the same from outside", a.function_count, moves->moved, moves->in_line, moves->in_page);
+               file ? "the same file" : differ ? "different programs" : "the same from outside", functions, moves->moved, moves->in_line, moves->in_page);
     }
+    free(partners);
     image_free(&a);
     image_free(&b);
     return !differ;
@@ -1317,7 +1485,7 @@ static int same_revisions(const char* directory, const char* base, const char* h
             const char* h = same_text("%s/head.out/%s", directory, program->name);
             Moves moves;
             same = compare_listings(program->name, same_text("%s.s", b), same_text("%s.s", h), rules, false) && same;
-            same = compare_images(b, h, program->hot, hot, same_file, false, &moves) && same;
+            same = compare_images(b, h, rules, program->hot, hot, same_file, false, &moves) && same;
         }
     }
     printf(same ? "The programs have the same code.\n" : "The programs differ.\n");
@@ -1355,6 +1523,8 @@ static bool same_self_test(const char* fixture)
         { "ANOTHER_VISIBILITY", false, "" },
         { "ANOTHER_ALIGNMENT", false, "" },
         { "LARGER_BSS", false, "" },
+        { "LARGER_VISIBLE_OBJECT", false, "" },
+        { "SWAPPED_TWINS", false, "" },
         { "LARGER_THREAD_STORAGE", false, "" },
         { "ANOTHER_THREAD_VALUE", false, "" },
         { "ANOTHER_SECTION_FLAG", false, "" },
@@ -1409,49 +1579,66 @@ static bool same_self_test(const char* fixture)
     ok = compare_listings("fixture", unchanged, changed, &allow, true) && !compare_listings("other", unchanged, changed, &allow, true) &&
          !compare_listings("fixture", unchanged, same_text("%s/%d.s", work, 8), &allow, true) && ok;
     printf(ok ? "" : "::error::same-code's self-test: a function that may differ is judged wrongly, or a case above is.\n");
-    // The linked programs, with 0, 16, 64 and 4096 bytes in front of the code, a larger thread-local storage and another entry.
+    // The linked programs: at other addresses, with other contents, and with other names, which the texts prove or nothing does.
+#define BUSTER_SAME_STATIC "-fno-pie -no-pie -static -Wl,-e,start "
+#define BUSTER_SAME_SHARED "-fPIC -shared -DPAD=0 "
     static const struct
     {
         const char* options;
+        size_t base;  // the one that it is compared with
+        bool learned; // with the new names that the texts have proved
         bool same;
-        size_t moved;
-        size_t in_line;
-        size_t in_page;
+        bool moved;
+        bool in_line;
+        bool in_page;
     } links[] = {
-        { "-DPAD=0", true, 0, 0, 0 },
-        { "-DPAD=16", true, 1, 1, 1 },
-        { "-DPAD=64", true, 1, 0, 1 },
-        { "-DPAD=4096", true, 1, 0, 0 },
-        { "-DPAD=0 -DLARGER_THREAD_STORAGE=1", false, 0, 0, 0 },
-        { "-DPAD=0 -DLARGER_BSS=1", false, 0, 0, 0 },
-        { "-DPAD=0 -Wl,-e,other_start", false, 0, 0, 0 },
-        { "-DPAD=0 -Wl,-z,execstack", false, 0, 0, 0 },
+        { BUSTER_SAME_STATIC "-DPAD=0", 0, false, true, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=16", 0, false, true, true, true, true },
+        { BUSTER_SAME_STATIC "-DPAD=64", 0, false, true, true, false, true },
+        { BUSTER_SAME_STATIC "-DPAD=4096", 0, false, true, true, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DLARGER_THREAD_STORAGE=1", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DLARGER_BSS=1", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -Wl,-e,other_start", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -Wl,-z,execstack", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DSWAPPED_TWINS=1", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DSWAPPED_START_FUNCTIONS=1", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DOTHER_INTERNAL_NAMES=1", 0, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DOTHER_INTERNAL_NAMES=1", 0, true, true, false, false, false },
+        { BUSTER_SAME_SHARED, 12, false, true, false, false, false },
+        { BUSTER_SAME_SHARED "-DSWAPPED_START_FUNCTIONS=1", 12, false, false, false, false, false },
+        { BUSTER_SAME_SHARED "-DLARGER_VISIBLE_OBJECT=1", 12, false, false, false, false, false },
+        { BUSTER_SAME_SHARED "-DANOTHER_VISIBLE_NAME=1", 12, false, false, false, false, false },
     };
     static const char* const hot[] = { "visible" };
-    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i += 1)
+    const size_t link_count = sizeof(links) / sizeof(links[0]);
+    Rules none = { 0 };
+    Rules learned = { 0 };
+    // Case 1 is OTHER_INTERNAL_NAMES.
+    ok = compare_listings("fixture", unchanged, same_text("%s/1.s", work), &learned, true) && learned.learned_count != 0 && ok;
+    for (size_t i = 0; i < link_count; i += 1)
     {
-        commands[i] = same_text("clang -O2 -fno-pie -no-pie -static -nostdlib -ffunction-sections -Wl,-e,start -DLINKED=1 %s '%s' -o %s/program%zu", links[i].options, fixture, work, i);
+        commands[i] = same_text("clang -O2 -nostdlib -ffunction-sections -DLINKED=1 %s '%s' -o %s/program%zu", links[i].options, fixture, work, i);
         logs[i] = same_text("%s/program%zu.log", work, i);
     }
-    same_run(commands, logs, sizeof(links) / sizeof(links[0]));
-    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i += 1)
+    same_run(commands, logs, link_count);
+    for (size_t i = 0; i < link_count; i += 1)
     {
         Moves moves;
-        const bool same = compare_images(same_text("%s/program0", work), same_text("%s/program%zu", work, i), hot, 1, false, true, &moves);
-        const bool hot_moved = links[i].in_line + links[i].in_page != 0;
+        const bool same =
+            compare_images(same_text("%s/program%zu", work, links[i].base), same_text("%s/program%zu", work, i), links[i].learned ? &learned : &none, hot, 1, false, true, &moves);
         const bool right = same == links[i].same &&
-                           (!same || ((moves.moved != 0) == (links[i].moved != 0) && (moves.in_line != 0) == (links[i].in_line != 0) &&
-                                      (moves.in_page != 0) == (links[i].in_page != 0) && moves.hot == (hot_moved ? 1u : 0u)));
+                           (!same || ((moves.moved != 0) == links[i].moved && (moves.in_line != 0) == links[i].in_line && (moves.in_page != 0) == links[i].in_page &&
+                                      moves.hot == (links[i].in_line || links[i].in_page ? 1u : 0u)));
         if (!right)
         {
-            printf("::error::same-code's self-test: the program with %s is judged wrongly: %s, %zu moved, %zu in the line, %zu in the page, %zu hot.\n", links[i].options,
-                   same ? "the same" : "different", moves.moved, moves.in_line, moves.in_page, moves.hot);
+            printf("::error::same-code's self-test: the program with %s%s is judged wrongly: %s, %zu moved, %zu in the line, %zu in the page, %zu hot.\n", links[i].options,
+                   links[i].learned ? " and its new names" : "", same ? "the same" : "different", moves.moved, moves.in_line, moves.in_page, moves.hot);
             ok = false;
         }
     }
     Moves unmoved;
-    const bool files = compare_images(same_text("%s/program0", work), same_text("%s/program0", work), hot, 1, true, true, &unmoved) &&
-                       !compare_images(same_text("%s/program0", work), same_text("%s/program1", work), hot, 1, true, true, &unmoved);
+    const bool files = compare_images(same_text("%s/program0", work), same_text("%s/program0", work), &none, hot, 1, true, true, &unmoved) &&
+                       !compare_images(same_text("%s/program0", work), same_text("%s/program1", work), &none, hot, 1, true, true, &unmoved);
     // The text says all that the object has: assembled, it is the object of a direct compile, with AVX-512's encodings too.
     char* const direct = same_text("cd %s && clang -O2 -march=x86-64-v4 -mprefer-vector-width=512 -fno-pie -c '%s' -o direct.o && clang -O2 -march=x86-64-v4 -mprefer-vector-width=512 -fno-pie -fno-verbose-asm -S '%s' -o text.s && "
                                    "clang -march=x86-64-v4 -c text.s -o text.o && grep -q zmm text.s && cmp direct.o text.o",
@@ -1466,7 +1653,7 @@ static bool same_self_test(const char* fixture)
     ok = system(remove) == 0 && ok;
     if (ok)
     {
-        printf("same-code --self-test: %zu texts and %zu programs judged as planted\n", count, sizeof(links) / sizeof(links[0]));
+        printf("same-code --self-test: %zu texts and %zu programs judged as planted\n", count, link_count);
     }
     return ok;
 }
@@ -1517,7 +1704,7 @@ int main(int argc, char** argv)
     else if (strcmp(count > 0 ? words[0] : "", "programs") == 0 && (count == 3 || (hot == 3 && count > 4)))
     {
         Moves moves;
-        result = compare_images(words[1], words[2], (const char* const*)words + 4, hot == 3 ? count - 4 : 0, same_file, false, &moves) ? 0 : 1;
+        result = compare_images(words[1], words[2], &rules, (const char* const*)words + 4, hot == 3 ? count - 4 : 0, same_file, false, &moves) ? 0 : 1;
     }
     else if (count == 2 && strcmp(words[0], "--self-test") == 0)
     {

@@ -14,9 +14,10 @@ build/same-code revisions build/same                            # HEAD and its m
 build/same-code revisions build/same BASE HEAD buster-ld        # other revisions, or some of the programs
 ```
 
-- **It builds both revisions** of `buster-wf-cc`, `buster-wf-opt`, `buster-wf-cxx`, `buster-ld` and `buster-ldc`, each with
-  its own tree's flags, for the Zen 5 version. All five take about a minute on four CPUs.
-- **The directory is its own:** the trees, the texts (`base.out/PROGRAM.s`) and the programs stay there, for a closer look.
+- **It builds both revisions** of `buster-wf-cc`, `buster-wf-opt`, `buster-wf-cxx`, `buster-ld` and `buster-ldc`, each
+  with its own tree's flags, for the Zen 5 version. All five take about a minute on four CPUs.
+- **The directory is its own:** the trees, the texts (`base.out/PROGRAM.s`) and the programs stay there, for a closer
+  look.
 - **Only what is committed counts.** Commit the change first.
 - **The exit status** is 0 for the same code, 1 for different code and 2 for a wrong use or a build that fails.
 - **`--file`** asks for more: the linked programs have to be the same files, byte for byte.
@@ -34,7 +35,7 @@ buster-ld: the same code: 421 functions and 971 other pieces
 | --- | --- |
 | *the same code* | The same functions in the same order, instruction for instruction, and the same data. Only names that no other file sees may differ |
 | *linked: the same file* | The programs are byte-identical |
-| *linked: the same from outside* | Entry, segments, the sections' flags and alignment, start functions, thread-local storage and dynamic names are the same. The files still differ, by internal names for example |
+| *linked: the same from outside* | Every function is there, of its size and in its order. Entry, segments, the sections' flags and alignment, the calls at start and exit, thread-local storage, and dynamic names with their sizes are the same. The files still differ, by internal names for example |
 | *hot function … moved* | Its code is the same, but not its place in the cache line or the page. That alone can cost up to 1%, so the change needs one full comparison on the 9700X. It doesn't change the exit status |
 | *different code: 3 of 1392 …* | The first difference in each function or object, base above head |
 | *by name: 158 … changed* | The revisions don't have the same functions, so each is compared with the one of its name |
@@ -50,21 +51,25 @@ The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench -
 - **An internal name may change,** if it stands for one name of the other text wherever it occurs. So a call to another
   function is found even if both have the same code.
 - **A name that another file sees** has to stay: one that is exported or weak, or that the C library defines.
-- **The linked programs** are compared for what a text doesn't have: where the functions lie, the entry and the segments.
+- **The linked programs** are compared for what a text doesn't have: where the functions lie, the entry and the
+  segments. A function is the one of its name, or of the new name that the texts have proved. It is never just the next
+  one, so two functions of one size that changed places are found. `programs` has no texts, so there `--names` says what
+  was renamed.
 - **An assert's file and line** change wherever code moves to. In the linker's text, which has asserts, they are fixed.
 
 ## What may differ
 
 - **New names on purpose:** `--names FILE` has two words a line, an old name and its new one. They count for names that
   another file sees, for sections, and inside the texts that a program prints.
-- **A function that has to change** although nothing else does stands in `tools/ci/same-code-allowed.txt`, with the reason
-  and what removes the entry. `revisions` reads the head's file, and `--allow FILE` names another.
+- **A function that has to change** although nothing else does stands in `tools/ci/same-code-allowed.txt`, with the
+  reason and what removes the entry. `revisions` reads the head's file, and `--allow FILE` names another.
 
 ## What it doesn't see
 
 - A difference that comes from the compiler, the linker or the C library: both revisions are built with the ones here.
 - Debug information. Both are built without it.
-- Programs of several translation units. No shipped program is one, and [the structure](../structure.md#build) keeps that.
+- Programs of several translation units. No shipped program is one, and [the structure](../structure.md#build) keeps
+  that.
 
 ## Tests
 
@@ -72,11 +77,13 @@ The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench -
 build/same-code --self-test tests/ci/same-code.c
 ```
 
-It compiles the fixture once for each planted difference: a constant, a branch target, a reference, a callee, a data byte, a
-pointer in a table, two swapped functions, a binding, a visibility, an alignment, the size of `.bss` and of thread-local
-storage, a section's flag, two start functions in another order, a visible name and a text. Then it links the fixture with
-its code at other places. CI runs it with the glue's fixtures in `9700x.yml`.
+It compiles the fixture once for each planted difference: a constant, a branch target, a reference, a callee, a data
+byte, a pointer in a table, two swapped functions, a binding, a visibility, an alignment, the size of `.bss` and of
+thread-local storage, a section's flag, two start functions in another order, a visible name and a text. Then it links
+the fixture as a program and as a shared library: at other addresses, with two functions of one size swapped, with the
+start functions swapped, with a larger visible object, and with other names, once with what the texts prove and once
+without. CI runs it with the glue's fixtures in `9700x.yml`.
 
-Beyond the fixture, at `98cfd653`: with all 30,759 internal names of `buster-wf-cc`'s text changed it said *the same code*, and
-it found each of 400 random single changes in that text. A commit that renamed a file and a family of functions of the linker
-in 214 lines gave *the same code*, and no function another address.
+Beyond the fixture, at `98cfd653`: with all 30,759 internal names of `buster-wf-cc`'s text changed it said *the same
+code*, and it found each of 400 random single changes in that text. A commit that renamed a file and a family of
+functions of the linker in 214 lines gave *the same code*, and no function another address.
