@@ -4123,11 +4123,10 @@ typedef enum ModulesCommand
     MODULES_STATE,
     MODULES_PLANT,
     MODULES_ORACLE,
-    MODULES_SELF_TEST,
     MODULES_COMMANDS,
 } ModulesCommand;
 
-static const char* const modules_commands[MODULES_COMMANDS] = { "check", "uses", "offers", "summary", "circles", "raw", "state", "plant", "oracle", "--self-test" };
+static const char* const modules_commands[MODULES_COMMANDS] = { "check", "uses", "offers", "summary", "circles", "raw", "state", "plant", "oracle" };
 
 // A whole number of the command line, from 1 on.
 static uint32_t modules_number(const char* word)
@@ -4215,7 +4214,8 @@ static uint32_t modules_run(ModulesCommand command, const char* const* words, ui
     return problems;
 }
 
-int main(int argc, char** argv)
+// Reads the words of any command but the self-test and runs it. The exit status.
+static int modules_command(int argc, char** argv)
 {
     const char* table_path = "tools/ci/modules.txt";
     const char* before_path = NULL;
@@ -4224,7 +4224,6 @@ int main(int argc, char** argv)
     ModulesCommand command = MODULES_COMMANDS;
     bool as_is = false;
     bool good = words != NULL;
-    modules_out = stdout;
     for (int i = 1; good && i < argc; i += 1)
     {
         const char* const word = argv[i];
@@ -4262,8 +4261,8 @@ int main(int argc, char** argv)
             count += 1u;
         }
     }
-    const uint32_t least = command == MODULES_PLANT || command == MODULES_ORACLE ? 2u : command == MODULES_STATE || command == MODULES_SELF_TEST ? 1u : 0u;
-    good = good && command != MODULES_COMMANDS && count >= least && (command != MODULES_SELF_TEST || count == 1u) && (before_path == NULL || command == MODULES_CHECK);
+    const uint32_t least = command == MODULES_PLANT || command == MODULES_ORACLE ? 2u : command == MODULES_STATE ? 1u : 0u;
+    good = good && command != MODULES_COMMANDS && count >= least && (before_path == NULL || command == MODULES_CHECK);
     int result = 2;
     if (!good)
     {
@@ -4276,9 +4275,24 @@ int main(int argc, char** argv)
     }
     else
     {
-        const uint32_t problems = command == MODULES_SELF_TEST ? modules_self_test(words[0]) : modules_run(command, words, count, table_path, before_path, as_is);
+        const uint32_t problems = modules_run(command, words, count, table_path, before_path, as_is);
         result = problems == 0u ? 0 : 1;
     }
     free(words);
+    return result;
+}
+
+int main(int argc, char** argv)
+{
+    int result = 1;
+    modules_out = stdout;
+    if (argc == 3 && strcmp(argv[1], "--self-test") == 0)
+    {
+        result = modules_self_test(argv[2]) == 0u ? 0 : 1;
+    }
+    else
+    {
+        result = modules_command(argc, argv);
+    }
     return result;
 }
