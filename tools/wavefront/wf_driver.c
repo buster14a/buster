@@ -671,6 +671,115 @@ static bool wf_test_init_notes(void)
     return ok;
 }
 
+// The bytes that eng's micro-ops load and store through rbx, as bits from byte DISP on. False when one of them starts before
+// that byte or a second store takes a byte again.
+static bool wf_test_bytes_touched(int32_t disp, uint32_t* loaded, uint32_t* stored)
+{
+    bool ok = true;
+    *loaded = 0u;
+    *stored = 0u;
+    for (uint32_t i = 0u; i < eng.mop_count; i += 1u)
+    {
+        const uint64_t mop = eng.mops[i];
+        const uint32_t op = (uint32_t)mop & 63u;
+        const uint32_t log2 = (uint32_t)(mop >> 6) & 3u;
+        const bool raw = ((mop >> 20) & BUSTER_WF_MOP_FLAG_RAW) != 0u;
+        const bool loads = !raw && (op == WF_MOP_LOAD_DISP8U || op == WF_MOP_LOAD_DISP16U || op == WF_MOP_LOAD_DISP);
+        const bool stores = !raw && (op == WF_MOP_STORE_DISP8 || op == WF_MOP_STORE_DISP16 || op == WF_MOP_STORE_DISP);
+        if (loads || stores)
+        {
+            const uint32_t bytes = op == WF_MOP_LOAD_DISP8U || op == WF_MOP_STORE_DISP8 ? 1u : (op == WF_MOP_LOAD_DISP16U || op == WF_MOP_STORE_DISP16 ? 2u : 1u << log2);
+            const int32_t at = (int32_t)(uint32_t)(mop >> 32) - disp;
+            const uint32_t bits = at >= 0 && at < 16 ? ((1u << bytes) - 1u) << at : 0u;
+            ok = ok && bits != 0u && ((mop >> 12) & 15u) == WF_REG_RBX && (!stores || (*stored & bits) == 0u);
+            *loaded |= loads ? bits : 0u;
+            *stored |= stores ? bits : 0u;
+        }
+    }
+    return ok;
+}
+
+// Whether the type word TY is that of a field of WIDTH bits from bit OFF on whose access has BYTES bytes of the 1 << LOG2 that
+// its declared type has, whether it is no other field's, and whether what -O0 emits for the field takes the bytes that the
+// word says: all of them in a load and in a store, each stored once, and none beside them.
+static bool wf_test_bit_field(uint8_t* seen, uint32_t ty, uint32_t log2, uint32_t bytes, uint32_t off, uint32_t width)
+{
+    enum
+    {
+        DISP = 40,
+    };
+    const uint32_t own = (off + width + 7u) / 8u;
+    const uint32_t size = own > bytes ? own : bytes; // one that crosses its unit's end takes the byte behind it (#5558)
+    const uint32_t all = (1u << size) - 1u;
+    const uint32_t key = (((ty >> 8) & 4095u) << 3) | (ty & 7u);
+    const WfVal field = wf_val_pack(WF_REG_RBX, BUSTER_WF_VAL_LVAL, ty, DISP);
+    uint32_t loaded = 0u;
+    uint32_t stored = 0u;
+    bool ok = wf_ty_is_bitfield(ty) && wf_ty_bf_off(ty) == off && wf_ty_bf_width(ty) == width && wf_ty_bf_bytes(ty) == bytes && wf_ty_bf_size(ty) == size &&
+              wf_ty_bf_is_narrow(ty) == (bytes < 1u << log2) && wf_ty_strip_bitfield(ty) == (ty & 7u) && wf_ty_size_log2(ty) == log2 && seen[key] == 0u;
+    seen[key] = 1u;
+    eng.mop_count = 0u;
+    wf_emit_bitfield_load_cold(&eng, field, WF_REG_RAX);
+    ok = ok && wf_test_bytes_touched(DISP, &loaded, &stored) && loaded == all && stored == 0u;
+    eng.mop_count = 0u;
+    wf_emit_bitfield_store_cold(&eng, field, WF_REG_RAX);
+    ok = ok && wf_test_bytes_touched(DISP, &loaded, &stored) && stored == all && (loaded & ~all) == 0u;
+    if (size == bytes && bytes <= 4u && bytes != 3u) // as the assignment asks
+    {
+        eng.mop_count = 0u;
+        (void)wf_emit_bitfield_store_imm_cold(&eng, field, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 1), WF_REG_RAX);
+        ok = ok && wf_test_bytes_touched(DISP, &loaded, &stored) && stored == all && (loaded & ~all) == 0u;
+    }
+    eng.mop_count = 0u;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: a bit-field of %u bits from bit %u on in %u of %u bytes: word %#x, read as %u bits from %u on in %u, loads %#x, stores %#x\n", width,
+                off, bytes, 1u << log2, ty, wf_ty_bf_width(ty), wf_ty_bf_off(ty), wf_ty_bf_bytes(ty), loaded, stored);
+    }
+    return ok;
+}
+
+// #6255: every bit-field that a type word can hold: in its type's unit, across the end of that (#5558), and in fewer bytes
+// (#6006). wf_opt_b1_test's [bit-fields] suite does the same with the layout and the optimizer's code.
+static bool wf_test_bit_field_words(void)
+{
+    static uint8_t seen[1u << 15];
+    uint32_t count = 0u;
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    for (uint32_t k = 0u; k < 8u && ok; k += 1u)
+    {
+        const uint32_t log2 = k >> 1;
+        const uint32_t unit = 8u << log2;
+        const uint32_t base = wf_ty_scalar(log2, (k & 1u) != 0u);
+        for (uint32_t width = 1u; width <= unit; width += 1u)
+        {
+            for (uint32_t off = 0u; off < unit; off += 1u)
+            {
+                if (off + width <= unit || off < 8u)
+                {
+                    ok = wf_test_bit_field(seen, wf_ty_make_bitfield(base, off, width), log2, unit / 8u, off, width) && ok;
+                    count += 1u;
+                }
+                for (uint32_t bytes = 1u; bytes < unit / 8u; bytes += 1u)
+                {
+                    const bool one = (bytes & (bytes - 1u)) == 0u;
+                    if (one ? off + width <= bytes * 8u : off < 8u && (off + width + 7u) / 8u == bytes)
+                    {
+                        ok = wf_test_bit_field(seen, wf_ty_make_narrow_bitfield(base, bytes, off, width), log2, bytes, off, width) && ok;
+                        count += 1u;
+                    }
+                }
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("wf_test_bit_field_words: %u fields, each with a type word of its own and -O0's accesses inside what it says\n", count);
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 #if BUSTER_WF_ENABLE_TRACE
 // #6179: how many relocations a unit's static initializers look at to find one to replace. An array of `count` literals
 // that hold addresses, of known size or not, must look at a few a literal at most: a search of the unit's table for
@@ -2180,7 +2289,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_init_notes())
+                                            if (!wf_test_init_notes() || !wf_test_bit_field_words())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -5359,10 +5468,15 @@ int main(int argc, char** argv)
                                                                 eng.rec = &g_rec;
                                                             }
 
+                                                            WfBatchPlan batch_plan;
+                                                            const bool use_batch_plan = !done && in_count >= BUSTER_WF_BATCH_MIN_UNITS && !eng.pre_pool_off &&
+                                                                                        cli->include_count == 0u && out_path == NULL &&
+                                                                                        wf_batch_preread_cold(&eng, in_count, in_files, &batch_plan);
                                                             char obuf[1024];
-                                                            for (uint32_t fi = 0u; fi < in_count && !done; fi += 1u)
+                                                            for (uint32_t idx = 0u; idx < in_count && !done; idx += 1u)
                                                             {
-                                                                if (fi != 0u)
+                                                                const uint32_t fi = use_batch_plan ? batch_plan.order[idx] : idx;
+                                                                if (idx != 0u)
                                                                 {
                                                                     if (wf_pre_pool_active(&eng))
                                                                     {
@@ -5377,7 +5491,7 @@ int main(int argc, char** argv)
                                                                 {
                                                                     g_census.cur_unit_name = in_files[fi];
                                                                 }
-                                                                eng.batch_rem_plus1 = in_count - fi;
+                                                                eng.batch_rem_plus1 = in_count - idx;
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
                                                                 {
@@ -5400,7 +5514,10 @@ int main(int argc, char** argv)
                                                                 {
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }
-                                                                if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
+                                                                const bool built = use_batch_plan
+                                                                                       ? wf_batch_compile_unit_cold(&eng, &batch_plan, fi, in_files[fi])
+                                                                                       : wf_compile_unit_pooled(&eng, in_files[fi], false);
+                                                                if (!built ||
                                                                     (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)))

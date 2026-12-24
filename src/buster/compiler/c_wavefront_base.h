@@ -767,39 +767,79 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32
     return (base_ty & (7u | BUSTER_WF_TY_PUNSIGNED)) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
 }
 
-// A bit-field that packing places at a byte, with its bits in fewer bytes than its type's unit has: the record may end
-// with them, so an access covers those bytes alone (#6006). It is a pair of offset and width that no other field has:
-// the offset, at most 7, plus 56, and 65 less the width. Other pairs with an offset of 8 or more end inside a unit.
-static inline __attribute__((always_inline)) bool wf_ty_bf_is_short(uint32_t t)
+// A bit-field whose access covers fewer bytes than its type has, since the record may end with them (#6006) or another member
+// stand beside them (#6255). It is a pair of offset and width that no other field has: 65 less the width, and an offset of 8
+// or more that makes both together more than 64, where any other field's end inside a unit. The offset has the bytes, too:
+//
+//   1, 2 or 4      eight times as many, plus the field's first bit among them: 8 to 15, 16 to 31, 32 to 63
+//   3, 5, 6 or 7   56, plus the first bit, at most 7: they are the field's own bytes. A field of 4 bytes with such an offset
+//                  has too few bits to be taken for one, since it ends with the 32nd
+static inline __attribute__((always_inline)) bool wf_ty_bf_is_narrow(uint32_t t)
 {
     const uint32_t off = (t >> 8) & 63u;
-    return off >= 56u && off + ((t >> 14) & 63u) + 1u > 64u;
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
-{
-    const uint32_t off = (t >> 8) & 63u;
-    return wf_ty_bf_is_short(t) ? off - 56u : off;
+    return off >= 8u && off + ((t >> 14) & 63u) + 1u > 64u;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
 {
     const uint32_t width = ((t >> 14) & 63u) + 1u;
-    return wf_ty_bf_is_short(t) ? 65u - width : width;
+    return wf_ty_bf_is_narrow(t) ? 65u - width : width;
+}
+
+// What a narrow field's offset has besides the first bit: eight times its bytes, or 56.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_narrow_base(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return off + wf_ty_bf_width(t) > 64u ? 56u : 1u << (31u - (uint32_t)__builtin_clz(off));
+}
+
+// The field's first bit, counted from the byte that the member is stored at.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return wf_ty_bf_is_narrow(t) ? off - wf_ty_bf_narrow_base(t) : off;
+}
+
+// The type of a field of BIT_WIDTH bits from bit BIT_OFF on in BYTES bytes, fewer than BASE_TY has: 1, 2 or 4, or its own 3, 5,
+// 6 or 7.
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_narrow_bitfield(uint32_t base_ty, uint32_t bytes, uint32_t bit_off, uint32_t bit_width)
+{
+    return wf_ty_make_bitfield(base_ty, ((bytes & (bytes - 1u)) == 0u ? 8u * bytes : 56u) + bit_off, 65u - bit_width);
 }
 
 // The type of a field that packing places BIT_OFF bits, at most 7, into its first byte.
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_packed_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
 {
-    const bool is_short = ((bit_off + bit_width + 7u) >> 3) < (1u << (base_ty & 3u));
-    return is_short ? wf_ty_make_bitfield(base_ty, bit_off + 56u, 65u - bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
+    const uint32_t bytes = (bit_off + bit_width + 7u) >> 3;
+    return bytes < (1u << (base_ty & 3u)) ? wf_ty_make_narrow_bitfield(base_ty, bytes, bit_off, bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
 }
 
-// How many bytes an access of the field covers, one that crosses its unit's end (#5558) aside: its unit's, or a short
-// field's own, from 1 to 7.
+// How many bytes an access of the field covers, from 1 to 8, one that crosses its unit's end (#5558) aside.
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_bytes(uint32_t t)
 {
-    return wf_ty_bf_is_short(t) ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : 1u << (t & 3u);
+    uint32_t result = 1u << (t & 3u);
+    if (wf_ty_bf_is_narrow(t))
+    {
+        const uint32_t base = wf_ty_bf_narrow_base(t);
+        result = base == 56u ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : base >> 3;
+    }
+    return result;
+}
+
+// How many bytes from the one that the member is stored at on the field takes, from 1 to 9: its access's, with the byte behind
+// its unit that it may end in.
+static inline uint32_t wf_ty_bf_size(uint32_t t)
+{
+    const uint32_t bytes = wf_ty_bf_bytes(t);
+    const uint32_t own = (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3;
+    return own > bytes ? own : bytes;
+}
+
+// The first of the parts, of 4, 2 and 1 bytes, that LEFT bytes are cut into, and so on for the rest: 3 are 2 and 1, 7 are 4, 2
+// and 1.
+static inline uint32_t wf_bitfield_part_log2(uint32_t left)
+{
+    return left >= 4u ? 2u : (left >= 2u ? 1u : 0u);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
@@ -4855,6 +4895,10 @@ _Static_assert(offsetof(WfHdrReplayPool, rec_stack) <= BUSTER_WF_HUGE_PAGE, "WfH
 #define BUSTER_WF_PRE_SRC_BASE (UINT32_C(48) << 20)
 #define BUSTER_WF_PRE_MAX_BLOCK 8192u
 #define BUSTER_WF_PRE_SCAN_BYTES 32768u
+#define BUSTER_WF_BATCH_MIN_UNITS 256u
+#define BUSTER_WF_BATCH_MAX_UNITS 16384u
+#define BUSTER_WF_BATCH_SRC_CAP (UINT32_C(8) << 20)
+#define BUSTER_WF_BATCH_BUF_BYTES (UINT32_C(12) << 20)
 #define BUSTER_WF_PRE_SEEN 1u
 #define BUSTER_WF_PRE_READY 2u
 #define BUSTER_WF_PRE_REFUSED 3u

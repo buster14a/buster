@@ -33,7 +33,8 @@
 //   proved                  for every input
 //   proved to 3 turns       for every input that goes round each loop at most so often
 //   proved to fewer turns   the same, where the steps didn't suffice for 3
-//   wide                    proved, but our code also reads and writes back the rest of a bit-field's unit (#6255)
+//   wide                    proved, but our code also reads and writes back the rest of a bit-field's unit, which may only be
+//                           padding or fields of the same run (#6255). The tool doesn't look at which it is
 //   order                   there is no difference if calls, or calls and stores, leave alone what is read around them. C mostly
 //                           leaves open which of those comes first
 //   undefined               every path of clang's code ends in undefined behaviour
