@@ -116,14 +116,16 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
+// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
+// no load may leave the structure (#6257). The opt gate runs it through buster-wf-opt -O2, too. The check of its object below wants
+// each byte loaded once, as a volatile object's must be, and an _Atomic object of up to 8 bytes in one load.
 // record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
 // and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
-// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
-// no load may leave the structure (#6257). The opt gate runs it through buster-wf-opt -O2, too. The check of its object below wants
-// each byte loaded once, as a volatile object's must be, and an _Atomic object of up to 8 bytes in one load.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -463,6 +465,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
