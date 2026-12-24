@@ -671,9 +671,10 @@ static uint64_t foreign_corpus_relative(const DynamicTestImage* image, uint64_t*
 
 // The dynamic relocations' rows: the class and the name for each that names a symbol, and for each IRELATIVE one its
 // resolver's name (foreign_corpus_resolver_name) and whether it writes a GOT slot or a pointer in the image's data. The
-// slots of weak undefined names without a version are left out: mold has neither the names nor the slots' relocations.
+// slots of weak undefined names without a version are left out, and with `without_weak` every relocation to one: mold has
+// neither the names nor relocations to them, as the address of what isn't there is 0 without one.
 static ForeignCorpusRows foreign_corpus_relocations(const DynamicTestImage* image, const ForeignCorpusVersions* versions, const ForeignCorpusResolvers* own,
-                                                    const ForeignCorpusResolvers* other, uint64_t capacity, Arena* arena)
+                                                    const ForeignCorpusResolvers* other, bool without_weak, uint64_t capacity, Arena* arena)
 {
     const ForeignCorpusTable table = foreign_corpus_table(image, ".dynsym");
     ForeignCorpusRows result = foreign_corpus_rows(capacity, arena);
@@ -686,7 +687,7 @@ static ForeignCorpusRows foreign_corpus_relocations(const DynamicTestImage* imag
             const ForeignCorpusClass class = foreign_corpus_class(ELF64_R_TYPE(entries[i].r_info));
             const uint64_t symbol = ELF64_R_SYM(entries[i].r_info);
             bool hidden = false;
-            const bool weak = class == FOREIGN_CORPUS_CLASS_SLOT && symbol != 0 && symbol < table.count && table.symbols[symbol].st_shndx == SHN_UNDEF &&
+            const bool weak = (class == FOREIGN_CORPUS_CLASS_SLOT || without_weak) && symbol != 0 && symbol < table.count && table.symbols[symbol].st_shndx == SHN_UNDEF &&
                               ELF64_ST_BIND(table.symbols[symbol].st_info) == STB_WEAK && foreign_corpus_version(versions, symbol, &hidden).name[0] == 0;
             if (class == FOREIGN_CORPUS_CLASS_IRELATIVE)
             {
@@ -1292,13 +1293,15 @@ static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash
 // The COMDAT groups that several loaded files have, any of whose copies a linker may keep, and the names that these copies
 // refer to and the local ones that they define: the copies may refer to one function each in its way, by its name or by its
 // section, and only a reference by name may need a GOT slot; and a compiler gives a copy its own local parts
-// (f.isra.0, f.constprop.0) as it sees fit in that file.
+// (f.isra.0, f.constprop.0) as it sees fit in that file. And the local names in mergeable sections, whose pieces garbage
+// collection may drop one by one.
 typedef struct ForeignCorpusCopies ForeignCorpusCopies;
 struct ForeignCorpusCopies
 {
     ForeignCorpusHashes groups;
     ForeignCorpusHashes names;
     ForeignCorpusHashes locals;
+    ForeignCorpusHashes merged;
     bool naming;
     bool read;
 };
@@ -1352,6 +1355,10 @@ static void foreign_corpus_copies_file(void* context, String8 file, const char* 
         {
             foreign_corpus_hashes_add(&copies->locals, foreign_corpus_name_hash(foreign_corpus_object_name(&object, i)));
         }
+        else if (section != 0 && (object.sections[section].sh_flags & SHF_MERGE) != 0 && object.symbols[i].st_name != 0)
+        {
+            foreign_corpus_hashes_add(&copies->merged, foreign_corpus_name_hash(foreign_corpus_object_name(&object, i)));
+        }
     }
     free(members);
 }
@@ -1383,6 +1390,7 @@ static void foreign_corpus_read_copies(ForeignCorpusCopies* copies, const Foreig
     foreign_corpus_each_file(loaded, foreign_corpus_copies_file, copies);
     foreign_corpus_hashes_sort(&copies->names);
     foreign_corpus_hashes_sort(&copies->locals);
+    foreign_corpus_hashes_sort(&copies->merged);
     copies->read = true;
 }
 
@@ -1417,6 +1425,9 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_VERSION_NAME,
     FOREIGN_CORPUS_REASON_COPY_SLOT,
     FOREIGN_CORPUS_REASON_COPY_LOCAL,
+    FOREIGN_CORPUS_REASON_COPIED_SLOT,
+    FOREIGN_CORPUS_REASON_MERGED_LOCAL,
+    FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1446,6 +1457,9 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] = "a reference to a vague-linkage definition is bound locally, where the reference linker keeps it symbolic",
     [FOREIGN_CORPUS_REASON_COPY_SLOT] = "a GOT slot is only for a reference in a COMDAT group that several files have, of which each linker keeps another's",
     [FOREIGN_CORPUS_REASON_COPY_LOCAL] = "a local symbol is of a COMDAT group that several files have, of which each linker keeps another's copy",
+    [FOREIGN_CORPUS_REASON_COPIED_SLOT] = "a GOT slot for a library's data that the output copies is bound by name, where link-foreign's code reaches the copy itself",
+    [FOREIGN_CORPUS_REASON_MERGED_LOCAL] = "a local symbol in a mergeable section is left out where garbage collection drops its piece, whose name link-foreign keeps",
+    [FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL] = "an absolute local symbol, such as an assembler's constant, is kept, which link-foreign leaves out",
     [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
@@ -1543,7 +1557,7 @@ static ForeignCorpusReason foreign_corpus_pair_reason(const ForeignCorpusContext
     const bool bound_name = strncmp(ours->name, "__start_", 8) == 0 || strncmp(ours->name, "__stop_", 7) == 0;
     const bool ifunc = ours->type == STT_GNU_IFUNC && theirs->type == STT_FUNC;
     const bool localized = context->mold && ours->binding != STB_LOCAL && theirs->binding == STB_LOCAL;
-    if (ours->binding == STB_LOCAL && ours->visibility == STV_HIDDEN && theirs->visibility == STV_DEFAULT && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_VISIBILITY))
+    if (ours->binding == STB_LOCAL && (ours->visibility == STV_HIDDEN || ours->visibility == STV_INTERNAL) && theirs->visibility == STV_DEFAULT && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_VISIBILITY))
     {
         result = FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY;
     }
@@ -1618,7 +1632,14 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
         if (result == FOREIGN_CORPUS_REASON_NONE && row->binding == STB_LOCAL && row->place == FOREIGN_CORPUS_DEFINED)
         {
             const ForeignCorpusHashes* locals = &foreign_corpus_copies(context)->locals;
-            result = foreign_corpus_is_among(locals->values, locals->count, name) ? FOREIGN_CORPUS_REASON_COPY_LOCAL : result;
+            const ForeignCorpusHashes* merged = &context->copies.merged;
+            result = foreign_corpus_is_among(locals->values, locals->count, name)         ? FOREIGN_CORPUS_REASON_COPY_LOCAL :
+                     ours && foreign_corpus_is_among(merged->values, merged->count, name) ? FOREIGN_CORPUS_REASON_MERGED_LOCAL :
+                                                                                              result;
+        }
+        else if (result == FOREIGN_CORPUS_REASON_NONE && !ours && row->binding == STB_LOCAL && row->type == STT_NOTYPE && row->place == FOREIGN_CORPUS_ABSOLUTE)
+        {
+            result = FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL;
         }
     }
     else if (category == FOREIGN_CORPUS_VERSIONS && ours && strcmp(row->name, row->version) == 0 && foreign_corpus_defines_version(&context->versions, row->name))
@@ -1637,6 +1658,7 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
                  absolute && foreign_corpus_is_among(context->copied, context->copied_count, name) ? FOREIGN_CORPUS_REASON_SYMBOLIC_COPY :
                  ours && slot && context->lld && definition != 0 && !replaceable                   ? FOREIGN_CORPUS_REASON_RELAXED_SLOT :
                  !ours && slot && both                                                             ? FOREIGN_CORPUS_REASON_SECOND_SLOT :
+                 !ours && slot && foreign_corpus_is_among(context->copied, context->copied_count, name) ? FOREIGN_CORPUS_REASON_COPIED_SLOT :
                                                                                                      FOREIGN_CORPUS_REASON_NONE;
         if (result == FOREIGN_CORPUS_REASON_NONE && slot && !both)
         {
@@ -1773,8 +1795,8 @@ static uint32_t foreign_corpus_judge(ForeignCorpusContext* context, Arena* arena
         uint64_t their_entries = 0;
         context->relative = foreign_corpus_relative(ours, &our_entries);
         const uint64_t their_relative = foreign_corpus_relative(theirs, &their_entries);
-        ForeignCorpusRows our_rows = foreign_corpus_relocations(ours, &context->versions, &our_resolvers, &their_resolvers, our_entries, arena);
-        ForeignCorpusRows their_rows = foreign_corpus_relocations(theirs, &their_versions, &their_resolvers, &our_resolvers, their_entries, arena);
+        ForeignCorpusRows our_rows = foreign_corpus_relocations(ours, &context->versions, &our_resolvers, &their_resolvers, context->mold, our_entries, arena);
+        ForeignCorpusRows their_rows = foreign_corpus_relocations(theirs, &their_versions, &their_resolvers, &our_resolvers, context->mold, their_entries, arena);
         // mold writes a pointer to an IFUNC outside the GOT with an IRELATIVE relocation of its own, where link-foreign
         // relocates it relative to the IFUNC's stub: each of mold's such rows is one of link-foreign's stub pointers, one
         // for one, and any either side has over is a row it has alone.
@@ -2025,6 +2047,7 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
         free(context.copies.groups.values);
         free(context.copies.names.values);
         free(context.copies.locals.values);
+        free(context.copies.merged.values);
     }
     arena_pop_to(arena, mark);
 }

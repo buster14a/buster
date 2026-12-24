@@ -35,7 +35,8 @@
 //
 // With --suite DIR [LINK...] the corpus is mold's benchmark suite, or another folder like it: each folder LINK in DIR, or
 // each one named, has a response file `rsp` that a linker started there replays. The output of the buster-ld beside this
-// executable must be the same on 1, 3 and all lanes, and stand the comparison and the contents check. The outputs are of any size, so they go to a disk:
+// executable must be the same on 1, 3 and all lanes, and stand the comparison with lld's and the contents check, which
+// the other linkers' outputs get too. The outputs are of any size, so they go to a disk:
 // a --directory in memory is refused.
 //
 // The corpus: two original programs always (C, of three translation units, an archive of two members it needs and one
@@ -1136,13 +1137,57 @@ static void foreign_corpus_print_errors(const char* log, Arena* arena)
     arena_pop_to(arena, mark);
 }
 
+// Writes `folder`'s response file without its -s and --strip-all to `path`: whether it had one. A stripped output has no
+// symbols to compare.
+static bool foreign_corpus_unstripped(const char* folder, const char* path, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    char response[PATH_MAX + 8];
+    snprintf(response, sizeof(response), "%s/rsp", folder);
+    const String8 text = foreign_test_read(arena, response);
+    char* kept = arena_push(arena, text.length + 1, 1);
+    uint64_t length = 0;
+    bool result = false;
+    for (uint64_t at = 0; kept != 0 && at < text.length;)
+    {
+        const char* end = memchr(text.pointer + at, '\n', text.length - at);
+        const uint64_t line = end != 0 ? (uint64_t)(end - (text.pointer + at)) : text.length - at;
+        const bool strips = (line == 2 && memcmp(text.pointer + at, "-s", 2) == 0) || (line == 11 && memcmp(text.pointer + at, "--strip-all", 11) == 0);
+        result = result || strips;
+        if (!strips)
+        {
+            const uint64_t taken = line + (end != 0 ? 1 : 0);
+            memcpy(kept + length, text.pointer + at, taken);
+            length += taken;
+        }
+        at += line + 1;
+    }
+    result = result && foreign_test_write(path, kept, length);
+    arena_pop_to(arena, mark);
+    return result;
+}
+
+// Whether two outputs have the same code: the bytes of their .text sections, at one address.
+static bool foreign_corpus_same_code(const DynamicTestImage* a, const DynamicTestImage* b)
+{
+    const Elf64_Shdr* left = a->valid ? dynamic_test_section(a, ".text") : 0;
+    const Elf64_Shdr* right = b->valid ? dynamic_test_section(b, ".text") : 0;
+    return left != 0 && right != 0 && left->sh_addr == right->sh_addr && left->sh_size == right->sh_size &&
+           memcmp(dynamic_test_bytes(a, left), dynamic_test_bytes(b, right), left->sh_size) == 0;
+}
+
 // One link of a suite: `folder` with its response file, by link-foreign on 1, 3 and all lanes and by each reference
-// linker, into `base`.
+// linker, into `base`. One that strips its output is linked once more without that, and those outputs are compared.
 static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder, const char* name, const char* base, bool keep)
 {
-    static const char* const lanes[] = { "--lanes=1", "--lanes=3", 0 };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3", 0, "--lanes=1" };
     Arena* arena = corpus->arena;
     const uint64_t mark = arena->length;
+    char unstripped[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    char response[BUSTER_FOREIGN_TEST_PATH_BYTES + 72];
+    snprintf(unstripped, sizeof(unstripped), "%s/%s.rsp", base, name);
+    const bool stripped = foreign_corpus_unstripped(folder, unstripped, arena);
+    snprintf(response, sizeof(response), "@%s", stripped ? unstripped : "rsp");
     // buster-ld, which reads response files, beside this executable.
     char linker[PATH_MAX + 16];
     const ssize_t length = readlink("/proc/self/exe", linker, PATH_MAX);
@@ -1154,25 +1199,30 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
     String8 ours = { 0 };
     ForeignCorpusLoaded our_files = { 0 };
     snprintf(ours_path, sizeof(ours_path), "%s/%s.buster", base, name);
-    for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(lanes) && (l == 0 || ours.length != 0); l += 1)
+    for (uint32_t l = 0; l < (stripped ? 4u : 3u) && (l == 0 || ours.length != 0); l += 1)
     {
+        const bool whole = l == 3;
         char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 80];
         snprintf(output, sizeof(output), "%s%s", ours_path, l == 0 ? "" : ".again");
         snprintf(log, sizeof(log), "%s.link", output);
         char* arguments[] = {
-            linker, (char*)"@rsp", (char*)"--trace", (char*)"-o", output, (char*)lanes[l], 0,
+            linker, whole ? response : (char*)"@rsp", (char*)"--trace", (char*)"-o", output, (char*)lanes[l], 0,
         };
         const bool linked = foreign_corpus_link_in(folder, arguments, log);
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
-        snprintf(what, sizeof(what), "%s, linked by buster, %s", name, lanes[l] != 0 ? lanes[l] : "on all lanes");
+        snprintf(what, sizeof(what), "%s, linked by buster, %s", name, whole ? "without -s" : lanes[l] != 0 ? lanes[l] : "on all lanes");
         foreign_test_expect(&corpus->tally, linked, "link the suite's program", what);
         const String8 file = linked ? foreign_corpus_map(output) : (String8){ 0 };
         if (!linked)
         {
             foreign_corpus_print_errors(log, arena);
         }
-        else if (l == 0)
+        else if (l == 0 || whole)
         {
+            const DynamicTestImage before = foreign_corpus_image(ours);
+            const DynamicTestImage after = foreign_corpus_image(file);
+            foreign_test_expect(&corpus->tally, !whole || foreign_corpus_same_code(&before, &after), "-s changes no code", what);
+            foreign_corpus_unmap(ours);
             char trace[BUSTER_FOREIGN_TEST_PATH_BYTES + 112];
             snprintf(trace, sizeof(trace), "%s.out", log);
             ours = file;
@@ -1197,7 +1247,7 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
         snprintf(output, sizeof(output), "%s/%s.%s", base, name, corpus->linkers[l]);
         snprintf(log, sizeof(log), "%s.link", output);
         char* arguments[] = {
-            corpus->linkers[l] != 0 ? (char*)corpus->linkers[l] : 0, (char*)"@rsp", (char*)"--trace", (char*)"-o", output, 0,
+            (char*)corpus->linkers[l], response, (char*)"--trace", (char*)"-o", output, 0,
         };
         const bool linked = foreign_corpus_link_in(folder, arguments, log);
         // A reference that can't link it is no fault of link-foreign's, but then nothing was compared with it.
@@ -1209,7 +1259,12 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
             const String8 file = foreign_corpus_map(output);
             const ForeignCorpusLoaded files = foreign_corpus_loaded(trace, folder, arena);
             const DynamicTestImage theirs = foreign_corpus_image(file);
-            foreign_corpus_compare(corpus, &image, &our_files, file, &files, corpus->linkers[l], name);
+            // Each linker's garbage collection keeps what it takes for reachable, and mold's differs from lld's: lld's output
+            // is the one that is compared symbol by symbol, and every one's contents are checked.
+            if (strstr(corpus->linkers[l], "lld") != 0)
+            {
+                foreign_corpus_compare(corpus, &image, &our_files, file, &files, corpus->linkers[l], name);
+            }
             if (theirs.valid)
             {
                 foreign_corpus_expect_contents(corpus, &theirs, strstr(corpus->linkers[l], "mold") != 0 ? &our_files : &files, corpus->linkers[l], name);
@@ -1229,6 +1284,8 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
     if (!keep)
     {
         unlink(ours_path);
+        snprintf(log, sizeof(log), "%s.again", ours_path);
+        unlink(log);
     }
     arena_pop_to(arena, mark);
 }
@@ -1282,7 +1339,7 @@ static void foreign_corpus_own_suite(ForeignCorpus* corpus)
     if (ready)
     {
         ready = mkdir(suite, 0755) == 0 && mkdir(folder, 0755) == 0 && symlink(target, path) == 0;
-        int used = snprintf(text, sizeof(text), "-pie\n-dynamic-linker\n/lib64/ld-linux-x86-64.so.2\n-o\nout\n--hash-style=gnu\n--eh-frame-hdr\n");
+        int used = snprintf(text, sizeof(text), "-pie\n-dynamic-linker\n/lib64/ld-linux-x86-64.so.2\n-s\n-o\nout\n--hash-style=gnu\n--eh-frame-hdr\n");
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
             if (i == RUNTIME_OBJECT_END)
