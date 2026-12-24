@@ -950,9 +950,15 @@ static bool check_declarations(const CheckContext* context, const CheckFixture* 
 static CheckResult check_fixture(const CheckContext* context, uint32_t item, FILE* report)
 {
     const CheckFixture* const fixture = &check_fixture_list[item];
-    const CheckArgs none = { 0 };
+    char first[1100];
+    char second[1100];
+    (void)snprintf(first, sizeof(first), "-I%s/include-first", context->directory);
+    (void)snprintf(second, sizeof(second), "-I%s/include-second", context->directory);
+    CheckArgs includes = { 0 };
+    check_arg(&includes, first);
+    check_arg(&includes, second);
     uint32_t count = 0u;
-    CheckResult result = check_unit(context->cxx, context->clang, fixture->path, &none, fixture->dialect, false, report, &count);
+    CheckResult result = check_unit(context->cxx, context->clang, fixture->path, &includes, fixture->dialect, false, report, &count);
     result = check_declarations(context, fixture, report) ? result : CHECK_DIFFERENT;
     const bool refused = strstr(fixture->path, "/refused-") != NULL;
     if (refused && result == CHECK_EQUAL)
@@ -969,6 +975,7 @@ static int check_by_path(const void* a, const void* b)
 
 // Every .cpp file of the directory, in the dialects that its first line names behind `// std:`: its tokens, and when its name
 // starts with `decls-` its declarations. Both compilers have to refuse the ones whose names start with `refused-`.
+// Both search the directory's include-first and include-second, in this order.
 static int check_fixtures(const CheckContext* context)
 {
     uint32_t count = 0u;
