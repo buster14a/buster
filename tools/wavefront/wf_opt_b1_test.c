@@ -99,9 +99,97 @@ static void b1_t3_unit(const WfOptModule* mod, const char* unit)
 }
 
 
+// For b1_run_inlined_constants: what changes a callee's finished rows before its caller takes them.
+typedef struct B1Widen B1Widen;
+struct B1Widen
+{
+    WfB1ModuleCtx* mc;
+    uint32_t turns; // how many callees came so far
+    bool changes;   // or it leaves them as they are, for a control
+    bool changed;
+};
+static B1Widen* b1_widen; // NULL but for that test's units
+
+// Called before a callee is lowered. When the second one's turn comes, the first has its rows: six constants of 16 bytes, K's words 10 * K + 1
+// and + 2. They become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the words go on in the others.
+static void b1_widen_constants(void* data, uint32_t fi)
+{
+    static const uint8_t types[6] = { WF_IR_TY_V512, WF_IR_TY_V512, WF_IR_TY_V256, WF_IR_TY_V256, WF_IR_TY_V512, WF_IR_TY_V128 };
+    static const uint8_t pieces[6] = { 4u, 2u, 2u, 1u, 1u, 1u };
+    enum
+    {
+        ALL = 11,
+    };
+    B1Widen* const w = (B1Widen*)data;
+    WfInline* const inl = &w->mc->inl;
+    WfInlFn* f = NULL;
+    BUSTER_UNUSED(fi);
+    w->turns += 1u;
+    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->changes && w->turns == 2u; k += 1u)
+    {
+        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
+    }
+    WfOptConst128* const pool = f != NULL ? (WfOptConst128*)wf_opt_ir_arena_alloc(&w->mc->mod->arena, ALL * sizeof(WfOptConst128), 64u) : NULL;
+    if (pool != NULL)
+    {
+        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
+        const WfOptConst128* const was = g->const_pool;
+        uint32_t at = 0u;
+        for (uint32_t i = 0u; i < g->inst_count; i += 1u)
+        {
+            const uint32_t k = g->insts[i].op == WF_IR_OP_FCONST ? (uint32_t)(was[wf_ir_aux_lo(g->aux[i].imm_u64)].lo / 10u) : 6u;
+            if (k < 6u && at + pieces[k] <= ALL)
+            {
+                g->insts[i].ty = types[k];
+                g->aux[i].imm_u64 = wf_ir_aux_pack(at, types[k] == WF_IR_TY_V128 ? 0u : pieces[k]);
+                for (uint32_t p = 0u; p < pieces[k]; p += 1u)
+                {
+                    pool[at + p] = (WfOptConst128){ .lo = 10u * k + 2u * p + 1u, .hi = 10u * k + 2u * p + 2u };
+                }
+                at += pieces[k];
+            }
+        }
+        g->const_pool = pool;
+        g->const_pool_count = at;
+        f->list_count = 0u; // from which their vectors would be made again
+        w->changed = at == ALL;
+    }
+}
+
+// wf_b1_sink_build_unit_ex with b1_widen_constants for a check.
+static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
+{
+    WfB1ModuleCtx mc;
+    bool ok = false;
+    if (eng->opt != NULL && wf_b1_mod_ctx_init(&mc, eng, mod, ssa))
+    {
+        mc.log_refusals = b1_log_refusals;
+        b1_widen->mc = &mc;
+        if (wf_b1_import_unit_globals(&mc) && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+        {
+            for (uint32_t fi = 0u; fi < eng->opt->store.fn_count; fi += 1u)
+            {
+                if ((eng->opt->store.fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
+                {
+                    wf_b1_enqueue_fn_desc(&mc, fi);
+                }
+            }
+            while (mc.fn_work_head < mc.fn_work_tail)
+            {
+                const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                wf_inl_prepare(&mc, fi, b1_widen_constants, b1_widen);
+            }
+            ok = true;
+        }
+        *out_stats = mc.stats;
+        wf_b1_mod_ctx_destroy(&mc);
+    }
+    return ok;
+}
+
 static bool b1_build_unit(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
 {
-    return wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
+    return b1_widen != NULL ? b1_build_widened(eng, mod, ssa, out_stats) : wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
 }
 
 static bool b1_read_whole_file(const char* path, char** out_buf, size_t* out_len)
@@ -1857,6 +1945,91 @@ static bool b1_run_function_features(void)
     return ok;
 }
 
+// Suite 1h: constants of 32 and 64 bytes go along with the body that has them, all their pieces and whether these repeat (#6125). No C
+// source makes such a constant yet, so the callee's rows get them once they are finished. `main` says how many of 64 words are wrong. The
+// same unit without the change has to say 22: only the first two words of each constant are there then.
+static bool b1_run_inlined_constants(void)
+{
+    static const char* const src =
+        "#define AI inline __attribute__((always_inline))\n"
+        "typedef unsigned long long W __attribute__((vector_size(16)));\n"
+        "unsigned long long out[64] __attribute__((aligned(64)));\n"
+        "AI void put(unsigned long long* p)\n"
+        "{\n"
+        "    *(W*)(p + 0) = (W){ 1, 2 };\n"
+        "    *(W*)(p + 8) = (W){ 11, 12 };\n"
+        "    *(W*)(p + 16) = (W){ 21, 22 };\n"
+        "    *(W*)(p + 24) = (W){ 31, 32 };\n"
+        "    *(W*)(p + 32) = (W){ 41, 42 };\n"
+        "    *(W*)(p + 40) = (W){ 51, 52 };\n"
+        "}\n"
+        "AI void after(void) {}\n"
+        "int main(void)\n"
+        "{\n"
+        "    static const unsigned long long want[64] = { 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 11, 12, 13, 14, 21, 22, 23, 24, 0, 0, 0, 0,\n"
+        "        31, 32, 31, 32, 0, 0, 0, 0, 41, 42, 41, 42, 41, 42, 41, 42, 51, 52 };\n"
+        "    int wrong = 0;\n"
+        "    put(out);\n"
+        "    after();\n"
+        "    for (int i = 0; i < 64; i += 1) wrong += out[i] != want[i];\n"
+        "    return wrong;\n"
+        "}\n";
+    static const int32_t exits[2] = { 0, 22 };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [inlined_constants]: allocation failed\n");
+    }
+    else
+    {
+        const bool runs_b2 = b1_run_b2;
+        ok = true;
+        b1_arch = WF_OPT_ARCH_V4;
+        b1_run_b2 = true;
+        for (uint32_t control = 0u; control < 2u && ok; control += 1u)
+        {
+            B1Widen w = { .changes = control == 0u };
+            WfB1Stats st;
+            uint32_t entry = 0u;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            b1_widen = &w;
+            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == w.changes && b1_find_func_by_name(&mod, "main", &entry);
+            b1_widen = NULL;
+            const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
+            // Without a call left in it, `main` has taken both bodies.
+            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
+            {
+                WfOptInterpResult r;
+                ok = b1_run_interp_main(&mod, "inlined_constants", &r) && r.exit_code == exits[control];
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [inlined_constants]: %d of 64 words are wrong, and should be %d%s: %s\n", r.exit_code, exits[control], control != 0u ? " without the change" : "", r.msg);
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [inlined_constants]: %s\n", v.ok ? "a body stays a call" : v.msg);
+                ok = false;
+            }
+        }
+        b1_run_b2 = runs_b2;
+        b1_arch = WF_OPT_ARCH_X86_64;
+        if (ok)
+        {
+            printf("[inlined_constants] PASS (six constants of 16, 32 and 64 bytes with 1, 2 and 4 pieces are the callee's, in the IR and as B2's machine operations)\n");
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
 // alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
 static bool b1_run_label_diff_refusal(void)
@@ -2833,6 +3006,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_inlined_goto())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_inlined_constants())
         {
             all_ok = false;
         }

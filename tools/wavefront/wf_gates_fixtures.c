@@ -133,7 +133,7 @@ static void wf_fx_split(WfFx* fx, const char* what, WfFxWork* work, const void* 
     fflush(stdout);
     for (uint32_t w = 0u; w < workers; w += 1u)
     {
-        pids[w] = fork();
+        pids[w] = wf_fork_worker();
         if (pids[w] == 0)
         {
             WfFx own = *fx;

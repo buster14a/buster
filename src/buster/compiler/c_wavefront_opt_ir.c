@@ -258,22 +258,60 @@ static const char* const wf_ir_x86_names[WF_X86_COUNT] = {
 };
 
 static const char* const wf_ir_vec_names[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = text,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = text,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
 
 static const uint8_t wf_ir_vec_shapes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = WF_VEC_SHAPE_##shape,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = WF_VEC_SHAPE_##shape,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
 
 static const uint8_t wf_ir_vec_lanes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = lane,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = lane,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
+
+static const uint32_t wf_ir_vec_sse[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = sse,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+// Whether operation WHAT has one operand, so that it is vec.un's.
+static inline bool wf_ir_vec_is_unary(uint32_t what)
+{
+    const uint32_t unary = (1u << WF_VEC_SHAPE_FROM) | (1u << WF_VEC_SHAPE_TO) | (1u << WF_VEC_SHAPE_SHUFFLE) | (1u << WF_VEC_SHAPE_MASK) |
+                           (1u << WF_VEC_SHAPE_SHIFT_BY) | (1u << WF_VEC_SHAPE_SPLAT) | (1u << WF_VEC_SHAPE_HALF);
+    return what < WF_VEC_COUNT && ((unary >> wf_ir_vec_shapes[what]) & 1u) != 0u;
+}
+
+// Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
+static inline bool wf_ir_vec_ties(uint32_t what, uint32_t width)
+{
+    return what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what);
+}
+
+// The largest immediate of operation WHAT: 0 for an instruction that has none.
+static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
+{
+    uint32_t last = what < WF_VEC_COUNT && wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY ? 255u : 0u;
+    switch (what)
+    {
+        case WF_VEC_PSHUFD:
+        case WF_VEC_SHUFPS:
+        case WF_VEC_PALIGNR: last = 255u; break;
+        case WF_VEC_CMPPS:
+        case WF_VEC_CMPPD: last = 7u; break;
+        case WF_VEC_SHA1RNDS4: last = 3u; break;
+        case WF_VEC_HALF: last = 1u; break;
+        default: break;
+    }
+    return last;
+}
 
 static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(traits),

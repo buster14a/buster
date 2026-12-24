@@ -2003,6 +2003,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.wrap_count = driver->wrap_count;
         driver->no_inputs = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count == 0;
         valid = failure.error == FOREIGN_ERROR_NONE && !driver->no_inputs && driver->entry.length <= UINT32_MAX;
+        // Only a script's layout is written as ELF32 (ExecutableOptions.elf32): the fixed one would put 32-bit code in an
+        // ELF64 file, which runs it in 64-bit mode (#6016). After the inputs, so that `-m elf_i386 -V` alone still answers.
+        if (valid && driver->elf32 && driver->script == NULL)
+        {
+            fprintf(stderr, "link-foreign: -m elf_i386 is taken only with a linker script that lays out the output (-T): the default layout is written as ELF64 alone\n");
+            valid = false;
+        }
         driver->command.elf32 = driver->elf32;
         if (valid && driver->refuse_shlib_undefined)
         {
@@ -2237,6 +2244,14 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
         reported = true;
     }
+    // -r's refusal of an SHF_EXCLUDE section (#5909), naming the input and the section.
+    else if (result.error == FOREIGN_LINK_ERROR_EXCLUDED && result.object != 0 && result.object < foreign->object_count)
+    {
+        const String8 path = foreign->inputs[foreign->objects[result.object].input].path;
+        fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is SHF_EXCLUDE, which -r doesn't write\n", (int)result.place_section.length,
+                result.place_section.pointer, (int)path.length, path.pointer);
+        reported = true;
+    }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
     else if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
     {
@@ -2303,6 +2318,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 "a relocation against a symbol in a discarded section",
                 "an input that requires an executable stack, but -z execstack is not specified",
                 "a --defsym whose symbol has no place",
+                "an SHF_EXCLUDE section, which -r doesn't write",
             };
             // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
             const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "

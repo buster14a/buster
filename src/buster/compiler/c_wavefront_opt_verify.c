@@ -10,6 +10,7 @@
 #pragma once
 
 #include <buster/compiler/c_wavefront_opt_ir.c>
+#include <buster/compiler/c_wavefront_opt_vec.h>
 
 static void wf_verify_fail(WfOptVerifyResult* res, uint8_t err, uint32_t fi, uint32_t bb, uint32_t iid, const char* msg)
 {
@@ -109,7 +110,7 @@ static bool wf_verify_result_type_ok(uint8_t rule, uint8_t ty)
                   ty == WF_IR_TY_PTR);
             break;
         case WF_IR_RT_BITS: ok = wf_ir_type_bits(ty) != 0u; break;
-        case WF_IR_RT_FCONST: ok = wf_ir_type_is_fp(ty) || ty == WF_IR_TY_V128; break;
+        case WF_IR_RT_FCONST: ok = wf_ir_type_is_fp(ty) || wf_ir_type_is_vec(ty); break;
         default: ok = false; break;
     }
     return ok;
@@ -163,19 +164,41 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
 {
     const uint32_t what = wf_ir_vec_what(word);
     const uint32_t imm = wf_ir_vec_imm(word);
-    const bool in_op = what < WF_VEC_COUNT && (what <= WF_VEC_LAST_UN) == (op == WF_IR_OP_VEC_UN);
+    const bool in_op = what < WF_VEC_COUNT && wf_ir_vec_is_unary(what) == (op == WF_IR_OP_VEC_UN);
     const uint8_t shape = in_op ? wf_ir_vec_shapes[what] : 0u;
-    const bool leaves = shape == WF_VEC_SHAPE_TO || shape == WF_VEC_SHAPE_MASK;
-    const uint8_t vector = leaves ? from : ty;
+    const uint32_t lane = in_op ? wf_ir_vec_lanes[what] : 0u;
+    const bool vector = ty == WF_IR_TY_V128 || (wf_ir_type_is_vec(ty) && in_op && wf_vi_of_vec[what] != WF_VI_NONE);
     const uint8_t scalar = shape == WF_VEC_SHAPE_TO ? ty : from;
-    const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP;
-    bool typed = from == WF_IR_TY_V128;
-    if (shape == WF_VEC_SHAPE_FROM || shape == WF_VEC_SHAPE_TO)
+    const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP || what == WF_VEC_SPLATSS || what == WF_VEC_SPLATSD;
+    const bool number = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
+    const bool element = wf_ir_type_bytes(scalar) == lane && (fp ? number : wf_ir_type_is_int(scalar) && scalar != WF_IR_TY_I1);
+    bool typed = vector && from == ty;
+    switch ((enum WfOptVecShape)shape)
     {
-        typed = fp ? scalar == WF_IR_TY_F32 || scalar == WF_IR_TY_F64 : scalar == WF_IR_TY_I32 || scalar == WF_IR_TY_I64;
+        case WF_VEC_SHAPE_FROM: typed = number && ty == WF_IR_TY_V128; break;
+        case WF_VEC_SHAPE_TO: typed = number && from == WF_IR_TY_V128; break;
+        case WF_VEC_SHAPE_MASK: typed = ty == WF_IR_TY_I32 && from == WF_IR_TY_V128; break;
+        case WF_VEC_SHAPE_SPLAT: typed = vector && element; break;
+        case WF_VEC_SHAPE_HALF: typed = (ty == WF_IR_TY_V128 && from == WF_IR_TY_V256) || (ty == WF_IR_TY_V256 && from == WF_IR_TY_V512); break;
+        case WF_VEC_SHAPE_SHUFFLE:
+        case WF_VEC_SHAPE_BITS:
+        case WF_VEC_SHAPE_LANES:
+        case WF_VEC_SHAPE_PICK:
+        case WF_VEC_SHAPE_SHIFT:
+        case WF_VEC_SHAPE_TABLE:
+        case WF_VEC_SHAPE_WHOLE:
+        case WF_VEC_SHAPE_SHIFT_BY: break;
     }
-    typed = shape == WF_VEC_SHAPE_MASK ? ty == WF_IR_TY_I32 : typed;
-    return in_op && typed && vector == WF_IR_TY_V128 && imm <= wf_ir_vec_last_imm(what);
+    return in_op && typed && imm <= wf_ir_vec_last_imm(what);
+}
+
+// Whether a target with the features ISA has the operation of WORD on a result of type TY. A baseline one is always there, and the few
+// others on 16 bytes are the source's business.
+static bool wf_verify_vec_target(uint32_t word, uint8_t ty, uint64_t isa)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t width = wf_ir_type_bytes(ty);
+    return (width <= 16u && wf_ir_vec_sse[what] != 0u) || wf_vi_has_vec(what, width, isa);
 }
 
 static inline uint8_t wf_verify_val_ty(const WfOptFunc* fn, uint32_t vid)
@@ -593,9 +616,17 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             case WF_IR_OP_FCONST:
-                if (res->ok && wf_ir_fconst_is_pooled(ty) && wf_ir_aux_lo(aux->imm_u64) >= fn->const_pool_count)
+                if (res->ok && wf_ir_fconst_is_pooled(ty))
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "const pool index out of range");
+                    const uint32_t pieces = wf_ir_fconst_pieces(ty, aux->imm_u64);
+                    if ((pieces != 1u && pieces != 2u && pieces != 4u) || 16u * pieces > wf_ir_type_bytes(ty))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "a constant of so many pieces");
+                    }
+                    else if ((uint64_t)wf_ir_aux_lo(aux->imm_u64) + pieces > fn->const_pool_count)
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "const pool index out of range");
+                    }
                 }
                 break;
             case WF_IR_OP_SYMADDR:
@@ -798,6 +829,10 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_ir_aux_lo(aux->imm_u64)))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector operation on these types");
+                }
+                else if (res->ok && !wf_verify_vec_target(wf_ir_aux_lo(aux->imm_u64), ty, fn->isa))
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector operation that the target lacks");
                 }
                 break;
             case WF_IR_OP_VEXTRACT_LANE:
