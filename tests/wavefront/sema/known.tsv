@@ -11,7 +11,6 @@
 #5564	T1	varies	(void)(r - r);	accepted	body
 #5564	T1	varies	r++;	accepted	body
 #5564	T1	varies	(void)r[0];	accepted	body
-#5564	T1	varies	struct M; struct M *a = 0; (void)(a + 1);	accepted	body
 #5564	T1	names	void g(void) { int f(void); f(1); }	accepted	file
 #6148	T1	type	int @	condition	4	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
 #6148	T1	type	unsigned @	condition	4	int @	long @	long long @	char @	signed char @	_Bool @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
@@ -511,10 +510,7 @@
 #5564	T4	visible	x[] then x[]	accepted	both-at-file	in-the-block	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
 #5564	T4	when	int a[], then a[3]	accepted	after	after-a-held-back-one
 #5564	T4	when	int (*r)[], then (*r)[3]	accepted	after	after-a-held-back-one
-#6154	T4	visible	x[] then x[3]	0	both-at-file
-#6154	T4	visible	x[3] then x[]	0	in-the-block
 #6154	T4	visible	x[3] then x[]	1	at-file-block-first
-#6154	T4	when	int a[], then a[3]	0	before
 #6154	T4	when	int (*r)[], then (*r)[3]	4	before
 #6154	T4	when	int (*q)(), then (*q)(int)	8	before
 //

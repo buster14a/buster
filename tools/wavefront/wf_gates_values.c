@@ -164,6 +164,8 @@ struct WfVlUnit
 // enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
 // own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
 // enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
+// late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
+// size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
 // (#5602).
 // expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
@@ -532,6 +534,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_walk", true },
     { "kr_call", true },
     { "label_diff", true },
+    { "late_type", true },
     { "lazy_member", true },
     { "line", true },
     { "line_marker", true },
