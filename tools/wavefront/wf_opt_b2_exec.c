@@ -767,13 +767,14 @@ static bool b2x_accepted(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
     {
         memcpy(out.pmops, ran->pmops, out.pmop_count * sizeof(WfOptPhysMop));
         memcpy(out.edge_mops, ran->edge_mops, out.edge_mop_count * sizeof(WfOptPhysMop));
+        // The loops are looked for in an order that has been found valid.
         uint32_t header = 0u;
         uint32_t loops = 0u;
-        if (!b2x_loops_together(fn, &out, &header, &loops))
+        if (wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && !b2x_loops_together(fn, &out, &header, &loops))
         {
             wf_b2v_fail(err, fi, header, loops, "loop order", "the blocks of the loop at this header are apart");
         }
-        (void)(err->ok && wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err));
+        (void)(err->ok && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err));
     }
     return err->ok;
 }

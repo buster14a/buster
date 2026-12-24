@@ -699,8 +699,8 @@ static bool b2_run_loop_order(bool quiet)
         memset(&err, 0, sizeof(err));
         err.ok = true;
         ok = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[i], i, WF_B2_K_ALL, true, &out);
-        const bool together = ok && b2x_loops_together(&s.mod.funcs[i], &out, &header, &loops);
-        wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err);
+        const bool valid = ok && wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err);
+        const bool together = valid && b2x_loops_together(&s.mod.funcs[i], &out, &header, &loops);
         if (!ok || !together || !err.ok || loops != wanted[i])
         {
             fprintf(stderr, "SELF-TEST FAIL [loop order]: function %u: %s (header bb%u, %u loops of %u)\n", i,
