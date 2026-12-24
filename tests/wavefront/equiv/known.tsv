@@ -119,21 +119,21 @@ lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around
 musl/__stack_chk_fail	both	__init_ssp	order	memory at the end: what is read around a call
 musl/__tz	both	do_tzset	order	argument 2 of strcmp: what is read around a call
 musl/aio	both	io_thread_func	order	it calls _pthread_cleanup_pop where clang's code calls ___errno_location: what is read around a call
-musl/atoi	both	symbol table	differs	#6319: a call that never runs
-musl/atol	both	symbol table	differs	#6319: a call that never runs
-musl/atoll	both	symbol table	differs	#6319: a call that never runs
+musl/atoi	cc	symbol table	differs	#6319: a call that never runs
+musl/atol	cc	symbol table	differs	#6319: a call that never runs
+musl/atoll	cc	symbol table	differs	#6319: a call that never runs
 musl/cacosh	both	symbol table	differs	#6319: a call that never runs
 musl/cacoshf	both	symbol table	differs	#6319: a call that never runs
 musl/duplocale	both	__duplocale	order	memory at the end: what is read around a call or store
 musl/duplocale	both	duplocale	order	memory at the end: what is read around a call or store
-musl/finite	both	symbol table	differs	#6319: a call that never runs
-musl/finitef	both	symbol table	differs	#6319: a call that never runs
+musl/finite	cc	symbol table	differs	#6319: a call that never runs
+musl/finitef	cc	symbol table	differs	#6319: a call that never runs
 musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
 musl/ftrylockfile	both	__unlist_locked_file	order	memory at the end: what is read around a call
 musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-musl/inet_pton	both	symbol table	differs	#6319: a call that never runs
-musl/isalnum	both	symbol table	differs	#6319: a call that never runs
-musl/iswctype	both	symbol table	differs	#6319: a call that never runs
+musl/inet_pton	cc	symbol table	differs	#6319: a call that never runs
+musl/isalnum	cc	symbol table	differs	#6319: a call that never runs
+musl/iswctype	cc	symbol table	differs	#6319: a call that never runs
 musl/lio_listio	both	notify_signal	order	memory at the call of syscall: what is read around a call
 musl/lite_malloc	opt	traverses_stack_p	differs	the result depends on where locals are
 musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
@@ -141,7 +141,7 @@ musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a cal
 musl/pthread_create	both	__do_cleanup_pop	order	memory at the end: what is read around a call
 musl/random	both	random	order	memory at the call of __unlock: what is read around a call
 musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
-musl/strfmon	both	symbol table	differs	#6319: a call that never runs
+musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
 musl/vfscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00189	opt	main	order	the function called: what is read around a call
