@@ -35,7 +35,7 @@ struct WfErUnit
     const char* reported; // the functions that take -O0's code at -O2, each with a space behind it, or NULL if they aren't asked for
 };
 
-#define BUSTER_WF_ER_UNITS 2048u
+#define BUSTER_WF_ER_UNITS 4096u
 static WfErUnit wf_er_units[BUSTER_WF_ER_UNITS];
 static uint32_t wf_er_count;
 
