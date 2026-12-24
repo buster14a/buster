@@ -374,7 +374,18 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
     const WfOptInstAux* const aux = &fn->aux[iid];
     const uint32_t first = aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
     const uint32_t count = wf_ir_call_agg_count(fn, inst, aux);
-    if (first != 0u && (count == 0u || (uint64_t)first - 1u + count > fn->const_pool_count))
+    bool wide = false;
+    for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
+    {
+        wide = wide || wf_ir_type_is_wide_vec(wf_verify_val_ty(fn, fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]));
+    }
+    // An unnamed vector of more than 16 bytes is passed in memory, whatever registers are left (psABI 3.2.3), and only an
+    // aggregate's class can say so.
+    if (wide && (aux->meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u)
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "a vector of more than 16 bytes in a call that may be variadic");
+    }
+    else if (first != 0u && (count == 0u || (uint64_t)first - 1u + count > fn->const_pool_count))
     {
         wf_verify_fail(res, WF_VERIFY_ERR_OPERAND_RANGE, fi, bb, iid, "call describes aggregates it doesn't have");
     }
@@ -430,6 +441,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
     else if (ty >= WF_IR_TY_COUNT)
     {
         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "invalid instruction type");
+    }
+    else if ((wf_ir_type_isa(ty) & ~fn->isa) != 0u)
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector longer than the target's registers");
+    }
+    else if (op == WF_IR_OP_VA_ARG && wf_ir_type_is_wide_vec(ty))
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "va_arg reads a vector of more than 16 bytes as an aggregate");
     }
 
     // 1. Flag well-formedness checks
@@ -908,6 +927,13 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
     {
         wf_verify_fail(&res, WF_VERIFY_ERR_ENTRY_HAS_PREDS, fi, 0u, 0u, "entry block bb0 must have pred_count == 0");
     }
+    for (uint32_t k = 0u; k < fn->param_count && res.ok; k += 1u)
+    {
+        if ((wf_ir_type_isa(mod->param_tys[fn->param_off + k]) & ~fn->isa) != 0u)
+        {
+            wf_verify_fail(&res, WF_VERIFY_ERR_FEATURES, fi, 0u, k, "a parameter longer than the target's registers");
+        }
+    }
 
     uint32_t* inst_bb = NULL;
     uint8_t* pred_slot_hit = NULL;
@@ -1071,6 +1097,10 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
                 if (fn->home_tys[h] == WF_IR_TY_VOID || fn->home_tys[h] >= WF_IR_TY_COUNT)
                 {
                     wf_verify_fail(&res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, 0u, h, "home has void or invalid type");
+                }
+                else if ((wf_ir_type_isa(fn->home_tys[h]) & ~fn->isa) != 0u)
+                {
+                    wf_verify_fail(&res, WF_VERIFY_ERR_FEATURES, fi, 0u, h, "a home for a vector longer than the target's registers");
                 }
             }
             const uint32_t nval = ni + fn->home_count;

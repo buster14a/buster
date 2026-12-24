@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <buster/compiler/c_wavefront_opt_isa.h>
+
 #define BUSTER_WF_IR_VAL_NONE UINT32_MAX
 #define BUSTER_WF_IR_BB_NONE UINT32_MAX
 #define BUSTER_WF_IR_SYM_NONE UINT32_MAX
@@ -21,9 +23,9 @@
 
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
-// Version 2 has homes (#5601). A dump holds structures as they are in memory, whose sizes c_wavefront_opt_ir.c ties to this
-// number, and wf_opt_load_bin reads no other version.
-#define BUSTER_WF_IR_BIN_VERSION 2u
+// Version 2 has homes (#5601), version 3 each function's features (#6125). A dump holds structures as they are in memory, whose
+// sizes c_wavefront_opt_ir.c ties to this number, and wf_opt_load_bin reads no other version.
+#define BUSTER_WF_IR_BIN_VERSION 3u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -804,6 +806,7 @@ struct WfOptFunc
     uint32_t loop_count;
     uint32_t irreducible_scc_count;
     uint32_t call_site_count;
+    uint64_t isa; // BUSTER_WF_ISA_*: what the function's target has on every path
 
     WfOptBlock* blocks;
     uint32_t block_count;
@@ -916,6 +919,8 @@ struct WfOptModule
     WfOptFunc* funcs;
     uint32_t func_count;
     uint32_t func_cap;
+
+    uint64_t isa; // of the functions that wf_opt_ssa_finalize adds
 };
 
 // ---------------------------------------------------------------------------
@@ -1085,6 +1090,7 @@ enum WfOptVerifyErr
     WF_VERIFY_ERR_SYMBOL = 20,
     WF_VERIFY_ERR_OOM = 21,
     WF_VERIFY_ERR_CALL_SIGNATURE = 22,
+    WF_VERIFY_ERR_FEATURES = 23, // the function's target lacks what it takes
 };
 
 typedef struct WfOptVerifyResult WfOptVerifyResult;
@@ -1165,6 +1171,7 @@ struct WfOptInterpResult
     uint64_t ret_u64;
     uint64_t ret_hi64;
     double ret_f64;
+    uint8_t ret_vec[64]; // a vector of more than 16 bytes, or zeros
     uint64_t steps;
     uint32_t stdout_len;
     uint32_t stderr_len;
