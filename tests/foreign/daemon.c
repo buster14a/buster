@@ -1295,6 +1295,8 @@ struct DaemonTestReference
     const char* before;
     const char* after;
     DaemonTestReferenceResult result;
+    // An option of the first link alone, or null.
+    const char* option;
 };
 
 // What `pick` does with a symbol: calls it, loads it, loads it through the GOT (by a load that relaxes, and by one that
@@ -1309,28 +1311,34 @@ struct DaemonTestReference
 static const DaemonTestReference daemon_test_references[] = {
     // A descriptor's pair is made by a full link, whatever other pair or slot the symbol has. `own_general` has the other
     // dialect's, which reference-uses.c gives it, and `own_both` has it beside the one that the edit keeps.
-    { "a descriptor of another symbol", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor of another hidden symbol", "-shared", DAEMON_TEST_DESCRIPTOR("hidden_one", "0"), DAEMON_TEST_DESCRIPTOR("hidden_two", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor of another import", "-shared", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor of another import", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor of another import", "-no-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor of a symbol with the other pair", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_general", "0"), DAEMON_TEST_REFERENCE_FULL },
-    { "a descriptor that relaxes", "-pie", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_PATCHED },
-    { "a number beside a descriptor", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_PATCHED },
-    { "a number beside a descriptor of two pairs", "-shared", DAEMON_TEST_DESCRIPTOR("own_both", "1"), DAEMON_TEST_DESCRIPTOR("own_both", "2"), DAEMON_TEST_REFERENCE_PATCHED },
-    { "a number beside an import's descriptor", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "1"), DAEMON_TEST_DESCRIPTOR("import_one", "2"), DAEMON_TEST_REFERENCE_PATCHED },
+    { "a descriptor of another symbol", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another hidden symbol", "-shared", DAEMON_TEST_DESCRIPTOR("hidden_one", "0"), DAEMON_TEST_DESCRIPTOR("hidden_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-shared", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-no-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of a symbol with the other pair", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_general", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor that relaxes", "-pie", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor of two pairs", "-shared", DAEMON_TEST_DESCRIPTOR("own_both", "1"), DAEMON_TEST_DESCRIPTOR("own_both", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside an import's descriptor", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "1"), DAEMON_TEST_DESCRIPTOR("import_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // A call to a function that the loader binds needs its stub, which `import_used` has.
-    { "a call of a preemptible function", "-shared", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_FULL },
-    { "a call of an import without a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_unused"), DAEMON_TEST_REFERENCE_FULL },
-    { "a call of an import with a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_used"), DAEMON_TEST_REFERENCE_PATCHED },
-    { "a call of a function of its own", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_PATCHED },
+    { "a call of a preemptible function", "-shared", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import without a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_unused"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import with a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_used"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a call of a function of its own", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // A load through the GOT needs its slot, unless it relaxes.
-    { "a slot of another variable", "-pie", DAEMON_TEST_PUSH("data_one"), DAEMON_TEST_PUSH("data_two"), DAEMON_TEST_REFERENCE_FULL },
-    { "a load that relaxes", "-pie", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_GOT("data_two"), DAEMON_TEST_REFERENCE_PATCHED },
+    { "a slot of another variable", "-pie", DAEMON_TEST_PUSH("data_one"), DAEMON_TEST_PUSH("data_two"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a load that relaxes", "-pie", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_GOT("data_two"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // What a fresh link refuses.
-    { "a direct load of a preemptible variable", "-shared", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED },
-    { "a direct load of address 0", "-pie", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED },
-    { "a direct load of address 0", "-shared", DAEMON_TEST_LOAD("data_hidden"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED },
+    { "a direct load of a preemptible variable", "-shared", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-pie", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-shared", DAEMON_TEST_LOAD("data_hidden"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    // The atom had the very same reference, but what the first link decided for it doesn't stand: the symbol is preemptible
+    // now, by the object or by the line. The daemon patches a reference that the atom had only for the same symbol and line.
+    { "the same load of a variable that isn't hidden now", "-shared", ".hidden data_one\n" DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "the same descriptor of a variable that isn't hidden now", "-shared", ".hidden own_one\n" DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "the same load without -Bsymbolic", "-shared", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, "-Bsymbolic" },
+    { "the same descriptor without -Bsymbolic", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, "-Bsymbolic" },
 };
 
 #define DAEMON_TEST_REFERENCES (sizeof(daemon_test_references) / sizeof(daemon_test_references[0]))
@@ -1375,13 +1383,15 @@ static bool daemon_test_reference_unit(const DaemonTest* test, const char* use)
 }
 
 // Links the program of the references into `output`, with --time, whose lines only a full link prints.
-static bool daemon_test_reference_link(DaemonTest* test, const char* kind, bool daemon, const char* output, bool* full)
+static bool daemon_test_reference_link(DaemonTest* test, const char* kind, const char* option, bool daemon, const char* output, bool* full)
 {
     char ld_path[PATH_MAX + 16];
+    char options[128];
     char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(options, sizeof(options), "-Wl,--time,-rpath,$ORIGIN%s%s", option != NULL ? "," : "", option != NULL ? option : "");
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(log, sizeof(log), "%s/reference.link", test->directory);
-    char* arguments[] = { (char*)test->clang, (char*)kind, ld_path, "-Wl,--time,-rpath,$ORIGIN", "reference.o", "reference-uses.o", "libreference.so", "-o", (char*)output, NULL };
+    char* arguments[] = { (char*)test->clang, (char*)kind, ld_path, options, "reference.o", "reference-uses.o", "libreference.so", "-o", (char*)output, NULL };
     const bool result = daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log) == 0;
     uint64_t length = 0;
     char* text = daemon_test_read(log, &length);
@@ -1415,14 +1425,14 @@ static void daemon_test_references_run(DaemonTest* test)
         snprintf(fresh, sizeof(fresh), "%s/reference-fresh", test->directory);
         bool full = false;
         DaemonTestRun before = { 0 };
-        const bool seeded = daemon_test_reference_unit(test, reference->before) && daemon_test_reference_link(test, reference->kind, true, output, &full);
+        const bool seeded = daemon_test_reference_unit(test, reference->before) && daemon_test_reference_link(test, reference->kind, reference->option, true, output, &full);
         daemon_test_expect(test, seeded && full, "the reference links through the daemon in full", what);
         daemon_test_resize_run(test, output, shared, &before);
-        const bool linked = daemon_test_reference_unit(test, reference->after) && daemon_test_reference_link(test, reference->kind, true, output, &full);
+        const bool linked = daemon_test_reference_unit(test, reference->after) && daemon_test_reference_link(test, reference->kind, NULL, true, output, &full);
         daemon_test_expect(test, linked != refused, refused ? "the daemon refuses the edited reference" : "the edited reference links through the daemon", what);
         daemon_test_expect(test, refused || full == (reference->result == DAEMON_TEST_REFERENCE_FULL),
                            full ? "the daemon patches the edited reference" : "the daemon links the edited reference in full", what);
-        const bool relinked = daemon_test_reference_link(test, reference->kind, false, "reference-fresh", &full);
+        const bool relinked = daemon_test_reference_link(test, reference->kind, NULL, false, "reference-fresh", &full);
         daemon_test_expect(test, relinked != refused, refused ? "a fresh link refuses the edited reference" : "the edited reference links without the daemon", what);
         if (linked && relinked)
         {

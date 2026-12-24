@@ -3236,7 +3236,13 @@ static bool daemon_fixup_fits(const Link* link, const ExecutableCapture* cap, co
     return plain || (has && !executable_is_refused(link, rules, kind, target, atom_class, &cause));
 }
 
-// Whether one of an atom's fixups is of this kind, addend and target.
+// Whether one of an atom's fixups is of this kind, addend and target. A patch takes such a fixup by the decision that the
+// kept link made for it, which stands only while nothing that the decision read has changed:
+//   - the symbol: a changed one gets here with its name, binding, type, visibility and section as they were, in an object
+//     with as many symbols, so that `target` is the same symbol resolved the same way (daemon_validate_one_symbol);
+//   - the link's policy: an entry is kept for one directory and one list of arguments (daemon_entry_matches_key), and
+//     another option's file, or a library found elsewhere, is another link (daemon_asked_same).
+// Whatever else a decision comes to read has to stay the same too, or be compared before this, or the link is a full one.
 static bool daemon_fixups_have(const DaemonFixups* fixups, uint8_t kind, int64_t addend, SymbolId target)
 {
     bool found = false;
