@@ -220,8 +220,8 @@ vla_extent_and_more|unexpected 'static' after 'n'||int f(int n) { int a[n static
 static_array_string_of_another_type|array initialized from a string literal of another element type||int f(void) { static long a[] = "t", b = 1; return a[0]; }
 va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap T); }
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
-incomplete_assigned_from_int|a struct or union value cannot be converted to a scalar type||struct S; int f(struct S* s) { return *s = 0; }
-late_prototype_without_type|too few arguments to function call||int* p(struct Nowhere s); int f(void) { p(); return 0; }
+incomplete_assigned_from_int|an assignment to an object of an incomplete type||struct S; int f(struct S* s) { return *s = 0; }
+late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
 declaration_names_parameters|a function's declaration names its parameters without their types|cc accepts, #5564|int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'|cc accepts, #5564|int f(int x) { struct *y = 0; return x; }
@@ -249,19 +249,55 @@ incomplete_union_member|a member of an incomplete struct or union|cc accepts, #5
 incomplete_member_address|a member of an incomplete struct or union|cc accepts, #5564|struct T; int* f(struct T* p) { return &p->a; }
 incomplete_member_of_object|a member of an incomplete struct or union|cc accepts, #5564|struct T; extern struct T t; int f(void) { return t.a; }
 incomplete_offsetof|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(void) { return __builtin_offsetof(struct T, a); }
-incomplete_copy|an incomplete struct or union has no value|cc accepts, #5564|struct T; void f(struct T* p, struct T* q) { *p = *q; }
-incomplete_returned|an incomplete struct or union has no value|cc accepts, #5564|struct T; struct T f(struct T* p) { return *p; }
-incomplete_argument|an incomplete struct or union has no value|cc accepts, #5564|struct T; void g(int, ...); void f(struct T* p) { g(1, *p); }
-incomplete_step|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p, int n) { return p + n; }
-incomplete_step_back|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { p -= 1; return p; }
-incomplete_increment|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { return p++; }
-incomplete_element|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; struct T* f(struct T* p) { return &p[1]; }
-incomplete_difference|arithmetic on a pointer to an incomplete struct or union|cc accepts, #5564|struct T; long f(struct T* p, struct T* q) { return p - q; }
-incomplete_sizeof_deref|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return sizeof *p; }
-incomplete_sizeof_element|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return sizeof p[0]; }
-incomplete_alignof_deref|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #5564|struct T; int f(struct T* p) { return _Alignof(*p); }
+incomplete_copy|an assignment to an object of an incomplete type||struct T; void f(struct T* p, struct T* q) { *p = *q; }
+incomplete_returned|a function takes or returns an incomplete type||struct T; struct T f(struct T* p) { return *p; }
+incomplete_argument|a function takes or returns an incomplete type||struct T; void g(int, ...); void f(struct T* p) { g(1, *p); }
+incomplete_step|arithmetic on a pointer to an incomplete struct or union||struct T; struct T* f(struct T* p, int n) { return p + n; }
+incomplete_step_back|arithmetic on a pointer to an incomplete struct or union||struct T; struct T* f(struct T* p) { p -= 1; return p; }
+incomplete_increment|arithmetic on a pointer to an incomplete struct or union||struct T; struct T* f(struct T* p) { return p++; }
+incomplete_element|arithmetic on a pointer to an incomplete struct or union||struct T; struct T* f(struct T* p) { return &p[1]; }
+incomplete_difference|arithmetic on a pointer to an incomplete struct or union||struct T; long f(struct T* p, struct T* q) { return p - q; }
+incomplete_sizeof_deref|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return sizeof *p; }
+incomplete_sizeof_element|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return sizeof p[0]; }
+incomplete_alignof_deref|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return _Alignof(*p); }
 incomplete_behind_inner_type|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(struct T* p) { struct T { int a; }; return p->a; }
+# The rules about types, where only the types tell (#6202).
+generic_same_twice|two associations of a _Generic have compatible types||int f(int a) { return _Generic(a, int: 1, long: 2, long: 3); }
+generic_typedef_twice|two associations of a _Generic have compatible types||typedef int T __attribute__((aligned(8))); int f(int a) { return _Generic(a, char: 1, int: 2, T: 3); }
+generic_enum_and_integer|two associations of a _Generic have compatible types||enum E { A }; int f(enum E* a) { return _Generic(a, unsigned*: 1, enum E*: 2); }
+generic_open_array|two associations of a _Generic have compatible types||int f(int (*a)[]) { return _Generic(a, int (*)[3]: 1, int (*)[4]: 2); }
+generic_open_function|two associations of a _Generic have compatible types||int f(int a) { return _Generic(a, int: 1, int (*)(int): 2, int (*)(): 3); }
+generic_function_type|a function type or one of variable size in a _Generic association||int f(int a) { return _Generic(a, int: 1, int (void): 2); }
+generic_varies|a function type or one of variable size in a _Generic association||int f(int n, int (*a)[n]) { return _Generic(a, int (*)[n]: 1, default: 2); }
+generic_two_defaults|two default associations in a _Generic||int f(int a) { return _Generic(a, default: 1, long: 2, default: 3); }
+step_over_open_array|arithmetic on a pointer to an array whose size is not known||int (*f(int (*a)[], int n))[] { return a + n; }
+step_over_open_array_in_place|arithmetic on a pointer to an array whose size is not known||void f(int (*a)[]) { a++; }
+step_over_open_array_back|arithmetic on a pointer to an array whose size is not known||long f(int (*a)[], int (*b)[]) { return a - b; }
+element_of_open_arrays|arithmetic on a pointer to an array whose size is not known||int f(int (*a)[]) { return a[0][1]; }
+step_over_enum_to_come|arithmetic on a pointer to an incomplete struct or union||enum E; enum E* f(enum E* a) { return a + 1; }
+sizeof_open_array|sizeof or _Alignof of an array whose size is not known||extern int a[]; int f(void) { return sizeof(a); }
+sizeof_open_array_type|sizeof or _Alignof of an array whose size is not known||int f(void) { return sizeof(int[]); }
+sizeof_open_array_behind_pointer|sizeof or _Alignof of an array whose size is not known||int f(int (*a)[]) { return sizeof(*a); }
+sizeof_flexible_member|sizeof or _Alignof of an array whose size is not known||struct S { int n; char d[]; }; int f(struct S* s) { return sizeof(s->d); }
+sizeof_enum_to_come|sizeof or _Alignof of an incomplete struct or union type||enum E; int f(enum E* a) { return sizeof(*a); }
+variable_of_enum_to_come|a variable has an incomplete struct or union type||enum E; int f(void) { enum E a; return 0; }
+variables_of_struct_to_come|a variable has an incomplete struct or union type||struct T; int f(void) { struct T* a, b; return 0; }
+assignment_to_void|an assignment to an expression of type 'void'||void f(void* p) { *p = 1; }
+compound_assignment_to_void|an assignment to an expression of type 'void'||void f(void* p) { *p += 1; }
+assignment_to_enum_to_come|an assignment to an object of an incomplete type||enum E; void f(enum E* a) { *a = 0; }
+assignment_to_variable_to_come|an assignment to an object of an incomplete type||enum E; extern enum E a; void f(void) { a = 1; }
+parameter_of_enum_to_come|a function takes or returns an incomplete type||enum E; void f(enum E a) { }
+parameter_of_struct_to_come|a function takes or returns an incomplete type||struct T; void f(struct T a) { }
+returns_struct_to_come|a function takes or returns an incomplete type||struct T; struct T f(void) { }
+call_returns_struct_to_come|a function takes or returns an incomplete type||struct T; struct T f(void); void g(void) { f(); }
+argument_of_enum_to_come|a function takes or returns an incomplete type||enum E; void f(enum E a); void g(void) { f(1); }
+argument_for_void_list|too many arguments to function call||int g(void); int f(void) { return g(1); }
+argument_for_void_list_in_block|too many arguments to function call||int f(void) { int g(void); return g(1); }
+argument_for_void_list_of_typedef|too many arguments to function call||typedef int F(void); F g; int f(void) { return g(1, 2); }
+argument_for_void_list_kept|too many arguments to function call||static int g(void); static int g() { return 1; } int f(void) { return g(1); }
+array_of_aligned_elements|an array whose elements have a size that is no multiple of their alignment||typedef int T __attribute__((aligned(8))); int f(void) { T a[2]; return 0; }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-wf-opt has -O0's code for them.
+cast_to_enum_to_come|*|cc accepts, opt accepts, #5564|enum E; int f(void) { return (enum E)1; }
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }
 member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }

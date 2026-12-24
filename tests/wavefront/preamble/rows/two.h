@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+#ifndef TWO_H
+#define TWO_H
+// one.h's names with other types.
+typedef int number __attribute__((aligned(1)));
+typedef char* _Atomic shared;
+enum first
+{
+    FIRST_A = 1L << 40,
+};
+enum second
+{
+    SECOND_A,
+    SECOND_B = -2,
+};
+typedef struct pair
+{
+    long a;
+    long b;
+} pair;
+typedef _Atomic(pair) shared_pair;
+typedef enum first row_fn(enum second, shared*, number*);
+struct holder
+{
+    char before;
+    number wide;
+    enum first* one;
+    enum second two;
+    row_fn* f;
+    int none[0];
+};
+typedef int lanes __attribute__((vector_size(32)));
+typedef lanes loose __attribute__((aligned(8)));
+extern enum first* first_e;
+extern enum second second_e;
+extern shared shared_e;
+extern number number_e;
+extern shared_pair* pair_e;
+extern int (*none_e)[0];
+extern loose loose_e;
+extern row_fn* fn_e;
+extern int hidden_e __attribute__((weak));
+extern int weak_e __attribute__((visibility("hidden")));
+enum first first_f(enum second* a, number* b);
+enum late;
+extern enum late* late_e;
+typedef enum late* late_t;
+enum late* late_f(enum late*);
+struct late_s
+{
+    enum late* m;
+};
+// NEXT if e has type T, or if c holds.
+#define IF(e, T, NEXT) _Generic((e), T: NEXT, default: "rows wrong at " #e)
+#define CHECK(c, NEXT) _Generic((char (*)[(c) ? 1 : 2])0, char (*)[1]: NEXT, default: "rows wrong at " #c)
+#define IF_ROWS(NEXT) \
+    IF(first_e, enum first*, \
+    IF(first_e, unsigned long*, \
+    CHECK(_Generic(first_e, enum second*: 0, unsigned*: 0, default: 1), \
+    IF(&second_e, int*, \
+    CHECK(sizeof(second_e) == 4, \
+    IF(&shared_e, char* _Atomic*, \
+    CHECK(_Generic(&shared_e, char**: 0, default: 1), \
+    CHECK(_Alignof(number) == 1 && _Alignof(number_e) == 1 && sizeof(number) == 4, \
+    IF(&number_e, int*, \
+    IF(*pair_e, pair, \
+    CHECK(_Generic(pair_e, pair*: 0, default: 1), \
+    CHECK(sizeof(*none_e) == 0, \
+    IF(loose_e, lanes, \
+    CHECK(_Alignof(loose) == 8, \
+    IF(first_f, enum first (*)(enum second*, number*), \
+    CHECK(__builtin_offsetof(struct holder, wide) == 1, \
+    IF(((struct holder*)0)->f, unsigned long (*)(int, char* _Atomic*, int*), NEXT)))))))))))))))))
+#endif

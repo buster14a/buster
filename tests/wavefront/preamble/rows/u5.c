@@ -1,0 +1,15 @@
+#include "one.h"
+enum own { OWN_A = 1L << 50 }; typedef enum own own_t;
+enum late { LATE_A };
+extern own_t* own_5;
+void own_f5(own_t*, enum second (*)[3], late_t);
+int* link_5(int which)
+{
+    return which ? &weak_e : &hidden_e;
+}
+const char* u5(own_t* a)
+{
+    own_t* b = a;
+    (void)b;
+    return IF_ROWS(IF(own_5, own_t*, IF(own_f5, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(own_5, unsigned long*: 1, default: 0), IF(late_f, unsigned* (*)(unsigned*), IF(((struct late_s*)0)->m, unsigned*, "rows right"))))));
+}

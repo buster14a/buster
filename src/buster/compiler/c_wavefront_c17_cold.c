@@ -704,6 +704,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                 result = cls;
             }
         }
+        else if (wf_checks_on(eng))
+        {
+            // A definition's or a call's (C17 6.5.2.2p1 and p4, 6.7.6.3p4, 6.9.1p3). A declaration may name one.
+            wf_fail_cold(eng, "a function takes or returns an incomplete type");
+        }
     }
     return result;
 }
@@ -3885,21 +3890,16 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                     uint32_t ap = inner_s;
                     uint32_t aty = 0u;
                     uint32_t want = 0u;
-                    const uint32_t saved_td = eng->spec_td_align;
-                    eng->spec_td_align = 0u;
+                    const WfTypeCode saved_code = eng->last_type_code;
                     if (wf_parse_type_flat(eng, &ap, p, &aty))
                     {
-                        want = wf_type_align(eng, aty);
-                        if ((aty & BUSTER_WF_TY_PTR_MASK) == 0u && eng->spec_td_align > want)
-                        {
-                            want = eng->spec_td_align;
-                        }
+                        want = wf_type_alignment(eng, wf_type_make(aty, eng->last_type_code));
                     }
                     else
                     {
                         want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
                     }
-                    eng->spec_td_align = saved_td;
+                    eng->last_type_code = saved_code;
                     if (want > eng->decl_req_align)
                     {
                         eng->decl_req_align = want;
@@ -4156,9 +4156,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e)
     {
         // The expression may hold declarations of its own, in a statement expression.
         const uint32_t live = eng->vm_live;
-        const WfTyEx saved_ex = eng->last_ty_extra;
+        const WfTypeCode saved_code = eng->last_type_code;
         const uint32_t saved_req = eng->decl_req_align;
-        const uint32_t saved_td = eng->spec_td_align;
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
         const uint8_t saved_link = eng->decl_link_attrs;
         const uint32_t saved_mode = eng->decl_attr_mode;
@@ -4179,9 +4178,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e)
             wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slot);
             result = wf_count_of_slot(slot);
         }
-        eng->last_ty_extra = saved_ex;
+        eng->last_type_code = saved_code;
         eng->decl_req_align = saved_req;
-        eng->spec_td_align = saved_td;
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
         eng->decl_attr_mode = saved_mode;
@@ -4366,7 +4364,7 @@ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
     {
         result = wf_ty_deref(t);
     }
-    return result;
+    return wf_ty_fresh(eng, result);
 }
 
 static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
@@ -4406,30 +4404,30 @@ static inline uint32_t wf_ty_adjust_param(const WfEngine* eng, uint32_t t)
     return wf_ty_is_fn_type(t) ? wf_ty_ptr(t, 0u) : wf_ty_decay_array(eng, t);
 }
 
-// The type and extras that a declarator read by wf_parse_decl_item_cold gives a typedef or a type name. A function's is the
-// function type (#5598), whose extras are one level up, so that a `*` behind it gives the pointer its result's.
-static inline void wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t limit, uint32_t* out_ty, WfTyEx* out_ex)
+// The type that a declarator read by wf_parse_decl_item_cold gives a typedef or a type name: a function's for a function
+// (#5598).
+static WfType wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t limit)
 {
     uint32_t ignored = item->fn_lparen;
-    *out_ty = item->is_function ? wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, item->ty, item->fn_lparen, limit, &ignored)) : item->ty;
-    *out_ex = item->is_function ? wf_tyex_deref(item->decl_ex) : item->decl_ex;
+    const WfType t = wf_type_make(item->ty, item->code);
+    return item->is_function ? wf_parse_function_type_cold(eng, t, item->fn_lparen, limit, &ignored) : t;
 }
 
 // Parses the abstract declarator behind a parsed base type and its stars: `(*)[N]`, `(*(*)(int))[N]`, `[N]` or `(int)`.
-// Updates *pos_io, *io_ty and *io_ex when there is one; leaves them alone otherwise. Kept in the cold tail section, out
-// of the hot sections; only cold type-name and `_Generic` paths reach it.
+// Updates *pos_io and *type_io when there is one; leaves them alone otherwise. Kept in the cold tail section, out of the
+// hot sections; only cold type-name and `_Generic` paths reach it.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, uint32_t* io_ty, WfTyEx* io_ex)
+static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfType* type_io)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t p = *pos_io;
     if (p + 1u < end && (kinds[p] == WF_TOK_LBRACKET || (kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] != WF_TOK_LBRACE)))
     {
         WfDeclItem item;
-        const uint32_t next = wf_parse_decl_item_cold(eng, p, end, *io_ty, *io_ex, WF_DECL_MODE_TYPE_NAME, &item);
+        const uint32_t next = wf_parse_decl_item_cold(eng, p, end, type_io->word, type_io->code, WF_DECL_MODE_TYPE_NAME, &item);
         if (item.ok)
         {
-            wf_decl_item_type(eng, &item, end, io_ty, io_ex);
+            *type_io = wf_decl_item_type(eng, &item, end);
             *pos_io = next;
         }
     }
@@ -4511,10 +4509,11 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
 
 // Function pointer type descriptors share the 11-bit array type table (arr_info[]) in cold per-unit state. A
 // descriptor has elem_count == BUSTER_WF_FN_TYPE_MARK, elem_type = return type and elem_stride = WfFnSig index.
-// Signatures are deduplicated by their parameter list so declarations and function symbols agree on one type word.
-static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_hash_begin(uint32_t ret_ty, uint32_t nparams, bool is_variadic)
+// Signatures are deduplicated by their parameter list so declarations and function symbols agree on one type word. One that
+// is declared without a prototype, `int ()`, has BUSTER_WF_FN_NO_PROTOTYPE as its total_bytes, and no parameters.
+static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_hash_begin(uint32_t ret_ty, uint32_t nparams, bool is_variadic, bool is_open)
 {
-    return ret_ty * UINT32_C(2654435761) ^ (((nparams & 0xffu) << 1) | (is_variadic ? 1u : 0u)) * UINT32_C(2246822519);
+    return ret_ty * UINT32_C(2654435761) ^ (((nparams & 0xffu) << 1) | (is_variadic ? 1u : 0u) | (is_open ? 0x200u : 0u)) * UINT32_C(2246822519);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_hash_add(uint32_t h, uint32_t pty)
@@ -4545,7 +4544,7 @@ static bool wf_fn_sig_same(const WfEngine* eng, const WfFnSig* a, const WfFnSig*
 static bool wf_fnptr_desc_match_sig(const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const WfFnSig* sig)
 {
     const WfArrayInfo* const ai = &eng->arr_info[aid];
-    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty;
+    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty && ai->total_bytes == 0u;
     if (match)
     {
         const WfFnSig* const stored = ai->elem_stride != 0u && ai->elem_stride <= eng->fn_sig_count
@@ -4557,10 +4556,10 @@ static bool wf_fnptr_desc_match_sig(const WfEngine* eng, uint32_t aid, uint32_t 
 }
 
 static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
-    const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic)
+    const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic, bool is_open)
 {
     const WfArrayInfo* const ai = &eng->arr_info[aid];
-    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty;
+    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty && ai->total_bytes == (is_open ? BUSTER_WF_FN_NO_PROTOTYPE : 0u);
     if (match)
     {
         const uint32_t sidx = ai->elem_stride;
@@ -4595,15 +4594,16 @@ static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
     return match;
 }
 
+// The word of a pointer to a function that returns ret_ty and takes the parameters pwords; is_open if it has no prototype.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fnptr_from_params_cold(
-    WfEngine* eng, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic)
+    WfEngine* eng, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic, bool is_open)
 {
     uint32_t result = 0u;
     bool done = false;
     if (!done)
     {
-        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
+        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic, is_open);
         for (uint32_t i = 0u; i < nparams; i += 1u)
         {
             h = wf_fnptr_sig_hash_add(h, pwords[i]);
@@ -4617,7 +4617,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             {
                 break;
             }
-            if (cur <= eng->arr_count && wf_fnptr_desc_match_params(eng, cur, ret_ty, pwords, nparams, is_variadic))
+            if (cur <= eng->arr_count && wf_fnptr_desc_match_params(eng, cur, ret_ty, pwords, nparams, is_variadic, is_open))
             {
                 result = wf_ty_fnptr_word(cur);
                 done = true;
@@ -4653,7 +4653,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             {
                 const uint32_t aid = ++eng->arr_count;
                 eng->arr_info[aid] = (WfArrayInfo){
-                    .total_bytes = 0u,
+                    .total_bytes = is_open ? BUSTER_WF_FN_NO_PROTOTYPE : 0u,
                     .elem_stride = sig_idx,
                     .elem_type = ret_ty,
                     .elem_count = BUSTER_WF_FN_TYPE_MARK,
@@ -4698,7 +4698,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
         const WfFnSig* const sig = sig_idx != 0u ? &eng->fn_sigs[sig_idx] : NULL;
         const uint32_t nparams = sig != NULL ? (uint32_t)sig->nparams : 0u;
         const bool is_variadic = sig != NULL && wf_fn_sig_is_variadic(sig);
-        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
+        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic, false);
         if (sig != NULL)
         {
             for (uint32_t i = 0u; i < nparams; i += 1u)
@@ -4749,6 +4749,15 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
     return result;
 }
 
+// Whether the function with binding b was declared without a prototype. A declaration `int f();` of file scope has a variadic
+// signature with no parameters, which C17's grammar doesn't let a prototype have.
+static bool wf_bind_fn_is_open(const WfEngine* eng, WfBind b)
+{
+    const uint32_t sig = wf_bind_fn_call_sig(b);
+    return sig == BUSTER_WF_FUNC_OPEN_SIG ||
+           (sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]));
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
 {
@@ -4760,11 +4769,15 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
         b = eng->binds[id];
     }
     const uint32_t ret_ty = wf_val_type(b);
-    if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(b)))
+    if (BUSTER_UNLIKELY(wf_bind_fn_is_open(eng, b)))
+    {
+        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, NULL, 0u, false, true);
+    }
+    else if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(b)))
     {
         const uint32_t np = wf_bind_fn_plain_nparams(b);
         const uint32_t off = wf_bind_fn_plain_off(b);
-        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_words + off, np, false);
+        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_words + off, np, false, false);
     }
     else
     {
@@ -4921,82 +4934,36 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     return result;
 }
 
-// Whether two pointers to functions, with as many pointers to them (the word's low two bits, #6042), have the same return
-// type and, when their descriptors carry signatures, the same parameter list, the qualifiers behind its pointers included,
-// and variadic state. Fully prototyped function pointers with different parameter types are incompatible even when their
-// return types match.
-static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint32_t b)
+// The type of the value of the expression [s, e).
+static WfType wf_infer_value_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
-    bool result = false;
-    const uint32_t aid = wf_ty_fnptr_desc_id(a);
-    const uint32_t bid = wf_ty_fnptr_desc_id(b);
-    if (aid != 0u && bid != 0u && ((a ^ b) & 3u) == 0u && aid <= eng->arr_count && bid <= eng->arr_count &&
-        eng->arr_info[aid].elem_count == BUSTER_WF_FN_TYPE_MARK &&
-        eng->arr_info[bid].elem_count == BUSTER_WF_FN_TYPE_MARK)
-    {
-        const WfArrayInfo* const da = &eng->arr_info[aid];
-        const WfArrayInfo* const db = &eng->arr_info[bid];
-        if (da->elem_type == db->elem_type)
-        {
-            const uint32_t sa = da->elem_stride;
-            const uint32_t sb = db->elem_stride;
-            const WfFnSig* const fa = (sa != 0u && sa <= eng->fn_sig_count) ? &eng->fn_sigs[sa] : NULL;
-            const WfFnSig* const fb = (sb != 0u && sb <= eng->fn_sig_count) ? &eng->fn_sigs[sb] : NULL;
-            const uint32_t na = fa != NULL ? (uint32_t)fa->nparams : 0u;
-            const uint32_t nb = fb != NULL ? (uint32_t)fb->nparams : 0u;
-            const bool va = fa != NULL && wf_fn_sig_is_variadic(fa);
-            const bool vb = fb != NULL && wf_fn_sig_is_variadic(fb);
-            result = na == nb && va == vb;
-            for (uint32_t i = 0u; result && i < na; i += 1u)
-            {
-                result = wf_fn_sig_param_word(eng, fa, i) == wf_fn_sig_param_word(eng, fb, i);
-            }
-        }
-    }
-    return result;
+    return wf_type_value(eng, wf_infer_expr_type_cold(eng, s, e, NULL).type);
 }
 
-// Converts an expression type for a _Generic controlling expression: C17 6.5.1.1p2/DR 481 lvalue conversion,
-// array-to-pointer and function-to-pointer conversions.
-static void wf_generic_convert(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io)
+// What a `_Generic` controls with (C17 6.5.1.1p2, DR 481). A value has had its conversions, and one that a cast made `_Atomic`
+// stays so.
+static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
-    wf_expr_decay_value(eng, ty_io, ex_io);
-    *ty_io = wf_ty_strip_atomic(*ty_io);
+    const WfExprInfo x = wf_infer_expr_type_cold(eng, s, e, NULL);
+    return x.category == WF_CAT_VALUE && !wf_type_is_array(x.type) ? wf_type_plain(eng, x.type) : wf_type_value(eng, x.type);
 }
 
-static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e, WfTyEx* out_ex)
-{
-    uint32_t ty = wf_infer_expr_type_cold(eng, s, e, NULL, out_ex);
-    wf_generic_convert(eng, &ty, out_ex);
-    return ty;
-}
+// How many associations of a `_Generic` are compared with the ones behind them. More are only compared with the controlling
+// expression's type.
+#define BUSTER_WF_GENERIC_COMPARED 128u
 
-// Whether a _Generic association's type matches the converted controlling expression's. Top-level qualifiers never do,
-// since the conversions leave none. A function pointer's extras are its return type's, whose own qualifiers aren't part of
-// the function's type (C17 6.7.6.3p5) and aren't in them; its parameters' are in its signature (#6008).
-static bool wf_generic_types_match_cold(const WfEngine* eng, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t assoc_ty, WfTyEx assoc_ex)
-{
-    bool match = (assoc_ex & BUSTER_WF_TYEX_TOP) == 0u && (assoc_ty & BUSTER_WF_TY_ARRAY) == 0u;
-    if (match && (wf_ty_is_fnptr(ctrl_ty) || wf_ty_is_fnptr(assoc_ty)))
-    {
-        match = ctrl_ex == assoc_ex && wf_fnptr_types_compatible_cold(eng, ctrl_ty, assoc_ty);
-    }
-    else if (match)
-    {
-        match = ctrl_ty == assoc_ty && ctrl_ex == assoc_ex;
-    }
-    return match;
-}
-
-// The association of `_Generic` that the converted controlling type picks from [q, end): the one that matches, else
-// `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection.
+// The association of `_Generic` that the converted controlling type picks from [q, end): the one whose type is compatible with
+// it, else `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection. An association names a
+// complete object type that isn't variably modified, and no two name compatible ones (C17 6.5.1.1p2).
 BUSTER_WF_PRESERVE_TAIL_COLD
-static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e)
+static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t match_s = 0u, match_e = 0u;
     uint32_t def_s = 0u, def_e = 0u;
     uint32_t first_s = 0u, first_e = 0u;
+    WfType named[BUSTER_WF_GENERIC_COMPARED];
+    uint32_t named_count = 0u;
     while (q < end)
     {
         const uint32_t ts = q;
@@ -5008,23 +4975,42 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, ui
 
         if (is_def)
         {
+            if (BUSTER_UNLIKELY(def_e != 0u) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "two default associations in a _Generic");
+            }
             def_s = es;
             def_e = ee;
         }
-        else if (match_e == 0u && te > ts)
+        else if (te > ts)
         {
             uint32_t aty = 0u;
             uint32_t tp = ts;
-            eng->last_ty_extra = 0u;
+            eng->last_type_code = 0u;
             if (wf_parse_type(eng, &tp, te, &aty, NULL, NULL, NULL))
             {
-                WfTyEx aex = eng->last_ty_extra;
-                wf_parse_abstract_declarator_cold(eng, &tp, te, &aty, &aex);
-                if (wf_generic_types_match_cold(eng, ctrl_ty, ctrl_ex, aty, aex))
+                WfType association = wf_type_make(aty, eng->last_type_code);
+                wf_parse_abstract_declarator_cold(eng, &tp, te, &association);
+                bool twice = false;
+                for (uint32_t i = 0u; i < named_count && !twice; i += 1u)
                 {
-                    match_s = es;
-                    match_e = ee;
+                    twice = wf_type_may_match(named[i], association) && wf_type_compatible(eng, named[i], association);
                 }
+                if (named_count < BUSTER_WF_GENERIC_COMPARED)
+                {
+                    named[named_count] = association;
+                    named_count += 1u;
+                }
+                // An array of unknown size can match two that don't match each other.
+                const bool matches = wf_type_compatible(eng, control, association);
+                const bool no_object = wf_ty_is_fn_type(association.word) || wf_ty_varies_cold(eng, association.word, false);
+                if (BUSTER_UNLIKELY(twice || no_object || (matches && match_e != 0u)) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, no_object ? "a function type or one of variable size in a _Generic association"
+                                                : "two associations of a _Generic have compatible types");
+                }
+                match_s = matches && match_e == 0u ? es : match_s;
+                match_e = matches && match_e == 0u ? ee : match_e;
             }
         }
         if (first_s == 0u && ee > es)
@@ -5048,7 +5034,7 @@ static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured);
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
 // kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
 // malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
-// specifiers' extras and typedef alignment the types read here must leave alone.
+// specifiers' code the types read here must leave alone.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next)
 {
@@ -5061,8 +5047,7 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, close - 1u);
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
-            const WfTyEx saved_extra = eng->last_ty_extra;
-            const uint32_t saved_align = eng->spec_td_align;
+            const WfTypeCode saved_code = eng->last_type_code;
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
             // B1 gives a body's tile its parenthesis depths only when something needs them, as the associations do.
             if (!wf_checks_on(eng))
@@ -5071,11 +5056,9 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
                 wf_b1d_ensure_structured(eng, &structured);
             }
 #endif
-            WfTyEx ctrl_ex = 0u;
-            const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex);
-            result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, ctrl_ty, ctrl_ex, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
-            eng->last_ty_extra = saved_extra;
-            eng->spec_td_align = saved_align;
+            const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
+            result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
+            eng->last_type_code = saved_code;
             *out_next = close;
         }
     }
@@ -5107,8 +5090,7 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, end_p);
         const uint32_t q = ctrl_e < end_p ? ctrl_e + 1u : end_p;
 
-        WfTyEx ctrl_ex = 0u;
-        const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex);
+        const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
 
         if (out_next != NULL)
         {
@@ -5116,7 +5098,7 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         }
         uint32_t pick_s = 0u;
         uint32_t pick_e = 0u;
-        if (wf_generic_pick_cold(eng, q, end_p, ctrl_ty, ctrl_ex, &pick_s, &pick_e))
+        if (wf_generic_pick_cold(eng, q, end_p, control, &pick_s, &pick_e))
         {
             result = wf_lower_expr_complex(eng, pick_s, pick_e, dst_reg, outer_live);
         }
@@ -7384,8 +7366,7 @@ static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_
     uint32_t ty = 0u;
     if (as + 1u == ae && eng->tile->kind[as] == WF_TOK_IDENT)
     {
-        WfTyEx ex = 0u;
-        ty = wf_infer_generic_type_cold(eng, as, ae, &ex);
+        ty = wf_infer_value_type_cold(eng, as, ae).word;
     }
     else
     {
@@ -8817,15 +8798,16 @@ static WfVal wf_emit_call_full_cold(
     return result;
 }
 
+// The type that the `__typeof__` at *pos_io names, with its qualifiers.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfTyEx* out_ex)
+static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
     uint32_t p = *pos_io + 1u;
-    uint32_t res_ty = wf_ty_scalar(2u, false);
+    WfType result = wf_type_int(WF_RANK_INT, false);
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
     {
         const uint8_t pd = pdepths[p];
@@ -8838,48 +8820,30 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
             // `__extension__` starts a type name or an expression.
             if (wf_can_start_type(eng, kinds[inner_s], datas[inner_s]) && wf_parse_type_name_cold(eng, inner_s, end_p + 1u, &tty) != 0u)
             {
-                res_ty = tty;
-                if (out_ex != NULL)
-                {
-                    *out_ex = eng->last_ty_extra;
-                }
+                result = wf_type_make(tty, eng->last_type_code);
             }
             else
             {
-                WfTyEx ex = 0u;
                 uint32_t str_bytes = 0u;
                 const bool saved_eval = eng->vm_eval;
                 eng->vm_eval = false;
-                res_ty = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes, &ex);
+                result = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes).type;
                 eng->vm_eval = saved_eval;
-                if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, res_ty, false) && wf_tokens_have_effect_cold(kinds, inner_s, end_p)))
+                if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, result.word, false) && wf_tokens_have_effect_cold(kinds, inner_s, end_p)))
                 {
                     wf_fail_cold(eng, "typeof of a variably modified expression with a side effect is not supported");
                 }
-                if (BUSTER_UNLIKELY((ex & BUSTER_WF_TYEX_FUNC_DESIGNATOR) != 0u))
+                if (str_bytes != 0u && wf_type_is_pointer(result))
                 {
-                    // A function's type, which the expression typer gives as the pointer's (#6042).
-                    res_ty = wf_ty_fn_type_of_fnptr(res_ty);
-                    ex = wf_tyex_deref((WfTyEx)(ex & ~BUSTER_WF_TYEX_FUNC_DESIGNATOR));
-                }
-                if (str_bytes != 0u && (res_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
-                {
-                    const uint32_t elem_ty = wf_ty_deref_ext(eng, res_ty);
-                    const uint32_t width = wf_type_byte_size(eng, elem_ty);
-                    if (width != 0u)
-                    {
-                        res_ty = wf_make_array_type_cold(eng, elem_ty, str_bytes / width);
-                    }
-                }
-                if (out_ex != NULL)
-                {
-                    *out_ex = ex;
+                    const WfType element = wf_type_target(eng, result);
+                    const uint32_t width = wf_type_byte_size(eng, element.word);
+                    result = width != 0u ? wf_type_array_of(eng, element, str_bytes / width) : result;
                 }
             }
         }
     }
     *pos_io = p;
-    return res_ty;
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -9218,7 +9182,7 @@ static uint32_t wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t e
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_asm_operand_ty_cold(WfEngine* eng, const WfAsmOp* op)
 {
-    const uint32_t result = wf_ty_strip_bitfield(wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL, NULL));
+    const uint32_t result = wf_infer_expr_word_cold(eng, op->expr_s, op->expr_e);
     return result;
 }
 
@@ -9603,12 +9567,12 @@ static uint32_t wf_empty_asm_ident_cold(const WfEngine* eng, const WfAsmOp* op, 
 BUSTER_WF_PRESERVE_COLD
 static bool wf_empty_asm_type_cold(WfEngine* eng, const WfAsmOp* op, WfEmptyAsmOp* out)
 {
-    WfTyEx ex = 0u;
     uint8_t kind = 0u;
-    out->raw_ty = wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL, &ex);
+    const WfExprInfo x = wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL);
+    const bool is_fn = x.category == WF_CAT_FUNCTION;
+    out->raw_ty = is_fn ? wf_type_value(eng, x.type).word : x.type.word;
     const uint32_t id = wf_empty_asm_ident_cold(eng, op, &kind);
     const bool is_array = (out->raw_ty & BUSTER_WF_TY_ARRAY) != 0u;
-    const bool is_fn = (ex & BUSTER_WF_TYEX_FUNC_DESIGNATOR) != 0u;
     uint32_t ty = wf_ty_strip_atomic(out->raw_ty);
     if (is_array && !op->is_out)
     {

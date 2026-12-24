@@ -446,7 +446,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         flags |= needed || (flags & (WF_AI_ONE | WF_AI_EARLY | WF_AI_LOOP)) == WF_AI_ONE ? 0u : WF_AI_REFUSE;
         if ((flags & WF_AI_REFUSE) == 0u && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
         {
-            const WfTyEx saved_ex = eng->last_ty_extra;
+            const WfTypeCode saved_code = eng->last_type_code;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
             WfTile* const lt = eng->lazy_tile;
             const uint32_t rp = base + list;
@@ -462,7 +462,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret, &pr);
             eng->tile = saved_tile;
-            eng->last_ty_extra = saved_ex;
+            eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
             flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
@@ -637,7 +637,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     const bool apart = is_vector && (f->flags & WF_AI_REACHES) == 0u;
     WfBind result = 0u;
     if (e == s + 1u && id != 0u && keeps && wf_bind_is_fast(b) && wf_val_type(b) == pty && !wf_ty_is_atomic(pty) &&
-        (pty & BUSTER_WF_TY_ARRAY) == 0u && (eng->ident_ty_extra[id] & BUSTER_WF_TYEX_TOP_VOLATILE) == 0u &&
+        (pty & BUSTER_WF_TY_ARRAY) == 0u && (wf_type_own_quals(eng, wf_ident_code(eng, id)) & BUSTER_WF_TYPE_VOLATILE) == 0u &&
         (is_struct ? apart : (!wf_is_addr_taken_fast(eng, id) || wf_ai_body_is_private(st) || wf_val_is_imm(b))))
     {
         result = b;
@@ -705,11 +705,11 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     return result;
 }
 
-// Binds id to b with the type extras of ex, as the identifier's or a parameter's word holds them.
-static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, uint32_t ex)
+// Binds id to b with the code of its type.
+static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
 {
     wf_bind_push(eng, id, b, 0u);
-    (void)wf_swap_local_ex(eng, id, (uint16_t)ex);
+    (void)wf_swap_local_ex(eng, id, code);
 }
 
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
@@ -730,7 +730,7 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_ai_bind(eng, entry.ident_id, entry.prev, entry.prev_ex);
+                wf_ai_bind(eng, entry.ident_id, entry.prev, entry.prev_code);
             }
         }
     }
@@ -906,18 +906,22 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_end = eng->expr_end;
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_req = eng->decl_req_align;
-    const uint32_t saved_td = eng->spec_td_align;
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
-    const WfTyEx saved_ex = eng->last_ty_extra;
+    const WfTypeCode saved_code = eng->last_type_code;
+    const uint32_t saved_clock = eng->late_enum_clock;
+    // Its body has the names of its own definition, before the caller's or after it, and the enums that were complete there.
 #if BUSTER_WF_OPT
-    // Its body has the names of its own definition, before the caller's or after it.
     const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
+    const bool kept_back = !wf_opt_should_capture(eng);
+#else
+    const bool kept_back = true;
 #endif
+    eng->late_enum_clock = kept_back && eng->late_enum_count != 0u ? f->def + 1u : 0u;
     wf_ai_hide_caller(eng, f);
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
@@ -925,7 +929,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         const uint32_t id = word & BUSTER_WF_PARAM_ID_MASK;
         if (id != 0u)
         {
-            wf_ai_bind(eng, id, bound[a], word >> BUSTER_WF_PARAM_EX_SHIFT);
+            wf_ai_bind(eng, id, bound[a], (WfTypeCode)(word >> BUSTER_WF_PARAM_CODE_SHIFT));
         }
     }
     st->active[st->depth] = fi;
@@ -984,7 +988,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     {
         const WfUndo u = eng->undo[--eng->undo_count];
         eng->binds[u.ident_id] = u.prev;
-        (void)wf_swap_local_ex(eng, u.ident_id, u.prev_ex);
+        (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
     if (saved_tag_undo < eng->tag_undo_count)
     {
@@ -996,19 +1000,19 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_opt_names_in_body(eng, names);
     }
 #endif
+    eng->late_enum_clock = saved_clock;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     eng->lazy_tile_used = saved_used;
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
     eng->decl_req_align = saved_req;
-    eng->spec_td_align = saved_td;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
     eng->pragma_pack = saved_pack;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;
-    eng->last_ty_extra = saved_ex;
+    eng->last_type_code = saved_code;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;

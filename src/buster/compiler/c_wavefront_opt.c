@@ -1679,7 +1679,7 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
             .opt_ty = m->opt_ty,
             .bind = eng->binds[id],
             .tag = eng->tag_struct_id[id],
-            .ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
+            .ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_TYPE_CODE_MASK),
             .proto = eng->fn_proto_idx[id],
             .before = m->latest_name_log,
         };
@@ -1817,7 +1817,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
         .opt_ty = m->opt_ty,
         .bind = eng->binds[e->id],
         .tag = eng->tag_struct_id[e->id],
-        .ex = (uint16_t)(eng->ident_ty_extra[e->id] & BUSTER_WF_IDENT_TY_MASK),
+        .ex = (uint16_t)(eng->ident_ty_extra[e->id] & BUSTER_WF_TYPE_CODE_MASK),
         .proto = eng->fn_proto_idx[e->id],
         .before = e->before,
         .under = e->under,
@@ -1826,7 +1826,7 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     m->opt_ty = e->opt_ty;
     eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept);
     eng->tag_struct_id[e->id] = e->tag;
-    eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_IDENT_TY_MASK) | e->ex);
+    eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_TYPE_CODE_MASK) | e->ex);
     eng->fn_proto_idx[e->id] = e->proto;
     wf_opt_forget_function_cold(e->id);
     *e = now;

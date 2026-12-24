@@ -1,0 +1,15 @@
+#include "one.h"
+typedef int own_t[8];
+
+extern own_t* own_8;
+void own_f8(own_t*, enum second (*)[3], late_t);
+int* link_8(int which)
+{
+    return which ? &weak_e : &hidden_e;
+}
+const char* u8(own_t* a)
+{
+    own_t* b = a;
+    (void)b;
+    return IF_ROWS(IF(own_8, own_t*, IF(own_f8, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(late_e, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(((struct late_s*)0)->m, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(late_f(0), unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), "rows right"))))));
+}

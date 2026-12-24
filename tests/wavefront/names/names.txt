@@ -16,8 +16,8 @@ held_back_object_later|use of undeclared identifier 'y'|cc accepts, #6172|static
 held_back_typedef_later|use of undeclared identifier 'T'|cc accepts, #6172|static inline int f(void) { return sizeof(T); }\ntypedef int T;\nint u(void) { return f(); }
 held_back_recursive|use of undeclared identifier 'A'|cc accepts, #6172|static inline int f(int n) { return n ? f(n - 1) + A : 0; }\nenum { A = 1 };\nint u(void) { return f(2); }
 held_back_parameter|use of undeclared identifier 'A'|cc accepts, #6172|static inline int f(int (*a)[A]) { return sizeof *a; }\nenum { A = 3 };\nint u(void) { return f(0); }
-array_size_later|*|cc accepts, #6172 and #5564|extern int a[];\nint f(void) { return sizeof a; }\nint a[3];
-tentative_size_later|*|cc accepts, #6172 and #5564|int a[];\nint f(void) { return sizeof(a) / sizeof(a[0]); }\nint a[3] = { 1, 2, 3 };
+array_size_later|sizeof or _Alignof of an array whose size is not known||extern int a[];\nint f(void) { return sizeof a; }\nint a[3];
+tentative_size_later|sizeof or _Alignof of an array whose size is not known||int a[];\nint f(void) { return sizeof(a) / sizeof(a[0]); }\nint a[3] = { 1, 2, 3 };
 struct_member_later|*|cc accepts, #6172 and #5564|struct S;\nextern struct S* p;\nint f(void) { return p->a; }\nstruct S { int a; };
 union_member_later|*|cc accepts, #6172 and #5564|union U;\nextern union U* p;\nint f(void) { return p->a; }\nunion U { int a; };
 struct_copy_later|*|cc accepts, #6172 and #5564|struct S;\nextern struct S x, y;\nvoid f(void) { x = y; }\nstruct S { int a; };
@@ -69,7 +69,7 @@ laid_out_later_increment|arithmetic on a pointer to an incomplete struct or unio
 laid_out_later_step_in_place|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p) { p += 2; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_distance|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_size|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172 and #5564|struct S;\nint f(struct S* p) { return sizeof(*p); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
-laid_out_later_copy|an incomplete struct or union has no value|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
+laid_out_later_copy|an assignment to an object of an incomplete type|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_argument|an incomplete struct or union has no value|cc accepts, #6172 and #5564|struct S;\nint g(struct S);\nint f(struct S* p) { return g(*p); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_type|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172|struct S;\nint f(void) { return sizeof(struct S); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_object|a variable has an incomplete struct or union type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s; }\nstruct S { int a; };\nstruct S laid_out = { 1 };

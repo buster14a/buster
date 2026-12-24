@@ -1863,7 +1863,7 @@ static inline __attribute__((always_inline)) bool wf_b1_refuse_type(WfB1FnCtx* f
 #define BUSTER_WF_B1_LOC_HAS_MFL 16u
 #endif
 BUSTER_WF_OPT_B1_COLD_OZ
-static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx ex, uint32_t var_id, uint32_t sym_id,
+static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTypeCode code, uint32_t var_id, uint32_t sym_id,
                            uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
@@ -1905,7 +1905,7 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
-        wf_bind_push(mc->eng, ident_id, bind, ex);
+        wf_bind_push(mc->eng, ident_id, bind, code);
         const bool has_var = var_id != UINT32_MAX;
         const bool has_sym = sym_id != UINT32_MAX;
         uint32_t fl = ((uint32_t)flags & (BUSTER_WF_B1_LOC_VLA | BUSTER_WF_B1_LOC_STATIC | BUSTER_WF_B1_LOC_TYPEDEF)) |
@@ -1928,16 +1928,16 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfTyEx
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_loc_bind_slow_cold(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t wf_ty,
-                                     WfTyEx ex, uint32_t opt_ty)
+                                     WfTypeCode code, uint32_t opt_ty)
 {
     (void)wf_b1_refuse_type(fc, wf_ty);
-    wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), ex, var_id, UINT32_MAX, wf_ty, opt_ty, 0u);
+    wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), code, var_id, UINT32_MAX, wf_ty, opt_ty, 0u);
 }
 
 // 6-arg leaf fast path for normal parameters and locals (flags == 0, sym_id == UINT32_MAX, opt_ty == 0): tail-calls slow path on rare cases.
 BUSTER_WF_OPT_B1_HOT
 static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t wf_ty,
-                                 WfTyEx ex, uint32_t opt_ty)
+                                 WfTypeCode code, uint32_t opt_ty)
 {
     WfEngine* const eng = fc->eng;
     WfB1ModuleCtx* const mc = fc->mc;
@@ -1948,7 +1948,7 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
 #endif
     if (BUSTER_LIKELY(opt_ty == 0u && ident_id != 0u && ident_id < mc->ident_cap && var_id != UINT32_MAX &&
                       (wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT &&
-                      !wf_ty_is_float128(wf_ty) && (ex >> BUSTER_WF_TYEX_DEEP_SHIFT) == 0u &&
+                      !wf_ty_is_float128(wf_ty) &&
                       fc->loc_undo_count < fc->loc_undo_cap && fc->loc_dirty_count < fc->loc_dirty_cap &&
                       eng->undo_count < BUSTER_WF_MAX_UNDO && trace_ok))
     {
@@ -1957,7 +1957,7 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
         eu->ident_id = ident_id;
         eu->prev_next_callee = eng->fn_next_callee;
         eu->prev = eng->binds[ident_id];
-        eu->prev_ex = wf_swap_local_ex(eng, ident_id, (WfTyExCode)(ex & BUSTER_WF_IDENT_TY_MASK));
+        eu->prev_code = wf_swap_local_ex(eng, ident_id, code);
         eng->undo_count = uc + 1u;
         eng->binds[ident_id] = wf_bind_local_stack(0, wf_ty);
 
@@ -1986,22 +1986,22 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
     }
     else
     {
-        wf_b1_loc_bind_slow_cold(fc, ident_id, var_id, wf_ty, ex, opt_ty);
+        wf_b1_loc_bind_slow_cold(fc, ident_id, var_id, wf_ty, code, opt_ty);
     }
 }
 
 // Declares a local variable, of which only the type counts in binds.
 static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
-                                  uint32_t wf_ty, WfTyEx ex, uint32_t opt_ty, uint8_t flags)
+                                  uint32_t wf_ty, WfTypeCode code, uint32_t opt_ty, uint8_t flags)
 {
     if (flags == 0u && sym_id == UINT32_MAX)
     {
-        wf_b1_loc_bind_local(fc, ident_id, var_id, wf_ty, ex, opt_ty);
+        wf_b1_loc_bind_local(fc, ident_id, var_id, wf_ty, code, opt_ty);
     }
     else
     {
         (void)wf_b1_refuse_type(fc, wf_ty);
-        wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), ex, var_id, sym_id, wf_ty, opt_ty, flags);
+        wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), code, var_id, sym_id, wf_ty, opt_ty, flags);
     }
 }
 
@@ -3969,6 +3969,10 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         {
             wf_b1_invalid(fc->eng, "an assignment to a function");
         }
+        else if (BUSTER_UNLIKELY(lty == wf_ty_void()))
+        {
+            wf_b1_invalid(fc->eng, "an assignment to an expression of type 'void'");
+        }
         if (BUSTER_UNLIKELY(lk == WF_B1_V_BF_ADDR || lk == WF_B1_V_BF_SYM || lk == WF_B1_V_BF_VAR))
         {
             res = wf_b1_store_bf_cold(fc, lhs, rhs, lty, lmfl, loty, lalias);
@@ -4145,16 +4149,19 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
 // 8. Binary, Unary, Assign, Member, Index & Inc/Dec Primitives
 // ---------------------------------------------------------------------------
 
-// The size of what a pointer of type PTY moves by, or 0 for void and functions, where GNU C has 1.
+// The bytes that a pointer of type PTY moves by.
 BUSTER_WF_COLD
 static uint32_t wf_b1_step_size(WfB1FnCtx* fc, uint32_t pty)
 {
-    const uint32_t size = wf_type_pointee_size(fc->eng, pty);
-    if ((pty & BUSTER_WF_TY_STRUCT) != 0u && wf_b1_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
+    WfStep step = {
+        .bytes = wf_type_pointee_size(fc->eng, pty),
+    };
+    // Only a struct, a union or an array of one can be incomplete, or have no bytes.
+    if ((step.bytes <= 1u || (pty & BUSTER_WF_TY_STRUCT) != 0u) && !wf_type_step(fc->eng, pty, &step))
     {
-        wf_b1_error(fc->eng, "arithmetic on a pointer to an incomplete struct or union");
+        wf_b1_error(fc->eng, wf_no_step_reason(pty));
     }
-    return size;
+    return step.bytes;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -4174,14 +4181,13 @@ static WfB1Val wf_b1_emit_binop_ptr_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val 
         }
         const uint32_t p_id = wf_b1_materialize_rval(fc, pv);
         const uint32_t scale = wf_b1_step_size(fc, pty);
-        const uint32_t eff_scale = scale == 0u ? 1u : scale;
         if (wf_b1_v_kind(iv) == WF_B1_V_IMM_I)
         {
             const int64_t i_imm = wf_b1_v_imm(iv);
             const int64_t signed_i = (wf_b1_wfty_is_unsigned(ity) && wf_ty_size_log2(ity) < 3u)
                                          ? (int64_t)(uint64_t)(uint32_t)i_imm
                                          : i_imm;
-            const int64_t delta = (tok_op == WF_TOK_PLUS ? signed_i : -signed_i) * (int64_t)eff_scale;
+            const int64_t delta = (tok_op == WF_TOK_PLUS ? signed_i : -signed_i) * (int64_t)scale;
             const uint32_t out_p = wf_b1_emit_ptradd_const(fc, p_id, delta);
             res = wf_b1_make_rval(out_p, pty, wf_b1_v_opt_ty(pv));
         }
@@ -4189,9 +4195,9 @@ static WfB1Val wf_b1_emit_binop_ptr_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val 
         {
             uint32_t i_id = wf_b1_materialize_rval(fc, iv);
             i_id = wf_b1_convert_id(fc, i_id, ity, wf_ty_scalar(3u, wf_b1_wfty_is_unsigned(ity)));
-            if (eff_scale != 1u)
+            if (scale != 1u)
             {
-                const uint32_t sv = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)eff_scale);
+                const uint32_t sv = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)scale);
                 i_id = wf_b1_emit_op2(fc, WF_IR_OP_MUL, WF_IR_TY_I64, i_id, sv);
             }
             if (tok_op == WF_TOK_MINUS)
@@ -4805,7 +4811,8 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             else
             {
-                const uint32_t dty = wf_ty_deref_ext(fc->eng, decayed);
+                // The word of a `void *` doesn't say what it points to (#6157).
+                const uint32_t dty = wf_ty_is_void_pointer(decayed) ? wf_ty_void() : wf_ty_deref_ext(fc->eng, decayed);
                 const uint32_t d_opt = wf_b1_opt_deref_ty(fc->opt, roty);
                 const uint16_t dmfl = wf_b1_opt_mfl_fast(fc->opt, d_opt);
                 res = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dty, d_opt, dmfl);
@@ -5669,7 +5676,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 if (BUSTER_LIKELY(i < fixed_params && has_sig_types))
                 {
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
-                                                        : wf_param_word_type(plain_words[i]);
+                                                        : wf_param_word_type(fc->eng, plain_words[i]);
                     if (BUSTER_LIKELY((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT ||
                                       !wf_b1_wfty_is_agg_val(fc->eng, pty)))
                     {

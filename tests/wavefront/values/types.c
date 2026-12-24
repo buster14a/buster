@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// What the engine does with types that have a row of their own, and with the rules about types that are written once (#6202):
+// enums that a pointer names before their bodies (#6225), typedefs' alignments (#6153), vectors (#6193), `_Atomic` pointers
+// (#6160), the type of `?:` (#6148, #6165), pointer steps (#6169, #6177) and `_Generic`'s compatible types (#6156, #6157).
+// Each value is computed, not only named: wf_sema's cells ask for sizes and types. types_main.c prints them, and the values
+// suite compares them with clang's.
+
+typedef unsigned long ulong;
+#define PUT(e) (out[n] = (long)(e), n += 1)
+#define AT(p, base) ((long)((const char*)(p) - (const char*)(base)))
+
+// A pointer to an enum that has no body yet, in each kind of place; the enums' integer types differ.
+enum wide;
+enum narrow;
+enum below;
+struct late
+{
+    enum wide* w;
+    enum narrow* n;
+    enum below* b[2];
+};
+typedef enum wide* wide_ptr;
+typedef enum below below_t;
+extern enum wide* late_wide;
+extern below_t* late_below;
+static enum wide* pick(enum wide* a, enum wide* b, int second);
+enum below before(int which);
+enum wide held;
+static enum narrow held_static;
+enum wide
+{
+    WIDE_ONE = 1L << 40,
+    WIDE_TWO,
+};
+enum narrow
+{
+    NARROW_ONE = 7,
+};
+enum below
+{
+    BELOW_ZERO = -3,
+    BELOW_ONE = 1,
+};
+enum wide table[3] = { WIDE_ONE, WIDE_TWO, WIDE_ONE };
+static enum below lows[2] = { BELOW_ZERO, BELOW_ONE };
+static enum narrow narrows[2] = { NARROW_ONE };
+enum wide* late_wide = &table[1];
+below_t* late_below = lows;
+static enum wide* pick(enum wide* a, enum wide* b, int second)
+{
+    return second ? b : a;
+}
+enum below before(int which)
+{
+    return which ? BELOW_ONE : BELOW_ZERO;
+}
+
+static int enums(long* out, int n, struct late* s, wide_ptr p, int one)
+{
+    enum wide local = *s->w;
+    PUT(*s->w);
+    PUT(*s->w > 5);
+    PUT(s->w[one]);
+    PUT(*(s->w + one));
+    PUT(sizeof(*s->w));
+    PUT(*s->n);
+    PUT(*s->b[0] < 0);
+    PUT(s->b[0][one]);
+    PUT(-*s->b[0]);
+    PUT(*s->b[one] < 0);
+    PUT(*p);
+    PUT(*late_wide >> 38);
+    PUT(*late_below < 0);
+    PUT(late_below[one] + 1);
+    PUT(*pick(s->w, p, one));
+    PUT(before(0) < 0);
+    PUT(before(one));
+    PUT(local == WIDE_ONE);
+    p += one;
+    PUT(AT(p, s->w));
+    *s->w = WIDE_TWO;
+    s->b[0][one] = BELOW_ZERO;
+    PUT(table[0]);
+    PUT(lows[1]);
+    PUT(held);
+    held = WIDE_TWO;
+    held_static = NARROW_ONE;
+    PUT(held);
+    PUT(held_static);
+    PUT(sizeof(held) + sizeof(held_static));
+    // Another of the same name in a block, and the outer one behind it.
+    {
+        enum wide;
+        enum wide* inner = 0;
+        enum wide
+        {
+            INNER = -9,
+        };
+        enum wide object = INNER;
+        inner = &object;
+        PUT(*inner < 0);
+        PUT(sizeof(*inner));
+    }
+    PUT(sizeof(*s->w));
+    return n;
+}
+
+// Alignments that a typedef gives, smaller ones too.
+typedef int tight __attribute__((aligned(1)));
+typedef long half __attribute__((aligned(4)));
+typedef int roomy __attribute__((aligned(64)));
+typedef roomy plain_again;
+typedef roomy lowered __attribute__((aligned(2)));
+typedef struct
+{
+    int a;
+} tight_struct __attribute__((aligned(1)));
+struct packet
+{
+    char tag;
+    tight value;
+    half more;
+    char end;
+    tight_struct last;
+};
+struct apart
+{
+    char c;
+    roomy x;
+    char d;
+    lowered y;
+    char e;
+};
+static roomy roomy_object;
+static struct apart apart_object;
+
+static int alignments(long* out, int n, const unsigned char* bytes)
+{
+    const struct packet* const p = (const struct packet*)bytes;
+    roomy local = 5;
+    char filler = 1;
+    plain_again second = 6;
+    const roomy* const q = &roomy_object;
+    PUT(sizeof(struct packet));
+    PUT(__builtin_offsetof(struct packet, value));
+    PUT(__builtin_offsetof(struct packet, more));
+    PUT(__builtin_offsetof(struct packet, last));
+    PUT(p->value);
+    PUT(p->more);
+    PUT(p->last.a);
+    PUT(sizeof(struct apart));
+    PUT(__builtin_offsetof(struct apart, x));
+    PUT(__builtin_offsetof(struct apart, y));
+    PUT((ulong)&local % 64 + (ulong)&second % 64 + (ulong)&roomy_object % 64 + (ulong)&apart_object % 64);
+    PUT(_Alignof(tight) * 1000 + _Alignof(half) * 100 + _Alignof(lowered));
+    PUT(_Alignof(plain_again));
+    PUT(__alignof__(*q));
+    PUT(__alignof__(p->value));
+    PUT(local + second + filler);
+    PUT(_Generic(&local, int*: 1, default: 2));
+    PUT(_Generic(&p->value, const int*: 1, default: 2));
+    return n;
+}
+
+// Vectors of one element type and size are one type, whatever their alignment.
+typedef long long lanes __attribute__((vector_size(16)));
+typedef long long loose __attribute__((vector_size(16), aligned(1)));
+typedef lanes loose_too __attribute__((aligned(1)));
+struct packed_lanes
+{
+    char c;
+    loose v;
+};
+static lanes add(lanes a, loose b)
+{
+    return a + b;
+}
+
+static int vectors(long* out, int n, const char* bytes, int one)
+{
+    const loose* const from = (const loose*)(bytes + one);
+    const lanes ones = { 1, 1 };
+    const lanes sum = add(ones, *from);
+    const lanes chosen = one ? *from : ones;
+    struct packed_lanes m = { 1, { 2, 3 } };
+    PUT(sum[0]);
+    PUT(sum[1]);
+    PUT(chosen[1]);
+    PUT(m.v[one]);
+    PUT(sizeof(struct packed_lanes));
+    PUT(_Alignof(loose) * 100 + _Alignof(loose_too) * 10 + _Alignof(lanes));
+    PUT(_Generic(*from, lanes: 1, default: 2));
+    PUT(_Generic(&m.v, lanes*: 1, default: 2));
+    PUT(_Generic((loose_too*)0, loose*: 1, default: 2));
+    return n;
+}
+
+// `?:`: null pointer constants, `void*`, composites and the common real type.
+static int grid[3][5] = { { 1, 2, 3, 4, 5 }, { 6, 7, 8, 9, 10 }, { 11, 12, 13, 14, 15 } };
+static int twice(int x)
+{
+    return 2 * x;
+}
+
+static int conditionals(long* out, int n, int one, int* ip, void* vp, double d, _Complex float z)
+{
+    int (*row)[5] = grid;
+    int (*open)[] = grid;
+    int (*fn)(int) = twice;
+    const int* cp = ip;
+    int zero = one - 1;
+    PUT((zero ? (void*)0 : ip)[one]);
+    PUT(*((zero ? 0 : ip) + 2));
+    PUT(AT((one ? ip : vp) + 1, ip));
+    PUT(AT((zero ? vp : ip) + 1, ip));
+    PUT(AT((one ? ip : (const void*)0) + 1, ip));
+    PUT(AT((one ? ip : (void*)(char*)0) + 1, ip));
+    PUT(AT((zero ? (void*)0 : cp) + 1, ip));
+    PUT(AT((one ? row : (void*)0) + 1, grid));
+    PUT((*((zero ? open : row) + 1))[2]);
+    PUT((*((one ? open : row) + 1))[2]);
+    PUT((one ? fn : (void*)0)(21));
+    PUT((zero ? 0 : fn)(4));
+    PUT(sizeof(one ? d : z));
+    PUT(__real__(one ? d : z));
+    PUT(sizeof(zero ? (char)1 : (short)2));
+    PUT(_Generic(one ? ip : cp, const int*: 1, default: 2));
+    PUT(_Generic(one ? (const int*)0 : (volatile int*)0, const volatile int*: 1, default: 2));
+    PUT(_Generic(one ? cp : vp, const void*: 1, default: 2));
+    PUT((zero ?: 3) + (one ?: 7));
+    PUT(*(ip ?: (int*)0));
+    return n;
+}
+
+// Steps over a function and an empty struct, and over the arrays of a pointer.
+struct empty
+{
+};
+union nothing
+{
+};
+static struct empty empties[4];
+static struct
+{
+    struct empty m[2];
+    int x;
+} around;
+static union nothing nothings[3];
+struct tail
+{
+    int count;
+    int data[0];
+};
+static struct tail tails[2];
+static struct empty* const at_two = &empties[2];
+// Defined in types_main.c: in this object an address between two instructions would be wrong.
+int types_outside(int x);
+const char* types_past = (const char*)(types_outside + 3);
+static int* const in_tail = &tails[0].data[1];
+
+static int steps(long* out, int n, int i, int (*fn)(int), struct empty* e, void* vp)
+{
+    int (*moved)(int) = fn;
+    struct empty* walk = e;
+    int (*none)[0] = &tails[0].data;
+    int (**slots)(int) = &fn;
+    PUT(AT(fn + i, fn));
+    moved += i;
+    moved += 1;
+    moved -= 1;
+    PUT(AT(moved, fn));
+    PUT(AT(&empties[i], empties));
+    walk += i;
+    walk++;
+    PUT(AT(walk, e));
+    PUT(AT(e - i, e));
+    PUT(AT(i + e, e));
+    PUT(AT(&around.m[1], &around));
+    PUT(AT(&nothings[i], nothings));
+    PUT(AT((char*)(vp + i), vp));
+    PUT(AT(none + i, tails));
+    PUT(AT(&tails[0].data[i], tails));
+    PUT(AT(slots + 1, slots));
+    PUT(AT(at_two, empties));
+    PUT(types_past - (const char*)types_outside);
+    PUT(AT(in_tail, tails));
+    PUT(sizeof(struct empty) + sizeof(*none) + sizeof(tails));
+    return n;
+}
+
+// Types that `_Generic` tells apart, and those that it doesn't.
+static int* _Atomic shared;
+static _Atomic(struct tail*) shared_tail;
+static int unlisted();
+static int unlisted(int a)
+{
+    return a + 1;
+}
+
+static int selections(long* out, int n, void* vp, const char* const volatile* const* deep)
+{
+    int (*open)[] = grid;
+    int (*any)() = unlisted;
+    int value = 3;
+    enum narrow small = NARROW_ONE;
+    shared = &value;
+    shared_tail = &tails[1];
+    PUT(_Generic(&small, enum below*: 1, enum narrow*: 2, default: 3));
+    PUT(_Generic(&small, unsigned*: 1, default: 3));
+    PUT(_Generic(open, int (*)[7]: 1, default: 2));
+    PUT(_Generic(open, long (*)[5]: 1, default: 2));
+    PUT(_Generic(any, int (*)(int): 1, default: 2));
+    PUT(_Generic(any, int (*)(char): 1, default: 2));
+    PUT(_Generic(&shared, int**: 1, int* _Atomic*: 2, default: 3));
+    PUT(_Generic(shared, int*: 1, default: 3));
+    PUT(*shared);
+    PUT(AT(shared_tail, tails));
+    PUT(_Generic(&*vp, void*: 1, char*: 2, default: 3));
+    PUT(_Generic(&vp[1], void*: 1, char*: 2, default: 3));
+    PUT(_Generic(deep, const char* volatile* const*: 1, const char* const volatile* const*: 2, default: 3));
+    PUT(_Generic(*deep, const char* const volatile*: 1, default: 3));
+    PUT(any(4));
+    PUT(sizeof(__typeof__(*vp)) + sizeof(*vp));
+    PUT(_Generic((_Atomic int)1, _Atomic int: 1, default: 2));
+    return n;
+}
+
+// What each function says about a pointer to an enum is what was known where the function stands, however late it is read:
+// queued (seen), held back until something names it (kept) or expanded in its caller (put_in).
+#define KIND(p) _Generic((p), unsigned*: 1, unsigned long*: 2, int*: 3, default: 4)
+#define PUT_IN static inline __attribute__((always_inline))
+enum early;
+enum later;
+extern enum early* early_e;
+struct has_early
+{
+    enum early* m;
+};
+static inline int kept(enum early* x)
+{
+    return KIND(x) * 1000 + KIND(early_e) * 100 + KIND(((struct has_early*)x)->m) * 10 + _Generic(x, unsigned*: 1, enum early*: 2, default: 3);
+}
+static inline int kept_choice(int c, enum early* x, unsigned* y)
+{
+    return _Generic(c ? x : y, unsigned*: 1, void*: 2, default: 3);
+}
+static inline enum later* kept_same(enum later* x)
+{
+    return x;
+}
+PUT_IN int put_in(enum early* x)
+{
+    return KIND(x);
+}
+PUT_IN int put_in_twice(enum early* x)
+{
+    return put_in(x) * 10 + KIND(x);
+}
+PUT_IN enum later* put_in_same(enum later* x)
+{
+    return x;
+}
+PUT_IN enum later* put_in_pick(int c, enum later* x, enum later* y)
+{
+    if (c)
+    {
+        return x;
+    }
+    return y;
+}
+int seen(enum early* x)
+{
+    return KIND(x);
+}
+int seen_kinds(void)
+{
+    enum later* x = 0;
+    return seen(0) * 10 + KIND(x);
+}
+enum early
+{
+    EARLY_A,
+};
+PUT_IN int put_in_between(enum early* x)
+{
+    return put_in(x) * 10 + KIND(x);
+}
+int seen_between(enum later* x, enum early* y)
+{
+    return KIND(x) * 10 + KIND(y);
+}
+enum later
+{
+    LATER_A = 1L << 40,
+    LATER_B,
+};
+PUT_IN int put_in_after(enum early* x)
+{
+    return put_in_twice(x) * 10 + KIND(x);
+}
+static inline int kept_after(enum later* x, struct has_early* s)
+{
+    return put_in_after(0) * 100 + KIND(x) * 10 + KIND(s->m);
+}
+
+static int positions(long* out, int n)
+{
+    enum later value = LATER_B;
+    PUT(kept(0));
+    PUT(kept_choice(1, 0, 0));
+    PUT(put_in(0));
+    PUT(put_in_twice(0));
+    PUT(seen_kinds());
+    PUT(put_in_between(0));
+    PUT(seen_between(0, 0));
+    PUT(put_in_after(0));
+    PUT(kept_after(0, 0));
+    PUT(*kept_same(&value));
+    PUT(*put_in_same(&value));
+    PUT(*put_in_pick(1, &value, 0));
+    PUT(KIND(put_in_same(0)) * 10 + KIND(kept_same(0)));
+    PUT(sizeof(*put_in_same(&value)) * 10 + sizeof(*kept_same(&value)));
+    PUT((char*)(put_in_same(&value) + 1) - (char*)&value);
+    PUT((char*)&kept_same(&value)[2] - (char*)&value);
+    return n;
+}
+
+int types_values(long* out)
+{
+    static const unsigned char bytes[32] = { 9, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7 };
+    static const _Alignas(16) char lines[24] = { 0, 5, 0, 0, 0, 0, 0, 0, 0, 6 };
+    int numbers[4] = { 31, 32, 33, 34 };
+    struct late s = { &table[0], &narrows[0], { &lows[0], &lows[1] } };
+    const char* const text = "t";
+    const char* const volatile* const first = &text;
+    int n = enums(out, 0, &s, &table[1], 1);
+    n = alignments(out, n, bytes);
+    n = vectors(out, n, lines, 1);
+    n = conditionals(out, n, 1, numbers, numbers, 2.5, 1.5f);
+    n = steps(out, n, 3, twice, empties, numbers);
+    n = positions(out, n);
+    return selections(out, n, numbers, &first);
+}

@@ -5,7 +5,7 @@
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
 // SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
 // the driver's level, -O2), errors, names or references (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
-// buster-wf), or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
+// buster-wf), target, or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
 #include <ftw.h>
@@ -1739,7 +1739,7 @@ static void wf_fx_sema(WfFx* fx, const char* level)
 // A unit's object is the same from any batch as compiled alone. BUSTER_WF_CC is the production driver, or the msan gate's
 // build, and EXTRA buster-wf (that build again).
 
-#define BUSTER_WF_FX_BATCH_MAX 40u
+#define BUSTER_WF_FX_BATCH_MAX 72u
 
 typedef struct WfFxBatch WfFxBatch;
 struct WfFxBatch
@@ -1984,6 +1984,19 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
     },
+    // Types that have rows (#6202), as above: two headers in turn give the same names and row numbers other meanings, and
+    // each unit completes the headers' last enum in its own way or not at all (#6225), the last four behind one header, so
+    // that the preamble which stays in the engine has to lose the enum's body. The names' visibility and `weak` stand in a
+    // table beside the rows.
+    {
+        .name = "rows",
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .object_text = "rows right",
+        .unit_count = 10u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c", "u10.c" },
+    },
 };
 
 // Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs) followed by
@@ -2012,6 +2025,158 @@ static void wf_fx_preamble_trivial(WfFx* fx)
         ok = ok && wf_write_text(path, text);
     }
     if (wf_fx_need(fx, ok ? 0 : 1, "writing triv/"))
+    {
+        wf_fx_batch(fx, &group);
+    }
+}
+
+// Writes unit k of neighbours/ into TEXT: 9,000 enums, whose values in the second have another type.
+static void wf_fx_write_neighbour(char* text, size_t cap, uint32_t k)
+{
+    size_t at = 0u;
+    for (uint32_t i = 0u; i < 9000u; i += 1u)
+    {
+        at += (size_t)snprintf(text + at, cap - at, k == 2u ? "enum e%u { c%u = 1L << 40 };\n" : "enum e%u { c%u };\n", i, i);
+    }
+    snprintf(text + at, cap - at, "extern enum e8999* last;\nint n%u = _Generic(last, enum e8998*: 1, enum e8999*: 2, default: 3) * 100 + (int)sizeof(enum e%u);\n", k, k);
+}
+
+// Writes count types with seven pointers to base, which differ in where they are qualified, and returns the text's end.
+static size_t wf_fx_write_deep_types(char* text, size_t cap, size_t at, const char* base, uint32_t count)
+{
+    static const char* const quals[] = { "* ", "* const ", "* volatile ", "* const volatile " };
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        at += (size_t)snprintf(text + at, cap - at, "_Static_assert(sizeof(%s ", base);
+        for (uint32_t level = 0u; level < 7u; level += 1u)
+        {
+            at += (size_t)snprintf(text + at, cap - at, "%s", quals[(i >> (2u * level)) & 3u]);
+        }
+        at += (size_t)snprintf(text + at, cap - at, ") == 8, \"\");\n");
+    }
+    return at;
+}
+
+// The rows of a unit are its own (#6194): no two of either group's units could share one table. The siblings also have a
+// preamble in common, whose rows stay while the units' go. Each asks for the preamble's types again, and there is no room for
+// a second row of each: they have to be found, also behind s4.c, which has no preamble, so that s5.c restores it in full.
+static void wf_fx_preamble_neighbours(WfFx* fx)
+{
+    static const WfFxBatch groups[] = {
+        {
+            .name = "neighbours",
+            .written = true,
+            .no_pool = true,
+            .reverse = true,
+            .unit_count = 3u,
+            .units = { "k1.c", "k2.c", "k3.c" },
+        },
+        {
+            .name = "siblings",
+            .written = true,
+            .no_pool = true,
+            .reverse = true,
+            .stats = { "restored=4 sticky=2 " },
+            .unit_count = 6u,
+            .units = { "s1.c", "s2.c", "s3.c", "s4.c", "s5.c", "s6.c" },
+        },
+    };
+    static const char* const bases[] = { "char", "short", "int", NULL, "long", "float" };
+    static char text[1u << 21];
+    char path[BUSTER_WF_FX_PATH];
+    bool ok = true;
+    for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(groups) && ok; g += 1u)
+    {
+        wf_fx_out(fx, path, "%s", groups[g].name);
+        ok = wf_mkdir_p(path);
+        wf_fx_out(fx, path, "%s/common.h", groups[g].name);
+        (void)wf_fx_write_deep_types(text, sizeof(text), 0u, "double", 1000u);
+        ok = ok && wf_write_text(path, text);
+        for (uint32_t k = 1u; k <= groups[g].unit_count && ok; k += 1u)
+        {
+            if (g == 0u)
+            {
+                wf_fx_write_neighbour(text, sizeof(text), k);
+            }
+            else if (bases[k - 1u] == NULL)
+            {
+                snprintf(text, sizeof(text), "int alone;\n");
+            }
+            else
+            {
+                size_t at = (size_t)snprintf(text, sizeof(text), "#include \"common.h\"\n");
+                at = wf_fx_write_deep_types(text, sizeof(text), at, "double", 1000u);
+                (void)wf_fx_write_deep_types(text, sizeof(text), at, bases[k - 1u], 8000u);
+            }
+            wf_fx_out(fx, path, "%s/%s", groups[g].name, groups[g].units[k - 1u]);
+            ok = wf_write_text(path, text);
+        }
+        if (wf_fx_need(fx, ok ? 0 : 1, "writing neighbours/ and siblings/"))
+        {
+            wf_fx_batch(fx, &groups[g]);
+        }
+    }
+}
+
+// An enum that the preamble only declares has no body in the next unit again (#6225), whose refusal must say so. b1.c and
+// b2.c have the pool capture the preamble, and b3.c completes the enum without touching anything else.
+static void wf_fx_preamble_bodies(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "bodies",
+        .no_pool = true,
+        .reverse = true,
+        .restores = true,
+        .unit_count = 7u,
+        .units = { "b1.c", "b2.c", "b6.c", "b7.c", "b3.c", "b4.c", "b5.c" },
+    };
+    wf_fx_batch(fx, &group);
+    char dir[BUSTER_WF_FX_PATH], unit[4][BUSTER_WF_FX_PATH];
+    static const char* const names[4] = { "b1.c", "b2.c", "b3.c", "refused.c" };
+    wf_fx_out(fx, dir, "bodies/batch");
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        snprintf(unit[i], sizeof(unit[i]), "%s/tests/wavefront/preamble/bodies/%s", fx->repo, names[i]);
+    }
+    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, "refused.c): sizeof or _Alignof of an incomplete"))
+    {
+        wf_fx_fail(fx, "preamble bodies: refused.c isn't refused behind b3.c, which completes the enum");
+        wf_fx_print_file(fx->log);
+    }
+}
+
+// What a batch's units log about their names doesn't add up: 72 units with 2,000 weak and hidden names each, of which 66 fill
+// the log that all of them would share.
+static void wf_fx_preamble_links(WfFx* fx)
+{
+    static char names[BUSTER_WF_FX_BATCH_MAX][8];
+    static char text[1u << 16];
+    WfFxBatch group = {
+        .name = "links",
+        .written = true,
+        .no_pool = true,
+        .stats = { "sticky=70 " },
+        .unit_count = BUSTER_WF_FX_BATCH_MAX,
+    };
+    char path[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "links");
+    bool ok = wf_mkdir_p(path);
+    wf_fx_out(fx, path, "links/common.h");
+    ok = ok && wf_write_text(path, "extern int common;\n");
+    for (uint32_t k = 0u; k < group.unit_count && ok; k += 1u)
+    {
+        snprintf(names[k], sizeof(names[k]), "l%u.c", k);
+        group.units[k] = names[k];
+        size_t at = (size_t)snprintf(text, sizeof(text), "#include \"common.h\"\nextern __attribute__((weak, visibility(\"hidden\"))) int n0");
+        for (uint32_t i = 1u; i < 2000u; i += 1u)
+        {
+            at += (size_t)snprintf(text + at, sizeof(text) - at, ", n%u", i);
+        }
+        snprintf(text + at, sizeof(text) - at, ";\nint* unit%u(void)\n{\n    return &n%u;\n}\n", k, k);
+        wf_fx_out(fx, path, "links/%s", names[k]);
+        ok = wf_write_text(path, text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing links/"))
     {
         wf_fx_batch(fx, &group);
     }
@@ -2557,11 +2722,42 @@ static void wf_fx_preamble(WfFx* fx)
             wf_fx_batch(fx, &wf_fx_batches[i]);
         }
         wf_fx_preamble_trivial(fx);
+    wf_fx_preamble_neighbours(fx);
+    wf_fx_preamble_bodies(fx);
+    wf_fx_preamble_links(fx);
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
+}
+
+// ---------------------------------------------------------------------------
+// 11. target: the rules about types with another target's constants (#6202)
+// ---------------------------------------------------------------------------
+// c_wavefront_target.h names what a target decides about C's types. Here buster-wf-cc is built with Windows x64's: `long` has
+// `int`'s size and `long double` is `double`'s format. clang checks the unit's static assertions for that target and the
+// build has to agree; for x86-64 Linux both refuse the unit. Its host flags are CI's (build.sh), and it writes no program.
+static void wf_fx_target(WfFx* fx)
+{
+    char unit[BUSTER_WF_FX_PATH], driver[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    snprintf(unit, sizeof(unit), "%s/tests/wavefront/diag/windows_types.c", fx->repo);
+    wf_fx_out(fx, driver, "windows_cc");
+    wf_fx_out(fx, object, "windows_types.o");
+    static const char build[] = "set -o pipefail; BUSTER_HOST_ARCH=vector ./build.sh print-host-flags | "
+                                "xargs -0 \"$1\" -DBUSTER_WF_TEST_WINDOWS_X64=1 -O0 -w -Isrc tools/wavefront/wf_cc.c -o \"$2\"";
+    wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, fx->clang, "--target=x86_64-pc-windows-msvc", "-std=gnu17", "-fsyntax-only", "-w", unit), "clang for Windows x64");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, "bash", "-c", build, "build", fx->clang, driver), "building buster-wf-cc with Windows x64's constants"))
+    {
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, driver, "-w", "-c", unit, "-o", object), "the build with Windows x64's constants");
+    }
+    const bool linux_clang = BUSTER_WF_FX_RUN(fx->repo, fx->log, fx->clang, "-std=gnu17", "-fsyntax-only", "-w", unit) == 1;
+    const bool linux_cc = BUSTER_WF_FX_RUN(fx->repo, fx->log, fx->cc, "-w", "-c", unit, "-o", object) == 1 && wf_file_has(fx->log, "static assertion failed");
+    if (!linux_clang || !linux_cc)
+    {
+        wf_fx_fail(fx, "target: %s doesn't refuse the unit for x86-64 Linux", linux_clang ? "buster-wf-cc" : "clang");
+    }
+    printf("target: %u failures over Windows x64's types\n", fx->bad);
 }
 
 // The drivers' command line, options and driver; and values.
@@ -2570,7 +2766,7 @@ static void wf_fx_preamble(WfFx* fx)
 #include "wf_gates_errors.c"
 
 // ---------------------------------------------------------------------------
-// 11. The command
+// 12. The command
 // ---------------------------------------------------------------------------
 
 // wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]], from the repository's root: 0 where every check passes, 2 for a wrong
@@ -2578,7 +2774,7 @@ static void wf_fx_preamble(WfFx* fx)
 static int wf_fx_main(int argc, char** argv)
 {
     static const char* const names[] = {
-        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "values",
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "target", "values",
     };
     int result = 2;
     uint32_t suite = 0u;
@@ -2591,7 +2787,7 @@ static int wf_fx_main(int argc, char** argv)
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|target|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -2620,6 +2816,7 @@ static int wf_fx_main(int argc, char** argv)
             case 10u: wf_er_errors(&fx); break;
             case 11u: wf_er_names(&fx); break;
             case 12u: wf_er_references(&fx); break;
+            case 13u: wf_fx_target(&fx); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);

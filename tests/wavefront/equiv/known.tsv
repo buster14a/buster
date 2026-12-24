@@ -237,6 +237,8 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/sizeof_operand	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
+values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
 values/value_type	both	atomic_bool_updated_*26	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs

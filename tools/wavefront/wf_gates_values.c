@@ -289,6 +289,8 @@ struct WfVlUnit
 // comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
 // definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 // array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
+// types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
+// a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -632,6 +634,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "tls_label", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "types", true },
     { "ucn", false },
     { "uint_fold", false },
     { "unity", true },

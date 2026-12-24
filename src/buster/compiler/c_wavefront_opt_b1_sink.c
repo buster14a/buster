@@ -543,14 +543,13 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     wf_b1d_ensure_structured(eng, &sink->structured);
     const uint32_t binds = eng->undo_count;
     const uint32_t tags = eng->tag_undo_count;
-    WfTyEx ex = 0u;
-    const uint32_t ty = wf_infer_generic_type_cold(eng, s, e, &ex);
+    const uint32_t ty = wf_infer_value_type_cold(eng, s, e).word;
     wf_bind_pop_to(eng, binds);
     if (tags < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, tags);
     }
-    return wf_ty_strip_bitfield(ty);
+    return ty;
 }
 
 // Whether a builtin without a keyword is named in [s, e). wf_sink_unevaluated_type doesn't know its type (#6341); -O0's code does.
@@ -1150,7 +1149,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     for (uint32_t i = 0u; i < fixed_params; i += 1u)
                     {
                         const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(eng, wf_sig, i)
-                                                            : wf_param_word_type(plain_words[i]);
+                                                            : wf_param_word_type(eng, plain_words[i]);
                         const uint32_t pb = wf_ty_strip_bitfield(pty);
                         if ((pb & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT ||
                             (pb & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_float128(pb) || wf_ty_is_complex(eng, pb) ||
@@ -1658,9 +1657,9 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             if (is_type)
             {
                 sz = wf_type_byte_size(eng, tw);
-                if ((tw & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT)) == BUSTER_WF_TY_STRUCT)
+                if (wf_ty_may_be_incomplete(tw, sz))
                 {
-                    sz = wf_sizeof_struct_cold(eng, tw, sz, false);
+                    sz = wf_sizeof_type_cold(eng, wf_type_of_word_cold(eng, tw), sz, false);
                 }
                 p = q + 1u;
             }
@@ -4688,9 +4687,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         if (v_id != 0u)
         {
-            const uint32_t ty = d->is_fn_proto ? wf_ty_fn_type_of_fnptr(d->fnptr_ty) : v_wty;
-            const WfTyEx ex = d->is_fn_proto ? wf_tyex_deref(d->ex) : d->ex;
-            wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, ty, req_align), ex, UINT32_MAX, UINT32_MAX, ty,
+            const WfType declared = wf_type_make(v_wty, d->code);
+            const WfType named = d->is_fn_proto ? wf_type_function_of(eng, declared, d->fnptr_ty) : wf_type_of_typedef(eng, declared, fc->decl_align);
+            wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, named, fc->decl_align), named.code, UINT32_MAX, UINT32_MAX, named.word,
                            d->is_fn_proto ? 0u : v_oty, BUSTER_WF_B1_LOC_TYPEDEF);
         }
     }
@@ -4703,7 +4702,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         // Its first declaration is this one, and holds behind the block too, as in -O0's copy.
         const WfBind fb = wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end);
         wf_set_bind(eng, v_id, fb);
-        wf_set_ty_extra(eng, v_id, d->ex);
+        wf_set_ty_extra(eng, v_id, d->code);
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -4719,7 +4718,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             {
                 wf_b1_mark_thread_local(fc->mc, sym);
             }
-            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, d->ex, v_oty, 2u);
+            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, d->code, v_oty, 2u);
         }
     }
     else if (ds->is_static)
@@ -4751,7 +4750,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         }
         else if (has_init && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
         {
-            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->ex, v_oty, init_s, init_e);
+            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->code, v_oty, init_s, init_e);
         }
         else
         {
@@ -4768,7 +4767,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 {
                     wf_b1_mark_thread_local(fc->mc, sym);
                 }
-                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d->ex, v_oty, 2u);
+                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d->code, v_oty, 2u);
             }
         }
     }
@@ -4809,7 +4808,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
         if (vid != UINT32_MAX && wf_opt_ssa_write_var(fc->ssa, vid, aptr, 0u, 0u) && v_id != 0u)
         {
-            wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d->ex, v_oty, 1u);
+            wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d->code, v_oty, 1u);
         }
     }
     return p;
@@ -4881,9 +4880,9 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
     {
         fc->decl_align = spec_align;
         const WfB1dDeclarator d =
-            wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->ex, &p, body_end, &sink->structured);
-        const uint32_t td_align = (d.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u ? ds->td_align : 0u;
-        const uint32_t req_align = fc->decl_align > td_align ? fc->decl_align : td_align;
+            wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->code, &p, body_end, &sink->structured);
+        const uint32_t own = BUSTER_UNLIKELY((d.code & BUSTER_WF_TYPE_ROW) != 0u) && !d.is_fn_proto ? wf_type_alignment(eng, wf_type_make(d.wf_ty, d.code)) : 0u;
+        const uint32_t req_align = fc->decl_align > own ? fc->decl_align : own;
         if (BUSTER_UNLIKELY(p < body_end && kinds[p] == WF_TOK_KW_ASM))
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local with an assembler name");
@@ -4956,7 +4955,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             }
             if (BUSTER_LIKELY(v_id != 0u))
             {
-                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.ex, v_oty, 0u);
+                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
             }
             if (has_init)
             {
@@ -5038,7 +5037,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         }
         uint32_t base_wty = 0u;
         uint32_t base_oty = 0u;
-        WfTyEx base_ex = 0u;
+        WfTypeCode base_code = 0u;
         const uint8_t k0 = kinds[dp];
         bool spec_ok = false;
         if (k0 == WF_TOK_KW_INT)
@@ -5066,7 +5065,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             if (dp < body_end && kinds[dp] == WF_TOK_KW_LONG)
             {
                 dp += 1u;
-                base_ex |= BUSTER_WF_TYEX_BASE;
+                base_code = BUSTER_WF_TYPE_MARK;
                 if (fc->opt != NULL)
                 {
                     base_oty = wf_opt_make_prim(fc->opt, WF_OPT_TY_LLONG, 0u, 0u, 0u);
@@ -5112,7 +5111,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 if (dp < body_end && kinds[dp] == WF_TOK_KW_LONG)
                 {
                     dp += 1u;
-                    base_ex |= BUSTER_WF_TYEX_BASE;
+                    base_code = BUSTER_WF_TYPE_MARK;
                     if (fc->opt != NULL)
                     {
                         base_oty = wf_opt_make_prim(fc->opt, WF_OPT_TY_ULLONG, 0u, 0u, 0u);
@@ -5170,10 +5169,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         {
             const uint32_t tid = datas[dp];
             if (tid != BUSTER_WF_AUTO_TYPE_KW_ID && wf_b1d_is_typedef_name(fc, tid) &&
-                wf_bind_td_align(eng->binds[tid]) == 0u)
+                !wf_bind_typedef_is_aligned(eng->binds[tid]))
             {
                 base_wty = wf_val_type(eng->binds[tid]);
-                base_ex = wf_ident_ex(eng, tid);
+                base_code = wf_ident_code(eng, tid);
                 if (tid < fc->mc->ident_cap && (fc->mc->loc_fast[tid].aux & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
                 {
                     base_oty = fc->mc->loc_fast[tid].aux >> 8;
@@ -5199,25 +5198,24 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             }
             if (is_const)
             {
-                base_ex |= BUSTER_WF_TYEX_TOP_CONST;
+                base_code = wf_type_qualify(eng, wf_type_make(base_wty, base_code), BUSTER_WF_TYPE_CONST).code;
             }
             uint32_t q = dp;
             for (;;)
             {
                 const uint32_t decl_start = q;
-                uint32_t v_wty = base_wty;
+                WfType v_type = wf_type_make(base_wty, base_code);
                 uint32_t v_oty = base_oty;
-                WfTyEx v_ex = base_ex;
                 while (q < body_end && kinds[q] == WF_TOK_STAR)
                 {
-                    v_wty = wf_ty_ptr(v_wty, 0u);
+                    v_type = wf_type_pointer_to(eng, v_type);
                     if (BUSTER_UNLIKELY(v_oty != 0u))
                     {
                         v_oty = wf_b1d_intern_opt_ptr(fc->opt, v_oty, 0u);
                     }
-                    v_ex = wf_tyex_ptr(v_ex);
                     q += 1u;
                 }
+                const uint32_t v_wty = v_type.word;
                 bool decl_ok = false;
                 if (q + 1u < body_end && kinds[q] == WF_TOK_IDENT)
                 {
@@ -5247,7 +5245,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                                 fast_ok = true;
                                 break;
                             }
-                            wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_ex, v_oty, 0u);
+                            wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_type.code, v_oty, 0u);
                             fast_ok = true;
                             decl_ok = true;
                             q += 2u;
@@ -5306,7 +5304,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         const WfB1dDeclSpec ds = {
                             .wf_ty = base_wty,
                             .opt_ty = base_oty,
-                            .ex = base_ex,
+                            .code = base_code,
                             .seen = true,
                         };
                         out_p = wf_sink_local_decl_list_cold(sink, &ds, 0u, decl_start, body_end, for_init);
@@ -5553,7 +5551,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 const bool at = (ir_ty == WF_IR_TY_AGG) || wf_is_addr_taken_fast(eng, pid) ||
                                 (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_V128) && wf_b1_vec_ident_is_written(&fc, pid));
                 const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(pwty);
-                const WfTyEx pex = wf_tyex_of(eng, pids[pi] >> BUSTER_WF_PARAM_EX_SHIFT);
+                const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
                 if (BUSTER_LIKELY(!at && !vol_at && ir_ty != WF_IR_TY_VOID && pv < ssa->draft_count &&
                                   ssa->var_count < ssa->var_cap && ssa->write_count < ssa->write_cap))
                 {
@@ -5579,7 +5577,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     v->cur_bb_val = pv;
                     v->last_write_epoch = epoch;
                     v->last_write_ev = rec_idx;
-                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pex, poty, 0u);
+                    wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
                 }
                 else
                 {
@@ -5612,7 +5610,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                         {
                             (void)wf_opt_ssa_write_var(ssa, vid, pv, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias);
                         }
-                        wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pex, poty, 0u);
+                        wf_b1_loc_bind(&fc, pid, vid, UINT32_MAX, pwty, pcode, poty, 0u);
                     }
                 }
             }

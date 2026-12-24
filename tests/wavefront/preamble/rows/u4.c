@@ -1,0 +1,15 @@
+#include "two.h"
+typedef int own_t[0];
+enum late { LATE_A = -1 };
+extern own_t* own_4;
+void own_f4(own_t*, enum second (*)[3], late_t);
+int* link_4(int which)
+{
+    return which ? &weak_e : &hidden_e;
+}
+const char* u4(own_t* a)
+{
+    own_t* b = a;
+    (void)b;
+    return IF_ROWS(IF(own_4, own_t*, IF(own_f4, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(sizeof(*own_4) == 0 && sizeof(*late_e) == 4, IF(*(late_t*)0, int*, IF(&late_e, int**, "rows right"))))));
+}
