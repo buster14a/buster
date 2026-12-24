@@ -11,7 +11,7 @@
 // - Making one: wf_type_pointer_to, wf_type_qualify, wf_type_array_of, wf_type_function_of, wf_type_atomic_of,
 //   wf_type_aligned_to, wf_type_value, wf_type_parameter, wf_type_promote, wf_type_arithmetic.
 // - Asking about two: wf_type_same, wf_type_compatible, wf_type_composite, wf_type_conditional.
-// - Asking about one: wf_type_complete, wf_type_alignment, wf_type_step_over, wf_type_step, wf_type_of_word_cold.
+// - Asking about one: wf_type_complete, wf_type_alignment, wf_type_step_over, wf_type_step.
 //
 // A type in place takes shifts and masks on its code. Everything about rows is cold: at most 1.3% of a corpus's names have
 // one.
@@ -369,15 +369,14 @@ static WfType wf_type_canonical(WfEngine* eng, WfType t)
     return result;
 }
 
-// Whether the array t was declared with `[0]`, which its word doesn't tell from `[]`.
-static bool wf_type_array_has_none(WfEngine* eng, WfType t)
+// Whether the array t was declared with `[0]`.
+static bool wf_type_array_has_none(const WfEngine* eng, WfType t)
 {
-    const WfType array = wf_type_canonical(eng, t);
-    return wf_type_kind(eng, array) == WF_ROW_ARRAY && (wf_type_row_of(eng, array.code)->number & BUSTER_WF_ROW_NO_ELEMENTS) != 0u;
+    return (eng->arr_ht_slots[wf_ty_arr_id(t.word)] & BUSTER_WF_ARRAY_NONE) != 0u;
 }
 
 // Whether an array's type says how many elements it has: `[]` doesn't, and `[0]` does.
-static bool wf_type_array_is_counted(WfEngine* eng, WfType t)
+static bool wf_type_array_is_counted(const WfEngine* eng, WfType t)
 {
     return eng->arr_info[wf_ty_arr_id(t.word)].elem_count != 0u || wf_type_array_has_none(eng, t);
 }
@@ -501,7 +500,7 @@ static inline __attribute__((always_inline)) WfType wf_type_pointer_to(WfEngine*
 static WfType wf_type_array_remake(WfEngine* eng, const WfTypeRow* array, WfType element)
 {
     WfType result = wf_type_make(array->word, element.code);
-    if ((element.code & BUSTER_WF_TYPE_ROW) != 0u || (array->number & BUSTER_WF_ROW_NO_ELEMENTS) != 0u)
+    if ((element.code & BUSTER_WF_TYPE_ROW) != 0u)
     {
         result = wf_type_row_cold(eng, (WfTypeRow){
                                            .word = array->word,
@@ -645,16 +644,15 @@ static void wf_check_element_cold(WfEngine* eng, WfType element)
 // An array of count elements: 0 if the declarator doesn't say how many, BUSTER_WF_COUNT_NONE if it says none.
 static WfType wf_type_array_of(WfEngine* eng, WfType element, uint32_t count)
 {
-    const bool no_elements = count == BUSTER_WF_COUNT_NONE;
-    const uint32_t word = wf_make_array_type_cold(eng, element.word, no_elements ? 0u : count);
+    const uint32_t word = wf_make_array_type_cold(eng, element.word, count);
     WfType result = wf_type_make(word, element.code);
-    if (BUSTER_UNLIKELY((element.code & BUSTER_WF_TYPE_ROW) != 0u || no_elements))
+    if (BUSTER_UNLIKELY((element.code & BUSTER_WF_TYPE_ROW) != 0u))
     {
         wf_check_element_cold(eng, element);
         const WfTypeRow array = {
             .word = word,
             .kind = WF_ROW_ARRAY,
-            .number = wf_ty_arr_id(word) | (no_elements ? BUSTER_WF_ROW_NO_ELEMENTS : 0u),
+            .number = wf_ty_arr_id(word),
         };
         result = wf_type_array_remake(eng, &array, element);
     }
@@ -1380,26 +1378,11 @@ static bool wf_type_step_over(WfEngine* eng, WfType target, WfStep* out)
     return known;
 }
 
-// A type of which only the word is known. An array's doesn't tell `int[0]` from `int[]`: if the unit has the former, that is
-// what it is.
-BUSTER_WF_PRESERVE_COLD
-static WfType wf_type_of_word_cold(WfEngine* eng, uint32_t word)
-{
-    WfType t = wf_type_make(word, 0u);
-    const bool zero = wf_type_is_array(t) && wf_type_byte_size(eng, word) == 0u;
-    for (uint32_t n = 1u; zero && t.code == 0u && n <= eng->type_row_count; n += 1u)
-    {
-        const WfTypeRow* const row = &eng->types->slots[n].row;
-        t.code = row->kind == WF_ROW_ARRAY && wf_ty_arr_id(row->word) == wf_ty_arr_id(word) ? BUSTER_WF_TYPE_ROW | n : 0u;
-    }
-    return t;
-}
-
 // The step of a pointer or an array of which the lowering has only the word.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_type_step(WfEngine* eng, uint32_t word, WfStep* out)
 {
-    return wf_type_step_over(eng, wf_type_of_word_cold(eng, wf_type_target(eng, wf_type_make(word, 0u)).word), out);
+    return wf_type_step_over(eng, wf_type_make(wf_type_target(eng, wf_type_make(word, 0u)).word, 0u), out);
 }
 
 // Why the pointer or array with this word has no step.

@@ -1659,7 +1659,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 sz = wf_type_byte_size(eng, tw);
                 if (wf_ty_may_be_incomplete(tw, sz))
                 {
-                    sz = wf_sizeof_type_cold(eng, wf_type_of_word_cold(eng, tw), sz, false);
+                    sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false);
                 }
                 p = q + 1u;
             }

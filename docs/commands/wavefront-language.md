@@ -11,8 +11,9 @@ words to tell whether two types match.
 
 - **A `WfType`** is a word (24 bits), which says how a value is held, and a code (15 bits) with what the word leaves out: `const`,
   `volatile` and `restrict` at each pointer level, and `signed char` or `long long`, which share `char`'s and `long`'s word. A
-  type that those bits can't say, such as an enum's, an `aligned` typedef's, an `_Atomic` pointer's, one with a qualifier behind
-  four pointers or behind a pointer to an array or function, or `[0]`'s, has a row in `eng->types`, and its code is the row's number.
+  type that those bits can't say, such as an enum's, an `aligned` typedef's, an `_Atomic` pointer's, or one's with a qualifier
+  behind four pointers or behind a pointer to an array or function, has a row in `eng->types`, and its code is the row's number. `[0]`
+  and `[]` have array numbers of their own.
 - **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
   word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
   something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts

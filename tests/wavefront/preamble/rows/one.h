@@ -3,7 +3,8 @@
 
 #ifndef ONE_H
 #define ONE_H
-// Types that have rows in the unit's table (#6202): enums, more alignment, `_Atomic`, `[0]`, and what is made of them.
+// Types that have rows in the unit's table (#6202): enums, more alignment, `_Atomic` and what is made of them. And `[0]`, whose
+// array number says so.
 // two.h gives the same names types whose rows have the same numbers and mean something else.
 enum first
 {

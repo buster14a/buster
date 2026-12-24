@@ -4230,6 +4230,7 @@ static uint32_t wf_vla_total_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem
     return result;
 }
 
+// The word of an array of elem_count elements: 0 if it isn't known how many, BUSTER_WF_COUNT_NONE for `[0]`.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count)
 {
@@ -4241,6 +4242,8 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
     }
 #endif
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
+    const uint32_t none = elem_count == BUSTER_WF_COUNT_NONE ? BUSTER_WF_ARRAY_NONE : 0u;
+    elem_count = none != 0u ? 0u : elem_count;
     if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
     {
         elem_count = wf_vla_total_cold(eng, elem_ty, elem_count, elem_sz);
@@ -4259,7 +4262,7 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
             break;
         }
         if (eng->arr_info[cur].elem_type == elem_ty && eng->arr_info[cur].elem_count == elem_count &&
-            eng->arr_info[cur].elem_stride == elem_sz)
+            eng->arr_info[cur].elem_stride == elem_sz && (eng->arr_ht_slots[cur] & BUSTER_WF_ARRAY_NONE) == none)
         {
             aid = cur;
             break;
@@ -4278,7 +4281,7 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
                 .elem_count = elem_count,
             };
             ht[slot] = (uint16_t)aid;
-            eng->arr_ht_slots[aid] = (uint16_t)slot;
+            eng->arr_ht_slots[aid] = (uint16_t)(slot | none);
         }
         else
         {

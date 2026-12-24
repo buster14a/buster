@@ -258,7 +258,7 @@ incomplete_increment|arithmetic on a pointer to an incomplete struct or union||s
 incomplete_element|arithmetic on a pointer to an incomplete struct or union||struct T; struct T* f(struct T* p) { return &p[1]; }
 incomplete_difference|arithmetic on a pointer to an incomplete struct or union||struct T; long f(struct T* p, struct T* q) { return p - q; }
 incomplete_sizeof_deref|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return sizeof *p; }
-incomplete_sizeof_element|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return sizeof p[0]; }
+incomplete_sizeof_element|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* p) { return sizeof p[0]; }
 incomplete_alignof_deref|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(struct T* p) { return _Alignof(*p); }
 incomplete_behind_inner_type|a member of an incomplete struct or union|cc accepts, #5564|struct T; int f(struct T* p) { struct T { int a; }; return p->a; }
 # The rules about types, where only the types tell (#6202).
@@ -304,3 +304,35 @@ member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }
 dot_on_ptr_local|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S s) { struct S* p = &s; return p.a; }
 dot_on_ptr_store|*|cc accepts, opt accepts, #5564|struct S { int a; }; void f(struct S* p) { p.a = 1; }
 member_int_store|*|cc accepts, opt accepts, #5564|void f(int a) { a.b = 1; }
+step_beside_none_after|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; void* f(void) { return o + 1; }
+step_beside_none_before|arithmetic on a pointer to an array whose size is not known||extern int (*o)[]; extern int (*n)[0]; void* f(void) { return o + 1; }
+step_beside_none_as_parameter|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; void* f(int (*o)[]) { return o + 1; }
+step_beside_none_as_old_parameter|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; void* f(o) int (*o)[]; { return o + 1; }
+step_beside_none_as_member|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; struct S { int (*m)[]; }; void* f(struct S* s) { return s->m + 1; }
+step_beside_none_as_result|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; int (*g(void))[]; void* f(void) { return g() + 1; }
+step_beside_none_as_local|arithmetic on a pointer to an array whose size is not known||void* f(void) { int (*n)[0] = 0; int (*o)[] = 0; (void)n; return o + 1; }
+step_beside_none_cast|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; void* f(void* p) { return (int (*)[])p + 1; }
+step_beside_none_selected|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; void* f(int c) { return (c ? o : o) + 1; }
+step_beside_none_behind_pointer|arithmetic on a pointer to an array whose size is not known||extern int (**n)[0]; extern int (**o)[]; void* f(void) { return *o + 1; }
+step_beside_none_of_address|arithmetic on a pointer to an array whose size is not known||extern int n[0]; extern int a[]; void* f(void) { return &a + 1; }
+step_beside_none_of_rows|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0][3]; extern int (*o)[][3]; void* f(void) { return o + 1; }
+step_beside_none_in_initializer|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int a[]; void* const p = &a + 1;
+element_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; void* f(int i) { return &o[i]; }
+increment_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; void f(void) { o++; }
+compound_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; void f(int i) { o -= i; }
+difference_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; long f(void) { return o - o; }
+sizeof_beside_none|sizeof or _Alignof of an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; int f(void) { return sizeof(*o); }
+sizeof_type_beside_none|sizeof or _Alignof of an array whose size is not known||extern int (*n)[0]; int f(void) { return sizeof(int[]); }
+sizeof_object_beside_none|sizeof or _Alignof of an array whose size is not known||extern int n[0]; extern int a[]; int f(void) { return sizeof a; }
+sizeof_step_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; int f(void) { return sizeof(o + 1); }
+sizeof_step|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o + 1); }
+sizeof_step_back|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(1 + o); }
+sizeof_difference|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o - o); }
+sizeof_increment|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(++o); }
+sizeof_increment_behind|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o++); }
+sizeof_compound_assignment|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o += 1); }
+sizeof_address_of_element|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(&o[1]); }
+sizeof_address_of_element_swapped|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(&1[o]); }
+typeof_step|arithmetic on a pointer to an incomplete struct or union||struct T; extern struct T* o; __typeof__(o + 1) q;
+selection_step|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return _Generic(o + 1, struct T*: 1); }
+sizeof_step_of_enum_to_come|*||enum E; extern enum E* o; int f(void) { return sizeof(o + 1); }

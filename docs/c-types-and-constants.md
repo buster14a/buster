@@ -194,7 +194,6 @@ has plain `char`'s. Which types share one is the target's choice. On Windows x64
 - more pointers, or qualifiers on a deeper level, than fit. The word of a pointer with too many levels points to a struct
   number that stands for the pointer behind it;
 - qualifiers behind a pointer to an array or a function;
-- arrays of 0 elements, which GNU C has, so that they aren't arrays of unknown size;
 - and anything built from one of these, but for a function's parameters, which its signature holds.
 
 Not for structs, unions, vectors and the three complex types, which have a number in the word. There is one number for
@@ -254,8 +253,10 @@ What needs no row, though it isn't in the word either:
 - **A function without a prototype.** `int ()` and `int (void)` are two types: both compilers refuse one typedef for
   both. They share an `arr_info` entry today. Its `total_bytes`, 0 for every function type now, will tell them apart. A function's name has no such entry, so its binding says it with a signature number that no signature gets,
   `BUSTER_WF_FUNC_OPEN_SIG`.
-- **An array of 0 elements where only its word is known.** The count in `arr_info` is 0 for `[0]` and for `[]`, and the
-  row tells them apart. Between the declarator and the type, a `[0]` is `BUSTER_WF_COUNT_NONE`.
+- **An array of 0 elements,** which GNU C has and which isn't one of unknown size. The count in `arr_info` is 0 for `[0]`
+  and for `[]`, but each has a number of its own, whose entry in `arr_ht_slots` says which it is
+  (`BUSTER_WF_ARRAY_NONE`). So the word alone tells them apart, also where the lowering has nothing else. Between the
+  declarator and the type, a `[0]` is `BUSTER_WF_COUNT_NONE`.
 - **A function's own declaration.** Its binding and its lazy prototype stand for its type until something asks for it,
   such as `__typeof__(f)` or a second declaration. Otherwise every prototype of a header would pay.
 - **An array of variable length** ([#5560](https://github.com/buster14a/buster/issues/5560)). Its count in `arr_info`

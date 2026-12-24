@@ -1166,7 +1166,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(ds, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
-        eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint16_t), 64u);
+        eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, BUSTER_WF_ARRAY_SLOTS * sizeof(uint16_t), 64u);
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
@@ -2285,7 +2285,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         const uint32_t ac = eng->arr_count;
         for (uint32_t i = 2u; i <= ac; i += 1u)
         {
-            aht[aslots[i]] = 0u;
+            aht[aslots[i] % BUSTER_WF_ARRAY_SLOTS] = 0u;
         }
     }
     eng->lazy_tok_used = 0u;
@@ -6656,7 +6656,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             }
             for (uint32_t i = 2u; i <= r->arg; i += 1u)
             {
-                ht[slots[i]] = (uint16_t)i;
+                ht[slots[i] % BUSTER_WF_ARRAY_SLOTS] = (uint16_t)i;
             }
         }
         else if (r->kind == WF_PRE_K_SCALARS)
@@ -7264,7 +7264,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
         const uint32_t ac = eng->arr_count;
         for (uint32_t i = hwm->arr_count + 1u; i <= ac; i += 1u)
         {
-            aht[aslots[i]] = 0u;
+            aht[aslots[i] % BUSTER_WF_ARRAY_SLOTS] = 0u;
         }
         eng->arr_count = hwm->arr_count;
     }

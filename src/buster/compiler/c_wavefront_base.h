@@ -990,13 +990,12 @@ typedef enum WfTypeRowKind
     WF_ROW_NONE,
     WF_ROW_ENUM,      // number: the row's own, and the enum's in the slot's info
     WF_ROW_POINTER,   // of: its target
-    WF_ROW_ARRAY,     // of: its element. number: its arr_info entry, and BUSTER_WF_ROW_NO_ELEMENTS
+    WF_ROW_ARRAY,     // of: its element. number: its arr_info entry
     WF_ROW_FUNCTION,  // of: what it returns, without its own qualifiers. number: its arr_info entry
     WF_ROW_ATOMIC,    // of: the pointer, struct or union that is atomic. A scalar's word says so itself
     WF_ROW_ALIGNED,   // of: the type with its natural alignment. number: this one's
     WF_ROW_QUALIFIED, // of: the type without its own qualifiers, which has a row or is one that has none in place
 } WfTypeRowKind;
-#define BUSTER_WF_ROW_NO_ELEMENTS (UINT32_C(1) << 31) // `int [0]`, whose size is known, as no `int []`'s is
 
 // A type that its word and code can't say. A row never changes, and the same content has the same number. QUALIFIED stands
 // outermost, then ALIGNED, then the others: so each type has one spelling.
@@ -2455,6 +2454,9 @@ struct WfArrayInfo
     uint32_t elem_type;   // array element type or function-type return type
     uint32_t elem_count;  // array element count, BUSTER_WF_FN_TYPE_MARK or a variable length (wf_count_varies)
 };
+#define BUSTER_WF_ARRAY_SLOTS 4096u // of arr_ht
+// `int [0]`, whose size is known, as no `int []`'s is. Both have the count 0 in arr_info, and each has a number of its own.
+#define BUSTER_WF_ARRAY_NONE 0x8000u
 #define BUSTER_WF_FN_TYPE_MARK UINT32_C(0x80000000)
 #define BUSTER_WF_FN_NO_PROTOTYPE 1u // total_bytes of a function type that `int ()` declares; 0 for `int (void)`'s and any other
 
@@ -3206,7 +3208,7 @@ struct WfEngine
     WfTile* lazy_tile;
     WfBind* lazy_saved_locals;
     uint16_t* arr_ht;
-    uint16_t* arr_ht_slots;
+    uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
     uint32_t lazy_tok_used;
     uint32_t lazy_tok_cap;

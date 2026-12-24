@@ -13970,7 +13970,7 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                             uint32_t tsz = wf_type_byte_size(eng, ty);
                             if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(ty, tsz)))
                             {
-                                tsz = wf_sizeof_type_cold(eng, wf_type_of_word_cold(eng, ty), tsz, false);
+                                tsz = wf_sizeof_type_cold(eng, wf_type_make(ty, 0u), tsz, false);
                             }
                             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)tsz);
                             done = true;
@@ -17004,10 +17004,23 @@ static inline bool wf_expr_is_record(WfType t)
     return (t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT;
 }
 
+// Refuses arithmetic on a pointer of this type whose target has no size (C17 6.5.6p2), as wf_step_of_zero_cold does where
+// the operand is evaluated.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_expr_steps_cold(WfEngine* eng, WfType pointer)
+{
+    WfStep step;
+    if (wf_type_is_pointer(pointer) && !wf_type_step_over(eng, wf_type_target(eng, pointer), &step) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, wf_no_step_reason(pointer.word));
+    }
+}
+
 // An element of the vector, pointer or array x.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static WfExprInfo wf_expr_element_cold(WfEngine* eng, WfExprInfo x)
 {
+    wf_expr_steps_cold(eng, x.type);
     return wf_ty_is_vector(eng, x.type.word) ? wf_expr_designated(wf_type_make(wf_vec_elem_ty(eng, x.type.word), wf_type_own_quals(eng, x.type.code)))
                                              : wf_expr_deref(eng, x);
 }
@@ -17063,11 +17076,13 @@ static WfExprInfo wf_expr_binary_cold(WfEngine* eng, uint8_t op, WfExprInfo a, W
     }
     else if (op == WF_TOK_MINUS && pa && pb)
     {
+        wf_expr_steps_cold(eng, a.type);
         t = BUSTER_WF_TARGET_PTRDIFF_T;
     }
     else if ((op == WF_TOK_PLUS || op == WF_TOK_MINUS) && (pa || pb))
     {
         t = pa ? a.type : b.type;
+        wf_expr_steps_cold(eng, t);
     }
     else if (op >= WF_TOK_EQ && op <= WF_TOK_GE)
     {
@@ -17117,6 +17132,10 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     {
         // `++x` and the value conversion of a `,` keep the width.
         result = wf_expr_convert(eng, x);
+        if (op == BUSTER_WF_TYPE_STEP)
+        {
+            wf_expr_steps_cold(eng, result.type);
+        }
         result.flags = 0u;
     }
     else if (op == BUSTER_WF_TYPE_NOT)
@@ -17245,6 +17264,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
     uint32_t cur_s = fs;
     uint32_t cur_e = fe;
     uint32_t str_bytes = 0u;
+    static const WfTypePfx step_pfx = {
+        .ops = { BUSTER_WF_TYPE_STEP },
+        .count = 1u,
+    };
     static const WfTypePfx value_pfx = {
         .ops = { BUSTER_WF_TYPE_VALUE },
         .count = 1u,
@@ -17449,7 +17472,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 if (bk >= WF_TOK_ASSIGN && bk <= WF_TOK_SHR_ASSIGN)
                 {
-                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &value_pfx);
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, bk == WF_TOK_ADD_ASSIGN || bk == WF_TOK_SUB_ASSIGN ? &step_pfx : &value_pfx);
                     cur_e = best_pos;
                     continue;
                 }
@@ -17965,6 +17988,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else if (k == WF_TOK_RBRACKET && q == fstk[top].post_s)
                 {
                     str_bytes = 0u;
+                    wf_expr_steps_cold(eng, x.type);
                     x = wf_expr_deref(eng, x);
                     q += 1u;
                 }
@@ -17992,6 +18016,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 {
                     str_bytes = 0u;
                     x = wf_expr_value(wf_type_value(eng, x.type));
+                    wf_expr_steps_cold(eng, x.type);
                     q += 1u;
                 }
                 else
