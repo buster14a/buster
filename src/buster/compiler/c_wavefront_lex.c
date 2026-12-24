@@ -1558,6 +1558,7 @@ BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, u
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
 BUSTER_WF_WARM_FE static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
+BUSTER_WF_WARM_FE static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -4266,11 +4267,11 @@ static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
 }
 
 // The text behind the query at s[i], whose answer doesn't count, or 0 where wf_pp_eval_if_cold has to read the line: for a query of
-// another form than NAME(name), NAME(<header>) or NAME("header"), and for one of a header if the unit writes a depfile, which lists
+// another form than NAME(name) without a macro, NAME(<header>) or NAME("header"), and for one of a header if the unit writes a depfile, which lists
 // what it finds whether or not the operand counts (#5301). clang's <stddef.h> has
 // `defined(__MVS__) && __has_include_next(<stddef.h>)`, and the search for the header costs more than the rest of the line.
 BUSTER_WF_COLD
-static uint32_t wf_if_dead_query_cold(const WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
+static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
 {
     const uint32_t end = wf_if_ident_end(s, i, n);
     const uint32_t query = wf_if_query_cold(s + i, end - i);
@@ -4293,7 +4294,7 @@ static uint32_t wf_if_dead_query_cold(const WfEngine* eng, const uint8_t* s, uin
     else if (ok)
     {
         p = wf_if_ident_end(s, p, n);
-        ok = p != operand && !wf_num_digit(s[operand]);
+        ok = p != operand && !wf_num_digit(s[operand]) && !wf_pp_if_name_is_macro(eng, s + operand, p - operand);
     }
     p = ok ? wf_if_skip_ws(s, p, n) : n;
     return p < n && s[p] == ')' ? p + 1u : 0u;

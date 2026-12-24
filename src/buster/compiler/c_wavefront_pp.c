@@ -16622,11 +16622,12 @@ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_
     return id != 0u && !word && ((argument && !macro) || wf_pp_if_id_is_operand(eng, id));
 }
 
-static inline bool wf_pp_if_arg_is_name(WfEngine* eng, const uint8_t* name, uint32_t len)
+BUSTER_WF_WARM_FE
+static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint32_t hash = 0u;
     const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
-    return id >= BUSTER_WF_MAX_IDENTS || ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) == 0u;
+    return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
 }
 
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
@@ -16678,7 +16679,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         {
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
-                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && wf_pp_if_arg_is_name(eng, last, last_len);
+                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len);
             want_operand = false;
             i += 3u;
         }
