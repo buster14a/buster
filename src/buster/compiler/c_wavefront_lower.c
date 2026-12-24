@@ -1380,12 +1380,25 @@ static inline bool wf_unbound_has_sym(const WfEngine* eng, uint32_t id)
 #endif
 }
 
+// Whether the body of struct SID comes behind the function that is being read. Only the optimizer reads functions after what follows them.
+static inline __attribute__((always_inline)) bool wf_struct_is_late(const WfEngine* eng, uint32_t sid)
+{
+#if BUSTER_WF_OPT
+    const bool result = wf_opt_struct_is_late(eng, sid);
+#else
+    const bool result = false;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(sid);
+#endif
+    return result;
+}
+
 // A member name a complete struct or union does not have (C17 6.5.2.3p1, #5564). Field keys keep 19 bits of the
 // member's identifier, so the name is given only while every identifier fits them.
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32_t fid)
 {
-    if ((si->complete & 1u) != 0u && !eng->failed && wf_checks_on(eng))
+    if ((si->complete & 1u) != 0u && !wf_struct_is_late(eng, (uint32_t)(si - eng->structs)) && !eng->failed && wf_checks_on(eng))
     {
         if (eng->ident_count <= 0x7ffffu)
         {
@@ -1693,11 +1706,28 @@ static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_
     return result;
 }
 
+#if BUSTER_WF_OPT
+// The member FKEY of a struct or union that gets its body only after the function that is being read: an error (C17 6.5.2.3p1).
+BUSTER_WF_COLD
+static WfVal wf_member_of_late_cold(WfEngine* eng, uint32_t fkey)
+{
+    wf_fail_no_member_cold(eng, &eng->structs[fkey >> 19], fkey & 0x7ffffu);
+    return wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+}
+#endif
+
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id)
 {
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+#if BUSTER_WF_OPT
+    if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
+    {
+        result = wf_member_of_late_cold(eng, fkey);
+    }
+    else
+#endif
     if (BUSTER_LIKELY(c->full_key == fkey))
     {
         result = c->packed_val;
@@ -1715,6 +1745,14 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+#if BUSTER_WF_OPT
+    if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
+    {
+        *out_fi = 0u;
+        result = wf_member_of_late_cold(eng, fkey);
+    }
+    else
+#endif
     if (BUSTER_LIKELY(c->full_key == fkey))
     {
         *out_fi = c->field_idx;
@@ -5398,7 +5436,11 @@ static void wf_parse_struct_body_cold(
 BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 {
-    if (!(sid == 0u || sid > eng->struct_count || !eng->structs[sid].has_lazy))
+    bool parse = sid != 0u && sid <= eng->struct_count && eng->structs[sid].has_lazy;
+#if BUSTER_WF_OPT
+    parse = parse && !wf_struct_is_late(eng, sid); // the names in it may be declared later, too
+#endif
+    if (parse)
     {
         if (sid <= eng->pre_hwm_struct)
         {
@@ -5426,6 +5468,12 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         if (!eng->failed)
         {
             eng->tile = eng->lazy_tile;
+#if BUSTER_WF_OPT
+            if (eng->opt != NULL)
+            {
+                wf_opt_own_names(eng, eng->tile->kind + base, eng->tile->data + base, ls.tok_len);
+            }
+#endif
             eng->pragma_pack = ls.pragma_pack;
             eng->pre_mat_active_sid = sid;
             eng->local_scope_depth = 0u;
@@ -7271,7 +7319,8 @@ static uint32_t wf_sizeof_struct_cold(WfEngine* eng, uint32_t ty, uint32_t sz, b
     {
         sz = is_align ? 4u : 1u;
     }
-    else if ((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u && !wf_ty_is_vector(eng, ty) &&
+    else if (((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u ||
+              wf_struct_is_late(eng, (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)) && !wf_ty_is_vector(eng, ty) &&
         !wf_ty_is_complex(eng, ty) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "sizeof or _Alignof of an incomplete struct or union type");
@@ -9054,7 +9103,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 sz = str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety);
                 vla = wf_ty_is_vla(eng, ety) ? ety : 0u;
 #if BUSTER_WF_OPT
-                if (sz == 0u && eng->opt != NULL && (ety & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
+                if (eng->opt != NULL && (ety & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
                 {
                     sz = wf_sizeof_struct_cold(eng, ety, sz, false);
                 }
@@ -30987,7 +31036,8 @@ static WfBind wf_stmt_local_struct_alloc_cold(WfEngine* eng, uint32_t ty, uint32
     // wf_type_byte_size above has completed the struct, so its alignment is known.
     wf_local_align_slot(eng, eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].align);
     if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
-                        (eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u &&
+                        ((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u ||
+                         wf_struct_is_late(eng, (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)) &&
                         !wf_ty_is_vector(eng, ty) && wf_checks_on(eng)))
     {
         // C17 6.7p7: an object defined in a block has a complete type (#5564).
@@ -35457,6 +35507,12 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                 lt->rparen_mask[rp_pos >> 6] |= UINT64_C(1) << (rp_pos & 63u);
                 lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
                 eng->tile = lt;
+#if BUSTER_WF_OPT
+                if (eng->opt != NULL)
+                {
+                    wf_opt_own_names(eng, lt->kind + base, lt->data + base, lp.tok_len);
+                }
+#endif
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp.ret_type, &pr);
             }
             eng->last_ty_extra = prev_last_ex;

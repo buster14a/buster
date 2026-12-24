@@ -525,11 +525,15 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
-            const uint32_t names = wf_opt_names_at(eng, BUSTER_WF_OPT_NAMES_END);
+            const bool stored = wf_opt_should_capture(eng);
+            const uint32_t names = stored ? wf_opt_names_for(eng, st->defs[at]) : 0u;
 #endif
             result = wf_ai_read_fn(eng, st, st->defs[at]);
 #if BUSTER_WF_OPT
-            (void)wf_opt_names_at(eng, names);
+            if (stored)
+            {
+                (void)wf_opt_names_for(eng, names);
+            }
 #endif
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
@@ -912,7 +916,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const WfTyEx saved_ex = eng->last_ty_extra;
 #if BUSTER_WF_OPT
     // Its body has the names of its own definition, before the caller's or after it.
-    const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, eng->opt->store.fns[f->def].name_mark) : 0u;
+    const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
 #endif
     wf_ai_hide_caller(eng, f);
     for (uint32_t a = 0u; a < f->nparams; a += 1u)

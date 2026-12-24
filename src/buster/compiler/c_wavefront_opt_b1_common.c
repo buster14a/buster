@@ -696,7 +696,7 @@ static bool wf_b1_is_incomplete(const WfEngine* eng, uint32_t wty)
 {
     const uint32_t sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return (wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count &&
-           (eng->structs[sid].complete & 1u) == 0u && !eng->structs[sid].has_lazy && !eng->structs[sid].is_vector;
+           !eng->structs[sid].is_vector && (((eng->structs[sid].complete & 1u) == 0u && !eng->structs[sid].has_lazy) || wf_opt_struct_is_late(eng, sid));
 }
 
 static inline bool wf_b1_is_void(uint32_t wty)
@@ -4039,7 +4039,7 @@ BUSTER_WF_COLD
 static uint32_t wf_b1_step_size(WfB1FnCtx* fc, uint32_t pty)
 {
     const uint32_t size = wf_type_pointee_size(fc->eng, pty);
-    if (size == 0u && wf_b1_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
+    if ((pty & BUSTER_WF_TY_STRUCT) != 0u && wf_b1_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
     {
         wf_b1_error(fc->eng, "arithmetic on a pointer to an incomplete struct or union");
     }
@@ -4880,8 +4880,9 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
             fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
-        const WfVal mf =
-            BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
+        const WfVal mf = BUSTER_UNLIKELY(wf_opt_struct_is_late(fc->eng, sid)) ? wf_member_of_late_cold(fc->eng, fkey)
+                         : BUSTER_LIKELY(mc1->full_key == fkey)              ? mc1->packed_val
+                                                                             : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
         const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
         const uint32_t fty = wf_val_type(mf);
         uint32_t f_opt_ty = 0u;
@@ -4971,7 +4972,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const WfB1ModuleCtx* const mc = fc->mc;
         const bool no_opt_meta = mc->struct_has_opt_meta == NULL || sid >= mc->struct_meta_cap ||
                                  mc->struct_has_opt_meta[sid] == 0u;
-        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta))
+        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta && !wf_opt_struct_is_late(eng, sid)))
         {
             const WfVal mf = mc1->packed_val;
             const uint32_t byte_off = (uint32_t)wf_val_disp(mf);

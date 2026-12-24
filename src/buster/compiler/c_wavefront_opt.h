@@ -237,23 +237,27 @@ struct WfOptIdentMeta
 // ---------------------------------------------------------------------------
 // Opt-1.2: WfOptUnitStore Persistent Per-Unit Capture
 // ---------------------------------------------------------------------------
-// What a name meant, or what a struct was, before a declaration at file scope changed that after some function was stored. Each function is
-// read at the end of the file, with the names of its definition (C17 6.2.1p7): wf_opt_names_at moves the tables to its place in this
-// log by exchanging them with the entries on the way.
+// What a name meant before a declaration at file scope changed that after some function was stored. Each function is read at the end of the
+// file, with the names of its definition (C17 6.2.1p7): wf_opt_names_for exchanges the entries behind it with the tables.
 typedef struct WfOptNameLog WfOptNameLog;
 struct WfOptNameLog
 {
-    uint32_t id; // the identifier, or the struct with BUSTER_WF_OPT_NAME_STRUCT
+    uint32_t id;
     WfOptTypeId opt_ty;
-    uint64_t bind; // from here, a struct's entry has its WfStructInfo
+    uint64_t bind;
     uint32_t tag;
     uint16_t ex;
     uint16_t proto;
-    uint64_t rest;
+    uint32_t before; // 1 + the name's entry before this one, or 0
+    uint32_t under;  // in the list of WfOptUnitStore.name_own, 1 + the next one or BUSTER_WF_OPT_NAMES_END. Else 0
 };
 
-#define BUSTER_WF_OPT_NAME_STRUCT UINT32_C(0x80000000)
-#define BUSTER_WF_OPT_NAMES_END UINT32_MAX // the end of the file, for wf_opt_names_at
+#define BUSTER_WF_OPT_NAMES_END UINT32_MAX // for wf_opt_names_for: the end of the file
+
+// How many of a function's tokens cost as much as one entry that is exchanged.
+#ifndef BUSTER_WF_OPT_NAME_TOKENS
+#define BUSTER_WF_OPT_NAME_TOKENS 8u
+#endif
 
 typedef struct WfOptLineSpan WfOptLineSpan;
 struct WfOptLineSpan
@@ -275,6 +279,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_KEEP UINT16_C(0x0400)
 #define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
 #define BUSTER_WF_OPT_FN_OLD_STYLE UINT16_C(0x1000) // no prototype: arguments arrive after the default promotions (#5926)
+#define BUSTER_WF_OPT_FN_NO_EXTDEF UINT16_C(0x4000) // only an inline definition (C17 6.7.4p7), known behind the file's end
 #define BUSTER_WF_OPT_FN_VERIFIED UINT16_C(0x2000)  // --opt-verify's checkers accepted its IR, selection and allocation
 
 typedef struct WfOptFnDesc WfOptFnDesc;
@@ -315,6 +320,7 @@ struct WfOptCaptureStats
     uint32_t captured_params;
     uint32_t captured_line_spans;
     uint32_t name_log_entries;
+    uint64_t name_swaps; // how often one was exchanged with the tables
     uint32_t type_count;
     uint32_t fn_sig_count;
     uint32_t attr_count;
@@ -376,7 +382,10 @@ struct WfOptUnitStore
     WfOptNameLog* name_log;
     uint32_t name_count;
     uint32_t name_cap;
-    uint32_t name_at;     // the entries from here on hold what comes later in the file than the tables. name_count until its end
+    uint32_t name_at;     // the entries from here on hold what comes later in the file than the tables, but for the ones in name_own
+    uint32_t name_fn;     // the function whose names the tables have, or BUSTER_WF_OPT_NAMES_END
+    uint32_t name_mark;   // its place in the log
+    uint32_t name_own;    // 1 + the last entry that was exchanged for the tokens of name_fn alone, or 0
     uint32_t name_stored; // name_count when the last function was stored: a name is logged once between two functions
     uint32_t name_max;    // the highest identifier that a stored function names. Only a change of one up to it can matter
     uint32_t name_top;    // the highest one that the last function names, until wf_opt_store_names
@@ -387,6 +396,7 @@ struct WfOptUnitStore
     uint32_t name_floor;  // up to here, a stored function may name any
     uint32_t name_seen[2]; // how many identifiers there were in the last batch of tokens with a stored function, and in the one before
     uint32_t name_sid;    // the number of structs when the last function was stored
+    uint32_t late_sid;    // the highest struct in WfOptCtx.struct_from
 
     uint32_t* fallback_refs;
     uint32_t fallback_ref_used;
@@ -433,6 +443,7 @@ struct WfOptCtx
     uint32_t ident_meta_cap;
 
     WfOptStructMeta* struct_meta;
+    uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0
     uint32_t struct_meta_cap;
 
     WfOptFieldMeta* field_meta;

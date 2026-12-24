@@ -3420,8 +3420,10 @@ static inline void wf_opt_proto_changes(WfEngine* eng, uint32_t id, uint16_t val
 static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t tag);
 static uint32_t wf_opt_later_tag_cold(WfEngine* eng, uint32_t id);
 static bool wf_opt_keeps_sig(const WfEngine* eng, uint32_t id, uint32_t sig, uint32_t nparams, bool is_variadic);
-static uint32_t wf_opt_names_at(WfEngine* eng, uint32_t mark);
-static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t mark);
+static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi);
+static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi);
+static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n);
+static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
 static void wf_opt_store_names(WfEngine* eng);
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);

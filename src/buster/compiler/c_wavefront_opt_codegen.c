@@ -90,7 +90,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
     const size_t mod_arena_sz = tok_tot > 800000u ? (UINT64_C(1) << 31) : (UINT64_C(256) << 20);
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
-    const uint32_t names = wf_opt_names_at(eng, BUSTER_WF_OPT_NAMES_END); // the unit's symbols are those of its end
+    const uint32_t names = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END); // the unit's symbols are those of its end
     memset(cg, 0, sizeof(*cg));
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
     bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
@@ -137,7 +137,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         }
         cg->ready = true;
     }
-    (void)wf_opt_names_at(eng, names);
+    (void)wf_opt_names_for(eng, names);
     return ok;
 }
 
@@ -681,7 +681,7 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     {
         if (k < at || who != WF_B1_ERROR_STANDS)
         {
-            (void)wf_opt_names_at(eng, store[fns[k]].name_mark);
+            (void)wf_opt_names_for(eng, fns[k]);
             wf_opt_codegen_check(cg, eng, &store[fns[k]], c->own_kind, c->own_data);
         }
     }
@@ -707,7 +707,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     WfB1ModuleCtx* const mc = &cg->mc;
     const uint32_t fi = fns[at];
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
-    (void)wf_opt_names_at(eng, fn->name_mark);
+    (void)wf_opt_names_for(eng, fi);
     // B1 writes parameters into the tile, which may still be a body in the store.
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
