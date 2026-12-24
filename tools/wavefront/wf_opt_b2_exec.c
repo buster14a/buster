@@ -1669,16 +1669,8 @@ static void b2x_run_share(B2xSuite* s, uint32_t inputs, uint32_t first, uint32_t
     for (uint32_t i = first; i < s->gen.count; i += step)
     {
         const B2xCase* const c = &s->gen.cases[i];
-        if (shapes != NULL)
-        {
-            memset(&shapes[1], 0, sizeof(shapes[1]));
-        }
-        const B2xFinding f = b2x_find(s, c, inputs, shapes != NULL ? &shapes[1] : NULL, &t->runs);
+        const B2xFinding f = b2x_find(s, c, inputs, shapes, &t->runs);
         t->counts[f.verdict] += 1u;
-        if (f.verdict == B2X_MATCH && shapes != NULL)
-        {
-            b2x_add_shapes(shapes, &shapes[1]);
-        }
         if (f.verdict != B2X_MATCH || !f.accepted)
         {
             t->wrong += 1u;
@@ -1718,11 +1710,12 @@ static bool b2x_ended_well(pid_t pid, int* status)
 // As b2x_run_share for all the functions, in a process per CPU: each function starts from the module's fresh memory, so the shares
 // don't depend on each other. In one process the run took 100 s in a sanitized build (#6245), and in CI, beside other tests, most of a
 // minute. False, with a message, if a process doesn't finish or a sanitizer reports something in one.
-static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
+static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, WfB2iShapes* shapes, B2xTotals* t)
 {
     const uint32_t workers = b2x_workers();
-    const size_t bytes = BUSTER_B2X_WORKERS * sizeof(B2xTotals);
+    const size_t bytes = BUSTER_B2X_WORKERS * (sizeof(B2xTotals) + (shapes != NULL ? sizeof(WfB2iShapes) : 0u));
     B2xTotals* const shared = (B2xTotals*)mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    WfB2iShapes* const ran = shapes != NULL && shared != MAP_FAILED ? (WfB2iShapes*)(void*)(shared + BUSTER_B2X_WORKERS) : NULL;
     bool ok = shared != MAP_FAILED;
     if (!ok)
     {
@@ -1737,12 +1730,13 @@ static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
             pids[w] = fork();
             if (pids[w] == 0)
             {
-                b2x_run_share(s, inputs, w, workers, NULL, &shared[w]);
+                b2x_run_share(s, inputs, w, workers, ran != NULL ? &ran[w] : NULL, &shared[w]);
                 // With the exit handlers: LeakSanitizer looks for this process's leaks in one.
                 exit(0);
             }
         }
-        b2x_run_share(s, inputs, 0u, workers, NULL, &shared[0]);
+        b2x_run_share(s, inputs, 0u, workers, ran, &shared[0]);
+        s->pair.machine.shapes = NULL; // they go with SHARED
         for (uint32_t w = 0u; w < workers; w += 1u)
         {
             int status = 0;
@@ -1757,6 +1751,10 @@ static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
             }
             t->wrong += shared[w].wrong;
             t->runs += shared[w].runs;
+            if (ran != NULL)
+            {
+                b2x_add_shapes(shapes, &ran[w]);
+            }
         }
         (void)munmap(shared, bytes);
     }
@@ -1764,10 +1762,10 @@ static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
 }
 
 // Runs every generated function of S, which is made, as machine operations and as IR over INPUTS inputs at most, on every CPU, then, with
-// FAULTS, the seeded faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run, which one process counts.
+// FAULTS, the seeded faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
 static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inputs, bool faults)
 {
-    WfB2iShapes* const shapes = (WfB2iShapes*)calloc(2u, sizeof(WfB2iShapes)); // all functions', then one's
+    WfB2iShapes* const shapes = (WfB2iShapes*)calloc(1u, sizeof(WfB2iShapes));
     B2xFaults f = {
         .suite = s,
         .tally = {
@@ -1804,15 +1802,7 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
     const uint64_t t0 = b2x_now_ns();
     B2xTotals t = { 0 };
     const bool ok = shapes != NULL && b2x_suite_ready(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
-    bool finished = true;
-    if (ok && covered == NULL)
-    {
-        finished = b2x_run_shares(s, inputs, &t);
-    }
-    else if (ok)
-    {
-        b2x_run_share(s, inputs, 0u, 1u, covered != NULL ? shapes : NULL, &t);
-    }
+    const bool finished = ok && b2x_run_shares(s, inputs, covered != NULL ? shapes : NULL, &t);
     const uint64_t t1 = b2x_now_ns();
     if (ok)
     {

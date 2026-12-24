@@ -139,7 +139,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ```sh
   ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s on 4 CPUs)
   ./build/wf_opt_b2_test --exec --every-fault         # and each planted mistake wherever it shows, after new functions (6 minutes)
-  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
+  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the same, and whether the functions run every shape of operation in it
   ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
   ./build/wf_opt_b1_test --ctest "$C/c-testsuite/tests/single-exec" --run-b2
@@ -203,7 +203,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
-  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these at once, with `--dump` on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
     constants or with masks](wavefront-wide.md#tests-of-all-these), and nothing is planted. The operations and the native code run in a process
     for each CPU, and the planted mistakes beside them.

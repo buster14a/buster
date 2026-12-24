@@ -1763,17 +1763,16 @@ static bool b2_run_wide_faults(B2xSuite* s, bool every)
     return ok;
 }
 
-// Makes the generated functions and runs them over INPUTS inputs at most: with COVERED, a module whose shapes of operation they must
-// have, only as operations, and else as native code too, in processes beside this one, as the checker's faults are. The usual number of inputs has the seeded
+// Makes the generated functions and runs them over INPUTS inputs at most, as operations and, in processes beside this one, as native code,
+// with the checker's faults beside both. COVERED, if not NULL, is a module whose shapes of operation they must have. The usual number of inputs has the seeded
 // faults with it, which fewer may miss, and a twin with wide values of every function. Fewer inputs are for a slow build, and have
 // a quarter of the twins. With EVERY, the checker's faults and the native code's are at each place where they may be, and not at some.
 static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
 {
     B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
     const uint64_t t0 = b2x_now_ns();
-    const bool all = inputs == BUSTER_B2X_RUN_CAP;
-    const bool made = s != NULL && b2x_suite_make(s, covered != NULL ? 0u : all ? 1u : 4u);
-    const bool faults = covered == NULL && all;
+    const bool faults = inputs == BUSTER_B2X_RUN_CAP;
+    const bool made = s != NULL && b2x_suite_make(s, faults ? 1u : 4u);
     bool ok = made;
     if (made)
     {
@@ -1781,8 +1780,8 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         (void)setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
         printf("[exec] made: %u functions (%.0f ms)\n", s->gen.count, (double)(b2x_now_ns() - t0) / 1e6);
         (void)fflush(NULL);
-        const pid_t native = covered == NULL ? fork() : 0;
-        if (covered == NULL && native == 0)
+        const pid_t native = fork();
+        if (native == 0)
         {
             exit(b2n_run_suite(s, inputs, faults, every) ? 0 : 1);
         }
@@ -1794,7 +1793,7 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         int status = 0;
         ok = b2x_run_suite(s, covered, inputs, faults);
         ok = (!faults || b2x_ended_well(checked, &status)) && ok;
-        ok = (covered != NULL || b2x_ended_well(native, &status)) && ok;
+        ok = b2x_ended_well(native, &status) && ok;
     }
     if (s != NULL)
     {
