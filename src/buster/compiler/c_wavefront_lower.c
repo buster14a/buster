@@ -1409,12 +1409,10 @@ static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32
             wf_fail_cold(eng, "no member of that name in the struct or union");
         }
     }
-#if BUSTER_WF_OPT
-    else if (eng->opt != NULL && !eng->failed && wf_checks_on(eng))
+    else if (!eng->failed && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "a member of an incomplete struct or union");
     }
-#endif
 }
 
 // Authoritative struct_fields list scan fallback used when eng->members is saturated or an indexed probe misses.
@@ -3806,6 +3804,129 @@ static inline bool wf_checks_on(const WfEngine* eng)
     return result;
 }
 
+#define BUSTER_WF_INCOMPLETE_VALUE "an incomplete struct or union has no value"
+#define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
+#define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
+
+// Whether TY is a struct or a union that has no body yet (C17 6.2.5p22). Its size is 0, as that of GNU C's empty struct.
+BUSTER_WF_COLD
+static bool wf_ty_is_incomplete(const WfEngine* eng, uint32_t ty)
+{
+    const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count &&
+           !eng->structs[sid].is_vector && (((eng->structs[sid].complete & 1u) == 0u && !eng->structs[sid].has_lazy) || wf_struct_is_late(eng, sid));
+}
+
+// Fails the unit with WHAT if TY, whose size something needs, is incomplete (#5564).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_complete_cold(WfEngine* eng, uint32_t ty, const char* what)
+{
+    if (wf_ty_is_incomplete(eng, ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, what);
+    }
+}
+
+// The same for the type of an object, a member or an element, which can't be void either (C17 6.7p7, 6.7.2.1p3, 6.7.6.2p1).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_object_type_cold(WfEngine* eng, uint32_t ty, const char* what)
+{
+    const bool is_void = (ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID && !wf_ty_is_fn_type(ty);
+    if ((is_void || wf_ty_is_incomplete(eng, ty)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, what);
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_check_object_type(WfEngine* eng, uint32_t ty, const char* what)
+{
+    if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT)) != 0u && (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u))
+    {
+        wf_check_object_type_cold(eng, ty, what);
+    }
+}
+
+// The type of an object that is declared again, as an array TY without a size: KNOWN, the type it has already, if that is the same array
+// with one (C17 6.2.7p4, #6154).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_composite_array_cold(WfEngine* eng, uint32_t known, uint32_t ty)
+{
+    const bool sized = (known & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(known) != 0u && wf_type_byte_size(eng, known) != 0u;
+    return sized && wf_ty_deref_ext(eng, known) == wf_ty_deref_ext(eng, ty) ? known : ty;
+}
+
+// The type of the object ID that a block declares as TY.
+static inline __attribute__((always_inline)) uint32_t wf_composite_array_ty(WfEngine* eng, uint32_t id, uint32_t ty)
+{
+    uint32_t result = ty;
+    if (BUSTER_UNLIKELY((ty & BUSTER_WF_TY_ARRAY) != 0u && id != 0u && wf_type_byte_size(eng, ty) == 0u))
+    {
+        const uint8_t kind = wf_bind_sym_kind(eng->binds[id]);
+        const bool object = kind == WF_SYM_GLOBAL_DATA || kind == WF_SYM_GLOBAL_BSS || kind == WF_SYM_TLS;
+        result = object ? wf_composite_array_cold(eng, wf_val_type(eng->binds[id]), ty) : ty;
+    }
+    return result;
+}
+
+#define BUSTER_WF_INCOMPLETE_OBJECT "an object of incomplete type"
+#define BUSTER_WF_INCOMPLETE_ARGUMENT "va_arg of an incomplete type"
+#define BUSTER_WF_INCOMPLETE_PARAM "a function's definition has a parameter of incomplete type"
+#define BUSTER_WF_INCOMPLETE_RESULT "a function's definition returns an incomplete type"
+
+// The parameters and the result of a definition have complete types, but for a result of void (C17 6.7.6.3p4, 6.9.1p3).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_definition_cold(WfEngine* eng, uint32_t ret_ty, uint32_t nparams)
+{
+    wf_check_complete_cold(eng, ret_ty, BUSTER_WF_INCOMPLETE_RESULT);
+    for (uint32_t i = 0u; i < nparams; i += 1u)
+    {
+        wf_check_object_type(eng, eng->cur_param_types[i], BUSTER_WF_INCOMPLETE_PARAM);
+    }
+}
+
+// Notes NAME_ID, an object at file scope that has a symbol and no size yet.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_late_object_cold(WfEngine* eng, uint32_t name_id, uint32_t align)
+{
+    if (eng->late_object_count < BUSTER_WF_MAX_LATE_OBJECTS)
+    {
+        eng->late_objects[eng->late_object_count++] = (WfLateObject){ .name_id = name_id, .align = align };
+    }
+    else
+    {
+        wf_fail_cold(eng, "too many objects are declared before their types are complete");
+    }
+}
+
+// The end of the unit: a tentative definition has the type that it has here (C17 6.9.2p2), and an array that still has no size gets
+// one element (p5).
+BUSTER_WF_COLD
+static void wf_place_late_objects_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->late_object_count && !eng->failed; i += 1u)
+    {
+        const WfLateObject late = eng->late_objects[i];
+        const uint32_t ty = wf_val_type(eng->binds[late.name_id]);
+        WfObjSym* const sym = &eng->syms[eng->ident_sym_idx[late.name_id]];
+        const bool is_tls = sym->shndx == BUSTER_WF_SH_TBSS;
+        if (is_tls || sym->shndx == BUSTER_WF_SH_BSS)
+        {
+            uint32_t* const used = is_tls ? &eng->tbss_used : &eng->bss_used;
+            const uint32_t arr = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(ty) : 0u;
+            const uint32_t size = arr != 0u && eng->arr_info[arr].elem_count == 0u ? eng->arr_info[arr].elem_stride : wf_type_byte_size(eng, ty);
+            wf_check_object_type(eng, ty, BUSTER_WF_INCOMPLETE_OBJECT);
+            if (size > sym->size)
+            {
+                const uint32_t off = wf_obj_offset(eng, *used, ty, late.align, is_tls ? &eng->tbss_align : &eng->bss_align);
+                *used = wf_section_end(eng, off, size);
+                sym->value = off;
+                sym->size = size;
+            }
+        }
+    }
+    eng->late_object_count = 0u;
+}
+
 // A static assertion, `_Static_assert ( constant-expression , string-literal ) ;` (C17 6.7.10), at file, member or
 // block scope; the message may be left out (`_Static_assert ( constant-expression ) ;`), as clang allows in C17 and
 // C23 does. p is the keyword. A zero condition fails the unit with the message, as does a condition the evaluator
@@ -4045,9 +4166,7 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
         tag_tok = p;
         tag_id = datas[p++];
     }
-#if BUSTER_WF_OPT
     wf_expect(eng, tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
-#endif
     uint32_t enum_ty = wf_ty_scalar(2u, false);
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
@@ -5408,6 +5527,7 @@ static void wf_parse_struct_body_cold(
                         stored_ty = wf_ty_ptr(stored_ty, 0u);
                     }
                 }
+                wf_check_object_type(eng, stored_ty, "a member of incomplete type");
                 const uint32_t foff = BUSTER_UNLIKELY(asks || (p < limit && wf_is_attr_tok(kinds[p])))
                                           ? wf_place_member_cold(eng, fr, asks ? &asked : &asks_nothing, &p, limit, stored_ty)
                                           : wf_place_member(eng, fr, wf_type_align(eng, stored_ty), wf_type_byte_size_fast(eng, stored_ty));
@@ -5596,9 +5716,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     const bool top_packed = eng->decl_is_packed;
     const bool has_body = p < limit && kinds[p] == WF_TOK_LBRACE;
-#if BUSTER_WF_OPT
     wf_expect(eng, tid != 0u || has_body, p);
-#endif
     uint32_t body_tag_scope = 0u;
     if (tid != 0u)
     {
@@ -7025,6 +7143,10 @@ static uint32_t wf_ptr_stride_warm(WfEngine* eng, uint32_t ty)
                 const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 wf_ensure_struct_parsed(eng, sid);
                 result = sid <= eng->struct_count ? eng->structs[sid].size : 8u;
+                if (BUSTER_UNLIKELY(result == 0u || wf_struct_is_late(eng, sid)))
+                {
+                    wf_check_complete_cold(eng, BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT), BUSTER_WF_INCOMPLETE_STEP);
+                }
             }
             else
             {
@@ -7376,7 +7498,7 @@ static uint32_t wf_sizeof_struct_cold(WfEngine* eng, uint32_t ty, uint32_t sz, b
               wf_struct_is_late(eng, (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)) && !wf_ty_is_vector(eng, ty) &&
         !wf_ty_is_complex(eng, ty) && wf_checks_on(eng))
     {
-        wf_fail_cold(eng, "sizeof or _Alignof of an incomplete struct or union type");
+        wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_SIZE);
     }
     return sz;
 }
@@ -9150,17 +9272,13 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             else if (is_align)
             {
                 sz = wf_type_align(eng, str_sz != 0u ? wf_ty_deref_ext(eng, ety) : ety);
+                wf_check_complete_cold(eng, ety, BUSTER_WF_INCOMPLETE_SIZE);
             }
             else
             {
                 sz = str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety);
                 vla = wf_ty_is_vla(eng, ety) ? ety : 0u;
-#if BUSTER_WF_OPT
-                if (eng->opt != NULL && (ety & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
-                {
-                    sz = wf_sizeof_struct_cold(eng, ety, sz, false);
-                }
-#endif
+                wf_check_complete_cold(eng, ety, BUSTER_WF_INCOMPLETE_SIZE);
             }
             if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
             {
@@ -9657,6 +9775,10 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
         }
         else
         {
+            if (BUSTER_UNLIKELY(ssz == 0u || wf_struct_is_late(eng, (lty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)))
+            {
+                wf_check_complete_cold(eng, lty, BUSTER_WF_INCOMPLETE_VALUE);
+            }
             wf_emit_rep_movsb_cold(eng, dbase, wf_val_disp(lhs), sbase, wf_val_disp(src), ssz);
         }
         result = lhs;
@@ -12940,6 +13062,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                                     {
                                                         (void)wf_parse_type_name_cold(eng, comma + 1u, end_p + 1u, &arg_ty);
                                                     }
+                                                    wf_check_object_type(eng, arg_ty, BUSTER_WF_INCOMPLETE_ARGUMENT);
                                                     result = wf_emit_va_arg_cold(eng, ap, arg_ty, dst_reg);
                                                 }
                                                 else
@@ -13602,6 +13725,7 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cnext, uint32_t end, uint32_t* out_p)
 {
     const WfTile* const tile = eng->tile;
+    wf_check_object_type(eng, cty, BUSTER_WF_INCOMPLETE_OBJECT);
     if ((cty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cty) != 0u &&
         eng->arr_info[wf_ty_arr_id(cty)].elem_count == 0u)
     {
@@ -29373,6 +29497,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                           p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN;
                 const bool unsized_static_brace = is_static && unsized_init && kinds[p + 1u] == WF_TOK_LBRACE;
                 bool unsized_str = false;
+                if (BUSTER_UNLIKELY(unsized_arr && !is_extern && (p >= stmt_semi || kinds[p] == WF_TOK_COMMA)))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
+                }
                 if (unsized_init)
                 {
                     const uint32_t str_ety = nd > 1u ? BUSTER_WF_TY_ARRAY : (pre_unsized ? eng->arr_info[wf_ty_arr_id(dty)].elem_type : dty);
@@ -29433,6 +29561,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 }
                 if (is_extern)
                 {
+                    var_ty = wf_composite_array_ty(eng, vid, var_ty);
                     wf_note_decl_link(eng, vid);
                     uint32_t sym_idx = eng->ident_sym_idx[vid];
                     if (sym_idx == 0u)
@@ -29447,6 +29576,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     }
                     continue;
                 }
+                wf_check_object_type(eng, var_ty, BUSTER_WF_INCOMPLETE_OBJECT);
                 uint32_t bsz = wf_type_byte_size(eng, var_ty);
                 const uint32_t obj_req = wf_decl_req_align(eng, var_ty, base_td);
                 if (BUSTER_UNLIKELY(bsz == 0u && wf_ty_is_vla(eng, var_ty)))
@@ -31592,6 +31722,10 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                 }
                 const uint32_t sz = wf_type_byte_size(eng, fty);
                 const uint32_t cls = wf_sysv_struct_class(eng, fty);
+                if (BUSTER_UNLIKELY(sz == 0u || wf_struct_is_late(eng, (fty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)))
+                {
+                    wf_check_complete_cold(eng, fty, BUSTER_WF_INCOMPLETE_VALUE);
+                }
                 const uint8_t sbase = wf_val_is_stack(rv) ? WF_REG_RBP : wf_val_reg(rv);
                 const int32_t sdisp = wf_val_disp(rv);
                 switch (cls)
@@ -32207,6 +32341,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->tok_data = tile->data;
     const uint32_t body_len = body_end - body_start;
 
+    if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+    {
+        wf_check_definition_cold(eng, ret_type, nparams);
+    }
     if (BUSTER_UNLIKELY(body_len > 4096u ||
                          eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
                          eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
@@ -33042,6 +33180,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         }
         else if (!is_extern)
         {
+            if (BUSTER_UNLIKELY((gty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
+            {
+                wf_check_object_type(eng, gty, BUSTER_WF_INCOMPLETE_OBJECT);
+            }
             const uint16_t bsh = is_tls ? (uint16_t)BUSTER_WF_SH_TBSS : (uint16_t)BUSTER_WF_SH_BSS;
             const uint8_t stype = is_tls ? STT_TLS : STT_OBJECT;
             const uint8_t skind = is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_BSS;
@@ -33091,6 +33233,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     wf_set_ident_sym_idx(eng, cur_name, sym_idx);
                 }
                 wf_set_bind(eng, cur_name, wf_bind_sym(skind, gty));
+                if (BUSTER_UNLIKELY(min_sz == 0u))
+                {
+                    wf_note_late_object_cold(eng, cur_name, obj_req);
+                }
             }
             else if (eng->syms[sym_idx].shndx == bsh && min_sz > eng->syms[sym_idx].size)
             {
@@ -33124,7 +33270,6 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 eng->syms[sym_idx].name_off = eng->ident_asm_off[cur_name];
             }
-#if BUSTER_WF_OPT
             // `extern int x[]; extern int x[3];` has the size from here on (C17 6.2.7p4, #6154). Without it a function between here and
             // the definition would find none.
             const WfBind known = eng->binds[cur_name];
@@ -33133,7 +33278,6 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 wf_set_bind(eng, cur_name, (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(gty & BUSTER_WF_TY_MASK) << 8));
             }
-#endif
         }
         if (eng->ident_sym_idx[cur_name] != 0u)
         {
@@ -35078,10 +35222,21 @@ static uint32_t wf_parse_fn_param_slow_cold(
     {
         fail = "a function's parameter has no known type";
     }
+    // `void` alone, or a typedef of it, is no parameter, and nothing else may have that type (C17 6.7.6.3p10).
+    const bool is_void = (pty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID && !wf_ty_is_fn_type(pty);
+    const bool alone = is_void && pid == 0u && pex == 0u && nparams == 0u && p < count && kinds[p] == WF_TOK_RPAREN;
+    if (BUSTER_UNLIKELY(is_void && !alone) && fail == NULL)
+    {
+        fail = "a function's parameter has type void";
+    }
     if (BUSTER_UNLIKELY(fail != NULL))
     {
         wf_fail_cold(eng, fail);
         p = count;
+    }
+    else if (BUSTER_UNLIKELY(alone))
+    {
+        *nparams_io = 0u;
     }
     else if (nparams < BUSTER_WF_MAX_PARAMS)
     {
@@ -35198,7 +35353,7 @@ static uint32_t wf_parse_fn_params_cold(
             break;
         }
         const uint8_t pk1 = kinds[p + 1u];
-        if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN)
+        if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN && nparams == 0u)
         {
             p += 2u;
             break;
@@ -35285,7 +35440,6 @@ static uint32_t wf_parse_fn_params_cold(
 
         if (BUSTER_LIKELY(f_ok))
         {
-            uint32_t stars = 0u;
             while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST ||
                    kinds[q] == WF_TOK_KW_RESTRICT || kinds[q] == WF_TOK_KW_VOLATILE)
             {
@@ -35293,7 +35447,6 @@ static uint32_t wf_parse_fn_params_cold(
                 {
                     pty = wf_ty_ptr(pty, 0u);
                     pex = wf_tyex_ptr(pex);
-                    stars += 1u;
                 }
                 else
                 {
@@ -35304,7 +35457,7 @@ static uint32_t wf_parse_fn_params_cold(
             const bool named = (kinds[q] == WF_TOK_IDENT);
             const uint32_t end = named ? (q + 1u) : q;
             const uint8_t sep = kinds[end];
-            if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && (bk != WF_TOK_KW_VOID || stars != 0u)))
+            if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && pty != BUSTER_WF_TY_VOID))
             {
                 if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
                 {
@@ -35501,7 +35654,7 @@ static uint32_t wf_parse_fnptr_type_cold(
                 break;
             }
             const uint8_t pk1 = kinds[p + 1u];
-            if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN)
+            if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN && nparams == 0u)
             {
                 p += 2u;
                 break;
@@ -35579,7 +35732,6 @@ static uint32_t wf_parse_fnptr_type_cold(
                 ok = false;
                 break;
             }
-            uint32_t stars = 0u;
             while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
                    kinds[q] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[q], datas[q]))
             {
@@ -35587,7 +35739,6 @@ static uint32_t wf_parse_fnptr_type_cold(
                 {
                     pty = wf_ty_ptr(pty, 0u);
                     pex = wf_tyex_ptr(pex);
-                    stars += 1u;
                 }
                 else
                 {
@@ -35598,8 +35749,7 @@ static uint32_t wf_parse_fnptr_type_cold(
             const bool named = (kinds[q] == WF_TOK_IDENT);
             const uint32_t end = named ? (q + 1u) : q;
             const uint8_t sep = kinds[end];
-            if (BUSTER_UNLIKELY((sep != WF_TOK_COMMA && sep != WF_TOK_RPAREN) ||
-                                (bk == WF_TOK_KW_VOID && stars == 0u)))
+            if (BUSTER_UNLIKELY((sep != WF_TOK_COMMA && sep != WF_TOK_RPAREN) || pty == BUSTER_WF_TY_VOID))
             {
                 ok = false;
                 break;

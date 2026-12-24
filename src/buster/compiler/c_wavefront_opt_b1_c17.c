@@ -878,6 +878,7 @@ struct WfB1dDeclarator
     uint32_t fnptr_ty; // of a function: the type of a pointer to it
     uint32_t params;   // and the `(` of its parameters
     bool is_unsized_arr;
+    bool no_size; // its first `[]` is empty, not a `[0]`
     bool is_fn_proto;
     bool ok;
 };
@@ -1040,6 +1041,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 if (nd == 0u)
                 {
                     d.is_unsized_arr = true;
+                    d.no_size = true;
                 }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, 0);
             }
@@ -1771,9 +1773,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         wf_b1_error(fc->eng, "sizeof an array whose size is declared later");
                     }
-                    if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, wty)))
+                    if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, wty)))
                     {
-                        wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                        wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
                     }
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
@@ -1805,9 +1807,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const uint32_t dty = wf_ty_deref_ext(fc->eng, (wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, wty) : wty);
                 sz = is_alignof ? wf_type_align(fc->eng, dty) : wf_type_byte_size(fc->eng, dty);
-                if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, dty)))
+                if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, dty)))
                 {
-                    wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                    wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
                 }
             }
             else

@@ -1670,6 +1670,14 @@ struct WfObjReloc
     uint32_t type;
 };
 
+typedef struct WfLateObject WfLateObject;
+struct WfLateObject
+{
+    uint32_t name_id;
+    uint32_t align; // what its declaration asks for, or 0
+};
+#define BUSTER_WF_MAX_LATE_OBJECTS 1024u
+
 typedef struct WfRawReloc WfRawReloc;
 struct WfRawReloc
 {
@@ -3206,6 +3214,10 @@ struct WfEngine
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
     uint64_t cur_param_kr_float_mask;
+    // Objects at file scope that were declared before their type was complete, or an array without a size: the end of the unit gives them
+    // their place (wf_place_late_objects_cold).
+    WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
+    uint32_t late_object_count;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
