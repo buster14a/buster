@@ -300,6 +300,9 @@ clang's object or stop the compile with a diagnostic naming them:
   field has the part that it is in, or, if it is in two, its own bytes. Fields side by side so have equal accesses: a load
   waits when a narrower store has written a part of its bytes just before. The type word has the bytes
   (`wf_ty_make_narrow_bitfield`), and the field's offset is the access's first byte.
+  `buster-wf --test` (`wf_test_bit_field_words`) goes through every field that a type word can hold: it must read back as it was
+  written, no other may have the same word, and `-O0`'s loads and stores must take the bytes that it says. `wf_opt_b1_test`'s
+  `[bit-fields]` suite holds the layout of 9,988 records against the ABI and the run, and B1's accesses against the layout.
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.

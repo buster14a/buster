@@ -124,6 +124,37 @@ struct BnInner
     unsigned behind : 3;
 };
 
+// Fields without a name are the run's, too.
+struct BnUnnamed
+{
+    unsigned char before;
+    unsigned : 3;
+    unsigned f : 4;
+    unsigned : 9;
+    unsigned char behind;
+};
+
+// One run of fields of three types, signed and unsigned.
+struct BnMixed
+{
+    unsigned char before;
+    signed char lead : 3;
+    int f : 9;
+    unsigned short tail : 4;
+    unsigned char behind;
+};
+
+struct BnUnion
+{
+    unsigned char before;
+    union
+    {
+        int f : 5;
+        unsigned wide : 9;
+    };
+    unsigned char behind;
+};
+
 #pragma pack(push, 4)
 struct BnPack4
 {
@@ -190,6 +221,9 @@ BN_FUNCTIONS(ZeroWidth)
 BN_FUNCTIONS(Flexible)
 BN_FUNCTIONS(Anonymous)
 BN_FUNCTIONS(Inner)
+BN_FUNCTIONS(Unnamed)
+BN_FUNCTIONS(Mixed)
+BN_FUNCTIONS(Union)
 BN_FUNCTIONS(Pack4)
 BN_FUNCTIONS(Unit)
 

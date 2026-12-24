@@ -25,6 +25,9 @@
     X(Flexible, 0, 1) \
     X(Anonymous, 1, 2) \
     X(Inner, 5, 7) \
+    X(Unnamed, 1, 3) \
+    X(Mixed, 1, 3) \
+    X(Union, 4, 8) \
     X(Pack4, 1, 2) \
     X(Unit, 4, 8)
 
