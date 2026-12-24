@@ -208,7 +208,7 @@ compiler/tiles
   today   wf_gates tile
 
 compiler/c-testsuite
-  proves  c-testsuite's 220 programs give their expected output, alone and in a batch
+  proves  c-testsuite's 219 defined programs give their expected output, alone and in a batch, and so does 00144.c on x86-64, whose behaviour is undefined
   owner   runner
   today   wf_gates ctest
 

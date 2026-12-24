@@ -116,24 +116,47 @@ What isn't offered is refused by name, with exit status 1.
 
 - **The AVX2 program is a complete static executable,** linked at its own address and stored in a section of the Zen 5
   file that the kernel doesn't load.
-- **On a CPU without the AVX-512 set** the start code opens the file, maps that program, points the kernel's start data
-  (`AT_PHDR`, `AT_PHNUM`, `AT_ENTRY`) at it and jumps in. An ordinary run on Zen 5 never gets there. `--host-tier=v3`
-  does, so the 9700X tests the loader too.
+- **On a CPU without the AVX-512 set** the start code opens its own file, maps that program and jumps in. That happens
+  where today's start code refuses, before either program's C library has started. An ordinary run on Zen 5 never gets
+  there. `--host-tier=v3` does, so the 9700X tests the loader too.
 - **This replaces the two linked engines of #5672's first design.** The AVX2 program comes in after the Zen 5 program
   is linked, so a change to it moves nothing there and needs no placement check. Each program has its own C library,
   so the fault of the earlier trial can't happen, where a message from one version started the other.
 - **What changes in the Zen 5 program:** the check calls the loader where it refuses today, the loader's code stands in
   a section of its own behind the engine's, and the ELF header counts one more section. No function of the engine
   moves. Data can shift a little, so one full comparison goes with this change.
-- **It isn't proven yet.** Static glibc and `lane.c` both find their image through that start data, but no loader has
-  run. The prototype uses a second Zen 5 build. If it fails, the owner decides about another packaging.
-- **The prototype must pass** a compile, a message that makes glibc start late, threads and thread-local variables,
-  `malloc` past what `brk` can give, a link, and a forced version on Zen 5. It must also survive many processes at
-  once, a start through a symbolic link, a file that is replaced or deleted while it runs, a hundred starts with random
-  addresses, and `gdb` and `perf`. It still finds the tools beside it.
-- **It never overwrites anything.** The program is mapped with `MAP_FIXED_NOREPLACE`, with the permissions and
-  alignment that it asks for. If the place is taken, or the section is missing, cut short, changed or of another
-  version, it refuses by name.
+- **It never overwrites anything.** The program is mapped with `MAP_FIXED_NOREPLACE`. If the place is taken, or the
+  section is missing, cut short, changed or of another version, it refuses by name.
+
+**The loader has to give the AVX2 program what the kernel gives a new one:**
+
+| A new program gets | Here |
+| --- | --- |
+| Its segments, mapped from the file with their permissions | The loader maps them from the section, whose place in the file has to fit their alignment |
+| Zeros in `.bss` | The loader clears the rest of the last page and maps the pages behind it |
+| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `lane.c` the segments |
+| The other start data, such as `AT_BASE` and `AT_EXECFN` | It stays, because it is the same for any static program from this file |
+| The stack pointer and the registers at the entry | The loader restores them |
+| A program break behind its `.bss` | It stays behind the Zen 5 program's, at a random place up to 1 GiB further on (measured on Linux 6.18). So the AVX2 program is linked above that, and `malloc` has to go on with `mmap` where the break can't grow |
+| `/proc/self/exe` | It names the one file, and the other tools are beside that |
+| `/proc/self/maps` | It shows both programs, so `perf` looks functions up in the wrong table |
+
+**It isn't proven yet:** no such loader has run. A prototype comes first, with a second Zen 5 build as the stored
+program. The right output alone doesn't count:
+
+- **It is compared with the same program in a file of its own,** row by row of the table. A program for which a row
+  can't hold is refused.
+- **It passes** a compile, a message that makes glibc start late, threads and thread-local variables, `malloc` far past
+  what the break can give, a link, and a forced version on Zen 5.
+- **It survives** many processes at once, a start through a symbolic link, a file that is replaced or deleted while it
+  runs, a hundred starts with random addresses, and `gdb` and `perf`. No two mappings overlap, and it still finds the
+  tools beside it.
+
+**If a row can't hold,** the other way is to copy the program into a `memfd` and start it with `execveat`. The kernel
+then does everything in the table, and the Zen 5 program's layout doesn't change either. On such CPUs that costs a
+copy and a second start, [0.19 ms more than from a file](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5253-5255-5292-link-jit-census-2026-12-17)
+for a program of 2.3 MB on the 9700X. `/proc/self/exe` no longer names the file then, and some systems forbid it. The
+owner decides, with both measured.
 
 | CPU | Version | How it is tested |
 | --- | --- | --- |
@@ -266,8 +289,7 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
   `vector-probe.c`. `wf_host_isa_linked` allows Zen 5's instructions, and at `v3` it must find any AVX-512.
   `wf_host_start_emulated` expects Haswell to be refused. `wf_wt_test_silicon_exec` runs AVX-512 code. And a program
   with the AVX2 version alone needs a message for `--host-tier=zen5`.
-- **Host 3.** The section's place in the file must fit the segments' alignment (4 KiB, and 2 MiB for huge pages), or
-  they can't be mapped. `AT_PHENT` and `AT_BASE` are checked like the other three. `llvm-strip` may drop the section.
+- **Host 3.** The segments' alignment is 4 KiB, and 2 MiB for huge pages. `llvm-strip` may drop the section.
   Today the start code takes `--host-tier=v3` out of the arguments, so it has to be handed on to `buster-opt`, and a Zen
   5 daemon may not serve an AVX2 client. Under `gdb` and `perf` the program runs to its end with the same result.
   Function names aren't required there, since Host 1's program with the AVX2 version alone has them.
@@ -278,7 +300,7 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
 
 | Uncertain | Known when | If it goes wrong |
 | --- | --- | --- |
-| Whether the loader works, and costs Zen 5 nothing | Host 3's prototype, which can start at once | One file needs another design, and that choice is the owner's. Nothing else waits for it |
+| Whether the loader works, and costs Zen 5 nothing | Host 3's prototype, which can start at once | The `memfd` or another design, and that choice is the owner's. Nothing else waits for it |
 | The AVX2 version's speed | Host 1 | It ships anyway. Host 4 ranks what to write by hand |
 | How much work the number types are | Host 5's rules | An existing library instead of our own code |
 | Whether LLVM 23.1.4 has downloads for Linux on Arm and for macOS. Those for Windows [exist](https://github.com/llvm/llvm-project/releases) for both CPUs | The start of Host 7 and 8 | The images' own clang, without our hidden `-mllvm` flags. The checks compare what Buster writes, not how it was built |

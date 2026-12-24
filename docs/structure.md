@@ -168,7 +168,8 @@ are no unexpected refusals and no unexpected fallbacks:
 | A valid program that is supported | It compiles and gives the right output |
 | An invalid program | Its error message |
 | A valid program that this target doesn't support yet | Refused by name, and listed with the reason. Never one of c-testsuite, SQLite or Lua |
-| Undefined behaviour in the IR's interpreter | The interpreter stops, as at `00144.c`, which branches on an uninitialized variable |
+| Undefined behaviour in the IR's interpreter | The interpreter stops, as at c-testsuite's `00144.c`, which branches on an uninitialized variable |
+| Undefined behaviour in native code | It compiles like any program. What it does when it runs isn't compared on a new target |
 | A function that the optimizer can't do | With `--opt-strict` a failure. Without it `-O0`'s code on x86-64, and counted |
 | A host or target that isn't offered | Refused by name, exit status 1 |
 
@@ -248,7 +249,7 @@ Each step changes its guides in the same pull request. Every new check first fai
 
 | Step | Needs | Delivers | Done when |
 | --- | --- | --- | --- |
-| **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, and a hot function that moved. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
+| **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, a hot function that moved, a changed binding, visibility, size of thread-local storage and section flag, and two start functions in another order. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
 | **Mod 2** | Mod 1 | Files, directories and programs move, C++'s sources, driver, checker and fixtures among them. `.clangd`. A `.gitattributes` rule that keeps every sample's bytes | *Code* is the same. Workflows, hooks, `changes.c`, `build_regression.c`, guides and notices use the new paths. A check refuses new files in old places |
 | **Mod 3** | Mod 2 | The base modules, from `lane.c`, `c_wavefront_sys.h` and `tools/performance` | The compiler's *code* is the same. `wf_libc_late` and `wf_libc_late_init` exist once. `buster-ld` on `os.h` loses nothing in a full comparison |
 | **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `test.h`, the test programs for base and linker, the editor's database. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | *Code* is the same. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
@@ -293,11 +294,24 @@ C++ is a set of flags of its own, with `BUSTER_WF_CXX` and `BUSTER_WF_NO_BAKED_P
 | Level | Means | Asked of |
 | --- | --- | --- |
 | *File* | The executables are byte-identical | Mod 7 for `buster-ld`, and some [host](hosts.md#the-steps) and [target](targets.md#the-steps) steps |
-| *Code* | The same functions in the same order, instruction for instruction. The same data: constants, tables, initial values, and what each relocation points to. A reference may move if it still points to the same thing. Symbol names don't count. Otherwise only the program's own name and `assert`'s text may differ | Mod 2, 3, 4, 5 and 8, and some host steps |
+| *Code* | The same functions in the same order, instruction for instruction. The same data: constants, tables, initial values, and what each relocation points to. A reference may move if it still points to the same thing. The same [view from outside](#seen-from-outside). Otherwise only the program's own name and `assert`'s text may differ | Mod 2, 3, 4, 5 and 8, and some host steps |
 
 - **Allowed differences stand in a file** that the tool reads: the function, the reason, and what removes the entry.
 - **Code that only moves can still cost up to 1%.** So the tool also reports each hot function whose place in its
   64-byte line or its page has changed. Then a full comparison runs, although every instruction is the same.
+
+#### Seen from outside
+
+**What an executable shows to the outside has to stay the same too,** because a split into modules can change how a
+program starts or links without changing an instruction:
+
+- the entry point, and the order of the functions that run at start and at exit (`.init_array`, `.fini_array`);
+- each name that the loader or another file can see, exported, weak or undefined, with its binding, visibility and type,
+  and what the program asks of the C library;
+- the sizes of `.bss` and of thread-local storage, with its initial values;
+- each section's flags and alignment, and each segment's permissions.
+
+The names of all other functions and variables don't count, because the steps rename them and make them internal.
 
 ### A full comparison on the 9700X
 
