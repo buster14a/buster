@@ -2779,6 +2779,7 @@ enum WfPhraseUse
     WF_PHRASE_FUNCTION = 1u,
     WF_PHRASE_TYPEDEF = 2u,
     WF_PHRASE_OBJECT = 3u, // an `extern` one
+    WF_PHRASE_MEMBER = 4u, // of a struct or union: `unsigned int n ;`, which at file scope is left to the general reading
 };
 
 // The tokens of a declaration up to its first `(` or its `;`, such as `extern const char * f (` or `typedef size_t n ;`,

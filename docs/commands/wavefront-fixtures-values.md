@@ -257,6 +257,9 @@ Part of [the wavefront guide](wavefront.md).
   read or stepped through the result; steps over `void`, functions, empty structs, `[0]` and arrays of variable length;
   parameters with `[0]` in them, and `[0]` beside `[]` in `?:`; pointers of eight to twelve levels, and of five and six to a
   function, read, written, stepped and passed (#6077); and the types of real parts and of unsigned bit-fields.
+- `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 131 values about members of structs and unions, one after the other
+  with a `char` between them, for the plain ones that `wf_fs_member` reads at once and those that it has to leave alone: where
+  each lies, its size, its alignment and its type.
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from

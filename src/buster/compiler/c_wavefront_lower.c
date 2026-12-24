@@ -5292,6 +5292,18 @@ static uint32_t wf_open_nested_cold(
     return body;
 }
 
+// A member that wf_fs_member read.
+typedef struct WfFsMember WfFsMember;
+struct WfFsMember
+{
+    WfType type;
+    uint32_t size;
+    uint32_t align;
+    uint32_t name;
+    uint32_t next; // the token behind its `;`
+};
+BUSTER_WF_WARM static bool wf_fs_member(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, WfFsMember* out);
+
 BUSTER_WF_COLD
 static void wf_parse_struct_body_cold(
     WfEngine* eng, uint32_t sid, uint32_t* pos_io, uint32_t limit,
@@ -5325,6 +5337,14 @@ static void wf_parse_struct_body_cold(
     while (sp > 0u && p < limit)
     {
         WfStructFrame* const fr = &stk[sp - 1u];
+        WfFsMember plain;
+        if (!fr->packs && wf_fs_member(eng, kinds, datas, p, limit, &plain))
+        {
+            const uint32_t foff = wf_place_member(eng, fr, plain.align, plain.size);
+            wf_member_insert(eng, fr->sid, plain.name, foff, plain.type.word, plain.type.code);
+            p = plain.next;
+            continue;
+        }
         uint32_t lead_align = 0u;
         bool lead_packed = false;
         eng->decl_is_packed = false;

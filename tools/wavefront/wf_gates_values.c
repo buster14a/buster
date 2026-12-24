@@ -610,6 +610,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line", true },
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
+    { "members", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
