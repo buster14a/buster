@@ -15207,6 +15207,9 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label)
 {
     const uint32_t vty = wf_val_type(cv);
+    // Bit-fields come here too, where the bits of their width set the one of BUSTER_WF_TY_I128: those of 17 to 32 and of 49
+    // to 64 bits, and packed ones of 33 to 48 (#6260).
+    const uint32_t sz = wf_ty_is_bitfield(vty) && wf_ty_bf_width(vty) > 32u ? 3u : 2u;
     if (wf_ty_is_i128(vty))
     {
         (void)wf_emit_i128_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
@@ -15225,7 +15228,7 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
     {
         wf_emit_load_lval(eng, cv, WF_REG_RAX);
     }
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, sz, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_E, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)false_label));
 }
 
