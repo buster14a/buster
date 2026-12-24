@@ -2370,6 +2370,15 @@ static bool wf_is_builtin_family(const char* name, uint32_t len)
            (len > 9u && memcmp(name, "__atomic_", 9u) == 0) || (len > 6u && memcmp(name, "__c11_", 6u) == 0);
 }
 
+// Fails for a thing that is no error in itself: the engine doesn't know it, or it is too large for the typer. Who asks for the type of an
+// expression that the emitters have taken can go on without one (wf_discard_access_cold).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_untyped_cold(WfEngine* eng, const char* reason)
+{
+    eng->fail_untyped = !eng->failed || eng->fail_untyped;
+    wf_fail_cold(eng, reason);
+}
+
 // An undeclared name of a builtin family is a builtin the engine does not implement; diagnose it by name wherever an
 // expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565, #5611).
 BUSTER_WF_PRESERVE_COLD
@@ -2384,7 +2393,7 @@ static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
             const uint32_t keep = flen < 96u ? flen : 96u;
             const int n = snprintf(eng->fail_text, sizeof(eng->fail_text),
                                    "unknown builtin '%.*s' is not supported", (int)keep, fname);
-            wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
+            wf_fail_untyped_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
 #if BUSTER_WF_OPT
             eng->b1_error = WF_B1_ERROR_STANDS; // -O0's copy says nothing of one that B1's reader comes to
 #endif
@@ -16789,7 +16798,7 @@ static inline void wf_type_pfx_add(WfEngine* eng, WfTypePfx* pfx, uint8_t op)
 {
     if (BUSTER_UNLIKELY(pfx->count == 8u))
     {
-        wf_fail_cold(eng, "too many unary operators in an expression that is not evaluated");
+        wf_fail_untyped_cold(eng, "too many unary operators in an expression that is not evaluated");
         pfx->count = 7u;
     }
     pfx->ops[pfx->count] = op;
@@ -16803,7 +16812,7 @@ static inline bool wf_type_frame_room_cold(WfEngine* eng, uint32_t fsp)
     const bool room = fsp < BUSTER_WF_TYPE_FRAMES;
     if (BUSTER_UNLIKELY(!room))
     {
-        wf_fail_cold(eng, "an expression that is not evaluated has too many operators");
+        wf_fail_untyped_cold(eng, "an expression that is not evaluated has too many operators");
     }
     return room;
 }
@@ -16942,7 +16951,7 @@ static uint32_t wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t 
         break;
         default:
         {
-            wf_fail_cold(eng, "the type of a builtin that is not evaluated is not known");
+            wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known");
         }
         break;
     }
@@ -17954,7 +17963,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560).
                 if (BUSTER_UNLIKELY(kinds[cur_s] != WF_TOK_INT && kinds[cur_s] != WF_TOK_CHAR && !wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
-                    wf_fail_cold(eng, "the type of an expression that is not evaluated is not known");
+                    wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
                 }
                 ty = wf_ty_scalar(2u, false);
                 ex = 0u;
@@ -18364,10 +18373,12 @@ static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t* const datas = eng->tile->data;
     const uint32_t undo_mark = eng->undo_count;
     const uint32_t tag_mark = eng->tag_undo_count;
+    const WfTyEx was_ex = eng->last_ty_extra;
     const char* const was_reason = eng->fail_reason;
 #if BUSTER_WF_OPT
     const uint8_t was_error = eng->b1_error;
 #endif
+    eng->fail_untyped = false;
     uint32_t access = 0u;
     bool more = true;
     while (more && s < e)
@@ -18471,9 +18482,11 @@ static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e)
     }
     wf_bind_pop_to(eng, undo_mark);
     wf_tag_pop_to(eng, tag_mark);
-    if (BUSTER_UNLIKELY(eng->failed))
+    eng->last_ty_extra = was_ex;
+    if (BUSTER_UNLIKELY(eng->failed && eng->fail_untyped))
     {
-        // The emitters took the expression, but they know builtins that the typer doesn't. What it has no type for is no error, and is read.
+        // The emitters took the expression, but they know builtins that the typer doesn't. What it has no type for is read. An error that it
+        // found stands.
         access = BUSTER_WF_DISCARD_VOLATILE;
         eng->failed = false;
         eng->fail_reason = was_reason;

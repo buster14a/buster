@@ -1733,6 +1733,13 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "void_cast_back", "void @(void) { (void)*&vi; }", "load i32 volatile", NULL },
     { "void_cast_assignment", "void @(volatile struct P* p, struct P* q) { (void)(*p = *q); }", "memcpy volatile", NULL },
     { "block_statements", "void @(void) { ({ vi; vb; }); }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_commas", "int @(int i) { return pi, vi, pi, vs[i], i; }", "load i32 volatile, load i16 volatile", NULL },
+    { "mixed_members", "void @(struct M* p, volatile struct M* q) { p->m; q->m; p->v; (void)p->m; }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_arms", "void @(int c) { *(c ? &pi : &pi); c ? (void)vi : (void)pi; }", "load i32 volatile", NULL },
+    { "array_names", "void @(int i) { vr; vm.a; vs + i; &vs[i]; }", "", NULL },
+    { "elements", "void @(int i) { vs[i]; vm.a[i]; aa[i]; }", "load i16 volatile, load i32 volatile, atomic.load i32 seq_cst", NULL },
+    // The typer has no type for this builtin, which B1 knows. The compile goes on, and what the pointer names is read.
+    { "untyped_builtin", "void @(int* d, int* s) { ((volatile int*)__builtin_memcpy(d, s, 8))[1]; }", "load i32 volatile", NULL },
 };
 
 // The memory operations of FN: the operation, the type of what it moves, volatile and the memory order. A memset isn't among

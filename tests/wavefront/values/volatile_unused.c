@@ -107,6 +107,7 @@
     X(conditional_struct, i ? in : *pin; !i ? in2 : in; (void)(i ? in : in2); (i ? in : in2).b;)                     \
     X(conditional_wide, i ? ld : 1.0L; ld ?: 1.0L; !i ? 1.0L : ld;)                                                  \
     X(conditional_pointer, *(i ? p : pplain); *(i ? pplain : p), 1; (i ? ps : ps)->m;)                               \
+    X(selected_arm, 1 ? v : l; 0 ? (void)v : (void)d; 1 ? (void)c : (void)h; plain ? (void)0 : (void)v;)             \
     X(logical, i && v; i || v; v && 1; v || l; !v;)                                                                  \
     X(arithmetic, v + 1; v * 0; v & 0; v - v; +v; -d; ~l; 0 * v;)                                                    \
     X(generic, _Generic(i, int: v, default: l); (void)_Generic(1.0, int: v, default: l); _Generic(i, int: *p), 1;)   \

@@ -2782,6 +2782,7 @@ struct WfEngine
     uint8_t trace_on;
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
+    bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     const char* fail_reason;
     WfTimings stats;
 
