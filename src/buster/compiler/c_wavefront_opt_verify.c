@@ -293,6 +293,13 @@ static const WfOptFunc* wf_verify_defined(const WfOptModule* mod, uint32_t sid)
     return defined ? &mod->funcs[mod->syms[sid].func_idx] : NULL;
 }
 
+// Whether a structure of SIZE bytes, UINT32_MAX if that isn't known, is one of the WANTED size that a call or its function describes. An empty
+// structure has nothing to pass, and a copy of it one byte.
+static bool wf_verify_same_size(uint32_t size, uint64_t wanted)
+{
+    return size == UINT32_MAX || size == wanted || (wanted == 0u && size == 1u);
+}
+
 static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc* fn, uint32_t vid)
 {
     uint32_t result = UINT32_MAX;
@@ -390,7 +397,7 @@ static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModul
                     {
                         const uint32_t actual_sz = wf_verify_value_agg_size(mod, fn, av);
                         const uint32_t expected_sz = mod->param_agg_sizes[callee->param_off + k];
-                        if (actual_sz != UINT32_MAX && actual_sz != expected_sz)
+                        if (!wf_verify_same_size(actual_sz, expected_sz))
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                                            "call aggregate argument size does not match callee signature");
@@ -487,7 +494,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
                 classes = classes && wf_ir_abi_can_be(next->hi, next->lo);
-                sizes = sizes && (size == UINT32_MAX || next->lo == size);
+                sizes = sizes && wf_verify_same_size(size, next->lo);
                 next += 1u;
             }
         }

@@ -1830,7 +1830,6 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     const uint64_t imm = fn->aux[i].imm_u64;
     const WfOptMop* const last = &m[n - 1u];
     uint8_t cc = 0u;
-    int32_t by = 0;
     bool ok = false;
     if (wf_b2v_is_call(op))
     {
@@ -1899,7 +1898,10 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     else if ((op == WF_IR_OP_SHL || op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR) && (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u)
     {
         const uint8_t mop = op == WF_IR_OP_SHL ? WF_MOP2_SHL_RI : (op == WF_IR_OP_LSHR ? WF_MOP2_SHR_RI : WF_MOP2_SAR_RI);
-        ok = wf_b2v_const_i32(c, ins->op1, &by) && wf_b2v_is_reg_imm(c, m, mop, w, i, ins->op0, by & 63);
+        // The instruction has the count's low bits. C leaves a larger one undefined, but it may stand in code that doesn't run.
+        const uint32_t count = ins->op1;
+        ok = count < fn->inst_count && fn->insts[count].op == WF_IR_OP_ICONST &&
+             wf_b2v_is_reg_imm(c, m, mop, w, i, ins->op0, (int32_t)(fn->aux[count].imm_u64 & 63u));
     }
     else if (wf_b2v_extend[op][0] != WF_MOP2_NOP)
     {

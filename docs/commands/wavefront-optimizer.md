@@ -350,6 +350,8 @@ code. The driver says so only when asked:
   `optimized verified`, `O0` or `unused`.
 - **`--bisect-fn=FIRST..LAST`** optimizes only the functions with these indexes. [`wf_opt_diff`](#differential-runs-wf_opt_diff-5524)
   searches with it.
+- **`-fno-inline`** and **`-fno-inline-functions`** leave ordinary functions out of their callers, or those that aren't declared `inline`
+  ([which calls take a body](wavefront-inlining.md#ordinary-functions)).
 
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
@@ -439,7 +441,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. 606 of their functions take `-O0`'s code, mostly for inline
+- musl's 1,336 units, and its run set against clang's build. About 600 of their functions take `-O0`'s code, mostly for inline
   assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
 - `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
@@ -457,7 +459,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `always_inline_scope.c`: functions that nothing defines but inline
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
-- `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](wavefront-inlining.md).
+- `tests/wavefront/opt_exec/inline.c`, `inline_blocks.c`, `inline_objects.c`, `inline_small.c`, `inline_unity.c` and `inline_sizes.c`:
+  [the inliner's programs](wavefront-inlining.md#tests).
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
   object that is returned in memory (#6145).

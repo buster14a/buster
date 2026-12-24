@@ -96,6 +96,11 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #ifndef BUSTER_WF_TILE_MAX
 #define BUSTER_WF_TILE_MAX 262144u
 #endif
+// Parsing a deferred struct body (wf_stack_room_cold, #5443): the stack that may be in use before the limit is looked up,
+// the soft limit then asked for, and what is kept free for the body itself.
+#define BUSTER_WF_STACK_ROOM ((uintptr_t)512u << 10)
+#define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
+#define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
@@ -3327,6 +3332,10 @@ struct WfEngine
     uint32_t data_reloc_looks;
     uint32_t data_reloc_index_lo;
     uint32_t data_reloc_index_hi;
+    // Where the stack stood when the engine was initialized, on the thread that lowers, and how much of it may be in use
+    // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
+    uintptr_t stack_base;
+    uintptr_t stack_room;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

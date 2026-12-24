@@ -3326,6 +3326,19 @@ static inline uint32_t wf_opt_ssa_freeze_read(WfOptSsaBuilder* b, uint32_t id)
     return out;
 }
 
+// The variable that ID is a read of in cur_bb, if it still has that value there, else UINT32_MAX.
+static inline uint32_t wf_opt_ssa_var_of(const WfOptSsaBuilder* b, uint32_t id)
+{
+    const uint32_t r = id & ~BUSTER_WF_IR_SSA_READ_TAG;
+    uint32_t var = UINT32_MAX;
+    if ((id & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG && r < b->ssa_read_count && b->ssa_read_bb[r] == b->cur_bb)
+    {
+        const WfOptSsaVar* const v = &b->vars[b->ssa_read_var[r]];
+        var = v->cur_bb_gen == b->cur_bb_epoch && v->cur_bb_val == id ? b->ssa_read_var[r] : var;
+    }
+    return var;
+}
+
 // Freezes a terminator condition SSA_READ_TAG if its variable was also written in cur_bb (avoids home-write clobber!).
 static inline uint32_t wf_opt_ssa_freeze_clobbered_read(WfOptSsaBuilder* b, uint32_t id)
 {

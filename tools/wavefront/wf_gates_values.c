@@ -2873,6 +2873,35 @@ static void wf_vl_depths(WfFx* fx)
         fclose(fp);
         wf_vl_refuse(fx, "an #if line past the expander's tokens", wf_dr_at(fx, "deep.c"), NULL, NULL, "token capacity", NULL, 0u);
     }
+    // 60 structs, whose bodies are parsed when their sizes are needed, each inside the one before it from a dimension nested
+    // 60 deep: 23 MB of stack, three times the usual limit (#5443). With no more to be had, the engine says so.
+    fp = wf_vl_open_deep(fx);
+    if (fp != NULL)
+    {
+        fputs("struct S0 { char x[4]; };\n", fp);
+        for (uint32_t i = 1u; i < 60u; i += 1u)
+        {
+            fprintf(fp, "struct S%u { char a[", i);
+            wf_vl_repeat(fp, "sizeof(struct { char x[", 60u);
+            fprintf(fp, "sizeof(struct S%u)", i - 1u);
+            wf_vl_repeat(fp, "]; })", 60u);
+            fputs("]; };\n", fp);
+        }
+        fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
+        fclose(fp);
+        wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
+        // Each limit, in KB, soft alone and hard too.
+        static const char* const limits[3] = { "2048", "4096", "8192" };
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            snprintf(label, sizeof(label), "a chain of 60 structs, where a stack of %s KB can grow", limits[i]);
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")), label);
+            const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
+            const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
+            snprintf(label, sizeof(label), "a chain of 60 structs in %s KB of stack is refused with its diagnostic", limits[i]);
+            wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, label);
+        }
+    }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
@@ -3158,9 +3187,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
     static const char* const names[4] = { "inline_linkage_a", "inline_linkage_b", "inline_linkage_c", "inline_linkage_d" };
     static const char* const kinds[3] = { "cold", "clang", "opt" };
     static const char* const symbols[4] = {
-        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-",
-        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_static_local:t il_unused_ext:-",
-        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_static_local:t il_unused_ext:-",
+        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_unused_ext:- il_extern_here:-",
+        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_unused_ext:-",
+        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_unused_ext:-",
         "il_direct:T il_predecl:T il_direct_caller:T",
     };
     // The programs: which build each of the four units comes from.
@@ -3188,6 +3217,8 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             ok = wf_dr_need(fx, names[i], k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/%s.c' -o %s/%s.o", options[k], include, where, names[i], kinds[k], names[i]) && ok;
             wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), symbols[i]);
+            // The optimizer takes a small static function's body (#6090). An inline definition alone stays a call of the external function.
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), k == 2u || i == 3u ? "il_static_local:-" : "il_static_local:t");
         }
         if (wf_dr_need(fx, "inline_linkage_only.c", k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/extra/inline_linkage_only.c' -o only.o", options[k], include, where))
         {
