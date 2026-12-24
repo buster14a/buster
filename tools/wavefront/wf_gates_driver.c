@@ -1139,7 +1139,7 @@ static void wf_dr_spans(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 9. driver: byte order marks, line markers and #include_next
+// 9. driver: byte order marks, line markers, #include_next and directories with a header's name
 // ---------------------------------------------------------------------------
 
 // UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over 64 KiB and
@@ -1221,6 +1221,63 @@ static void wf_dr_include_next(WfFx* fx)
             snprintf(value, sizeof(value), "%u", 42u + u);
             wf_dr_need_linked(fx, drivers[d], name, value);
         }
+    }
+}
+
+// A directory with a header's name is no match, and the search goes on (#6217): beside the including file, in the first -I
+// directory, by its absolute name and for the probes, alone and in a batch, whose later units take the header from the cache.
+static void wf_dr_directory_headers(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "dh2/dir.h", "#define DH_VAL 40\n" },
+        { "dh2/Core", "#define DH_CORE 2\n" },
+        { "dh/angled.c", "#include <dir.h>\n#include <Core>\nint get(void) { return DH_VAL + DH_CORE; }\n" },
+        { "dh/quoted.c", "#include \"dir.h\"\n#include \"Core\"\nint get(void) { return DH_VAL + DH_CORE + 1; }\n" },
+        { "dh/next.c", "#include <through.h>\nint get(void) { return DH_VAL + 4; }\n" },
+        { "dh0/through.h", "#include_next <dir.h>\n" },
+        { "dh/probe.c", "#if __has_include(<dir.h>)\n#define A 1\n#else\n#define A 0\n#endif\n"
+                        "#if __has_include(\"dir.h\")\n#define B 2\n#else\n#define B 0\n#endif\n"
+                        "#if __has_include(<Core>)\n#define C 4\n#else\n#define C 0\n#endif\n"
+                        "#if __has_include(DH_ABSOLUTE)\n#define D 8\n#else\n#define D 0\n#endif\n"
+                        "int get(void) { return A + B + C + D; }\n" },
+        { "dh/missing.c", "#include <dir.h>\nint get(void) { return 1; }\n" },
+        { "dh/missing_quoted.c", "#include \"Core\"\nint get(void) { return 1; }\n" },
+        { "dh/missing_absolute.c", "#include DH_ABSOLUTE\nint get(void) { return 1; }\n" },
+    };
+    static const char* const directories[] = { "dh/dir.h", "dh/Core", "dh1/dir.h", "dh1/Core" };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    char absolute[PATH_MAX + 64];
+    char arguments[PATH_MAX + 128];
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(directories); i += 1u)
+    {
+        wf_dr_mkdir(fx, directories[i]);
+    }
+    snprintf(absolute, sizeof(absolute), "'-DDH_ABSOLUTE=\"%s\"'", wf_dr_at(fx, "dh1/dir.h"));
+    wf_dr_same_value(fx, "-Idh1 -Idh2 dh/angled.c", "42");
+    wf_dr_same_value(fx, "-Idh1 -Idh2 dh/quoted.c", "43");
+    wf_dr_same_value(fx, "-Idh0 -Idh1 -Idh2 dh/next.c", "44");
+    snprintf(arguments, sizeof(arguments), "%s -Idh1 dh/probe.c", absolute);
+    wf_dr_same_value(fx, arguments, "0");
+    snprintf(arguments, sizeof(arguments), "%s -Idh1 -Idh2 dh/probe.c", absolute);
+    wf_dr_same_value(fx, arguments, "7");
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        wf_dr_refuse(fx, "'dir.h' file not found", programs[p], "", "-c -Idh1 dh/missing.c -o run/v.o");
+        wf_dr_refuse(fx, "'Core' file not found", programs[p], "", "-c -Idh1 dh/missing_quoted.c -o run/v.o");
+        wf_dr_refuse(fx, "file not found", programs[p], "", "-c %s -Idh1 dh/missing_absolute.c -o run/v.o", absolute);
+    }
+    wf_dr_fresh(fx, "dh_out/c");
+    wf_dr_need(fx, "directories with a header's name", fx->clang, "", "-c -MD -Idh1 -Idh2 dh/angled.c -o dh_out/c/angled.o");
+    wf_dr_need(fx, "directories with a header's name", fx->clang, "", "-c -MD -Idh1 -Idh2 dh/quoted.c -o dh_out/c/quoted.o");
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "dh_out/b");
+        wf_dr_need(fx, "directories with a header's name in a batch", programs[d], "dh_out/b", "-c -MD -I../../dh1 -I../../dh2 ../../dh/angled.c ../../dh/quoted.c");
+        wf_dr_same_files(fx, programs[d], "directories with a header's name", "dh_out/c/angled.d", "dh_out/b", "angled.d");
+        wf_dr_same_files(fx, programs[d], "directories with a header's name", "dh_out/c/quoted.d", "dh_out/b", "quoted.d");
+        wf_dr_need_linked(fx, programs[d], "dh_out/b/angled.o", "42");
+        wf_dr_need_linked(fx, programs[d], "dh_out/b/quoted.o", "43");
     }
 }
 
@@ -1598,6 +1655,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
+        wf_dr_directory_headers(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);

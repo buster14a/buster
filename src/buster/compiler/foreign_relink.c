@@ -9,7 +9,9 @@
 // symbol, as GNU ld folds them, except a named local in an SHF_MERGE section, which stays the target), and the
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
 // inputs' own relocations for the rest, debug sections included), with a .note.gnu.build-id for --build-id. A compressed input section is decompressed into the
-// output. Refused by name: an SHF_EXCLUDE section, a merged section offered both atom and input
+// output. Clang's .llvm_addrsig is dropped (#5909): it names symbols by the input's indices, and a later link
+// without one takes every address as significant. Refused by name: any other SHF_EXCLUDE section (the import gives
+// none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
 // contributions, and an atom no walk places. A linker script places sections by the same first-match rule
 // as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
 // --dedup-unwind, --merge-strings, stripping and an incremental link with it (foreign_driver.c). Global
@@ -90,6 +92,9 @@ struct RelinkState
     uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
+    // The object with the SHF_EXCLUDE section the merge refuses (0 for none), and that section's name.
+    uint32_t excluded_object;
+    String8 excluded_section;
     // The merged .note.gnu.property placed (conversion folded every input's into one note).
     bool gnu_property_emitted;
     // The .note.gnu.build-id merged section (UINT32_MAX for none), the new note's offset in it and its
@@ -363,13 +368,15 @@ static void relink_place_all(RelinkState* state)
                 continue;
             }
             if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA || header.sh_type == SHT_REL ||
-                (input->discarded != 0 && input->discarded[section] != 0))
+                header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG || (input->discarded != 0 && input->discarded[section] != 0))
             {
                 continue;
             }
             if ((header.sh_flags & SHF_EXCLUDE) != 0 && imported->section_atoms[section] == 0)
             {
                 state->failed = true;
+                state->excluded_object = id;
+                (void)import_section_name(&input->elf, &header, &state->excluded_section);
                 continue;
             }
             const AtomId atom = imported->section_atoms[section];
@@ -1550,7 +1557,9 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     }
     if (state.failed)
     {
-        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+        result.error = state.excluded_object != 0 ? FOREIGN_LINK_ERROR_EXCLUDED : FOREIGN_LINK_ERROR_UNSUPPORTED;
+        result.object = state.excluded_object;
+        result.place_section = state.excluded_section;
     }
     return result;
 }

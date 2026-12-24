@@ -1580,7 +1580,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
             res_u = masked | ~mask;
         }
     }
-    return wf_val_pack(0u, BUSTER_WF_VAL_IMM, lty, (int32_t)res_u);
+    return wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_promote_bitfield(raw_ty), (int32_t)res_u);
 }
 
 // ---------------------------------------------------------------------------
