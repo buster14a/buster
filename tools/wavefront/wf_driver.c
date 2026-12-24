@@ -617,6 +617,60 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+// #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
+// the same hash as the inner ones, when an inner one was about the same object, and at two depths.
+static bool wf_test_init_notes(void)
+{
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        const uint32_t sid = 3u;
+        const uint32_t bucket = wf_init_note_hash(64, sid);
+        int32_t alike[3]; // other bases in the bucket of base 64
+        uint32_t found = 0u;
+        for (int32_t base = 72; found < 3u; base += 8)
+        {
+            if (wf_init_note_hash(base, sid) == bucket)
+            {
+                alike[found] = base;
+                found += 1u;
+            }
+        }
+        wf_init_note(&eng, 64, sid, 10u);
+        wf_init_note(&eng, alike[0], sid, 11u);
+        wf_init_note(&eng, 64, sid, 12u);
+        uint32_t from[2];
+        uint32_t count[2];
+        for (uint32_t depth = 0u; depth < 2u; depth += 1u)
+        {
+            from[depth] = eng.init_note_from;
+            count[depth] = eng.init_note_count;
+            eng.init_note_from = eng.init_note_count;
+            wf_init_note(&eng, alike[1u + depth], sid, 20u);
+            wf_init_note(&eng, 64, sid, 21u + depth);
+            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u) == eng.init_note_count;
+            wf_init_note_forget_cold(&eng, NULL, 0u, 64, 8u);
+        }
+        for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
+        {
+            eng.init_note_from = from[depth - 1u];
+            wf_init_note_rewind(&eng, count[depth - 1u]);
+        }
+        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u);
+        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, last) == 1u &&
+             wf_init_note_find(&eng, 64, sid, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u) == 2u &&
+             wf_init_note_find(&eng, alike[1], sid, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u) == 0u;
+        wf_init_note_rewind(&eng, 0u);
+        ok = ok && eng.init_notes->heads[bucket] == 0u && !eng.failed;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: init notes: the last one of the outer initializer is %u, and 3 are kept of %u\n", last, eng.init_note_count);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 #if BUSTER_WF_ENABLE_TRACE
 // #6179: how many relocations a unit's static initializers look at to find one to replace. An array of `count` literals
 // that hold addresses, of known size or not, must look at a few a literal at most: a search of the unit's table for
@@ -660,6 +714,64 @@ static bool wf_test_literal_relocs(void)
                         relocs, eng.fail_reason != NULL ? eng.fail_reason : "compiled");
             }
             ok = ok && right;
+            eng.census = NULL;
+            wf_engine_destroy(&eng);
+        }
+    }
+    return ok;
+}
+#endif
+
+#if BUSTER_WF_ENABLE_TRACE
+// #6114: an initializer that replaces values looks only at the relocations and notes that the element at hand has, not at
+// the table's: 2,000 elements of each kind look at a few each.
+static bool wf_test_replaced_values(void)
+{
+    static const char* const elements[10][2] = {
+        { "struct P", "{ &x, &y, .a = &y }" },
+        { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }" },
+        { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }" },
+        { "struct Q", "{ .i = { &x }, .j = { &x }, .i = { &y } }" },
+        { "struct R", "{ { [0 ... 3] = &x } }" },
+        { "struct R", "{ { [0 ... 3] = &(int){ 1 } } }" },
+        { "struct R", "{ { [0 ... 3] = &x, [1 ... 2] = &y } }" },
+        { "struct Q", "{ .r = { [0 ... 1] = { &x, &y } } }" },
+        { "struct U", "{ .d = 1, .q = { 2 }, .a = 3 }" },
+        { "struct U", "{ .d = 1, .q = { 2 }, .q = { 3 } }" },
+    };
+    const uint32_t count = 2000u;
+    bool ok = true;
+    for (uint32_t c = 0u; c < 10u && ok; c += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+        if (ok)
+        {
+            char* const dst = (char*)eng.src_arena;
+            const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+            uint64_t pos = 0u;
+            ok = wf_test_medium_emit(dst, cap, &pos, "int x, y;\nstruct P { int* a; int* b; };\nstruct Q { union { struct { struct P i, j; }; struct P r[2]; }; };\n"
+                                                     "struct R { int* p[4]; };\nstruct U { int k; union { struct { int a, b; }; struct { struct { int c; } q; int d; }; }; };\n"
+                                                     "%s v[] = {\n", elements[c][0]);
+            for (uint32_t i = 0u; ok && i < count; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "%s,\n", elements[c][1]);
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n");
+            memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = pos;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+            eng.census = &census;
+            wf_init_src_frame_0(&eng, "<replaced_values>", pos);
+            ok = ok && wf_compile_memory(&eng, false) && census.data_reloc_seen <= 32u * count;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: replaced values, %s: %llu looked at for %u (%s)\n", elements[c][1], (unsigned long long)census.data_reloc_seen,
+                        count, eng.fail_reason != NULL ? eng.fail_reason : "compiled");
+            }
             eng.census = NULL;
             wf_engine_destroy(&eng);
         }
@@ -1919,10 +2031,18 @@ static int wf_run_oracle_test(void)
                                                 done = true;
                                             }
                                         }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_init_notes())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values())
                                             {
                                                 result = 1;
                                                 done = true;
