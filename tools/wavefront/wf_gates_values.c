@@ -121,6 +121,8 @@ struct WfVlUnit
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -461,6 +463,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
