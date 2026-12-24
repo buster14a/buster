@@ -118,6 +118,7 @@ static bool wf_opt_ir_arena_init_ex(WfOptIrArena* arena, size_t cap_bytes, bool 
             arena->base = (uint8_t*)aligned;
             arena->used = 0u;
             arena->high_water = 0u;
+            arena->dirty_top = sz;
             arena->cap = sz;
             arena->generation = 1u;
             arena->owned = true;
@@ -136,6 +137,7 @@ static bool wf_opt_ir_arena_init_ex(WfOptIrArena* arena, size_t cap_bytes, bool 
             arena->base = (uint8_t*)p;
             arena->used = 0u;
             arena->high_water = 0u;
+            arena->dirty_top = sz;
             arena->cap = sz;
             arena->generation = 1u;
             arena->owned = true;
@@ -156,7 +158,15 @@ static void wf_opt_ir_arena_reset(WfOptIrArena* arena)
     arena->generation += 1u;
     if (arena->generation == 0u)
     {
-        arena->generation = 1u;
+        arena->generation = 2u;
+    }
+}
+
+static inline void wf_opt_ir_arena_note_top(WfOptIrArena* arena, size_t off)
+{
+    if (off < arena->dirty_top)
+    {
+        arena->dirty_top = off;
     }
 }
 
@@ -196,11 +206,20 @@ static void* wf_opt_ir_arena_zalloc(WfOptIrArena* arena, size_t bytes, size_t al
     if (p != NULL && bytes != 0u)
     {
         const size_t off = (size_t)((uint8_t*)p - arena->base);
+        const size_t end = off + bytes;
         if (off < prev_hw)
         {
-            const size_t end = off + bytes;
             const size_t dirty = (end < prev_hw ? end : prev_hw) - off;
             memset(p, 0, dirty);
+        }
+        if (end > arena->dirty_top)
+        {
+            const size_t start = off > arena->dirty_top ? off : arena->dirty_top;
+            const size_t zero_start = start > prev_hw ? start : prev_hw;
+            if (end > zero_start)
+            {
+                memset((uint8_t*)p + (zero_start - off), 0, end - zero_start);
+            }
         }
     }
     return p;
@@ -218,10 +237,12 @@ static __attribute__((unused)) bool wf_opt_ir_arena_init_sub_top(WfOptIrArena* d
         if (off > parent->used)
         {
             const size_t actual = parent->cap - off;
+            const bool top_was_dirty = off + actual > parent->dirty_top;
             dst->base = parent->base + off;
             dst->used = 0u;
             dst->cap = actual;
-            dst->high_water = parent->generation > 1u
+            dst->dirty_top = actual;
+            dst->high_water = top_was_dirty
                                   ? actual
                                   : (off < parent->high_water
                                          ? (off + actual < parent->high_water ? actual : parent->high_water - off)
@@ -229,6 +250,7 @@ static __attribute__((unused)) bool wf_opt_ir_arena_init_sub_top(WfOptIrArena* d
             dst->generation = 1u;
             dst->owned = false;
             parent->cap = off;
+            wf_opt_ir_arena_note_top(parent, off);
             ok = true;
         }
     }
@@ -583,6 +605,7 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
                     mod->data_pool = mod->arena.base + pool_base + str_bytes + reloc_bytes + sym_bytes;
                 }
                 mod->arena.cap = pool_base;
+                wf_opt_ir_arena_note_top(&mod->arena, pool_base);
             }
         }
     }
@@ -607,6 +630,7 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
                 mod->aux_buf = (WfOptInstAux*)(mod->arena.base + aux_off);
                 mod->insts_cap = (uint32_t)(region / sizeof(WfOptInst));
                 mod->arena.cap = inst_off;
+                wf_opt_ir_arena_note_top(&mod->arena, inst_off);
             }
         }
     }
@@ -2277,19 +2301,27 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_init_sub_top(WfOptSsaBuilder* b
         const size_t off = (mod->arena.cap - sz) & ~(huge - 1u);
         if (off > mod->arena.used)
         {
+            const size_t actual = mod->arena.cap - off;
+            const bool top_was_dirty = off + actual > mod->arena.dirty_top;
             b->scratch.base = mod->arena.base + off;
             b->scratch.used = 0u;
-            b->scratch.cap = mod->arena.cap - off;
-            b->scratch.high_water = 0u;
+            b->scratch.cap = actual;
+            b->scratch.dirty_top = actual;
+            b->scratch.high_water = top_was_dirty
+                                        ? actual
+                                        : (off < mod->arena.high_water
+                                               ? (off + actual < mod->arena.high_water ? actual : mod->arena.high_water - off)
+                                               : 0u);
             b->scratch.generation = 1u;
             b->scratch.owned = false;
             mod->arena.cap = off;
+            wf_opt_ir_arena_note_top(&mod->arena, off);
             ok = true;
         }
     }
     if (!ok)
     {
-        ok = wf_opt_ir_arena_init(&b->scratch, scratch_bytes);
+        ok = wf_opt_ir_arena_init_ex(&b->scratch, scratch_bytes, false);
     }
     return ok;
 }
