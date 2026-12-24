@@ -2100,6 +2100,58 @@ static bool b1_run_label_diff_refusal(void)
     return ok;
 }
 
+// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
+// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
+// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
+static bool b1_run_exchange_room(void)
+{
+#define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
+    "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
+    "#define E10 E E E E E E E E E E\n"                                                                      \
+    "#define E100 E10 E10 E10 E10 E10 E10 E10 E10 E10 E10\n"                                                 \
+    "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
+    "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
+    "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
+    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+#undef BUSTER_B1_EXCHANGES
+    bool ok = true;
+    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena scratch;
+        if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+        {
+            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfB1Stats st;
+            WfOptInterpResult r;
+            memset(&st, 0, sizeof(st));
+            memset(&r, 0, sizeof(r));
+            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
+                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+            }
+            wf_opt_interp_result_destroy(&r);
+            wf_opt_ir_arena_destroy(&scratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+    if (ok)
+    {
+        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
 // ---------------------------------------------------------------------------
@@ -3032,6 +3084,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_label_diff_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_exchange_room())
         {
             all_ok = false;
         }

@@ -175,6 +175,15 @@ FN U64 ce_inlined(U32* at, U32* expected, U32 desired, U64 x)
     return a + take(at, at, desired * 2) * a;
 }
 
+// More blocks than the optimizer first gives a function of this size.
+#define ADD EXCHANGE(at, at, *at + 1),
+#define ADD10 ADD ADD ADD ADD ADD ADD ADD ADD ADD ADD
+#define ADD100 ADD10 ADD10 ADD10 ADD10 ADD10 ADD10 ADD10 ADD10 ADD10 ADD10
+FN U32 ce_many(U32* at)
+{
+    return ADD100 ADD100 ADD100 *at;
+}
+
 void ce_run(void)
 {
     run_U8();
@@ -193,4 +202,6 @@ void ce_run(void)
         const U64 value = ce_inlined(&at, &expected, 40, 3);
         ce_report("inlined", value, at, expected);
     }
+    U32 count = 7;
+    ce_report("many", ce_many(&count), count, 0);
 }
