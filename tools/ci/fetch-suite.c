@@ -45,14 +45,14 @@
 #include <unistd.h>
 #include <zlib.h>
 
-#define SUITE_WINDOW 32768u
-#define SUITE_INPUT_BYTES (1u << 20)
-#define SUITE_OUTPUT_BYTES (4u << 20)
+#define BUSTER_SUITE_WINDOW 32768u
+#define BUSTER_SUITE_INPUT_BYTES (1u << 20)
+#define BUSTER_SUITE_OUTPUT_BYTES (4u << 20)
 // How far apart --index looks for places to start from, and how long a decoder may take until it agrees.
-#define SUITE_POINT_DISTANCE (8ull << 20)
-#define SUITE_POINT_LIMIT (256ull << 20)
-#define SUITE_LINKS 64u
-#define SUITE_TRIES 10u
+#define BUSTER_SUITE_POINT_DISTANCE (8ull << 20)
+#define BUSTER_SUITE_POINT_LIMIT (256ull << 20)
+#define BUSTER_SUITE_LINKS 64u
+#define BUSTER_SUITE_TRIES 10u
 
 __attribute__((format(printf, 1, 2))) static void suite_error(const char* format, ...)
 {
@@ -557,7 +557,7 @@ struct SuiteLock
 {
     char url[1024];
     uint64_t size;
-    SuiteLink links[SUITE_LINKS];
+    SuiteLink links[BUSTER_SUITE_LINKS];
     size_t count;
 };
 
@@ -570,7 +570,7 @@ static bool suite_read_lock(const char* path, SuiteLock* lock)
     while (result && fgets(line, sizeof(line), file) != 0)
     {
         unsigned long long number[5] = { 0 };
-        SuiteLink* link = &lock->links[lock->count < SUITE_LINKS ? lock->count : 0];
+        SuiteLink* link = &lock->links[lock->count < BUSTER_SUITE_LINKS ? lock->count : 0];
         if (strncmp(line, "archive ", 8) == 0)
         {
             result = sscanf(line, "archive %1023s %llu", lock->url, &number[0]) == 2;
@@ -578,7 +578,7 @@ static bool suite_read_lock(const char* path, SuiteLock* lock)
         }
         else if (strncmp(line, "link ", 5) == 0)
         {
-            result = lock->count < SUITE_LINKS && sscanf(line, "link %255s %llu %u %llu %llu %llu %llu %64s", link->name, &number[0], &link->bits, &number[1], &number[2], &number[3],
+            result = lock->count < BUSTER_SUITE_LINKS && sscanf(line, "link %255s %llu %u %llu %llu %llu %llu %64s", link->name, &number[0], &link->bits, &number[1], &number[2], &number[3],
                                                          &number[4], link->hash) == 8 &&
                      link->bits < 8 && strlen(link->hash) == 64 && strchr(link->name, '/') == 0 && link->name[0] != '.' && number[0] != 0 && number[0] < number[2];
             link->begin = number[0];
@@ -661,12 +661,12 @@ static size_t suite_source_read(SuiteSource* source, uint8_t* bytes, size_t size
     const uint64_t left = source->end - source->at;
     const size_t wanted = left < size ? (size_t)left : size;
     ssize_t got = 0;
-    while (got <= 0 && wanted != 0 && source->tries < SUITE_TRIES)
+    while (got <= 0 && wanted != 0 && source->tries < BUSTER_SUITE_TRIES)
     {
         if (source->file >= 0)
         {
             got = pread(source->file, bytes, wanted, (off_t)source->at);
-            source->tries = got <= 0 ? SUITE_TRIES : 0;
+            source->tries = got <= 0 ? BUSTER_SUITE_TRIES : 0;
         }
         else
         {
@@ -707,7 +707,7 @@ static bool suite_remove_tree(const char* path)
 // Starts a decoder of raw deflate data at a block that has `bits` bits in the byte `before`, with a history of zeros.
 static bool suite_inflate_begin(z_stream* stream, uint32_t bits, uint8_t before)
 {
-    static const uint8_t zeros[SUITE_WINDOW];
+    static const uint8_t zeros[BUSTER_SUITE_WINDOW];
     *stream = (z_stream){ 0 };
     bool result = inflateInit2(stream, -15) == Z_OK;
     result = result && inflateSetDictionary(stream, zeros, sizeof(zeros)) == Z_OK;
@@ -746,8 +746,8 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
             suite_error("%s: not the archive of %llu bytes", archive, (unsigned long long)lock->size);
         }
     }
-    uint8_t* input = malloc(SUITE_INPUT_BYTES);
-    uint8_t* output = malloc(SUITE_OUTPUT_BYTES);
+    uint8_t* input = malloc(BUSTER_SUITE_INPUT_BYTES);
+    uint8_t* output = malloc(BUSTER_SUITE_OUTPUT_BYTES);
     SuiteTar* tar = calloc(1, sizeof(SuiteTar));
     result = result && input != 0 && output != 0 && tar != 0 && suite_remove_tree(partial) && mkdir(partial, 0755) == 0;
     z_stream stream = { 0 };
@@ -763,12 +763,12 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
             if (stream.avail_in == 0)
             {
                 stream.next_in = input;
-                stream.avail_in = (uInt)suite_source_read(&source, input, SUITE_INPUT_BYTES);
+                stream.avail_in = (uInt)suite_source_read(&source, input, BUSTER_SUITE_INPUT_BYTES);
             }
             stream.next_out = output;
-            stream.avail_out = SUITE_OUTPUT_BYTES;
+            stream.avail_out = BUSTER_SUITE_OUTPUT_BYTES;
             state = stream.avail_in != 0 ? inflate(&stream, Z_NO_FLUSH) : Z_BUF_ERROR;
-            const size_t made = SUITE_OUTPUT_BYTES - stream.avail_out;
+            const size_t made = BUSTER_SUITE_OUTPUT_BYTES - stream.avail_out;
             const size_t skipped = made < skip ? made : (size_t)skip;
             skip -= skipped;
             suite_tar_add(tar, output + skipped, made - skipped);
@@ -876,7 +876,7 @@ static bool suite_index_changed(void* context, SuiteTar* tar, const char* link)
         {
             best = index->points[i].right <= header ? &index->points[i] : best;
         }
-        result = result && best != 0 && lock->count < SUITE_LINKS;
+        result = result && best != 0 && lock->count < BUSTER_SUITE_LINKS;
         if (result)
         {
             SuiteLink* begun = &lock->links[lock->count];
@@ -898,9 +898,9 @@ static bool suite_index_changed(void* context, SuiteTar* tar, const char* link)
 // Reads a whole archive from `file` and finds its links, their hashes and the places to start from.
 static bool suite_index(FILE* file, SuiteLock* lock)
 {
-    uint8_t* input = malloc(SUITE_INPUT_BYTES);
-    uint8_t* output = malloc(SUITE_OUTPUT_BYTES);
-    uint8_t* second = malloc(SUITE_OUTPUT_BYTES);
+    uint8_t* input = malloc(BUSTER_SUITE_INPUT_BYTES);
+    uint8_t* output = malloc(BUSTER_SUITE_OUTPUT_BYTES);
+    uint8_t* second = malloc(BUSTER_SUITE_OUTPUT_BYTES);
     SuiteTar* tar = calloc(1, sizeof(SuiteTar));
     SuiteIndex index = { .lock = lock };
     z_stream stream = { 0 };
@@ -922,15 +922,15 @@ static bool suite_index(FILE* file, SuiteLock* lock)
         if (stream.avail_in == 0)
         {
             stream.next_in = input;
-            stream.avail_in = (uInt)fread(input, 1, SUITE_INPUT_BYTES, file);
+            stream.avail_in = (uInt)fread(input, 1, BUSTER_SUITE_INPUT_BYTES, file);
         }
         const uint8_t* from = stream.next_in;
         const uInt had = stream.avail_in;
         stream.next_out = output;
-        stream.avail_out = SUITE_OUTPUT_BYTES;
+        stream.avail_out = BUSTER_SUITE_OUTPUT_BYTES;
         state = had != 0 ? inflate(&stream, Z_BLOCK) : Z_BUF_ERROR;
         const uInt taken = had - stream.avail_in;
-        const size_t made = SUITE_OUTPUT_BYTES - stream.avail_out;
+        const size_t made = BUSTER_SUITE_OUTPUT_BYTES - stream.avail_out;
         index.consumed += taken;
         if (shadowed)
         {
@@ -948,13 +948,13 @@ static bool suite_index(FILE* file, SuiteLock* lock)
                     i = 1;
                 }
             }
-            const bool agrees = same_size && unpacked + made >= wrong_until + SUITE_WINDOW && unpacked + made >= point.start + SUITE_WINDOW;
+            const bool agrees = same_size && unpacked + made >= wrong_until + BUSTER_SUITE_WINDOW && unpacked + made >= point.start + BUSTER_SUITE_WINDOW;
             if (agrees)
             {
-                point.right = wrong_until + SUITE_WINDOW;
+                point.right = wrong_until + BUSTER_SUITE_WINDOW;
                 result = suite_index_add_point(&index, point);
             }
-            if (agrees || !same_size || unpacked + made > point.start + SUITE_POINT_LIMIT)
+            if (agrees || !same_size || unpacked + made > point.start + BUSTER_SUITE_POINT_LIMIT)
             {
                 inflateEnd(&shadow);
                 shadowed = false;
@@ -980,7 +980,7 @@ static bool suite_index(FILE* file, SuiteLock* lock)
             shadowed = suite_inflate_begin(&shadow, bits, stream.next_in[-1]);
             point = (SuitePoint){ .begin = index.consumed, .bits = bits, .start = unpacked };
             wrong_until = unpacked;
-            next_point = unpacked + SUITE_POINT_DISTANCE;
+            next_point = unpacked + BUSTER_SUITE_POINT_DISTANCE;
             result = shadowed;
         }
         if (index.consumed >= printed + (1ull << 30))
@@ -1283,7 +1283,7 @@ int main(int argc, char** argv)
     bool list = false;
     bool self_test = false;
     bool valid = true;
-    char* names[SUITE_LINKS + 1];
+    char* names[BUSTER_SUITE_LINKS + 1];
     size_t name_count = 0;
     for (int i = 1; valid && i < argc; i += 1)
     {
@@ -1314,7 +1314,7 @@ int main(int argc, char** argv)
         }
         else
         {
-            valid = argv[i][0] != '-' && name_count < SUITE_LINKS;
+            valid = argv[i][0] != '-' && name_count < BUSTER_SUITE_LINKS;
             names[name_count] = argv[i];
             name_count += valid ? 1 : 0;
         }
