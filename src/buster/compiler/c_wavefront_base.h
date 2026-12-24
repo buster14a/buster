@@ -250,6 +250,8 @@ __asm__(
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
+#define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
@@ -2328,9 +2330,11 @@ struct WfInitFrame
 // A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
 // union's value (wf_init_union_switch_cold). Only structs with overlapping fields are noted.
 // They are kept for as long as the initializer is read: a table of 2^22, mapped at the first note, that fails the compile
-// when it is full. The notes that hash alike are a list, the last one first.
+// when it is full. The notes about the same 64 bytes, and those a multiple of 4 MiB away, are a list, the last one first,
+// so that a new value for some bytes finds what was noted about them (#6254).
 #define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
-#define BUSTER_WF_INIT_NOTE_HEADS 16384u
+#define BUSTER_WF_INIT_NOTE_BLOCK 64u
+#define BUSTER_WF_INIT_NOTE_HEADS 65536u
 typedef struct WfInitNote WfInitNote;
 struct WfInitNote
 {
@@ -3312,6 +3316,12 @@ struct WfEngine
     // state holds for the unit whose number it has. At the tail so no hot field moves.
     struct WfAlwaysInline* always_inline;
     uint32_t always_inline_unit;
+    // Which of data_relocs lies in each 8 bytes of data_sec, for a value that replaces an earlier one (#6254): its number
+    // from 1 on. It has those numbered above data_reloc_index_lo, up to data_reloc_index_hi, and none when they are equal;
+    // other entries are left over. Mapped by the first search that is long. At the tail so no hot field moves.
+    uint32_t* data_reloc_index;
+    uint32_t data_reloc_index_lo;
+    uint32_t data_reloc_index_hi;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

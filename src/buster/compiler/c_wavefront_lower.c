@@ -1945,6 +1945,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     eng->data_reloc_cap = next.reloc_cap;
     eng->data_reloc_max_off = next.reloc_max_off;
     eng->data_reloc_from = 0u;
+    wf_data_reloc_index_drop(eng);
 }
 
 // Moves the frame's next slot, just taken for a local that needs alignment al above 16, down to an address that has it,
@@ -19929,9 +19930,10 @@ static uint32_t wf_init_rep_total(const WfInitRep* rep)
     return total;
 }
 
-static inline uint32_t wf_init_note_hash(int32_t base, uint32_t sid)
+// The list that the notes about the 64 bytes around `base` are in.
+static inline uint32_t wf_init_note_list(int32_t base)
 {
-    return (((uint32_t)base ^ (sid << 20)) * UINT32_C(0x9e3779b1)) >> (32u - (uint32_t)__builtin_ctz(BUSTER_WF_INIT_NOTE_HEADS));
+    return (uint32_t)base / BUSTER_WF_INIT_NOTE_BLOCK % BUSTER_WF_INIT_NOTE_HEADS;
 }
 
 BUSTER_WF_COLD
@@ -19948,7 +19950,7 @@ static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi)
     }
     else
     {
-        uint32_t* const head = &eng->init_notes->heads[wf_init_note_hash(base, sid)];
+        uint32_t* const head = &eng->init_notes->heads[wf_init_note_list(base)];
         eng->init_notes->at[eng->init_note_count] = (WfInitNote){ .base = base, .sid = sid, .fi = fi, .prev = *head };
         eng->init_note_count += 1u;
         *head = eng->init_note_count;
@@ -19963,47 +19965,88 @@ static void wf_init_note_rewind(WfEngine* eng, uint32_t count)
     {
         eng->init_note_count -= 1u;
         const WfInitNote* const note = &eng->init_notes->at[eng->init_note_count];
-        eng->init_notes->heads[wf_init_note_hash(note->base, note->sid)] = note->prev;
+        uint32_t* const head = &eng->init_notes->heads[wf_init_note_list(note->base)];
+        *head = *head == eng->init_note_count + 1u ? note->prev : *head; // one that said nothing may have left the list
     }
 }
 
-// The last note of this initializer about the struct sid at base, before the one numbered `than` when that isn't 0: its
-// number, or 0.
-static uint32_t wf_init_note_find(const WfEngine* eng, int32_t base, uint32_t sid, uint32_t than)
+// The last note of this initializer about the struct sid at base, after the one numbered `since` and before the one
+// numbered `than` when that isn't 0: its number, or 0.
+static uint32_t wf_init_note_find(const WfEngine* eng, int32_t base, uint32_t sid, uint32_t since, uint32_t than)
 {
+    const uint32_t from = since > eng->init_note_from ? since : eng->init_note_from;
     uint32_t number = 0u;
     if (eng->init_notes != NULL)
     {
-        number = than != 0u ? eng->init_notes->at[than - 1u].prev : eng->init_notes->heads[wf_init_note_hash(base, sid)];
-        while (number > eng->init_note_from && (eng->init_notes->at[number - 1u].base != base || eng->init_notes->at[number - 1u].sid != sid))
+        number = than != 0u ? eng->init_notes->at[than - 1u].prev : eng->init_notes->heads[wf_init_note_list(base)];
+        while (number > from && (eng->init_notes->at[number - 1u].base != base || eng->init_notes->at[number - 1u].sid != sid))
         {
             number = eng->init_notes->at[number - 1u].prev;
         }
     }
-    return number > eng->init_note_from ? number : 0u;
+    return number > from ? number : 0u;
 }
 
-// The size bytes at off, in the last of the sp frames at st, get a new value, so what was noted about the structs in
-// them says nothing any more. The frames' own structs hold those bytes, and one may start where they do.
+// The size bytes at off get a new value, so what the notes after the first `from` say about the structs in them holds no
+// longer, but for the `own_count` structs `own` around the bytes, which start where they do. A note that says nothing
+// leaves its list, so that values which replace each other in the same place find only the last one's.
+BUSTER_WF_COLD
+static void wf_init_note_drop_cold(WfEngine* eng, uint32_t from, int32_t off, uint32_t size, const uint32_t* own, uint32_t own_count)
+{
+    const uint32_t count = eng->init_notes != NULL && eng->init_note_count > from ? eng->init_note_count - from : 0u;
+    const uint32_t blocks = size != 0u ? (uint32_t)(((uint64_t)((uint32_t)off % BUSTER_WF_INIT_NOTE_BLOCK) + size - 1u) / BUSTER_WF_INIT_NOTE_BLOCK) + 1u : 0u;
+    // The lists of the blocks, or each note when there are fewer: those stay in their lists until one is looked through.
+    const bool each = count < blocks;
+    for (uint32_t i = 0u; i < (each ? count : (count != 0u ? blocks : 0u)); i += 1u)
+    {
+        uint32_t alone = from + i + 1u;
+        uint32_t* link = each ? &alone : &eng->init_notes->heads[wf_init_note_list((int32_t)((uint32_t)off + i * BUSTER_WF_INIT_NOTE_BLOCK))];
+        while (*link > from)
+        {
+            WfInitNote* const note = &eng->init_notes->at[*link - 1u];
+#if BUSTER_WF_ENABLE_TRACE
+            if (BUSTER_UNLIKELY(eng->census != NULL))
+            {
+                eng->census->data_reloc_seen += 1u;
+            }
+#endif
+            bool inside = (uint32_t)note->base - (uint32_t)off < size;
+            for (uint32_t k = 0u; k < own_count && inside; k += 1u)
+            {
+                inside = note->base != off || note->sid != own[k];
+            }
+            note->fi = inside ? 0u : note->fi;
+            if (each)
+            {
+                alone = 0u;
+            }
+            else if (note->fi == 0u)
+            {
+                *link = note->prev;
+            }
+            else
+            {
+                link = &note->prev;
+            }
+        }
+    }
+}
+
+// wf_init_note_drop_cold for the size bytes at off in the last of the sp frames at st.
 BUSTER_WF_COLD
 static void wf_init_note_forget_cold(WfEngine* eng, const WfInitFrame* st, uint32_t sp, int32_t off, uint32_t size)
 {
-    for (uint32_t i = sp != 0u ? st[sp - 1u].notes : eng->init_note_from; eng->init_notes != NULL && i < eng->init_note_count; i += 1u)
+    uint32_t own[16];
+    uint32_t own_count = 0u;
+    for (uint32_t k = 0u; k < sp; k += 1u)
     {
-        WfInitNote* const note = &eng->init_notes->at[i];
-#if BUSTER_WF_ENABLE_TRACE
-        if (BUSTER_UNLIKELY(eng->census != NULL))
+        if (st[k].is_struct && st[k].base_off == off) // an array's type has its element's struct
         {
-            eng->census->data_reloc_seen += 1u;
+            own[own_count] = wf_init_frame_sid(&st[k]);
+            own_count += 1u;
         }
-#endif
-        bool inside = (uint32_t)(note->base - off) < size;
-        for (uint32_t k = 0u; k < sp && inside; k += 1u)
-        {
-            inside = st[k].base_off != note->base || wf_init_frame_sid(&st[k]) != note->sid;
-        }
-        note->fi = inside ? 0u : note->fi;
     }
+    wf_init_note_drop_cold(eng, sp != 0u ? st[sp - 1u].notes : eng->init_note_from, off, size, own, own_count);
 }
 
 // The element at off was copied to the others of its ranges, and what was noted about it holds for them.
@@ -20082,7 +20125,7 @@ static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint
         for (uint32_t i = 0u; i < depth && mine.of_union; i += 1u)
         {
             const int32_t at = fr->base_off + (int32_t)in[i].base;
-            for (uint32_t note = wf_init_note_find(eng, at, in[i].sid, 0u); note > latest; note = wf_init_note_find(eng, at, in[i].sid, note))
+            for (uint32_t note = wf_init_note_find(eng, at, in[i].sid, latest, 0u); note > latest; note = wf_init_note_find(eng, at, in[i].sid, latest, note))
             {
                 const uint32_t number = wf_init_member_of_cold(eng, sid, in[i].first, eng->init_notes->at[note - 1u].fi).number;
                 before = number != 0u ? number : before;
@@ -24786,7 +24829,12 @@ static void wf_init_global_clear_cold(WfEngine* eng, uint32_t off, uint32_t size
     }
     if (eng->data_reloc_count != 0u && off <= eng->data_reloc_max_off)
     {
-        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from; i -= 1u)
+        // By the 8 bytes that a relocation in them starts in, or each one when there are fewer.
+        const uint32_t first = (off > 7u ? off - 7u : 0u) / 8u;
+        const uint32_t words = (uint32_t)(((uint64_t)off + size + 7u) / 8u) - first;
+        const uint32_t held = eng->data_reloc_count > eng->data_reloc_from ? eng->data_reloc_count - eng->data_reloc_from : 0u;
+        const bool indexed = words <= held && wf_data_reloc_index_ready_cold(eng);
+        for (uint32_t i = indexed ? words : held; i > 0u; i -= 1u)
         {
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -24794,10 +24842,14 @@ static void wf_init_global_clear_cold(WfEngine* eng, uint32_t off, uint32_t size
                 eng->census->data_reloc_seen += 1u;
             }
 #endif
-            const uint32_t at = eng->data_relocs[i - 1u].offset;
-            if (at < off + size && off < at + 8u)
+            const uint32_t number = indexed ? wf_data_reloc_in_word(eng, first + i - 1u) : eng->data_reloc_from + i;
+            if (number > eng->data_reloc_from)
             {
-                wf_clear_data_reloc_cold(eng, at); // the last one takes its place, and has been looked at
+                const uint32_t at = eng->data_relocs[number - 1u].offset;
+                if (at < off + size && off < at + 8u)
+                {
+                    wf_data_reloc_remove_cold(eng, number); // the last one takes its place, and has been looked at
+                }
             }
         }
     }
@@ -24833,7 +24885,12 @@ static void wf_init_global_rep_cold(WfEngine* eng, uint32_t off, uint32_t size, 
     const bool is_tls = wf_tls_init_active(eng);
     eng->data_reloc_max_off = 0u; // the others have no relocation to look for
     // Taking back what the others had may have moved the element's own relocations to the places of older ones.
-    for (uint32_t i = rep->stale ? eng->data_reloc_from : rep->relocs; i < relocs && !eng->failed; i += 1u)
+    // They are then found by the 8 bytes that each starts in, or by looking at all when there are fewer.
+    const uint32_t start = rep->stale ? eng->data_reloc_from : rep->relocs;
+    const uint32_t held = relocs > start ? relocs - start : 0u;
+    const uint32_t words = size != 0u ? (off + size - 1u) / 8u - off / 8u + 1u : 0u;
+    const bool indexed = rep->stale && words <= held && wf_data_reloc_index_ready_cold(eng);
+    for (uint32_t n = 0u; n < (indexed ? words : held) && !eng->failed; n += 1u)
     {
 #if BUSTER_WF_ENABLE_TRACE
         if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -24841,7 +24898,9 @@ static void wf_init_global_rep_cold(WfEngine* eng, uint32_t off, uint32_t size, 
             eng->census->data_reloc_seen += 1u;
         }
 #endif
-        const WfObjReloc from = eng->data_relocs[i];
+        const uint32_t number = indexed ? wf_data_reloc_in_word(eng, off / 8u + n) : start + n + 1u;
+        const uint32_t i = number - 1u;
+        const WfObjReloc from = number > start ? eng->data_relocs[i] : (WfObjReloc){ .offset = off + size };
         for (uint32_t k = from.offset - off < size ? total - 1u : 0u; k > 0u && !eng->failed; k -= 1u)
         {
             const uint32_t to = from.offset - wf_init_rep_back(rep, k);
@@ -25024,6 +25083,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         eng->data_used = (uint32_t)end;
         eng->rodata_used = lv->start_rodata;
         eng->data_reloc_count = lv->start_relocs;
+        wf_data_reloc_index_drop(eng);
         eng->data_reloc_max_off = lv->start_reloc_max;
         eng->label_data_fixup_count = lv->start_labels;
         lv->reserved_end = (uint32_t)end;
@@ -28899,6 +28959,7 @@ static uint32_t wf_init_global_step_cold(
                 if (BUSTER_UNLIKELY(stale))
                 {
                     wf_init_global_clear_cold(eng, target_off, tsz, false);
+                    st[sp].relocs = eng->data_reloc_count; // fewer than when the frame was made
                     wf_init_note_forget_cold(eng, st, sp, (int32_t)target_off, tsz);
                 }
                 st[sp].trailing_rparen = cl_outer_p;
@@ -35507,6 +35568,7 @@ static void wf_stream_init_part_cold(WfEngine* eng)
         {
             eng->data_relocs[i].offset += apart - home;
         }
+        wf_data_reloc_index_drop(eng);
         eng->data_reloc_max_off = eng->data_reloc_count > si->first_reloc ? eng->data_reloc_max_off + (apart - home) : eng->data_reloc_max_off;
         for (uint32_t i = 0u; i < si->sp; i += 1u)
         {
@@ -35559,6 +35621,7 @@ static void wf_stream_init_join_cold(WfEngine* eng, uint32_t size)
             reloc_max = r->offset > reloc_max ? r->offset : reloc_max;
         }
         eng->data_reloc_max_off = reloc_max;
+        wf_data_reloc_index_drop(eng);
         eng->data_used += up;
         si->data_off = si->home;
     }

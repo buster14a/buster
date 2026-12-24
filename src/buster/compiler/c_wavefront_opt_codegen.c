@@ -252,6 +252,7 @@ static void wf_opt_codegen_rewind(WfOptCodegen* cg, WfEngine* eng, const WfOptMa
     eng->tbss_align = m->tbss_align;
     eng->reloc_count = m->reloc_count;
     eng->data_reloc_count = m->data_reloc_count;
+    wf_data_reloc_index_drop(eng);
     eng->data_reloc_max_off = m->data_reloc_max_off;
     eng->init_other.used = m->other_used;
     eng->init_other.reloc_count = m->other_reloc_count;

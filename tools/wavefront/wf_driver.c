@@ -618,19 +618,19 @@ static bool wf_test_medium_compact_growth(void)
 }
 
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
-// the same hash as the inner ones, when an inner one was about the same object, and at two depths.
+// the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
 {
     bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
     if (ok)
     {
         const uint32_t sid = 3u;
-        const uint32_t bucket = wf_init_note_hash(64, sid);
+        const uint32_t bucket = wf_init_note_list(64);
         int32_t alike[3]; // other bases in the bucket of base 64
         uint32_t found = 0u;
         for (int32_t base = 72; found < 3u; base += 8)
         {
-            if (wf_init_note_hash(base, sid) == bucket)
+            if (wf_init_note_list(base) == bucket)
             {
                 alike[found] = base;
                 found += 1u;
@@ -648,7 +648,7 @@ static bool wf_test_init_notes(void)
             eng.init_note_from = eng.init_note_count;
             wf_init_note(&eng, alike[1u + depth], sid, 20u);
             wf_init_note(&eng, 64, sid, 21u + depth);
-            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u) == eng.init_note_count;
+            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u, 0u) == eng.init_note_count;
             wf_init_note_forget_cold(&eng, NULL, 0u, 64, 8u);
         }
         for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
@@ -656,10 +656,10 @@ static bool wf_test_init_notes(void)
             eng.init_note_from = from[depth - 1u];
             wf_init_note_rewind(&eng, count[depth - 1u]);
         }
-        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u);
-        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, last) == 1u &&
-             wf_init_note_find(&eng, 64, sid, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u) == 2u &&
-             wf_init_note_find(&eng, alike[1], sid, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u) == 0u;
+        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u, 0u);
+        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, 0u, last) == 1u &&
+             wf_init_note_find(&eng, 64, sid, 0u, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 2u &&
+             wf_init_note_find(&eng, alike[1], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u, 0u) == 0u;
         wf_init_note_rewind(&eng, 0u);
         ok = ok && eng.init_notes->heads[bucket] == 0u && !eng.failed;
         if (!ok)
@@ -724,24 +724,36 @@ static bool wf_test_literal_relocs(void)
 
 #if BUSTER_WF_ENABLE_TRACE
 // #6114: an initializer that replaces values looks only at the relocations and notes that the element at hand has, not at
-// the table's: 2,000 elements of each kind look at a few each.
+// the table's: 2,000 elements of each kind look at a few each. #6254: so does an array that outer designators come back to,
+// which sets every element by the first text and then every one by the second, if there is one.
 static bool wf_test_replaced_values(void)
 {
-    static const char* const elements[10][2] = {
-        { "struct P", "{ &x, &y, .a = &y }" },
-        { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }" },
-        { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }" },
-        { "struct Q", "{ .i = { &x }, .j = { &x }, .i = { &y } }" },
-        { "struct R", "{ { [0 ... 3] = &x } }" },
-        { "struct R", "{ { [0 ... 3] = &(int){ 1 } } }" },
-        { "struct R", "{ { [0 ... 3] = &x, [1 ... 2] = &y } }" },
-        { "struct Q", "{ .r = { [0 ... 1] = { &x, &y } } }" },
-        { "struct U", "{ .d = 1, .q = { 2 }, .a = 3 }" },
-        { "struct U", "{ .d = 1, .q = { 2 }, .q = { 3 } }" },
+    static const char* const elements[21][3] = {
+        { "struct P", "{ &x, &y, .a = &y }", NULL },
+        { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }", NULL },
+        { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }", NULL },
+        { "struct Q", "{ .i = { &x }, .j = { &x }, .i = { &y } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &x } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &(int){ 1 } } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &x, [1 ... 2] = &y } }", NULL },
+        { "struct Q", "{ .r = { [0 ... 1] = { &x, &y } } }", NULL },
+        { "struct U", "{ .d = 1, .q = { 2 }, .a = 3 }", NULL },
+        { "struct U", "{ .d = 1, .q = { 2 }, .q = { 3 } }", NULL },
+        { "struct U", "[%1$u].d = 1, [%1$u] = { .a = 2 }", NULL },
+        { "struct U", "[%1$u].d = 1", "[%1$u] = { .a = 2 }" },
+        { "struct U", "[%1$u].d = 1", "[%2$u] = { .a = 2 }" },
+        { "struct U", "[3].d = 1, [3] = { .a = 2 }", NULL },
+        { "struct U", "[0].d = 1, [0] = { .a = 2 }", NULL },
+        { "struct P", "[%1$u].a = &x, [%1$u] = { .b = &y }", NULL },
+        { "struct P", "[%1$u].a = &x", "[%2$u] = { &y, .a = &x }" },
+        { "struct P", "[%1$u] = { &x, &y }", "[%1$u] = (struct P){ &y, .a = &x }" },
+        { "struct P", "[%1$u * 2 ... %1$u * 2 + 1].a = &x", "[%1$u * 2 ... %1$u * 2 + 1] = { .b = &y }" },
+        { "int*", "[%2$u] = &x", NULL },
+        { "int*", "[%1$u] = &x", "[%1$u] = 0" },
     };
     const uint32_t count = 2000u;
     bool ok = true;
-    for (uint32_t c = 0u; c < 10u && ok; c += 1u)
+    for (uint32_t c = 0u; c < 21u && ok; c += 1u)
     {
         WfCensus census;
         memset(&census, 0, sizeof(census));
@@ -754,9 +766,19 @@ static bool wf_test_replaced_values(void)
             ok = wf_test_medium_emit(dst, cap, &pos, "int x, y;\nstruct P { int* a; int* b; };\nstruct Q { union { struct { struct P i, j; }; struct P r[2]; }; };\n"
                                                      "struct R { int* p[4]; };\nstruct U { int k; union { struct { int a, b; }; struct { struct { int c; } q; int d; }; }; };\n"
                                                      "%s v[] = {\n", elements[c][0]);
-            for (uint32_t i = 0u; ok && i < count; i += 1u)
+            for (uint32_t i = 0u; ok && i < (elements[c][2] != NULL ? 2u : 1u) * count; i += 1u)
             {
-                ok = wf_test_medium_emit(dst, cap, &pos, "%s,\n", elements[c][1]);
+                // %1$u is the element from the first on, %2$u from the last on.
+                const char* const text = elements[c][1u + i / count];
+                const char* place = NULL;
+                char number[12];
+                for (const char* rest = text; ok && rest != NULL; rest = place != NULL ? place + 2 : NULL)
+                {
+                    place = strstr(rest, "$u");
+                    snprintf(number, sizeof(number), "%u", place != NULL && place[-1] == '2' ? count - 1u - i % count : i % count);
+                    ok = wf_test_medium_emit(dst, cap, &pos, "%.*s%s", place != NULL ? (int)(place - rest) - 2 : (int)strlen(rest), rest,
+                                             place != NULL ? number : ",\n");
+                }
             }
             ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n");
             memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
