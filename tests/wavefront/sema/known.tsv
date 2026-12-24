@@ -1183,7 +1183,6 @@
 #6063	C4	expr	sp->l	4	alignof
 #6063	C4	when	int x, then aligned	4	before
 #6159	C4	expr	(const int)x	11	typeof
-#6159	C4	expr	+tx	13	typeof
 #6167	C4	expr	"abc"	99	address
 //
 // C5

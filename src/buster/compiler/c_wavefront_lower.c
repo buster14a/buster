@@ -2116,79 +2116,6 @@ static inline __attribute__((always_inline)) bool wf_parse_type_flat_spec(WfEngi
 }
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
 
-// A complex type (#5562) is a synthetic struct with no fields: size and alignment of two elements, vec_elem_ty its
-// element type (float, double or long double) and is_vector false. Its values live in memory like other aggregates.
-static inline bool wf_si_is_complex(const WfStructInfo* si)
-{
-    return !si->is_vector && si->first_field == 0u &&
-           (si->vec_elem_ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_FLOAT;
-}
-
-static inline bool wf_ty_is_complex(const WfEngine* eng, uint32_t ty)
-{
-    bool result = false;
-    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
-    {
-        const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        result = sid > 0u && sid <= eng->struct_count && wf_si_is_complex(&eng->structs[sid]);
-    }
-    return result;
-}
-
-// The element type of a complex type.
-static inline uint32_t wf_complex_elem_ty(const WfEngine* eng, uint32_t ty)
-{
-    const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    return eng->structs[sid].vec_elem_ty;
-}
-
-// The complex type of a real floating element type (float, double, long double).
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_make_complex_type_cold(WfEngine* eng, uint32_t elem_ty)
-{
-    uint32_t result = 0u;
-    bool done = false;
-    const uint32_t ety = elem_ty & (BUSTER_WF_TY_FLOAT | 3u);
-    const uint32_t esz = (ety & 3u) == 1u ? 16u : ((ety & 3u) == 3u ? 8u : 4u);
-    for (uint32_t i = 0u; i < eng->vec_type_count; i += 1u)
-    {
-        const uint32_t sid = eng->vec_type_cache[i];
-        if (!eng->structs[sid].is_vector && eng->structs[sid].vec_elem_ty == ety)
-        {
-            result = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
-            done = true;
-            break;
-        }
-    }
-    if (!done)
-    {
-        if (!wf_ensure_struct_cap(eng))
-        {
-            wf_fail_cold(eng, "struct table capacity exceeded");
-            result = ety;
-        }
-        else
-        {
-            const uint32_t sid = ++eng->struct_count;
-            eng->structs[sid] = (WfStructInfo){
-                .size = esz * 2u,
-                .align = esz,
-                .first_field = 0u,
-                .last_field = 0u,
-                .vec_elem_ty = ety,
-                .complete = true,
-                .is_vector = false,
-            };
-            if (eng->vec_type_count < 128u)
-            {
-                eng->vec_type_cache[eng->vec_type_count++] = sid;
-            }
-            result = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
-        }
-    }
-    return result;
-}
-
 // The type a _Complex specifier gives with the other specifiers' type: float, double and long double only.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
@@ -16932,73 +16859,14 @@ static inline bool wf_expr_plain_int(uint32_t t)
                  BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
 }
 
-static inline uint32_t wf_expr_int_rank(uint32_t t, WfTyEx ex)
+static inline void wf_expr_promote_int(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io)
 {
-    uint32_t rank;
-    if (wf_ty_is_bool(t))
-    {
-        rank = 0u;
-    }
-    else
-    {
-        const uint32_t sz = t & 3u;
-        if (sz == 0u)
-        {
-            rank = 1u;
-        }
-        else if (sz == 1u)
-        {
-            rank = 2u;
-        }
-        else if (sz == 2u)
-        {
-            rank = 3u;
-        }
-        else
-        {
-            rank = (ex & BUSTER_WF_TYEX_BASE) != 0u ? 5u : 4u;
-        }
-    }
-    return rank;
-}
-
-static inline uint32_t wf_expr_rank_size(uint32_t rank)
-{
-    uint32_t size;
-    if (rank <= 1u)
-    {
-        size = 0u;
-    }
-    else if (rank == 2u)
-    {
-        size = 1u;
-    }
-    else if (rank == 3u)
-    {
-        size = 2u;
-    }
-    else
-    {
-        size = 3u;
-    }
-    return size;
-}
-
-static inline void wf_expr_int_from_rank(uint32_t rank, bool is_unsigned, uint32_t* out_ty, WfTyEx* out_ex)
-{
-    const uint32_t size = wf_expr_rank_size(rank);
-    *out_ty = wf_ty_scalar(size, is_unsigned);
-    *out_ex = (WfTyEx)(rank >= 5u ? BUSTER_WF_TYEX_BASE : 0u);
-}
-
-static inline void wf_expr_promote_int(uint32_t* ty_io, WfTyEx* ex_io)
-{
-    const uint32_t t = *ty_io;
     WfTyEx ex = (WfTyEx)(*ex_io & ~BUSTER_WF_TYEX_TOP);
-    if (wf_expr_plain_int(t) && wf_expr_int_rank(t, ex) < 3u)
+    if (wf_expr_plain_int(*ty_io))
     {
-        *ty_io = wf_ty_scalar(2u, false);
-        ex = (WfTyEx)(ex & ~BUSTER_WF_TYEX_BASE);
+        const WfType promoted = wf_type_promote(eng, (WfType){ .word = *ty_io, .code = (uint16_t)(ex & BUSTER_WF_TYEX_BASE) }, 0u);
+        *ty_io = promoted.word;
+        ex = promoted.code;
     }
     *ex_io = ex;
 }
@@ -17069,69 +16937,10 @@ static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, WfTyEx ae, uint32_t b
 {
     wf_expr_decay_value(eng, &a, &ae);
     wf_expr_decay_value(eng, &b, &be);
-    if (BUSTER_UNLIKELY(wf_ty_is_complex(eng, a) || wf_ty_is_complex(eng, b)))
-    {
-        // The complex type of the operands' common real type (C17 6.3.1.8).
-        const uint32_t ka = wf_ty_is_complex(eng, a) ? wf_cx_kind(wf_complex_elem_ty(eng, a)) : wf_cx_real_kind(eng, a);
-        const uint32_t kb = wf_ty_is_complex(eng, b) ? wf_cx_kind(wf_complex_elem_ty(eng, b)) : wf_cx_real_kind(eng, b);
-        *out_ty = wf_make_complex_type_cold(eng, wf_cx_kind_ty(ka > kb ? ka : kb));
-        *out_ex = 0u;
-    }
-    else if (wf_ty_is_ldouble(a) || wf_ty_is_ldouble(b))
-    {
-        *out_ty = (wf_ty_is_float128(a) || wf_ty_is_float128(b)) ? wf_ty_float128() : wf_ty_ldouble();
-        *out_ex = 0u;
-    }
-    else if (((a | b) & BUSTER_WF_TY_FLOAT) != 0u)
-    {
-        const bool is_d = wf_ty_is_f64(a) || wf_ty_is_f64(b);
-        *out_ty = wf_ty_float(is_d);
-        *out_ex = 0u;
-    }
-    else if (wf_ty_is_i128(a) || wf_ty_is_i128(b))
-    {
-        const bool uns = (wf_ty_is_i128(a) && (a & BUSTER_WF_TY_UNSIGNED) != 0u) ||
-                         (wf_ty_is_i128(b) && (b & BUSTER_WF_TY_UNSIGNED) != 0u);
-        *out_ty = wf_ty_i128(uns);
-        *out_ex = 0u;
-    }
-    else
-    {
-        wf_expr_promote_int(&a, &ae);
-        wf_expr_promote_int(&b, &be);
-        const uint32_t ra = wf_expr_int_rank(a, ae);
-        const uint32_t rb = wf_expr_int_rank(b, be);
-        const bool ua = (a & BUSTER_WF_TY_UNSIGNED) != 0u;
-        const bool ub = (b & BUSTER_WF_TY_UNSIGNED) != 0u;
-        uint32_t rank;
-        bool uns;
-        if (ua == ub)
-        {
-            rank = ra > rb ? ra : rb;
-            uns = ua;
-        }
-        else
-        {
-            const uint32_t ru = ua ? ra : rb;
-            const uint32_t rs = ua ? rb : ra;
-            if (ru >= rs)
-            {
-                rank = ru;
-                uns = true;
-            }
-            else if (wf_expr_rank_size(rs) > wf_expr_rank_size(ru))
-            {
-                rank = rs;
-                uns = false;
-            }
-            else
-            {
-                rank = rs;
-                uns = true;
-            }
-        }
-        wf_expr_int_from_rank(rank, uns, out_ty, out_ex);
-    }
+    const WfType result = wf_type_arithmetic(eng, (WfType){ .word = a, .code = (uint16_t)(ae & BUSTER_WF_TYEX_BASE) },
+                                             (WfType){ .word = b, .code = (uint16_t)(be & BUSTER_WF_TYEX_BASE) });
+    *out_ty = result.word;
+    *out_ex = result.code;
 }
 
 static inline void wf_expr_strip_top(WfTyEx* ex_io)
@@ -18819,7 +18628,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     npc = 0u;
                     if (wf_expr_plain_int(ty))
                     {
-                        wf_expr_promote_int(&ty, &ex);
+                        wf_expr_promote_int(eng, &ty, &ex);
                     }
                     else
                     {
