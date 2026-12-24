@@ -422,6 +422,11 @@ tools/benchmark
   owner   runner
   today   9700x.yml: Compile the wavefront drivers
 
+tools/same-code
+  proves  The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
+  owner   runner
+  today   9700x.yml, glue: same-code
+
 tools/source-checks
   proves  The style and one-return checks fail promptly without input and find what they should
   owner   runner

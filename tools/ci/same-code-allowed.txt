@@ -1,0 +1,7 @@
+# The functions whose code may differ between two revisions although nothing else does (docs/commands/same-code.md). An
+# entry is a shipped program and a function's name in the base, and below it, two spaces in, why it may differ and what
+# removes the entry:
+#
+#   buster-wf-cc/some_function
+#     why     what changes its code, and why that is right
+#     until   the change or issue after which no comparison needs the entry
