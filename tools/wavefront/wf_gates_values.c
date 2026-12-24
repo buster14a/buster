@@ -230,7 +230,7 @@ struct WfVlUnit
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 102 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
@@ -1863,6 +1863,45 @@ static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
 
+// Layout limits (#5311): an array dimension or an object of 2^31 bytes or more, locals that need a larger frame, and more than eight
+// dimensions in a row. The low 32 bits of 4294967300 are 4, and those of three times 1500000000 a small size.
+static const WfVlRow wf_vl_size_limits[] = {
+    { "int f(void) { char a[2147483648]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967296]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967300]; a[0] = 1; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { static char a[4294967300]; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { typedef char T[4294967300]; return sizeof(T); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return sizeof(char[4294967300]); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return ((char[4294967300]){ 1 })[0]; }", "array dimension reaches 2^31", false },
+    { "int f(char* p) { return (*(char (*)[4294967300])p)[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { struct { char a[4294967300]; }* p = 0; return sizeof *p; }", "array dimension reaches 2^31", false },
+    { "int f(void) { int a[1073741825]; return sizeof a; }", "type or object size reaches 2^31 bytes", false },
+    { "int f(void) { return sizeof(char[65536][65536]); }", "type or object size reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1073741824], b[1073741824]; g(a); g(b); return a[0] + b[0]; }", "local frame reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1500000000], b[1500000000], c[1500000000]; g(a); g(b); g(c); return a[0]; }", "local frame reaches 2^31 bytes", false },
+    { "int f(void) { static char a[2147483000], b[2147483000], c[2147483000]; return a[0] + b[1] + c[2]; }", ".bss or .tbss passes 2^32 - 16 bytes", false },
+    { "void g(char*); int f(void) { char a[2147400000]; g(a); return a[0]; }", NULL, true },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][3]); }", "more than eight array dimensions in a row", false },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][3]); }", NULL, true },
+};
+
+// What clang takes in a function and the engine doesn't.
+static const WfVlRow wf_vl_in_function[] = {
+    { "int f(int i) { switch (i) { case \"abc\"[\"\\1\"[0]]: return 1; } return 0; }", "a string literal inside the subscript of a string literal", false },
+    { "int f(void) { enum { A = 0xffffffffffffffffUL, B }; return 1; }", "enumerator value is outside the 64-bit range", false },
+    { "int f(void) { enum { A = -1, B = 0xffffffffffffffffUL }; return A; }", "enumeration mixes negative and above-LONG_MAX enumerator values", false },
+    { "int f(void) { extern void t(void) __attribute__((constructor(-1))); t(); return 1; }", "a constructor or destructor attribute's priority is negative", false },
+};
+
+// GNU C's `field: value`, which clang takes in every mode.
+static const WfVlRow wf_vl_old_designator[] = {
+    { "int f(void) { struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { static struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { return ((struct S){ a: 1 }).a; }", NULL, false },
+    { "struct S s = { a: 1 };", NULL, false },
+    { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
     // A string literal in parentheses that doesn't fit the array's element type: outside braces, and in braces where its
     // address doesn't fit the element (#5892).
@@ -1963,6 +2002,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
+    { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
+    { "old designator", BUSTER_WF_VL_ROWS(wf_vl_old_designator), .clang = WF_VL_CLANG_ACCEPTS,
+      .pattern = "use of GNU old-style field designator extension is not allowed in strict mode", .prefix = "struct S { int a; };\n", .standard = "-std=c17", .defines = "f:T" },
+    { "size limits", BUSTER_WF_VL_ROWS(wf_vl_size_limits), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T" },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
     // mode these drivers accept, and the engine must refuse them instead of silently dropping the function (#5584). K&R

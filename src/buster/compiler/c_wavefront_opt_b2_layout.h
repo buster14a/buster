@@ -22,6 +22,15 @@
 
 #define BUSTER_WF_B2_REG_NONE UINT8_C(0xFF)
 #define BUSTER_WF_B2_SLOT_NONE UINT16_C(0xFFFF)
+// The bytes of locals, or of arguments on the stack, from which on a function isn't emitted: rbp reaches them with 32 bits.
+#define BUSTER_WF_B2_FRAME_MOST UINT32_C(0x7FFF0000)
+
+// OFF bytes of the frame and SIZE more, rounded up to ALIGN, a power of 2. The sum stops at BUSTER_WF_B2_FRAME_MOST.
+static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t align)
+{
+    const uint64_t end = ((uint64_t)off + size + align - 1u) & ~(uint64_t)(align - 1u);
+    return end < BUSTER_WF_B2_FRAME_MOST ? (uint32_t)end : BUSTER_WF_B2_FRAME_MOST;
+}
 
 // Physical register numbering (unified 0..63 space):
 //   0..15  : GPR  (rax=0, rcx=1, rdx=2, rbx=3, rsp=4[res], rbp=5[res], rsi=6, rdi=7, r8=8..r15=15)
