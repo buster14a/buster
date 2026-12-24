@@ -5101,6 +5101,7 @@ enum
     WF_PT_I64_POOL,
     WF_PT_I64_TYPE,
     WF_PT_I64_IS_LL,
+    WF_PT_I64_SRC,
     WF_PT_ENUM_POOL,
     WF_PT_F64_POOL,
     WF_PT_F64_KIND,
@@ -5167,6 +5168,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_I64_POOL: base = (uint8_t*)eng->i64_pool; break;
         case WF_PT_I64_TYPE: base = (uint8_t*)eng->i64_type; break;
         case WF_PT_I64_IS_LL: base = eng->i64_is_ll; break;
+        case WF_PT_I64_SRC: base = (uint8_t*)eng->i64_src; break;
         case WF_PT_ENUM_POOL: base = (uint8_t*)eng->enum_const_pool; break;
         case WF_PT_F64_POOL: base = (uint8_t*)eng->f64_pool; break;
         case WF_PT_F64_KIND: base = eng->f64_kind; break;
@@ -5990,6 +5992,7 @@ static void wf_pre_snapshot_sticky_hwm_cold(WfEngine* eng, WfPrePool* pool, bool
     st->hwm_asm_str_top = eng->asm_str_top;
     st->hwm_hdr_ang = eng->hdr_ang_count;
     st->sticky_src_hwm = eng->last_pre_ent != NULL ? eng->last_pre_ent->src_hwm : 0u;
+    st->sticky_i64_src_hwm = eng->i64_count;
     st->sticky_f64_src_hwm = eng->f64_count;
     st->sticky_bloom_adds = 0u;
     st->undo_bind_cnt = 0u;
@@ -6102,6 +6105,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put_tail(pool, WF_PT_I64_POOL, (const uint8_t*)eng->i64_pool, ps->i64_count * 8u, eng->i64_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_I64_TYPE, (const uint8_t*)eng->i64_type, ps->i64_count * 4u, eng->i64_count * 4u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_I64_IS_LL, eng->i64_is_ll, ps->i64_count, eng->i64_count);
+        ok = ok && wf_pre_put_tail(pool, WF_PT_I64_SRC, (const uint8_t*)eng->i64_src, ps->i64_count * 8u, eng->i64_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_ENUM_POOL, (const uint8_t*)eng->enum_const_pool, 0u, eng->enum_const_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_POOL, (const uint8_t*)eng->f64_pool, ps->f64_count * 8u, eng->f64_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_KIND, eng->f64_kind, ps->f64_count, eng->f64_count);
@@ -6197,7 +6201,9 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             ok = wf_pre_put(pool, WF_PRE_K_SRC, 0u, BUSTER_WF_PRE_SRC_BASE, eng->src_arena + BUSTER_WF_PRE_SRC_BASE,
                             eng->src_arena_used - BUSTER_WF_PRE_SRC_BASE);
         }
-        ent->src_hwm = eng->src_arena_used > BUSTER_WF_PRE_SRC_BASE ? eng->src_arena_used : 0u;
+        // At least BUSTER_WF_PRE_SRC_BASE, so that text a later unit's macros add starts past any unit's source and a sticky
+        // reset can keep it.
+        ent->src_hwm = eng->src_arena_used;
         ent->epoch = eng->batch_ident_epoch;
         // What the preamble changed against the state reset leaves every unit in: the predefine snapshot's entries
         // below its identifier count and zero above (reset clears what units set through its dirty lists, its
@@ -6447,22 +6453,36 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     return why;
 }
 
-// The restored preamble's f64 spellings keep their offsets in the persistent VFS arena or the captured source-arena
-// tail; tag them for this unit so stringizing a macro body from the preamble keeps the source spelling (#5448).
+// A kept literal is spelled in the persistent VFS arena or in the source arena's kept part, which ends at src_hwm: tag
+// entries [from, to) of arr (eng->i64_src or eng->f64_src) for this unit, so that `#` and `##` keep the source's spelling
+// (#5448, #6326). An entry spelled elsewhere, in the unit that made it, loses its spelling.
 BUSTER_WF_COLD
-static void wf_pre_refresh_f64_src_cold(WfEngine* eng, const WfPreEntry* ent, uint32_t from, uint32_t to)
+static void wf_pre_refresh_lit_src_cold(const WfEngine* eng, uint64_t* arr, uint32_t from, uint32_t to, uint32_t src_hwm)
 {
-    const uint64_t epoch = (uint64_t)(eng->warm_reset_count + 1u) << 32;
-    const uint32_t src_hwm = ent != NULL ? ent->src_hwm : 0u;
-    const uint32_t lim = to < BUSTER_WF_MAX_F64_POOL ? to : BUSTER_WF_MAX_F64_POOL;
-    for (uint32_t i = from; i < lim; i += 1u)
+    const __m512i epoch = _mm512_set1_epi64((long long)((uint64_t)(eng->warm_reset_count + 1u) << 32));
+    const __m512i off_bits = _mm512_set1_epi64(0xffffffff);
+    const __m512i pre_base = _mm512_set1_epi64(BUSTER_WF_PRE_SRC_BASE);
+    const __m512i pre_end = _mm512_set1_epi64(src_hwm < BUSTER_WF_VFS_ARENA_BASE ? src_hwm : BUSTER_WF_VFS_ARENA_BASE);
+    const __m512i vfs_base = _mm512_set1_epi64(BUSTER_WF_VFS_ARENA_BASE);
+    const __m512i vfs_end = _mm512_set1_epi64((long long)eng->src_arena_cap);
+#pragma clang loop unroll(disable)
+    for (uint32_t i = from; i < to; i += 8u)
     {
-        const uint32_t off = (uint32_t)eng->f64_src[i];
-        const bool in_vfs = off >= BUSTER_WF_VFS_ARENA_BASE && (uint64_t)off < eng->src_arena_cap;
-        const bool in_pre = off >= BUSTER_WF_PRE_SRC_BASE && off < src_hwm && off < BUSTER_WF_VFS_ARENA_BASE &&
-                            (uint64_t)off < eng->src_arena_cap;
-        eng->f64_src[i] = (in_vfs || in_pre) ? (epoch | (uint64_t)off) : 0u;
+        const __mmask8 live = _cvtu32_mask8(to - i >= 8u ? 0xffu : (1u << (to - i)) - 1u);
+        const __m512i off = _mm512_and_si512(_mm512_maskz_loadu_epi64(live, arr + i), off_bits);
+        const __mmask8 in_pre = _mm512_mask_cmplt_epu64_mask(_mm512_cmpge_epu64_mask(off, pre_base), off, pre_end);
+        const __mmask8 in_vfs = _mm512_mask_cmplt_epu64_mask(_mm512_cmpge_epu64_mask(off, vfs_base), off, vfs_end);
+        _mm512_mask_storeu_epi64(arr + i, live, _mm512_maskz_or_epi64((__mmask8)(in_pre | in_vfs), off, epoch));
     }
+}
+
+// The same for both literal pools, past the predefine snapshot's part.
+BUSTER_WF_COLD
+static void wf_pre_refresh_spellings_cold(WfEngine* eng, uint32_t i64_end, uint32_t f64_end, uint32_t src_hwm)
+{
+    const WfPredefSnap* const snap = eng->predef_snap;
+    wf_pre_refresh_lit_src_cold(eng, eng->i64_src, snap != NULL ? snap->i64_count : 0u, i64_end, src_hwm);
+    wf_pre_refresh_lit_src_cold(eng, eng->f64_src, snap != NULL ? snap->f64_count : 0u, f64_end, src_hwm);
 }
 
 // Writes a captured preamble's records back over a reset engine whose unit source is loaded.
@@ -6484,7 +6504,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             (UINT64_C(1) << WF_PT_PP_FLAT_DEPS) | (UINT64_C(1) << WF_PT_PP_PLAN_DEPS) |
             (UINT64_C(1) << WF_PT_PP_TMPLS) | (UINT64_C(1) << WF_PT_PP_BC) |
             (UINT64_C(1) << WF_PT_I64_POOL) | (UINT64_C(1) << WF_PT_I64_TYPE) | (UINT64_C(1) << WF_PT_I64_IS_LL) |
-            (UINT64_C(1) << WF_PT_ENUM_POOL) |
+            (UINT64_C(1) << WF_PT_I64_SRC) | (UINT64_C(1) << WF_PT_ENUM_POOL) |
             (UINT64_C(1) << WF_PT_F64_POOL) | (UINT64_C(1) << WF_PT_F64_KIND) | (UINT64_C(1) << WF_PT_F64_LD_HI) |
             (UINT64_C(1) << WF_PT_F64_SRC) |
             (UINT64_C(1) << WF_PT_ARR_INFO) | (UINT64_C(1) << WF_PT_FN_SIG_EXT) |
@@ -6831,12 +6851,8 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
         }
         p = pay + ((r->len + 15u) & ~15u);
     }
-    if (ent->src_hwm != 0u)
-    {
-        eng->src_arena_used = ent->src_hwm;
-    }
-    const uint32_t pm_f64 = eng->predef_snap != NULL ? eng->predef_snap->f64_count : 0u;
-    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, eng->f64_count);
+    eng->src_arena_used = ent->src_hwm;
+    wf_pre_refresh_spellings_cold(eng, eng->i64_count, eng->f64_count, ent->src_hwm);
     if (same_ent && eng->pre_inl_emitted_dirty && (pmut & BUSTER_WF_PMUT_INL_DEFS) == 0u && eng->inl_defs != NULL)
     {
         WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -7340,8 +7356,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->last_ty_extra = hwm->last_ty_extra;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
-    const uint32_t pm_f64 = eng->predef_snap != NULL ? eng->predef_snap->f64_count : 0u;
-    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, st->sticky_f64_src_hwm);
+    const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
+    wf_pre_refresh_spellings_cold(eng, st->sticky_i64_src_hwm, st->sticky_f64_src_hwm, keep_src_hwm);
     eng->has_macros = hwm->has_macros;
     eng->has_defines = hwm->has_defines;
     eng->decl_is_weak = hwm->decl_is_weak;
@@ -7427,11 +7443,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
     eng->inc_stack[0].quoted_file_len = 0u;
     eng->src = eng->src_arena;
-    const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
-    if (keep_src_hwm != 0u)
-    {
-        eng->src_arena_used = keep_src_hwm;
-    }
+    eng->src_arena_used = keep_src_hwm;
     memset(&eng->stats, 0, sizeof(eng->stats));
     if (timed)
     {
@@ -7951,10 +7963,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                     else if (cap_live && ent == cap_ent)
                     {
                         // Reuse the just-captured live preamble state directly (zero reset, zero restore!).
-                        if (ent->src_hwm != 0u)
-                        {
-                            eng->src_arena_used = ent->src_hwm;
-                        }
+                        eng->src_arena_used = ent->src_hwm;
                         eng->lex_pos = 0u;
                         eng->carry_brace = 0u;
                         eng->carry_paren = 0u;

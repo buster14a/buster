@@ -230,6 +230,7 @@ struct WfVlUnit
 // constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
+// syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -631,6 +632,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
+    { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "ternary_wide", false },
@@ -2286,6 +2288,14 @@ static const WfVlRow wf_vl_asm[] = {
     { "void f(long *p) { __asm__ volatile(\"lock ; incl %0\" : \"=m\"(*p) : \"m\"(*p) : \"memory\"); }", "lock ; incl %0", false },
     { "short f(short x) { short r; __asm__(\"bsf %1,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "bsf %1,%0", false },
     { "long f(long n, long x) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(x) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x, long y) { long r; register long r10 __asm__(\"r10\") = x; register long r8 __asm__(\"r8\") = y; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r8), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long v __asm__(\"r12\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(v) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10 + 1) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { char b[8] = { 0 }; long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(b), \"d\"(8L) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { __asm__ volatile(\"syscall\" : \"+a\"(n) : : \"rcx\", \"r11\", \"memory\"); return n; }", "syscall", false },
+    { "long f(long n) { __asm__ goto(\"syscall\" : : \"a\"(n) : \"rcx\", \"r11\", \"memory\" : done); n += 1; done: return n; }", "syscall", false },
+    { "int f(void) { int r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r)); return r; }", "mov %%fs:0,%0", false },
+    { "long f(long x) { long r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "mov %%fs:0,%0", false },
     { "unsigned f(void) { unsigned a, b, c; __asm__ volatile(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c) : \"a\"(0u) : \"rdx\"); return a ^ b ^ c; }", "cpuid", false },
     { "void f(int x) { __asm__ volatile(\"pause\" : : \"r\"(x)); }", "pause", false },
     { "void f(void) { __asm__ goto(\"pause\" : : : : done); done:; }", "pause", false },

@@ -9263,10 +9263,8 @@ static void wf_asm_x87_unary_cold(WfEngine* eng, const WfAsmOp* op, const char* 
 #define BUSTER_WF_ASM_F64 5u
 #define BUSTER_WF_ASM_OTHER 6u
 
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_asm_op_class_cold(WfEngine* eng, const WfAsmOp* op)
+static inline uint32_t wf_asm_type_class(uint32_t t)
 {
-    const uint32_t t = wf_asm_operand_ty_cold(eng, op);
     const uint32_t non_int = BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128;
     uint32_t result = BUSTER_WF_ASM_OTHER;
     if ((t & BUSTER_WF_TY_ARRAY) != 0u)
@@ -9289,6 +9287,13 @@ static uint32_t wf_asm_op_class_cold(WfEngine* eng, const WfAsmOp* op)
     {
         result = t & 3u;
     }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_asm_op_class_cold(WfEngine* eng, const WfAsmOp* op)
+{
+    const uint32_t result = wf_asm_type_class(wf_asm_operand_ty_cold(eng, op));
     return result;
 }
 
