@@ -16684,9 +16684,10 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             if ((masks[i] & (1ull << s)) != 0)
             {
                 ExecutableScriptSegment* segment = &layout->segments[s];
+                // The physical address is the first section's, as in GNU ld and lld: a later one's AT may break the delta.
+                segment->paddr = section->vma < segment->vaddr ? section->lma : segment->paddr;
                 segment->vaddr = section->vma < segment->vaddr ? section->vma : segment->vaddr;
                 vend[s] = section->vma + section->size > vend[s] ? section->vma + section->size : vend[s];
-                segment->paddr = section->lma < segment->paddr ? section->lma : segment->paddr;
                 lend[s] = section->lma + section->size > lend[s] ? section->lma + section->size : lend[s];
                 seg_align[s] = section->align > seg_align[s] ? section->align : seg_align[s];
                 if (!segment->has_flags)
@@ -16804,7 +16805,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 const ExecutableScriptOutSection* section = &layout->sections[i];
                 if (file_placed[i] != 0 && (masks[i] & (1ull << order[o])) != 0)
                 {
-                    offset = section->file_offset - (section->lma - segment->paddr);
+                    offset = section->file_offset - (section->vma - segment->vaddr);
                     break;
                 }
             }
@@ -16817,7 +16818,8 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 {
                     if (file_placed[i] == 0)
                     {
-                        section->file_offset = offset + (section->lma - segment->paddr);
+                        // By the address that the loader maps the byte at, not the LMA, whose delta an AT may break.
+                        section->file_offset = offset + (section->vma - segment->vaddr);
                         file_placed[i] = 1;
                     }
                     if (section->type != SHT_NOBITS)

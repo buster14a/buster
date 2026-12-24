@@ -9370,6 +9370,14 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
             .flags = { PF_R | PF_W | PF_X },
             .loads = 1,
         },
+        {
+            // An AT that breaks the segment's delta: the bytes stay where the loader maps them.
+            .name = "script_phdrs_at",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401000; .keep : { LONG(1) } :data own : AT(0x900000) { *(own) } :data .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+        },
     };
     static const char* const flags[3] = { "-O1", "-ffreestanding", "-fno-pic" };
     ForeignTestPath source;
@@ -9396,7 +9404,7 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
                 const Elf64_Phdr* segment = &image.program_headers[p];
                 if (segment->p_type == PT_LOAD)
                 {
-                    same = loads < test->loads && segment->p_flags == test->flags[loads];
+                    same = loads < test->loads && segment->p_flags == test->flags[loads] && segment->p_filesz <= segment->p_memsz && segment->p_paddr == segment->p_vaddr;
                     loads += 1;
                 }
             }
