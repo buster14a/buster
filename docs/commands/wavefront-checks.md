@@ -365,7 +365,7 @@ are read only for the attributes that change the object.
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,818 cells in 21 matrices, and judges each cell for itself. A cell is a
+`wf_sema` therefore crosses forms with places, 22,828 cells in 21 matrices, and judges each cell for itself. A cell is a
 unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
 unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 

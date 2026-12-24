@@ -2598,7 +2598,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 #include "wf_gates_fixtures.c"
 #include "wf_gates_opt.c"
 
-// Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882). The value fixtures run
+// Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), and folded NaNs (#6266). The value fixtures run
 // buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
 // objects with clang's, linked with clang's harness, must print what clang's objects print.
 static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
@@ -2609,15 +2609,16 @@ static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
         const char* harness;
         const char* units[2];
         uint32_t unit_count;
-    } sets[3] = {
+    } sets[4] = {
         { "kr_call_main", { "kr_call", NULL }, 1u },
         { "kr_declarator_main", { "kr_declarator_callee", "kr_declarator_caller" }, 2u },
         { "unity_main", { "unity", NULL }, 1u },
+        { "nan_fold_main", { "nan_fold", NULL }, 1u },
     };
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/self_opt_values.log", cfg->tmp_dir);
     bool ok = true;
-    for (uint32_t si = 0u; si < 3u; si += 1u)
+    for (uint32_t si = 0u; si < 4u; si += 1u)
     {
         // Objects of column 0 are clang's; column 1 + level holds buster-wf-opt's.
         char src[PATH_MAX];
@@ -5223,6 +5224,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "long_double_conv",
                                 "macro_nest",
                                 "memb_sat",
+                                "nan_fold",
                                 "narrow_call_callee",
                                 "narrow_call_caller",
                                 "narrow_cast",
