@@ -105,6 +105,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Eight more classes need values of 32 or 64
   bytes, which no C program has yet: `--exec` seeds them in its generated functions.
 
+- <a id="block-order-6298"></a>**B2's block order (`c_wavefront_opt_b2_order.c`, #6298)** is a reverse post-order with each loop's blocks
+  together. Alone, it puts a loop's body behind all that follows the loop, and loops in a row take each other's registers.
+  `--verify` and `--self-test` check it.
+
 - <a id="b2s-contract-5829"></a>**What B2 tells the code generator (#5829).** `c_wavefront_opt_b2_layout.h` has every
   operation's operands; the parts that a stream of registers and opcodes can't show are:
   - **Calls and returns.** B1 classifies aggregates as `-O0` does (`wf_sysv_struct_class`) and says so in the IR: a
