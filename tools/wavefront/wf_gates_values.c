@@ -325,7 +325,7 @@ struct WfVlUnit
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
-// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
+// caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in

@@ -2,7 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // always_inline functions that are C17 inline definitions without an external one, so that every call is expanded, whose
 // bodies close blocks and return early. Called in the scope of cleanup variables, whose functions run when their own scopes
-// end, and with arrays of variable length of their own, which are given back at each call's end (#5560).
+// end, and with arrays of variable length of their own, which are given back at each call's end (#5560). Called also in blocks
+// that have tags of their own, which stay when a block of the body ends (#6199).
 int printf(const char* format, ...);
 void sc_prototype(int n, int a[n][n], int b[n++]); // which has nothing to do with the bodies below
 
@@ -171,3 +172,130 @@ long sc_calls(int n)
 }
 
 int sc_released(void) { return sc_far < 100000; }
+
+// Each caller's block has a ScTag, a ScUnion and a ScEnum of its own, and the file has others. A read through a tag shows which one it
+// stands for, and so do the sizes.
+struct ScTag
+{
+    char c[5];
+};
+union ScUnion
+{
+    char c[7];
+};
+enum ScEnum
+{
+    SC_E = 11,
+};
+
+#define SC_TAGS(v) printf(" %d,%d,%d,%d", (int)((struct ScTag*)&(v))->last, (int)sizeof(struct ScTag), (int)sizeof(union ScUnion), (int)(sizeof(enum ScEnum) + SC_E))
+
+inline __attribute__((always_inline)) int sc_length(const char* s)
+{
+    int n = 0;
+    while (s[n] != 0)
+    {
+        n++;
+    }
+    return n;
+}
+
+// It has no tag, and its calls are in blocks of its own.
+inline __attribute__((always_inline)) int sc_calls_in_blocks(int n)
+{
+    int r = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        r += sc_blocks(n + i);
+        {
+            r += sc_length("ab");
+        }
+    }
+    return r;
+}
+
+// It has the callers' tags, in two blocks, around its own calls, and the file's outside them.
+inline __attribute__((always_inline)) int sc_own_tags(int n)
+{
+    int r = (int)(sizeof(struct ScTag) + sizeof(union ScUnion)) + SC_E;
+    {
+        struct ScTag
+        {
+            long a[2];
+            int last;
+        } v = { { 1, 2 }, 3 };
+        enum ScEnum
+        {
+            SC_E = 100,
+        };
+        r += sc_calls_in_blocks(n);
+        {
+            union ScUnion
+            {
+                long a[4];
+            };
+            struct ScTag
+            {
+                char a, last;
+            } w = { 4, 5 };
+            r += sc_blocks(n) + ((struct ScTag*)&w)->last + (int)sizeof(union ScUnion);
+        }
+        r += ((struct ScTag*)&v)->last * 1000 + (int)sizeof(union ScUnion) + SC_E;
+    }
+    return r * 10 + (int)(sizeof(struct ScTag) + sizeof(union ScUnion)) + SC_E;
+}
+
+int sc_tags(int n)
+{
+    struct ScTag
+    {
+        long a;
+        int last;
+    } v = { 1, 20 };
+    int r = sc_length("abcd");
+    SC_TAGS(v);
+    if (sc_blocks(n) > 0)
+    {
+        struct ScTag
+        {
+            long a[3];
+            int last;
+        } w = { { 1, 2, 3 }, 30 };
+        union ScUnion
+        {
+            long a[5];
+        };
+        enum ScEnum
+        {
+            SC_E = (1L << 40) + 9,
+            SC_F = 7,
+        };
+        r += sc_length("abc");
+        SC_TAGS(w);
+        r += sc_calls_in_blocks(n);
+        SC_TAGS(w);
+        r += sc_own_tags(n);
+        SC_TAGS(w);
+        printf(" %d", sc_blocks(sc_length("abcde")) + sc_own_tags((int)sizeof(struct ScTag)) + (int)sizeof(union ScUnion));
+        SC_TAGS(w);
+        while (sc_length("a") + r % 2 > 1)
+        {
+            SC_TAGS(w);
+            r++;
+        }
+        for (int i = sc_blocks(1); i < sc_blocks(3) + sc_length("a"); i += sc_length("ab"))
+        {
+            struct ScTag
+            {
+                short a, last;
+            } x = { 1, 40 };
+            r += ({ const int k = sc_early(i); SC_TAGS(x); k + (int)sizeof(struct ScTag); });
+            SC_TAGS(x);
+        }
+        r += ({ struct ScTag { char a[9], last; } y = { "", 50 }; const int k = sc_calls_in_blocks(n); SC_TAGS(y); k; });
+        SC_TAGS(w);
+    }
+    SC_TAGS(v);
+    printf("\n");
+    return r;
+}
