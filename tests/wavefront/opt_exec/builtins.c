@@ -217,6 +217,15 @@ static __attribute__((noinline)) void memory(U8* to, const U8* from, unsigned lo
     __builtin_memmove(to + 4, to + 1, size);
 }
 
+// The same with pointers, sizes and a value that have to be converted. The upper half of each size's register is no part of it.
+static __attribute__((noinline)) void converted(I16* to, const int* from, int size, short more, unsigned back, double value, int unused)
+{
+    __builtin_memset(to, value, more);
+    __builtin_memcpy(to, from, size);
+    __builtin_memmove((U8*)to + 3, to, back);
+    mix(&unused, 4);
+}
+
 static __attribute__((noinline)) void baseline(const void* p, const void* q, int count)
 {
     const I16 a = *(const I16*)p, b = *(const I16*)q;
@@ -360,6 +369,12 @@ int main(void)
         memory(copies, x, (unsigned long)i);
         mix(copies, 96);
         line("memory");
+        I16 lanes[6];
+        fill(lanes, 96, 0);
+        const U64 junk = state | 1ull << 63;
+        converted(lanes, (const int*)(const void*)x, (int)(junk << 32 | (U64)i), (short)(i + 11), (unsigned)(junk << 32 | (U64)i), 65.75 + i, i);
+        mix(lanes, 96);
+        line("converted");
         if (has_ssse3)
         {
             ssse3(x, y);
