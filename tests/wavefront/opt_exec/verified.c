@@ -131,6 +131,23 @@ int *p, q;
     return result;
 }
 
+// A shift by as many bits as a value has, or more, is undefined, so these never run. Each count is the only value of its variable.
+long far_shifts(int n, int x, long y)
+{
+    unsigned far = 4294967293u;
+    unsigned long further = 0x700000001ul;
+    for (int i = 0; i < n; i += 1)
+    {
+        if (i > 99)
+        {
+            x = (x << far) ^ (int)((unsigned)x >> far) ^ (x >> far);
+            y = (y << further) ^ (long)((unsigned long)y >> further) ^ (y >> further);
+        }
+        x += i;
+    }
+    return x + y;
+}
+
 int main(void)
 {
     int array[2] = { 5, 6 };
@@ -141,6 +158,6 @@ int main(void)
         printf("%d %d %.17g %d\n", two_entries(i, i + 1), two_entries_addresses(i), two_entries_double(i), split_field(&s, i * 17));
     }
     printf("%d %d %d\n", constant_twice(array), global, other);
-    printf("%d %d\n", old_style(3, array, 4), old_style(5, (int*)0, 6));
+    printf("%d %d %ld\n", old_style(3, array, 4), old_style(5, (int*)0, 6), far_shifts(5, 7, 9));
     return 0;
 }
