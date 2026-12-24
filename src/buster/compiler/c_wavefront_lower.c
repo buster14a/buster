@@ -19236,6 +19236,45 @@ static void wf_init_note_forget_cold(WfEngine* eng, const WfInitFrame* st, uint3
     wf_init_note_drop_cold(eng, sp != 0u ? st[sp - 1u].notes : eng->init_note_from, off, size, own, own_count);
 }
 
+// wf_init_note_forget_cold for each element of the ranges in rep, of which the one at off is the last (#6307). The structs
+// around another element are the frames too, moved back to it when they are inside the range: such a frame starts less than
+// a stride before off, and one around the whole range at least a stride before it.
+BUSTER_WF_COLD
+static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, uint32_t sp, int32_t off, uint32_t size, const WfInitRep* rep)
+{
+    const uint32_t from = sp != 0u ? st[sp - 1u].notes : eng->init_note_from;
+    const uint32_t total = eng->init_notes != NULL && eng->init_note_count > from ? wf_init_rep_total(rep) : 0u; // often none
+    bool row = rep->n == 1u && rep->stride[0] == size; // the others lie right before it, and no struct is around each
+    for (uint32_t j = 0u; j < sp && row; j += 1u)
+    {
+        row = !st[j].is_struct || (uint32_t)(off - st[j].base_off) >= size;
+    }
+    for (uint32_t k = row && total != 0u ? 1u : total; k > 0u; k -= 1u)
+    {
+        const uint32_t element = row ? total - 1u : k - 1u;
+        const int32_t to = off - (int32_t)wf_init_rep_back(rep, element);
+        uint32_t own[16];
+        uint32_t own_count = 0u;
+        for (uint32_t j = 0u; j < sp; j += 1u)
+        {
+            int32_t base = st[j].base_off;
+            uint32_t left = element;
+            for (uint32_t i = 0u; i < rep->n; i += 1u)
+            {
+                const bool inside = (uint32_t)(off - st[j].base_off) < rep->stride[i];
+                base -= inside ? (int32_t)(left % rep->cnt[i] * rep->stride[i]) : 0;
+                left /= rep->cnt[i];
+            }
+            if (st[j].is_struct && base == to)
+            {
+                own[own_count] = wf_init_frame_sid(&st[j]);
+                own_count += 1u;
+            }
+        }
+        wf_init_note_drop_cold(eng, from, to, row ? total * size : size, own, own_count);
+    }
+}
+
 // The element at off was copied to the others of its ranges, and what was noted about it holds for them.
 BUSTER_WF_COLD
 static void wf_init_note_rep_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep)
@@ -20320,7 +20359,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 if (stale)
                                 {
                                     wf_emit_zero_member_cold(eng, target_off, wf_type_byte_size(eng, target_ty));
-                                    wf_init_note_forget_cold(eng, st, sp, target_off, wf_type_byte_size(eng, target_ty));
+                                    wf_init_note_forget_rep_cold(eng, st, sp, target_off, wf_type_byte_size(eng, target_ty), &rep);
                                 }
                                 st[sp] = wf_make_init_frame_cold(eng, target_off, target_ty, true);
                                 st[sp].rep = wf_init_rep_keep(eng, &rep, st[sp].relocs, st[sp].notes);
@@ -20342,7 +20381,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                     cfr.rep = wf_init_rep_keep(eng, &rep, cfr.relocs, cfr.notes);
                                     if (stale)
                                     {
-                                        wf_init_note_forget_cold(eng, st, sp, target_off, wf_type_byte_size(eng, target_ty));
+                                        wf_init_note_forget_rep_cold(eng, st, sp, target_off, wf_type_byte_size(eng, target_ty), &rep);
                                         wf_emit_zero_member_cold(eng, target_off, wf_type_byte_size(eng, target_ty));
                                     }
                                     st[sp++] = cfr;
@@ -28050,7 +28089,7 @@ static uint32_t wf_init_global_step_cold(
             }
             if (t_is_arr || t_is_st)
             {
-                wf_init_note_forget_cold(eng, st, sp, (int32_t)target_off, wf_type_byte_size(eng, target_ty));
+                wf_init_note_forget_rep_cold(eng, st, sp, (int32_t)target_off, wf_type_byte_size(eng, target_ty), &rep);
             }
         }
 
@@ -28149,7 +28188,7 @@ static uint32_t wf_init_global_step_cold(
                 {
                     wf_init_global_clear_cold(eng, target_off, tsz, false);
                     st[sp].relocs = eng->data_reloc_count; // fewer than when the frame was made
-                    wf_init_note_forget_cold(eng, st, sp, (int32_t)target_off, tsz);
+                    wf_init_note_forget_rep_cold(eng, st, sp, (int32_t)target_off, tsz, &rep);
                 }
                 st[sp].trailing_rparen = cl_outer_p;
                 st[sp].rep = wf_init_rep_keep(eng, &rep, st[sp].relocs, st[sp].notes);
