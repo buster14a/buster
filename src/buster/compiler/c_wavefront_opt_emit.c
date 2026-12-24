@@ -76,7 +76,7 @@ struct WfEmit
     int32_t slots_at;       // B2's wide spill slots lie from [slots_base + slots_at] on
     uint8_t slots_base;     // rsp, or rbp in a function whose alloca moves that
     uint8_t callee;         // the register the next indirect call goes through, when not its own
-    uint8_t free_vector;    // a vector register that takes no parameter: xmm15, in functions that write to xmm0 to xmm15 anyway, or xmm16
+    uint8_t free_vector;    // a vector register that takes no parameter: xmm15, or xmm16 where there is one
     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
     const char* refused;
@@ -3093,8 +3093,8 @@ static void wf_ke_call_needs(WfEmit* e, uint32_t i)
 }
 
 // What the COUNT ops at M that have more than 16 bytes ask for: rsp's alignment for an argument on the stack, and a vzeroupper before
-// calls and returns if one writes to one of xmm0 to xmm15. A call names xmm0 for its result, used or not. Returns whether an alloca
-// is among the ops.
+// calls and returns if one writes to one of xmm0 to xmm15. A call names xmm0 for its result, used or not, and a parameter without a
+// register goes to its slot through free_vector (wf_ke_params). Returns whether an alloca is among the ops.
 static bool wf_ke_wide_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
 {
     const __m512i v_wide = _mm512_set1_epi32(0xE000);
@@ -3109,7 +3109,8 @@ static bool wf_ke_wide_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
         for (uint32_t todo = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, v, v_wide); todo != 0u; todo &= todo - 1u)
         {
             const WfOptPhysMop* const w = &m[i + (uint32_t)__builtin_ctz(todo) / 4u];
-            const uint8_t to = w->op == WF_MOP2_ARG_MOV ? w->cc_scale & 31u : w->dst_reg;
+            const bool to_slot = w->op == WF_MOP2_PARAM_IN && w->dst_reg == BUSTER_WF_EMIT_NONE;
+            const uint8_t to = w->op == WF_MOP2_ARG_MOV ? w->cc_scale & 31u : to_slot ? e->free_vector : w->dst_reg;
             e->dirty = e->dirty || (to >= BUSTER_WF_B2_XMM_BASE && to < BUSTER_WF_B2_XMM_BASE + 16u);
             e->stack_align = w->op == WF_MOP2_STK_ARG && w->width > e->stack_align ? w->width : e->stack_align;
         }

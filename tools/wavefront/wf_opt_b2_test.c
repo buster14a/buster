@@ -785,6 +785,25 @@ static uint32_t b2_wide_cycle(void)
 }
 
 // Whether K-RA wastes nothing on wide values where a run only shows that they are right.
+// Whether K-Emit sees in the operation OP on WIDTH bytes, with the result DST or none, a write to an upper half of xmm0 to xmm15.
+// FREE_VECTOR is the register through which a parameter goes from the stack to its slot. In a whole function other operations hide a
+// mistake here: the reload of that parameter is such a write too.
+static bool b2_op_dirties(uint8_t op, uint8_t width, uint8_t dst, uint8_t free_vector)
+{
+    const WfOptPhysMop m = { .op = op,
+                             .width = width,
+                             .flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
+                             .dst_reg = dst,
+                             .src0_reg = BUSTER_WF_B2_REG_NONE,
+                             .src1_reg = BUSTER_WF_B2_REG_NONE,
+                             .idx_reg = BUSTER_WF_B2_REG_NONE };
+    WfEmit e;
+    memset(&e, 0, sizeof(e));
+    e.free_vector = free_vector;
+    (void)wf_ke_wide_ops(&e, &m, 1u);
+    return e.dirty;
+}
+
 static bool b2_run_wide_choices(bool quiet)
 {
     // Once the registers have theirs, one of them serves the three moves from slot to slot. The value for the fourth slot, one to an
@@ -806,13 +825,22 @@ static bool b2_run_wide_choices(bool quiet)
     // One value too many: that one goes which is needed last. It is the last itself, or the first, which has xmm16.
     bad = !b2_spills_value(17u, 32u, B2_WIDE_TOGETHER, 16u) ? "of seventeen values not the one that is needed last is spilled" : bad;
     bad = !b2_spills_value(33u, 64u, B2_WIDE_REVERSED, 0u) ? "of thirty-three values not the one that is needed last is spilled" : bad;
+    const uint8_t none = BUSTER_WF_B2_REG_NONE;
+    const uint8_t lower = BUSTER_WF_B2_XMM_BASE + 15u;
+    const uint8_t upper = BUSTER_WF_B2_XMM_HIGH_BASE;
+    const bool to_slots = b2_op_dirties(WF_MOP2_PARAM_IN, 32u, none, lower) && b2_op_dirties(WF_MOP2_PARAM_IN, 64u, none, lower) &&
+                          !b2_op_dirties(WF_MOP2_PARAM_IN, 16u, none, lower) && !b2_op_dirties(WF_MOP2_PARAM_IN, 32u, none, upper);
+    const bool to_registers = b2_op_dirties(WF_MOP2_PARAM_IN, 32u, lower, upper) && !b2_op_dirties(WF_MOP2_PARAM_IN, 32u, upper, lower);
+    const bool others = b2_op_dirties(WF_MOP2_RELOAD_LOAD, 32u, lower, upper) && !b2_op_dirties(WF_MOP2_STORE, 32u, none, lower);
+    bad = !to_slots ? "a parameter's copy from the stack to its slot doesn't count as a write to the register that it goes through" : bad;
+    bad = !to_registers || !others ? "a write to an upper half isn't found, or one that isn't there" : bad;
     if (bad != NULL)
     {
         fprintf(stderr, "SELF-TEST FAIL [wide choices]: %s\n", bad);
     }
     else if (!quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: wide values: one loan for an edge, registers free again, the last value spilled\n");
+        printf("[SELF-TEST B2-SoA] PASS: wide values: one loan for an edge, registers free again, the last value spilled, writes to upper halves found\n");
     }
     return bad == NULL;
 }
