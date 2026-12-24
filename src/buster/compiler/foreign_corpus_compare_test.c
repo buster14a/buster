@@ -1294,7 +1294,8 @@ static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash
 // refer to and the local ones that they define: the copies may refer to one function each in its way, by its name or by its
 // section, and only a reference by name may need a GOT slot; and a compiler gives a copy its own local parts
 // (f.isra.0, f.constprop.0) as it sees fit in that file. And the local names in mergeable sections, whose pieces garbage
-// collection may drop one by one.
+// collection may drop one by one, and those of functions' tables for unwinding (.gcc_except_table.FUNCTION), each with its
+// function's name at the same place in `owners`, until foreign_corpus_copies keeps those whose function we don't have.
 typedef struct ForeignCorpusCopies ForeignCorpusCopies;
 struct ForeignCorpusCopies
 {
@@ -1302,6 +1303,8 @@ struct ForeignCorpusCopies
     ForeignCorpusHashes names;
     ForeignCorpusHashes locals;
     ForeignCorpusHashes merged;
+    ForeignCorpusHashes tables;
+    ForeignCorpusHashes owners;
     bool naming;
     bool read;
 };
@@ -1358,6 +1361,11 @@ static void foreign_corpus_copies_file(void* context, String8 file, const char* 
         else if (section != 0 && (object.sections[section].sh_flags & SHF_MERGE) != 0 && object.symbols[i].st_name != 0)
         {
             foreign_corpus_hashes_add(&copies->merged, foreign_corpus_name_hash(foreign_corpus_object_name(&object, i)));
+        }
+        else if (section != 0 && object.symbols[i].st_name != 0 && strncmp(foreign_corpus_section_name(&object, section), ".gcc_except_table.", 18) == 0)
+        {
+            foreign_corpus_hashes_add(&copies->tables, foreign_corpus_name_hash(foreign_corpus_object_name(&object, i)));
+            foreign_corpus_hashes_add(&copies->owners, foreign_corpus_name_hash(foreign_corpus_section_name(&object, section) + 18));
         }
     }
     free(members);
@@ -1428,6 +1436,8 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_COPIED_SLOT,
     FOREIGN_CORPUS_REASON_MERGED_LOCAL,
     FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL,
+    FOREIGN_CORPUS_REASON_DEAD_TABLE,
+    FOREIGN_CORPUS_REASON_NEEDED_ORDER,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1460,6 +1470,8 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_COPIED_SLOT] = "a GOT slot for a library's data that the output copies is bound by name, where link-foreign's code reaches the copy itself",
     [FOREIGN_CORPUS_REASON_MERGED_LOCAL] = "a local symbol in a mergeable section is left out where garbage collection drops its piece, whose name link-foreign keeps",
     [FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL] = "an absolute local symbol, such as an assembler's constant, is kept, which link-foreign leaves out",
+    [FOREIGN_CORPUS_REASON_DEAD_TABLE] = "the table for unwinding of a function that garbage collection dropped is kept, which link-foreign drops too",
+    [FOREIGN_CORPUS_REASON_NEEDED_ORDER] = "the needed libraries are in the order of their first mention, where link-foreign has one that --as-needed takes at a later mention there, as GNU ld does",
     [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
@@ -1491,19 +1503,64 @@ struct ForeignCorpusContext
     uint64_t expected;
 };
 
+static bool foreign_corpus_is_among(const uint64_t* hashes, uint64_t count, uint64_t hash)
+{
+    return count != 0 && bsearch(&hash, hashes, count, sizeof(uint64_t), foreign_corpus_compare_addresses) != 0;
+}
+
+// Keeps the functions' tables whose function isn't among `image`'s symbols. One that the other output has alone is a row of
+// its own, so neither has the function where only its table's name is left.
+static void foreign_corpus_dead_tables(ForeignCorpusCopies* copies, const DynamicTestImage* image)
+{
+    ForeignCorpusHashes present = { 0 };
+    const ForeignCorpusTable table = foreign_corpus_table(image, ".symtab");
+    for (uint64_t i = 1; copies->tables.count != 0 && i < table.count; i += 1)
+    {
+        foreign_corpus_hashes_add(&present, foreign_corpus_name_hash(foreign_corpus_symbol_name(image, &table, i)));
+    }
+    foreign_corpus_hashes_sort(&present);
+    uint64_t kept = 0;
+    for (uint64_t i = 0; copies->tables.count == copies->owners.count && i < copies->tables.count; i += 1)
+    {
+        if (!foreign_corpus_is_among(present.values, present.count, copies->owners.values[i]))
+        {
+            copies->tables.values[kept] = copies->tables.values[i];
+            kept += 1;
+        }
+    }
+    copies->tables.count = kept;
+    foreign_corpus_hashes_sort(&copies->tables);
+    free(present.values);
+}
+
 // What the copies of the loaded files' COMDAT groups refer to and define, read on the first call.
 static const ForeignCorpusCopies* foreign_corpus_copies(ForeignCorpusContext* context)
 {
     if (!context->copies.read && context->loaded != 0)
     {
         foreign_corpus_read_copies(&context->copies, context->loaded);
+        foreign_corpus_dead_tables(&context->copies, context->ours);
     }
     return &context->copies;
 }
 
-static bool foreign_corpus_is_among(const uint64_t* hashes, uint64_t count, uint64_t hash)
+// Whether two lists of words separated by spaces have the same words, each once, in any order.
+static bool foreign_corpus_same_words(const char* a, const char* b)
 {
-    return count != 0 && bsearch(&hash, hashes, count, sizeof(uint64_t), foreign_corpus_compare_addresses) != 0;
+    bool result = strlen(a) == strlen(b);
+    while (result && a[0] != 0)
+    {
+        const size_t length = strcspn(a, " ");
+        bool found = false;
+        for (const char* at = b; !found && at[0] != 0; at += strcspn(at, " "), at += at[0] != 0 ? 1 : 0)
+        {
+            found = strcspn(at, " ") == length && memcmp(at, a, length) == 0;
+        }
+        result = found;
+        a += length;
+        a += a[0] != 0 ? 1 : 0;
+    }
+    return result;
 }
 
 // Whether one of an output's own versions has a name.
@@ -1557,11 +1614,13 @@ static ForeignCorpusReason foreign_corpus_pair_reason(const ForeignCorpusContext
     const bool bound_name = strncmp(ours->name, "__start_", 8) == 0 || strncmp(ours->name, "__stop_", 7) == 0;
     const bool ifunc = ours->type == STT_GNU_IFUNC && theirs->type == STT_FUNC;
     const bool localized = context->mold && ours->binding != STB_LOCAL && theirs->binding == STB_LOCAL;
-    if (ours->binding == STB_LOCAL && (ours->visibility == STV_HIDDEN || ours->visibility == STV_INTERNAL) && theirs->visibility == STV_DEFAULT && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_VISIBILITY))
+    const bool localized_name = ours->binding == STB_LOCAL && (ours->visibility == STV_HIDDEN || ours->visibility == STV_INTERNAL) && theirs->visibility == STV_DEFAULT;
+    if (localized_name && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_VISIBILITY))
     {
         result = FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY;
     }
-    else if (ours->type == STT_FUNC && (ours->binding == STB_LOCAL || ours->binding == STB_WEAK) && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_SIZE))
+    else if (ours->type == STT_FUNC && (ours->binding == STB_LOCAL || ours->binding == STB_WEAK) &&
+             foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_SIZE | (localized_name ? BUSTER_FOREIGN_CORPUS_VISIBILITY : 0u)))
     {
         result = FOREIGN_CORPUS_REASON_COMDAT_COPY;
     }
@@ -1633,13 +1692,22 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
         {
             const ForeignCorpusHashes* locals = &foreign_corpus_copies(context)->locals;
             const ForeignCorpusHashes* merged = &context->copies.merged;
+            const ForeignCorpusHashes* tables = &context->copies.tables;
             result = foreign_corpus_is_among(locals->values, locals->count, name)         ? FOREIGN_CORPUS_REASON_COPY_LOCAL :
                      ours && foreign_corpus_is_among(merged->values, merged->count, name) ? FOREIGN_CORPUS_REASON_MERGED_LOCAL :
+                     !ours && foreign_corpus_is_among(tables->values, tables->count, name) ? FOREIGN_CORPUS_REASON_DEAD_TABLE :
                                                                                               result;
         }
         else if (result == FOREIGN_CORPUS_REASON_NONE && !ours && row->binding == STB_LOCAL && row->type == STT_NOTYPE && row->place == FOREIGN_CORPUS_ABSOLUTE)
         {
             result = FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL;
+        }
+    }
+    else if (category == FOREIGN_CORPUS_DYNAMIC && (context->lld || context->mold) && strncmp(row->name, "needed ", 7) == 0)
+    {
+        for (uint64_t i = 0; result == FOREIGN_CORPUS_REASON_NONE && i < other->left_count; i += 1)
+        {
+            result = foreign_corpus_same_words(row->name, other->left[i]->name) ? FOREIGN_CORPUS_REASON_NEEDED_ORDER : result;
         }
     }
     else if (category == FOREIGN_CORPUS_VERSIONS && ours && strcmp(row->name, row->version) == 0 && foreign_corpus_defines_version(&context->versions, row->name))
@@ -2048,6 +2116,8 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
         free(context.copies.names.values);
         free(context.copies.locals.values);
         free(context.copies.merged.values);
+        free(context.copies.tables.values);
+        free(context.copies.owners.values);
     }
     arena_pop_to(arena, mark);
 }
