@@ -9818,7 +9818,7 @@ static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
     wf_pp_parse_macro_body_cold(eng, mid, false);
     if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
     {
-        wf_pre_note_mat_macro_cold(eng, saved_src_used, saved_has_line);
+        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
     }
 }
 
@@ -19769,6 +19769,87 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
     }
 }
 
+// Appends a batch template's literals to the unit's pools, with their spellings.
+BUSTER_WF_COLD
+static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* pool, const WfBatchTmpl* bt)
+{
+    const uint64_t epoch = (uint64_t)(eng->warm_reset_count + 1u) << 32;
+    for (uint32_t i = 0u; i < bt->i64_cnt; i += 1u)
+    {
+        const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
+        const uint32_t src_off = pool->tmpl_i64_src[bt->i64_off + i];
+        const uint32_t dst = eng->i64_count++;
+        eng->i64_pool[dst] = lit.val;
+        eng->i64_type[dst] = lit.ty;
+        eng->i64_is_ll[dst] = lit.is_ll;
+        eng->i64_src[dst] = src_off != 0u ? (epoch | src_off) : 0u;
+    }
+    for (uint32_t i = 0u; i < bt->f64_cnt; i += 1u)
+    {
+        const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
+        const uint32_t src_off = pool->tmpl_f64_src[bt->f64_off + i];
+        const uint32_t dst = eng->f64_count++;
+        eng->f64_pool[dst] = flt.bits;
+        eng->f64_kind[dst] = flt.kind;
+        eng->f64_ld_hi[dst] = flt.ld_hi;
+        eng->f64_src[dst] = src_off != 0u ? (epoch | src_off) : 0u;
+    }
+}
+
+// Where entry id of arr (eng->i64_src or eng->f64_src) is spelled, or 0 when it has no spelling.
+static inline uint32_t wf_pp_lit_spelled_at(const WfEngine* eng, const uint64_t* arr, uint32_t id)
+{
+    uint32_t off = 0u;
+    return wf_lit_src_get(eng, arr, id, &off) ? off : 0u;
+}
+
+// Whether the text at off lasts as long as the batch's caches: the VFS arena's, unlike the unit's.
+static inline bool wf_pp_src_off_lasts(const WfEngine* eng, uint32_t off)
+{
+    return off >= BUSTER_WF_VFS_ARENA_BASE && off < BUSTER_WF_VFS_ARENA_BASE + eng->vfs_used;
+}
+
+// Whether the n tokens at pp_tok_* + lit_off can go into a batch template, that is whether later units can read all that
+// they name: a literal whose text only this unit has would be spelled from its value or from other text (#6326). Counts
+// their pooled literals.
+BUSTER_WF_COLD
+static bool wf_pp_batch_toks_last_cold(const WfEngine* eng, uint32_t lit_off, uint32_t n, uint32_t* out_ni64, uint32_t* out_nf64)
+{
+    const uint8_t* const ks = eng->pp_tok_kind + lit_off;
+    const uint32_t* const ds = eng->pp_tok_data + lit_off;
+    uint32_t ni64 = 0u;
+    uint32_t nf64 = 0u;
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < n; i += 1u)
+    {
+        const uint8_t k = ks[i];
+        const uint32_t d = ds[i];
+        if (k == WF_TOK_INT64)
+        {
+            const uint32_t off = d < eng->i64_count ? wf_pp_lit_spelled_at(eng, eng->i64_src, d) : UINT32_MAX;
+            ok = off == 0u || wf_pp_src_off_lasts(eng, off);
+            ni64 += 1u;
+        }
+        else if (k == WF_TOK_FLOAT)
+        {
+            const uint32_t off = d < eng->f64_count ? wf_pp_lit_spelled_at(eng, eng->f64_src, d) : UINT32_MAX;
+            ok = off == 0u || wf_pp_src_off_lasts(eng, off);
+            nf64 += 1u;
+        }
+        else if (k == WF_TOK_STR || k == WF_TOK_SPELL || k == WF_TOK_STRAY)
+        {
+            ok = wf_pp_src_off_lasts(eng, d);
+        }
+        else
+        {
+            ok = k != WF_TOK_PP_NUMBER;
+        }
+    }
+    *out_ni64 = ni64;
+    *out_nf64 = nf64;
+    return ok && ni64 <= 255u && nf64 <= 255u;
+}
+
 BUSTER_WF_COLD
 static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen, uint64_t dh)
 {
@@ -19830,25 +19911,8 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                     if (space_ok && wf_pp_save_plan_deps_cold(eng, mid, dep_ids, ndep, false, bt->set_dep_bits != 0u))
                     {
                         const uint32_t i64_base = eng->i64_count;
-                        for (uint32_t i = 0u; i < ni64; i += 1u)
-                        {
-                            const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
-                            const uint32_t dst = eng->i64_count++;
-                            eng->i64_pool[dst] = lit.val;
-                            eng->i64_type[dst] = lit.ty;
-                            eng->i64_is_ll[dst] = lit.is_ll;
-                            eng->i64_src[dst] = 0u;
-                        }
                         const uint32_t f64_base = eng->f64_count;
-                        for (uint32_t i = 0u; i < nf64; i += 1u)
-                        {
-                            const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
-                            const uint32_t dst = eng->f64_count++;
-                            eng->f64_pool[dst] = flt.bits;
-                            eng->f64_kind[dst] = flt.kind;
-                            eng->f64_ld_hi[dst] = flt.ld_hi;
-                            eng->f64_src[dst] = 0u;
-                        }
+                        wf_pp_batch_tmpl_lits_cold(eng, pool, bt);
                         uint32_t lit_off = 0u;
                         if (lit_len > 0u)
                         {
@@ -20024,44 +20088,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
             uint32_t nf64 = 0u;
             if (ok && lit_len > 0u)
             {
-                const uint8_t* const ks = eng->pp_tok_kind + src_lit_off;
-                const uint32_t* const ds = eng->pp_tok_data + src_lit_off;
-                for (uint32_t i = 0u; i < lit_len; i += 1u)
-                {
-                    const uint8_t k = ks[i];
-                    if (k == WF_TOK_PP_NUMBER)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    else if (k == WF_TOK_STR || k == WF_TOK_SPELL)
-                    {
-                        const uint32_t d = ds[i];
-                        if (d < BUSTER_WF_VFS_ARENA_BASE || d >= BUSTER_WF_VFS_ARENA_BASE + eng->vfs_used)
-                        {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    else if (k == WF_TOK_INT64)
-                    {
-                        if (ds[i] >= eng->i64_count || ni64 >= 255u)
-                        {
-                            ok = false;
-                            break;
-                        }
-                        ni64 += 1u;
-                    }
-                    else if (k == WF_TOK_FLOAT)
-                    {
-                        if (ds[i] >= eng->f64_count || nf64 >= 255u)
-                        {
-                            ok = false;
-                            break;
-                        }
-                        nf64 += 1u;
-                    }
-                }
+                ok = wf_pp_batch_toks_last_cold(eng, src_lit_off, lit_len, &ni64, &nf64);
                 if (ok && (pool->tmpl_i64_used + ni64 > BUSTER_WF_HR_MAX_TMPL_I64S ||
                            pool->tmpl_f64_used + nf64 > BUSTER_WF_HR_MAX_TMPL_F64S))
                 {
@@ -20121,6 +20148,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                                 uint32_t d = sd[i];
                                 if (k == WF_TOK_INT64)
                                 {
+                                    pool->tmpl_i64_src[dst_i64 + wi64] = wf_pp_lit_spelled_at(eng, eng->i64_src, d);
                                     pool->tmpl_i64s[dst_i64 + wi64] = (WfHdrI64Lit){
                                         .val = eng->i64_pool[d],
                                         .ty = eng->i64_type[d],
@@ -20130,6 +20158,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                                 }
                                 else if (k == WF_TOK_FLOAT)
                                 {
+                                    pool->tmpl_f64_src[dst_f64 + wf64] = wf_pp_lit_spelled_at(eng, eng->f64_src, d);
                                     pool->tmpl_f64s[dst_f64 + wf64] = (WfHdrF64Lit){
                                         .bits = eng->f64_pool[d],
                                         .kind = eng->f64_kind[d],
@@ -20291,23 +20320,8 @@ static bool wf_pp_batch_va_lookup_cold(
                             if (pdep_slot != UINT32_MAX)
                             {
                                 const uint32_t i64_base = eng->i64_count;
-                                for (uint32_t i = 0u; i < ni64; i += 1u)
-                                {
-                                    const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
-                                    const uint32_t dst = eng->i64_count++;
-                                    eng->i64_pool[dst] = lit.val;
-                                    eng->i64_type[dst] = lit.ty;
-                                    eng->i64_is_ll[dst] = lit.is_ll;
-                                }
                                 const uint32_t f64_base = eng->f64_count;
-                                for (uint32_t i = 0u; i < nf64; i += 1u)
-                                {
-                                    const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
-                                    const uint32_t dst = eng->f64_count++;
-                                    eng->f64_pool[dst] = flt.bits;
-                                    eng->f64_kind[dst] = flt.kind;
-                                    eng->f64_ld_hi[dst] = flt.ld_hi;
-                                }
+                                wf_pp_batch_tmpl_lits_cold(eng, pool, bt);
                                 uint32_t lit_off = 0u;
                                 if (lit_len > 0u)
                                 {
@@ -20413,44 +20427,7 @@ static void wf_pp_batch_va_store_cold(
         uint32_t nf64 = 0u;
         if (ok && lit_len > 0u)
         {
-            const uint8_t* const ks = eng->pp_tok_kind + src_lit_off;
-            const uint32_t* const ds = eng->pp_tok_data + src_lit_off;
-            for (uint32_t i = 0u; i < lit_len; i += 1u)
-            {
-                const uint8_t k = ks[i];
-                if (k == WF_TOK_PP_NUMBER)
-                {
-                    ok = false;
-                    break;
-                }
-                else if (k == WF_TOK_STR || k == WF_TOK_SPELL)
-                {
-                    const uint32_t d = ds[i];
-                    if (d < BUSTER_WF_VFS_ARENA_BASE || d >= BUSTER_WF_VFS_ARENA_BASE + eng->vfs_used)
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-                else if (k == WF_TOK_INT64)
-                {
-                    if (ds[i] >= eng->i64_count || ni64 >= 255u)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    ni64 += 1u;
-                }
-                else if (k == WF_TOK_FLOAT)
-                {
-                    if (ds[i] >= eng->f64_count || nf64 >= 255u)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    nf64 += 1u;
-                }
-            }
+            ok = wf_pp_batch_toks_last_cold(eng, src_lit_off, lit_len, &ni64, &nf64);
             if (ok && (pool->tmpl_i64_used + ni64 > BUSTER_WF_HR_MAX_TMPL_I64S ||
                        pool->tmpl_f64_used + nf64 > BUSTER_WF_HR_MAX_TMPL_F64S))
             {
@@ -20510,6 +20487,7 @@ static void wf_pp_batch_va_store_cold(
                             uint32_t d = sd[i];
                             if (k == WF_TOK_INT64)
                             {
+                                pool->tmpl_i64_src[dst_i64 + wi64] = wf_pp_lit_spelled_at(eng, eng->i64_src, d);
                                 pool->tmpl_i64s[dst_i64 + wi64] = (WfHdrI64Lit){
                                     .val = eng->i64_pool[d],
                                     .ty = eng->i64_type[d],
@@ -20519,6 +20497,7 @@ static void wf_pp_batch_va_store_cold(
                             }
                             else if (k == WF_TOK_FLOAT)
                             {
+                                pool->tmpl_f64_src[dst_f64 + wf64] = wf_pp_lit_spelled_at(eng, eng->f64_src, d);
                                 pool->tmpl_f64s[dst_f64 + wf64] = (WfHdrF64Lit){
                                     .bits = eng->f64_pool[d],
                                     .kind = eng->f64_kind[d],
@@ -20601,6 +20580,8 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen)
 {
+    const uint32_t saved_src_used = eng->src_arena_used;
+    const bool saved_has_line = eng->pp_has_line_macros;
     wf_pp_sync_mac_fast_cache(eng, mid, mac);
     const bool is_func = (mac->mac_kind == WF_MAC_FUNC);
     const bool batch_cache_elig = eng->batch_ident_persist && eng->hdr_pool != NULL;
@@ -21079,6 +21060,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     if (use_batch_cache && !cache_hit && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u)
     {
         wf_pp_batch_tmpl_store_cold(eng, mid, mac, def_hash);
+    }
+    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
+    {
+        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
     }
 }
 
@@ -23243,6 +23228,8 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 spec_dh = UINT64_C(1);
                             }
                             const bool use_batch = (spec_dh != 0u);
+                            const uint32_t saved_src_used = eng->src_arena_used;
+                            const bool saved_has_line = eng->pp_has_line_macros;
                             bool cache_hit = false;
                             if (use_batch && wf_pp_batch_va_lookup_cold(eng, mac->ident_id, spec_dh, &tmpl_idx, &cf_flags, &pdep_slot))
                             {
@@ -23266,6 +23253,10 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 {
                                     wf_pp_batch_va_store_cold(eng, mac, spec_dh, tmpl_idx, cf_flags, pdep_slot);
                                 }
+                            }
+                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
+                            {
+                                wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
                             }
                             memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
                             dir.tmpl_idx[k] = tmpl_idx;

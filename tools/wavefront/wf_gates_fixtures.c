@@ -1752,6 +1752,8 @@ struct WfFxBatch
     // Also as a batch without the pool, and as one in reverse order.
     bool no_pool;
     bool reverse;
+    // Again by buster-wf.
+    bool both_drivers;
     // The pooled batch must restore a preamble at least once.
     bool restores;
     // -MD: the depfiles of the pooled batches must be the same as alone too.
@@ -1949,6 +1951,21 @@ static const WfFxBatch wf_fx_batches[] = {
         .object_text = "1.2500L",
         .unit_count = 4u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
+    // `#` and `##` in a batch spell a preamble's constants as alone (#6326). Two preambles in turn: spell.h is replayed, and
+    // packed.h's captured state holds bodies and plans. The units' own texts differ in length, so one that lands on text that
+    // a kept plan names shows.
+    {
+        .name = "spell",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .restores = true,
+        .stats = { "captured=2 ", "sticky=2 " },
+        .object_text = "|10000000000UL|30000000000",
+        .flags = { "-DCLI=30000000000" },
+        .unit_count = 9u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
     },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
@@ -2218,7 +2235,8 @@ static void wf_fx_preamble_bucket(WfFx* fx)
     wf_fx_out(fx, path, "bkt/sub_b/h1.h");
     ok = ok && wf_write_text(path, "#ifndef BKT_H1_B\n#define BKT_H1_B\nstruct BktB { int a; int b; };\nextern int bkt_ext_b(struct BktB x);\n#define BKT_H1_V 202\n#endif\n");
     wf_fx_out(fx, path, "bkt/inc/h2.h");
-    ok = ok && wf_write_text(path, "#ifndef BKT_H2\n#define BKT_H2\nstruct BktC { int a; int b; };\nextern int bkt_ext_c(struct BktC x);\n#define BKT_H2_V 303\n#endif\n");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H2\n#define BKT_H2\nstruct BktC { int a; int b; };\nextern int bkt_ext_c(struct BktC x);\n#define BKT_H2_V 303\n"
+                                   "#define BKT_S1(x) #x\n#define BKT_S(x) BKT_S1(x)\n#define BKT_BIG 10000000000\n#define BKT_TEXT BKT_S(text BKT_BIG)\n#endif\n");
     wf_fx_out(fx, path, "bkt/inc/h3.h");
     ok = ok && wf_write_text(path, "#ifndef BKT_H3\n#define BKT_H3\nstruct BktD { int a; int b; };\nextern int bkt_ext_d(struct BktD x);\n#ifdef BKT_TEST_FEAT\n#define BKT_H3_V 404\n#else\n#define BKT_H3_V 4\n#endif\n#endif\n");
 
@@ -2248,7 +2266,8 @@ static void wf_fx_preamble_bucket(WfFx* fx)
         else
         {
             wf_fx_out(fx, src[i], "bkt/%s/u%03u.c", ((i >> 2) & 1u) == 0u ? "sub_a" : "sub_b", i);
-            snprintf(text, sizeof(text), "#include <h2.h>\nint bkt_fn_%u(int x) { struct BktC s = { x, BKT_H2_V + %u }; return bkt_ext_c(s); }\n", i, i);
+            snprintf(text, sizeof(text), "#include <h2.h>\nint bkt_fn_%u(int x) { struct BktC s = { x, BKT_H2_V + %u }; return bkt_ext_c(s); }\n"
+                     "const char *const bkt_own_%u = BKT_S(unit %u);\nconst char bkt_text_%u[] = BKT_TEXT BKT_S(BKT_BIG);\n", i, i, i, i, i);
         }
         ok = wf_write_text(src[i], text);
     }
@@ -2555,6 +2574,13 @@ static void wf_fx_preamble(WfFx* fx)
         for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_batches); i += 1u)
         {
             wf_fx_batch(fx, &wf_fx_batches[i]);
+            if (wf_fx_batches[i].both_drivers)
+            {
+                WfFx other = *fx;
+                snprintf(other.cc, sizeof(other.cc), "%s", fx->extra);
+                wf_fx_batch(&other, &wf_fx_batches[i]);
+                fx->bad = other.bad;
+            }
         }
         wf_fx_preamble_trivial(fx);
         wf_fx_preamble_breaker(fx);
