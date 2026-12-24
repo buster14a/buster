@@ -1181,6 +1181,18 @@ static bool test_verifier_negative_suite(void)
     ok = wf_test_expect_verify_err("x86_volatile_with_an_operand",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un.volatile bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_FLAGS) && ok;
+    ok = wf_test_expect_verify_err("x86_sqrt_of_an_integer",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un sqrt %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_bswap_of_a_double",
+        "fn @f(f64) -> f64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:f64 = param 0\n  %1:f64 = x86.un bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_cvt_of_the_other_size",
+        "fn @f(f64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:f64 = param 0\n  %1:i64 = x86.un cvtss2si %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_pause_with_a_value",
+        "fn @f() -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = x86.nul pause\n  ret %0\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     ok = wf_test_expect_verify_err("x86_thread_pointer_operand",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fs0 %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
@@ -4067,6 +4079,8 @@ static bool test_wide_instructions(bool sha)
         { "wide_undefined_mask", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vmovdqu8 %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
         { "wide_undefined_address", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %1, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
         // System calls (#6094): an argument without a value, one that has it, and calls that the interpreter doesn't make.
+        { "wide_hlt", "  inline_asm hlt\n", "8", WF_INTERP_ERR_ABORT },
+        { "wide_pause", "  inline_asm pause\n", "8", 0u },
         { "wide_syscall_undefined", "  %20:i64 = iconst 56\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8",
           WF_INTERP_ERR_UNDEF_USE },
         { "wide_syscall_defined", "  %20:i64 = iconst 48\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8", 0u },

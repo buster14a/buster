@@ -855,7 +855,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                     in = wf_fin_put(f, insns[imm], w, dst, s0);
                     in->vvvv = imm == WF_X86_BZHI ? s1 : in->vvvv;
                 }
-                else if (imm == WF_X86_FS0)
+                else if (imm > WF_X86_LAST_SYS)
                 {
                     wf_fin_put_call(f, f->helper_sym + WF_FIN_X86);
                 }

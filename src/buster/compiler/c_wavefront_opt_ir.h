@@ -232,7 +232,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(CALL, "call", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(CALL_IND, "call.ind", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(SYSCALL, "syscall", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
-    BUSTER_WF_IR_OP(INLINE_ASM, "inline_asm", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(INLINE_ASM, "inline_asm", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VA_START, "va_start", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VA_ARG, "va_arg", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VA_COPY, "va_copy", 2u, WF_IR_RT_VOID, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
@@ -244,7 +244,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(RET, "ret", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_TERMINATOR | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_USE0_EXTRA) \
     BUSTER_WF_IR_OP(UNREACHABLE, "unreachable", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_TERMINATOR | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(SSA_READ, "ssa.read", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_NONE) \
-    BUSTER_WF_IR_OP(X86_UN, "x86.un", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(X86_UN, "x86.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(X86_BIN, "x86.bin", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
@@ -298,7 +298,12 @@ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_
     X(PREFETCHT1, "prefetcht1") \
     X(PREFETCHT0, "prefetcht0") \
     X(KEEP, "keep") /* no instruction: a statement whose template is empty has op0, and may use the memory it leads to */ \
-    X(FS0, "fs0") /* the 8 bytes at %fs:0, where a thread has its own pointer */
+    X(FS0, "fs0") /* the 8 bytes at %fs:0, where a thread has its own pointer */ \
+    X(PAUSE, "pause") /* these two have no operand and no value, and are inline_asm's */ \
+    X(HLT, "hlt") /* ends a program */ \
+    X(SQRT, "sqrt") /* sqrtss or sqrtsd, of a float or a double, whose type the result has */ \
+    X(CVTSS2SI, "cvtss2si") /* a float as an i64, and the next one a double, rounded as the processor's mode says */ \
+    X(CVTSD2SI, "cvtsd2si")
 
 enum WfOptX86
 {
@@ -309,7 +314,9 @@ enum WfOptX86
     WF_X86_LAST_UN = WF_X86_BSWAP,
     WF_X86_LAST_BIN = WF_X86_BZHI,
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
-    WF_X86_LAST_SYS = WF_X86_KEEP,       // and to this x86.sys has them. The rest are x86.nul's, which have no operand
+    WF_X86_LAST_SYS = WF_X86_KEEP,       // and to this x86.sys has them
+    WF_X86_LAST_NUL = WF_X86_FS0,        // x86.nul's
+    WF_X86_LAST_ASM = WF_X86_HLT,        // inline_asm's, whose low aux word is 0 for the empty template. The rest are x86.un's
 };
 
 // The operations of the rows on vectors and masks, vec.un and so on (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's

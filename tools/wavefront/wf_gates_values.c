@@ -231,6 +231,7 @@ struct WfVlUnit
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
 // syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
+// asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -463,6 +464,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },

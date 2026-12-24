@@ -502,6 +502,13 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
                 }
                 break;
+            case WF_IR_OP_INLINE_ASM:
+                if (aux->imm_u64 != 0u)
+                {
+                    wf_ir_out_str(ob, " ", 1u);
+                    wf_ir_out_cstr(ob, aux->imm_u64 < WF_X86_COUNT ? wf_ir_x86_names[aux->imm_u64] : "badinsn");
+                }
+                break;
             case WF_IR_OP_X86_NUL:
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_cstr(ob, wf_ir_aux_lo(aux->imm_u64) < WF_X86_COUNT ? wf_ir_x86_names[wf_ir_aux_lo(aux->imm_u64)] : "badinsn");
@@ -2408,6 +2415,11 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     aux->alias_id = (uint32_t)aid;
                     break;
                 }
+                case WF_IR_OP_INLINE_ASM:
+                    aux->imm_u64 = wf_ir_consume_kw(lx, wf_ir_x86_names[WF_X86_PAUSE]) ? (uint64_t)WF_X86_PAUSE
+                                   : wf_ir_consume_kw(lx, wf_ir_x86_names[WF_X86_HLT])  ? (uint64_t)WF_X86_HLT
+                                                                                        : 0u;
+                    break;
                 case WF_IR_OP_X86_UN:
                 case WF_IR_OP_X86_BIN:
                 case WF_IR_OP_X86_SYS:
