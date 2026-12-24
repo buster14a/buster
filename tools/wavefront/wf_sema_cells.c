@@ -43,6 +43,7 @@ struct SemaMatrix
     uint32_t place_count;
     bool crossed; // a cell is a pair of rows in a place
     bool runs;
+    const char* rest; // the file beside EXPECTED that holds the rest of each program, and that clang compiles, or NULL
 };
 
 // A function around a constant v, whose value a static local carries out. Its address leaves too, so that no optimizer
@@ -1376,9 +1377,118 @@ static const SemaPlace sema_evaluates_places[] = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// convert and into: C's conversions at run time (#6089). A cell is a program that converts a form of expression in a place,
+// from every source to every destination. The expression is E(s), with the source's name for `s`, and the place is
+// F(s, d), with the destination's for `d`; tests/wavefront/sema/convert.h has the names, and convert.c the operands'
+// values and the rest of the program. `convert` has every form in the places where most conversions stand, and `into`
+// the forms that are plain objects in the others.
+
+#define BUSTER_SEMA_CONVERT_HEAD "#include \"convert.h\"\n#define E(s) %R{}\n%1\n"
+#define BUSTER_SEMA_CONVERSION(destinations, body, rule)                                                                                                       \
+    "#define DESTINATIONS " destinations "\n#define F(s, d) static void s##_##d(void) { " body " }\nUNIT(" rule ")\n"
+
+#define BUSTER_SEMA_SCALARS(e, values) { e, "#define SOURCES TYPES\n#define VALUES " values, NULL, NULL }
+#define BUSTER_SEMA_INTEGERS(e, values) { e, "#define SOURCES INTEGERS\n#define VALUES " values, NULL, NULL }
+#define BUSTER_SEMA_FIELDS(e, values) { e, "#define SOURCES FIELDS\n#define VALUES " values, NULL, NULL }
+
+static const SemaRow sema_convert_rows[] = {
+    BUSTER_SEMA_SCALARS("g_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("*p_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("ga_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("+g_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("-g_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("-ga_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("!g_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("g_##s + t_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("g_##s * t_##s", "PRODUCTS"),
+    BUSTER_SEMA_SCALARS("g_##s < h_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("one ? g_##s : h_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("(one, g_##s)", "ALL"),
+    BUSTER_SEMA_SCALARS("t_##s = g_##s", "ALL"),
+    BUSTER_SEMA_SCALARS("t_##s += g_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("t_##s++", "SUMS"),
+    BUSTER_SEMA_SCALARS("++t_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("--t_##s", "SUMS"),
+    BUSTER_SEMA_SCALARS("ta_##s += 1", "SUMS"),
+    BUSTER_SEMA_SCALARS("give_##s()", "ALL"),
+    BUSTER_SEMA_SCALARS("(s##_t)g_i", "ALL"),
+    BUSTER_SEMA_SCALARS("(s##_t)g_d", "TRUNCATES"),
+    BUSTER_SEMA_INTEGERS("~g_##s", "ALL"),
+    BUSTER_SEMA_INTEGERS("g_##s << 1", "DOUBLES"),
+    BUSTER_SEMA_INTEGERS("g_##s >> 1", "ALL"),
+    BUSTER_SEMA_INTEGERS("g_##s & t_##s", "ALL"),
+    BUSTER_SEMA_INTEGERS("t_##s |= g_##s", "ALL"),
+    BUSTER_SEMA_FIELDS("gb.s", "ALL"),
+    BUSTER_SEMA_FIELDS("-gb.s", "ALL"),
+    BUSTER_SEMA_FIELDS("~gb.s", "ALL"),
+    BUSTER_SEMA_FIELDS("gb.s << 1", "DOUBLES"),
+    BUSTER_SEMA_FIELDS("one ? gb.s : tb.s", "ALL"),
+    BUSTER_SEMA_FIELDS("(one, gb.s)", "ALL"),
+    BUSTER_SEMA_FIELDS("tb.s = g_i", "ALL"),
+    BUSTER_SEMA_FIELDS("tb.s += 1", "ALL"),
+    BUSTER_SEMA_FIELDS("tb.s++", "ALL"),
+    BUSTER_SEMA_FIELDS("++tb.s", "ALL"),
+};
+
+static const SemaPlace sema_convert_places[] = {
+    { "initializer", BUSTER_SEMA_CONVERSION("EACH", "d##_t v = E(s); O(&v, d##_z);", "CONVERTS") },
+    { "cast", BUSTER_SEMA_CONVERSION("EACH", "long double v = (d##_t)(E(s)); O(&v, 10);", "CONVERTS") },
+    { "argument", BUSTER_SEMA_CONVERSION("EACH", "take_##d(E(s));", "CONVERTS") },
+    { "returned", "#define DESTINATIONS EACH\n#define F(s, d) static d##_t s##_##d##_f(void) { return E(s); } static void s##_##d(void) { returned_##d(s##_##d##_f); }\nUNIT(CONVERTS)\n" },
+    { "used", BUSTER_SEMA_CONVERSION("EACH_USE", "USE_##d(E(s))", "ANY") },
+};
+
+#define BUSTER_SEMA_INTO(sources, values, destinations, body, rule)                                                                                            \
+    "#define SOURCES " sources "\n#define VALUES " values "\n" BUSTER_SEMA_CONVERSION(destinations, body, rule)
+#define BUSTER_SEMA_ASSIGNS(sources, values, destinations, operator, rule)                                                                                     \
+    { operator, BUSTER_SEMA_INTO(sources, values, destinations, "d##_t v = h_##d; v " operator " E(s); O(&v, d##_z);", rule) }
+#define BUSTER_SEMA_OPERATES(values, operator) { operator, BUSTER_SEMA_INTO("SCALARS", values, "EACH", "long double v = E(s) " operator " h_##d; O(&v, 10);", "OPERATES") }
+
+static const SemaRow sema_into_rows[] = {
+    { "g_##s", "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS", NULL, NULL },
+    { "*p_##s", "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS", NULL, NULL },
+    { "gb.s", "#define SCALARS FIELDS\n#define WHOLE FIELDS\n#define NARROW FIELDS", NULL, NULL },
+};
+
+static const SemaPlace sema_into_places[] = {
+    { "assigned", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "d##_t v; v = E(s); O(&v, d##_z);", "CONVERTS") },
+    { "stored", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "*q_##d = E(s); O(q_##d, d##_z);", "CONVERTS") },
+    { "by-pointer", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "by_pointer_##d(E(s));", "CONVERTS") },
+    { "on-stack", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "on_stack_##d(1, 2, 3, 4, 5, 6, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, E(s), 9);", "CONVERTS") },
+    { "member", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "struct { char c; d##_t m; } v = { 1, E(s) }, w; w.m = E(s); O(&v.m, d##_z); O(&w.m, d##_z);", "CONVERTS") },
+    { "element", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "d##_t v[2] = { 0, E(s) }, w[2]; w[one] = E(s); O(&v[1], d##_z); O(&w[1], d##_z);", "CONVERTS") },
+    { "literal", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "O(&(d##_t){ E(s) }, d##_z);", "CONVERTS") },
+    { "atomic", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "_Atomic d##_t a = E(s), b; b = E(s); d##_t v = a, w = b; O(&v, d##_z); O(&w, d##_z);", "CONVERTS") },
+    { "first-arm", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "long double v = one ? E(s) : h_##d; O(&v, 10);", "OPERATES") },
+    { "second-arm", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "long double v = !one ? h_##d : E(s); O(&v, 10);", "OPERATES") },
+    BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "+=", "ADDS"),
+    BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "-=", "SUBTRACTS"),
+    BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "*=", "MULTIPLIES"),
+    BUSTER_SEMA_ASSIGNS("SCALARS", "ALL", "EACH", "/=", "DIVIDES"),
+    { "%=", BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", "d##_t v = h_##d; v %%= E(s); O(&v, d##_z);", "REMAINDERS") },
+    BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", "&=", "ANY"),
+    BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", "|=", "ANY"),
+    BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", "^=", "ANY"),
+    BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", "<<=", "SHIFTS"),
+    BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", ">>=", "SHIFTS"),
+    // Both drivers refuse an operand of more than 64 bits here, on purpose.
+    { "atomic +=", BUSTER_SEMA_INTO("NARROW", "SUMS", "EACH", "_Atomic d##_t a = h_##d; a += E(s); d##_t v = a; O(&v, d##_z);", "ADDS_ATOMICALLY") },
+    BUSTER_SEMA_OPERATES("SUMS", "+"),
+    BUSTER_SEMA_OPERATES("SUMS", "-"),
+    BUSTER_SEMA_OPERATES("SUMS", "*"),
+    BUSTER_SEMA_OPERATES("ALL", "<"),
+    BUSTER_SEMA_OPERATES("ALL", "=="),
+    { "field", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_FIELD", "struct Fields v = gb; v.d = E(s); long double w = v.d; O(&w, 10);", "CONVERTS") },
+    { "field-initializer", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_FIELD", "struct { unsigned long a : 7; d##_t f : d##_w; } v = { 1, E(s) }; long double w = v.f; O(&w, 10);", "CONVERTS") },
+    { "builtin", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_BUILTIN", "long v = __builtin_##d(E(s)); O(&v, 8);", "CALLS_BUILTIN") },
+    { "integer", BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER_USE", "USE_##d(E(s))", "USES_INTEGER") },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
 
 #define BUSTER_SEMA_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
-#define BUSTER_SEMA_MATRIX(name, head, rows, places, crossed, runs) { name, head, rows, places, BUSTER_SEMA_COUNT(rows), BUSTER_SEMA_COUNT(places), crossed, runs }
+#define BUSTER_SEMA_MATRIX(name, head, rows, places, crossed, runs) { name, head, rows, places, BUSTER_SEMA_COUNT(rows), BUSTER_SEMA_COUNT(places), crossed, runs, NULL }
+#define BUSTER_SEMA_PROGRAMS(name, head, rows, places, rest) { name, head, rows, places, BUSTER_SEMA_COUNT(rows), BUSTER_SEMA_COUNT(places), false, true, rest }
 
 static const SemaMatrix sema_matrices[] = {
     BUSTER_SEMA_MATRIX("decl", BUSTER_SEMA_DECL_HEAD, sema_declarators, sema_decl_places, false, false),
@@ -1400,4 +1510,6 @@ static const SemaMatrix sema_matrices[] = {
     BUSTER_SEMA_MATRIX("run", BUSTER_SEMA_RUN_HEAD, sema_run_rows, sema_run_places, false, true),
     BUSTER_SEMA_MATRIX("steps", BUSTER_SEMA_STEP_HEAD, sema_step_rows, sema_step_places, false, true),
     BUSTER_SEMA_MATRIX("evaluates", BUSTER_SEMA_EVALUATES_HEAD, sema_evaluates_rows, sema_evaluates_places, false, true),
+    BUSTER_SEMA_PROGRAMS("convert", BUSTER_SEMA_CONVERT_HEAD, sema_convert_rows, sema_convert_places, "convert.c"),
+    BUSTER_SEMA_PROGRAMS("into", BUSTER_SEMA_CONVERT_HEAD, sema_into_rows, sema_into_places, "convert.c"),
 };
