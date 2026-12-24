@@ -17430,6 +17430,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         uint32_t pd = 0u;
         uint32_t bd = 0u;
         uint32_t cd = 0u;
+        uint32_t td = 0u; // the open `?`s: what stands before the `:` of one is an expression of its own (C17 6.5.15)
         for (uint32_t q = cur_s; q < cur_e; q += 1u)
         {
             const uint8_t k = kinds[q];
@@ -17476,6 +17477,12 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             {
                 continue;
             }
+            if (td != 0u)
+            {
+                td = k == WF_TOK_QUESTION ? td + 1u : k == WF_TOK_COLON ? td - 1u : td;
+                continue;
+            }
+            td = k == WF_TOK_QUESTION ? 1u : 0u;
             if (q == cur_s)
             {
                 continue;
