@@ -1683,6 +1683,65 @@ static void wf_dr_directory_headers(WfFx* fx)
     }
 }
 
+// A `-include` file that is not found or cannot be opened fails the unit, alone, after a good one and in a batch, and one
+// that is in the working directory or an include directory is read, not one beside the unit (#6303).
+static void wf_dr_forced_includes(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "fi.h", "#define FI_VAL 40\n" },
+        { "fi2.h", "#define FI_MORE 2\n" },
+        { "fi_inc/fi3.h", "#define FI_DIR 1\n" },
+        { "fi/fi.h", "#define FI_VAL 9\n" },
+        { "fi/beside.h", "#define FI_VAL 9\n" },
+        { "fi/a.c", "int get(void) { return FI_VAL; }\n" },
+        { "fi/b.c", "int other(void) { return FI_VAL; }\n" },
+        { "fi/two.c", "int get(void) { return FI_VAL + FI_MORE + FI_DIR; }\n" },
+    };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_same_value(fx, "-include fi.h fi/a.c", "40");
+    wf_dr_same_value(fx, "-Ifi_inc -include fi.h -include fi2.h -include fi3.h fi/two.c", "43");
+    // A socket passes access() and fails open().
+    const bool made = mknod(wf_dr_at(fx, "fi_socket"), S_IFSOCK | 0600, 0) == 0;
+    if (!made)
+    {
+        wf_fx_fail(fx, "cannot make the socket fi_socket");
+    }
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[p], "", "-c -include nope.h fi/a.c -o run/v.o");
+        wf_dr_refuse(fx, "'beside.h' file not found", programs[p], "", "-c -include beside.h fi/a.c -o run/v.o");
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[p], "", "-c -include fi.h -include nope.h fi/a.c -o run/v.o");
+        wf_dr_need_absent(fx, "a missing -include file", "run/v.o");
+    }
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_refuse(fx, "fi_socket' could not be opened", programs[d], "", "-c -include %s fi/a.c -o run/v.o", wf_dr_at(fx, "fi_socket"));
+        wf_dr_fresh(fx, "fi_out");
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[d], "fi_out", "-c -include nope.h ../fi/a.c ../fi/b.c");
+        wf_dr_need_absent(fx, "a missing -include file in a batch", "fi_out/a.o");
+        wf_dr_need_absent(fx, "a missing -include file in a batch", "fi_out/b.o");
+    }
+}
+
+// A message about an unexpected token leaves the line out where a macro, a header or a directive comes before the token
+// (#6190); the lines it does name are in the errors suite.
+static void wf_dr_no_token_line(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "tl.h", "int h;\n\n\n" },
+        { "tl/macro.c", "#define N 3\nint a;\nint N;\n" },
+        { "tl/directive.c", "int a;\n#define Q\nint 3;\n" },
+        { "tl/header.c", "#include \"../tl.h\"\nint 3;\n" },
+    };
+    static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
+    {
+        wf_dr_refuse(fx, ".c): unexpected '3' after 'int'", fx->cc, "", "-c %s -o run/v.o", units[u]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 10. driver: batch manifests (#5307)
 // ---------------------------------------------------------------------------
@@ -2059,6 +2118,8 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
         wf_dr_directory_headers(fx);
+        wf_dr_forced_includes(fx);
+        wf_dr_no_token_line(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);
