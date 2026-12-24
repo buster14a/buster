@@ -18203,6 +18203,40 @@ static void wf_pp_merge_plan_deps(
     }
 }
 
+// The token at pos begins what replaced one with flags `from` in a plan: it has white space before it where that one had it,
+// which `#` spells (C17 6.10.3.2p2).
+static inline void wf_flat_lead_space(WfFlatSoA* flat, uint32_t pos, uint8_t from)
+{
+    flat->flags[pos] = (uint8_t)((flat->flags[pos] & ~BUSTER_WF_PP_SPACE) | (from & BUSTER_WF_PP_SPACE));
+}
+
+// Adds the names among tokens [lo, hi) of cur, a nested call's arguments, to a plan's dependencies: `#`, `##` or a parameter
+// that the callee doesn't use takes them out of the plan, which must still end when one of them is defined.
+BUSTER_WF_COLD
+static void wf_pp_pdep_add_args_cold(
+    const WfFlatSoA* cur, uint32_t lo, uint32_t hi, uint32_t self_id,
+    uint32_t* pdeps, uint32_t* io_npdeps, uint64_t pdep_bloom[4], bool* io_pdep_ovf, uint32_t pdep_cache[64])
+{
+    const __m512i vident = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i vkw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
+    const __m512i vkwr = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
+#pragma clang loop unroll(disable)
+    for (uint32_t k = lo; k < hi; k += 64u)
+    {
+        const uint32_t rem = hi - k;
+        const uint64_t lim = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+        const __m512i vk = _mm512_loadu_si512((const void*)(cur->kind + k));
+        uint64_t names = ((uint64_t)_mm512_cmpeq_epi8_mask(vk, vident) |
+                          (uint64_t)_mm512_cmple_epu8_mask(_mm512_sub_epi8(vk, vkw0), vkwr)) & lim;
+        while (names != 0u)
+        {
+            const uint32_t pos = k + (uint32_t)__builtin_ctzll(names);
+            names &= names - 1u;
+            wf_pp_pdep_add_cached(pdeps, io_npdeps, pdep_bloom, io_pdep_ovf, pdep_cache, self_id, cur->data[pos]);
+        }
+    }
+}
+
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
     WfEngine* eng, WfMacro* sm_mut, uint32_t smid, uint32_t sid, uint32_t self_id, uint32_t mac_gen,
@@ -18319,6 +18353,7 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
                                     break;
                                 }
                                 wf_flat_copy_slice_or_hs(nxt, wn, cur, as, alen, nhs);
+                                wf_flat_lead_space(nxt, wn, sbfl);
                                 wn += alen;
                             }
                         }
@@ -18942,6 +18977,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     used_param_in_nested_call = true;
                 }
                 const uint32_t nhs = t_hs | (1u << slot);
+                const uint32_t sub_start = wn;
+                wf_pp_pdep_add_args_cold(cur, i + 2u, ai, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
 
                 // Symbolic template composition (#5270): splice an already-compiled callee template (cm=4/5/7)
                 // directly instead of re-expanding its raw nested token tree across multiple passes.
@@ -18961,6 +18998,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 }
                 if (composed)
                 {
+                    if (wn > sub_start)
+                    {
+                        wf_flat_lead_space(nxt, sub_start, cur->flags[i]);
+                    }
                     literal = ai + 1u;
                     mw = literal >> 6;
                     mbits = (mw < nwords) ? (mac_mask[mw] & (~UINT64_C(0) << (literal & 63u))) : UINT64_C(0);
@@ -18968,7 +19009,6 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     continue;
                 }
 
-                const uint32_t sub_start = wn;
                 uint32_t lit_s = 0u;
 #pragma clang loop unroll(disable)
                 for (uint32_t ch = 0u; ch < sbn && ok; ch += 64u)
@@ -19074,6 +19114,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                                 used_param_in_nested_call = true;
                             }
                             wf_flat_copy_slice_or_hs(nxt, wn, cur, as, alen, nhs);
+                            wf_flat_lead_space(nxt, wn, sbfl);
                             wn += alen;
                         }
                     }
@@ -19105,6 +19146,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         break;
                     }
                     wn = sub_start + sub_wn;
+                }
+                if (wn > sub_start)
+                {
+                    wf_flat_lead_space(nxt, sub_start, cur->flags[i]);
                 }
                 literal = ai + 1u;
                 mw = literal >> 6;
@@ -19202,6 +19247,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         const uint32_t nhs = t_hs | (1u << slot);
                         const uint32_t sn = (uint32_t)sm_mut->cached_need;
                         wf_flat_copy_pp_lit(nxt, wn, eng, sm_mut->param_start, sn, BUSTER_WF_PP_SPACE, nhs);
+                        if (sn != 0u)
+                        {
+                            wf_flat_lead_space(nxt, wn, cur->flags[i]);
+                        }
                         wn += sn;
                         wf_pp_merge_plan_deps(eng, smid, sid, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
                         literal = i + 1u;
@@ -19262,6 +19311,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         break;
                     }
                     wn = sub_start + sub_wn;
+                }
+                if (wn > sub_start)
+                {
+                    wf_flat_lead_space(nxt, sub_start, cur->flags[i]);
                 }
                 literal = i + 1u;
                 changed = true;
