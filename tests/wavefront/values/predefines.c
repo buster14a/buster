@@ -43,6 +43,11 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
     !defined(__GCC_CONSTRUCTIVE_SIZE) || !defined(__GCC_DESTRUCTIVE_SIZE)
 #error missing target or compiler predefines
 #endif
+#if !defined(__CHAR16_TYPE__) || !defined(__VERSION__) || !defined(__GXX_ABI_VERSION) || \
+    !defined(__FLT_NORM_MAX__) || !defined(__DBL_NORM_MAX__) || !defined(__INT_FAST16_WIDTH__) || \
+    !defined(__INT_FAST32_WIDTH__)
+#error missing common predefines
+#endif
 #if __FLT_DECIMAL_DIG__ != 9 || __DBL_DECIMAL_DIG__ != 17 || __LDBL_DECIMAL_DIG__ != 21 || \
     FLT_DECIMAL_DIG != 9 || DBL_DECIMAL_DIG != 17 || LDBL_DECIMAL_DIG != 21
 #error wrong floating-point DECIMAL_DIG predefines
@@ -86,6 +91,9 @@ const int pd_values[] = {
     __INT_LEAST32_WIDTH__,
     __INT_LEAST64_WIDTH__,
     __INT_FAST8_WIDTH__,
+    __INT_FAST16_WIDTH__,
+    __INT_FAST32_WIDTH__,
+    __GXX_ABI_VERSION,
     __INT_FAST64_WIDTH__,
     __SIG_ATOMIC_MIN__,
     __code_model_small__,
@@ -115,7 +123,29 @@ const long double pd_ldbl_float_h_values[] = {
 const unsigned pd_ldbl_float_h_count = sizeof(pd_ldbl_float_h_values) / sizeof(pd_ldbl_float_h_values[0]);
 #define pd_str1(x) #x
 #define pd_str(x) pd_str1(x)
+// Each compiler has its own __VERSION__: a string literal that joins its neighbours.
+_Static_assert(sizeof("[" __VERSION__ "]") == sizeof(__VERSION__) + 2 && sizeof(__VERSION__) > 1, "__VERSION__");
+_Static_assert(sizeof(__CHAR16_TYPE__) == 2 && (__CHAR16_TYPE__)-1 > 0, "__CHAR16_TYPE__");
+_Static_assert(_Generic(__FLT_NORM_MAX__, float: 1, default: 0) && _Generic(__DBL_NORM_MAX__, double: 1, default: 0), "NORM_MAX types");
+_Static_assert(__FLT_NORM_MAX__ == __FLT_MAX__ && __DBL_NORM_MAX__ == __DBL_MAX__, "NORM_MAX values");
 const char* const pd_ldbl_spellings[] = {
+    pd_str(__FLT_MAX__),
+    pd_str(__FLT_NORM_MAX__),
+    pd_str(__FLT_MIN__),
+    pd_str(__FLT_EPSILON__),
+    pd_str(__FLT_DENORM_MIN__),
+    pd_str(__DBL_MAX__),
+    pd_str(__DBL_NORM_MAX__),
+    pd_str(__DBL_MIN__),
+    pd_str(__DBL_EPSILON__),
+    pd_str(__DBL_DENORM_MIN__),
+    pd_str(__CHAR16_TYPE__),
+    pd_str(__LONG_MAX__),
+    pd_str(__LONG_LONG_MAX__),
+    pd_str(__INT64_MAX__),
+    pd_str(__UINT64_MAX__),
+    pd_str(__UINT32_MAX__),
+    pd_str(__INT64_C(5)),
     pd_str(__LDBL_MAX__),
     pd_str(__LDBL_NORM_MAX__),
     pd_str(__LDBL_MIN__),

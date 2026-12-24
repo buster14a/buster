@@ -2917,6 +2917,69 @@ static void wf_vl_always_inline(WfFx* fx)
                        "ai_external:T ai_extern_inline:T");
 }
 
+// __VERSION__ makes its string where it expands, so a header that spells it is compiled alone and in a batch that restores the
+// header (#5611): as defined, undefined and redefined by options, and redefined by a unit before and after the header. Both
+// drivers' objects must be the cold ones, and the programs print the strings.
+// A header that emits data isn't restored, so this one's string is in an inline function.
+static void wf_vl_version(WfFx* fx)
+{
+#define BUSTER_WF_VL_VERSION_TEXT "4.2.1 Compatible Buster"
+#define BUSTER_WF_VL_VERSION_MINE "#undef __VERSION__\n#define __VERSION__ \"mine\"\n"
+    static const char header[] = "#pragma once\n#ifndef __VERSION__\n#define __VERSION__ \"absent\"\n#endif\n#define S1(x) #x\n#define S(x) S1(x)\n"
+                                 "#define JOINED \"[\" __VERSION__ \"]\"\nint puts(const char *);\nstatic inline const char *in_header(void) { return \"h:\" __VERSION__; }\n";
+    static const struct
+    {
+        const char* before;
+        const char* after;
+    } units[6] = { { "", "" }, { "", "" }, { "", "" }, { BUSTER_WF_VL_VERSION_MINE, "" }, { "", BUSTER_WF_VL_VERSION_MINE }, { "", "" } };
+    static const struct
+    {
+        const char* option;
+        const char* text;
+    } modes[3] = { { "", BUSTER_WF_VL_VERSION_TEXT }, { "-U__VERSION__", "absent" }, { "-D__VERSION__=\"option\"", "option" } };
+    static const char* const drivers[2] = { "", "--wf-opt -O2" };
+    char text[2048], expected[2048];
+    size_t n = 0u;
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "version.h"), header) ? 0 : 1, "version.h");
+    for (uint32_t u = 0u; u < 6u; u += 1u)
+    {
+        snprintf(text, sizeof(text), "%s#include \"version.h\"\n%svoid unit%u(void) { puts(in_header()); puts(JOINED); puts(S(__VERSION__)); }\n", units[u].before, units[u].after, u);
+        wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "v%u.c", u), text) ? 0 : 1, "v.c");
+    }
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "vmain.c"), "void unit0(void), unit1(void), unit2(void), unit3(void), unit4(void), unit5(void);\n"
+                                                          "int main(void) { unit0(); unit1(); unit2(); unit3(); unit4(); unit5(); return 0; }\n") ? 0 : 1, "vmain.c");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char what[128];
+            snprintf(what, sizeof(what), "__VERSION__ [%s %s]", drivers[d], modes[m].option);
+            wf_dr_fresh(fx, "vbatch");
+            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --preamble-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
+            if (ok && d == 0u)
+            {
+                // --wf-opt has no pool.
+                wf_dr_need_restored(fx, fx->cc, what);
+            }
+            n = 0u;
+            for (uint32_t u = 0u; u < 6u && ok; u += 1u)
+            {
+                const char* const in_header = u == 3u ? "mine" : modes[m].text;
+                const char* const in_unit = u == 3u || u == 4u ? "mine" : modes[m].text;
+                n += (size_t)snprintf(expected + n, sizeof(expected) - n, "h:%s\n[%s]\n\"%s\"\n", in_header, in_unit, in_unit);
+                ok = wf_dr_need(fx, what, fx->cc, "", "%s %s -c -w v%u.c -o vcold.o", drivers[d], modes[m].option, u);
+                wf_vl_same_object(fx, what, wf_dr_at(fx, "vcold.o"), wf_dr_at(fx, "vbatch/v%u.o", u));
+            }
+            if (ok && wf_dr_need(fx, what, fx->clang, "vbatch", "-w ../vmain.c v0.o v1.o v2.o v3.o v4.o v5.o -o program"))
+            {
+                wf_vl_prints(fx, what, wf_dr_at(fx, "vbatch/program"), expected);
+            }
+        }
+    }
+#undef BUSTER_WF_VL_VERSION_MINE
+#undef BUSTER_WF_VL_VERSION_TEXT
+}
+
 // Reading an initializer twice leaves what reading it once does, and nothing for the next unit of a batch (#5851).
 static void wf_vl_open_array(WfFx* fx)
 {
@@ -3811,6 +3874,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_differentials,
     wf_vl_static_linkage,
     wf_vl_open_array,
+    wf_vl_version,
     wf_vl_always_inline,
     wf_vl_long_double_header,
     wf_vl_hashes,
