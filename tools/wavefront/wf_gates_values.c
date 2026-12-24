@@ -509,6 +509,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },

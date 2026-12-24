@@ -5000,8 +5000,6 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint8_t* const depth = eng->tile->paren_depth;
-    const uint8_t pd = q < end ? depth[q] : 0u;
     uint32_t match_s = 0u, match_e = 0u;
     uint32_t def_s = 0u, def_e = 0u;
     uint32_t first_s = 0u, first_e = 0u;
@@ -5009,9 +5007,10 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, ui
     {
         const uint32_t ts = q;
         const bool is_def = (kinds[q] == WF_TOK_KW_DEFAULT);
-        while (q < end && !(kinds[q] == WF_TOK_COLON && depth[q] == pd))
+        while (q < end && kinds[q] != WF_TOK_COLON)
         {
-            q += 1u;
+            const uint8_t k = kinds[q];
+            q = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? wf_group_end(kinds, q, end) : q + 1u;
         }
         const uint32_t te = q;
         if (q < end)
@@ -5019,10 +5018,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, ui
             q += 1u;
         }
         const uint32_t es = q;
-        while (q < end && !(kinds[q] == WF_TOK_COMMA && depth[q] == pd))
-        {
-            q += 1u;
-        }
+        q = wf_find_comma(kinds, q, end);
         const uint32_t ee = q;
         if (q < end)
         {
@@ -5127,11 +5123,7 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         const uint8_t pd = pdepths[p];
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
         const uint32_t ctrl_s = p + 1u;
-        uint32_t q = ctrl_s;
-        while (q < end_p && !(kinds[q] == WF_TOK_COMMA && pdepths[q] == pd))
-        {
-            q += 1u;
-        }
+        uint32_t q = wf_find_comma(kinds, ctrl_s, end_p);
         const uint32_t ctrl_e = q;
         if (q < end_p)
         {

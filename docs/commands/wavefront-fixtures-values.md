@@ -289,6 +289,9 @@ Part of [the wavefront guide](wavefront.md).
   `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
   something the evaluator reads (`BUSTER_WF_CONST_CLS_NONE`). So `(int){3}`, `__builtin_nanf("")` and the value of
   a `const` object, which clang and gcc fold there, are refused, not 0.
+- `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
+  statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
+  and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
 - `generic_const.c` ([#6052](https://github.com/buster14a/buster/issues/6052)): `_Generic` in constant expressions:
   static assertions, enumerators, array sizes, bit-field widths, case labels, alignments, designators and static
   initializers. `wf_generic_const_pick_cold` finds the association; the integer and address evaluators then read its
