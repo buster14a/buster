@@ -3114,9 +3114,9 @@ static void eq_do_atomic(EqRun* run, EqState* s, const EqInsn* in)
         if (own)
         {
             old = eq_read_memory(run, s, addr, width / 8u); // nobody else can see it
-            if (exchange && s->side == 1u)
+            if (exchange)
             {
-                // It is a fence for everything else all the same, where clang's code has one of its own.
+                // It is a fence for everything else all the same.
                 eq_write_memory(run, s, addr, v);
                 goes_on = eq_do_fence(run, s);
             }
