@@ -2706,6 +2706,7 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
             {
                 wf_b1_switch_bb(fc, bb_head);
             }
+            sink->loops += 1u;
         }
         if (BUSTER_LIKELY(wf_b1_ok(fc)))
         {
@@ -2840,6 +2841,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         {
             wf_b1_emit_br(fc, sc.bb_head);
         }
+        sink->loops -= 1u;
         wf_opt_ssa_set_block(ssa, sc.bb_end);
         fc->cur_terminated = false;
         wf_b1_loc_pop_to(fc, sc.loc_mark);
@@ -2870,6 +2872,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         {
             p += 1u;
         }
+        sink->loops -= 1u;
         if (wf_b1_ok(fc))
         {
             const uint32_t c_i1 = wf_b1_to_cond_i1(fc, cv);
@@ -2985,6 +2988,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
         {
             const uint32_t bb_head = sink->sctrl[csp].bb_head;
             const uint32_t bb_end = sink->sctrl[csp].bb_end;
+            sink->loops -= 1u;
             if (!fc->cur_terminated)
             {
                 wf_b1_emit_br(fc, bb_head);
@@ -3438,6 +3442,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         else
         {
             wf_b1_switch_bb(fc, bb_cond);
+            sink->loops += 1u;
             if (p < body_end && kinds[p] != WF_TOK_SEMI)
             {
                 const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
@@ -3511,6 +3516,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         else
         {
             wf_b1_switch_bb(fc, bb_head);
+            sink->loops += 1u;
             const bool braced = (p < body_end && kinds[p] == WF_TOK_LBRACE);
             const uint8_t nbd = braced ? bdepths[p] : 255u;
             if (braced)
@@ -3743,6 +3749,65 @@ static void wf_sink_zero_mem(WfB1FnCtx* fc, uint32_t ptr, uint32_t sz, uint32_t 
         const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)sz);
         (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMSET, WF_IR_TY_VOID, 0u, ptr, z8, csz, 0u, 0u,
                                  wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(align), 0u));
+    }
+}
+
+// Drops the zeros that row FILL gives the SIZE bytes at PTR if the rows behind it, in the same block, store all of them and do nothing else with
+// the object: `String8 s = { text, length };`. In a function that goes into its callers they would come with every call.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_drop_fill(WfB1FnCtx* fc, uint32_t ptr, uint32_t size, uint32_t fill)
+{
+    enum
+    {
+        PLACES = 16,
+        ROWS = 64,
+    };
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    uint32_t place[PLACES] = { ptr }; // the rows with an address in the object, and how far in
+    uint64_t at[PLACES] = { 0u };
+    uint32_t places = 1u;
+    uint64_t left = _bzhi_u64(UINT64_MAX, size);
+    bool ok = size <= 64u && ssa->draft_count - fill <= ROWS;
+    for (uint32_t i = fill + 1u; i < ssa->draft_count && ok; i += 1u)
+    {
+        const WfOptInst in = ssa->draft_inst[i];
+        const uint64_t imm = ssa->draft_aux[i].imm_u64;
+        const bool call = in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_CALL_HELPER;
+        const bool store = in.op == WF_IR_OP_STORE || in.op == WF_IR_OP_AGG_STORE;
+        uint32_t to = UINT32_MAX;
+        bool used = false;
+        for (uint32_t k = 0u; k < places; k += 1u)
+        {
+            to = in.op0 == place[k] ? k : to;
+            used = used || in.op1 == place[k] || in.op2 == place[k];
+            for (uint32_t a = 0u; call && a < wf_ir_aux_hi(imm); a += 1u)
+            {
+                used = used || ssa->call_args[wf_ir_aux_lo(imm) + a] == place[k];
+            }
+        }
+        uint64_t by = 0u;
+        if (used || to == UINT32_MAX)
+        {
+            ok = !used;
+        }
+        else if (in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, in.op1, &by) && places < PLACES)
+        {
+            place[places] = i;
+            at[places] = at[to] + by;
+            places += 1u;
+        }
+        else
+        {
+            const uint32_t bytes = in.op == WF_IR_OP_AGG_STORE ? wf_ir_aux_lo(imm) : store ? wf_ir_type_bytes(wf_opt_ssa_val_ty(ssa, in.op1)) : 0u;
+            ok = store && (in.flags & BUSTER_WF_IR_F_VOLATILE) == 0u && bytes <= 64u && at[to] < 64u;
+            left &= ok ? ~(_bzhi_u64(UINT64_MAX, bytes) << at[to]) : UINT64_MAX;
+        }
+    }
+    if (ok && left == 0u)
+    {
+        const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+        ssa->draft_inst[fill] = (WfOptInst){ WF_IR_OP_NOP, WF_IR_TY_VOID, 0u, none, none, none };
+        ssa->draft_aux[fill] = (WfOptInstAux){ 0u, 0u, 0u };
     }
 }
 
@@ -4108,10 +4173,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     const bool vector = wf_ty_is_vector(eng, base_wty);
     const bool outer_inner = eng->init_note_inner;
     eng->init_note_inner = depth != 0u && outer_inner; // an object of its own, such as a compound literal in another's list
-    if (depth == 0u && !vector)
-    {
-        wf_sink_zero_mem(fc, base_ptr, wf_type_byte_size(eng, base_wty), wf_type_align(eng, base_wty));
-    }
+    const uint32_t zeroed = depth == 0u && !vector ? wf_type_byte_size(eng, base_wty) : 0u;
+    wf_sink_zero_mem(fc, base_ptr, zeroed, wf_type_align(eng, base_wty));
+    const uint32_t fill = fc->ssa->draft_count - 1u;
+    const uint32_t fill_bb = fc->ssa->cur_bb;
     if (depth >= 32u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "brace initializer depth exceeded");
@@ -4290,6 +4355,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         eng->init_whole_hi = whole_hi;
         eng->init_note_from = note_from;
         wf_init_note_rewind(eng, note_count);
+    }
+    if (zeroed != 0u && wf_b1_ok(fc) && fc->ssa->cur_bb == fill_bb)
+    {
+        wf_sink_drop_fill(fc, base_ptr, zeroed, fill);
     }
     eng->init_note_inner = depth == 0u ? outer_inner : eng->init_note_inner;
     return end;
@@ -5309,6 +5378,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.expr_depth = 0u;
         sink_ctx.live_depth = 0u;
         sink_ctx.stmt_depth = 0u;
+        sink_ctx.loops = 0u;
         sink_ctx.cast_top = 0u;
         sink_ctx.sc_top = 0u;
         sink_ctx.sw_count = 0u;

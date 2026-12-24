@@ -53,6 +53,8 @@ struct WfOptCfg
     bool strict_aliasing;
     bool strict_aliasing_explicit;
     bool wrapv;
+    bool no_inline;     // -fno-inline: only always_inline functions go into their callers
+    bool inline_hinted; // -fno-inline-functions: and those that are declared inline
     bool pic;
     bool pie;
     bool debug_info;

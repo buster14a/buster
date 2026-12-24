@@ -18,7 +18,7 @@ static int counter;
 int visible = 3;
 _Thread_local int per_thread = 4;
 
-static int helper(int x)
+__attribute__((noinline)) static int helper(int x)
 {
     counter += x;
     return external(x, counter);

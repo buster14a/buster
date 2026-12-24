@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Which calls of ordinary functions take the body (#6090, c_wavefront_opt_inline.c's wf_inl_worth). The gate reads it from the object: each
+// caller's name begins with four letters, and `b` says that no call of the callee f_NAME is left in it, `c` that one is:
+//   1. -O1, -Os and -Oz
+//   2. -O2 and -O3
+//   3. -O2 -fno-inline
+//   4. -O2 -fno-inline-functions
+// A static function has code of its own only if a call or its address is left. frame_one and frame_eight have frames of one size. The program
+// prints what clang's code does as well.
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef unsigned U;
+
+// N steps have 5 N + 2 rows with the parameter and the return, so one step is what a call costs.
+#define S1 x = (x ^ (x >> 15)) * 0x2c1b3c6du;
+#define S2 S1 S1
+#define S4 S2 S2
+#define S8 S4 S4
+#define S16 S8 S8
+#define S32 S16 S16
+#define S64 S32 S32
+#define S256 S64 S64 S64 S64
+#define BODY(steps) (U x) { steps return x; }
+
+// By the rows: 8 where the code may not grow, 24 anywhere. Each is called often enough not to be one of a few.
+#define CALLS(f) f(f(f(f(f(f(f(f(x))))))))
+static U f_one_step BODY(S1)
+U bbcc_one_step(U x) { return CALLS(f_one_step); }
+static U f_four_steps BODY(S4)
+U cbcc_four_steps(U x) { return CALLS(f_four_steps); }
+static U f_five_steps BODY(S4 S1)
+U cccc_five_steps(U x) { return CALLS(f_five_steps); }
+U f_external BODY(S4)
+U cbcc_external(U x) { return CALLS(f_external); }
+
+// In a loop: 48.
+static U f_nine_steps BODY(S8 S1)
+U cbcc_nine_steps(U x, int n) { for (int i = 0; i < n; i++) { x = CALLS(f_nine_steps); } return x; }
+static U f_ten_steps BODY(S8 S2)
+U cccc_ten_steps(U x, int n) { while (n-- > 0) { x = CALLS(f_ten_steps); } return x; }
+static U f_condition BODY(S8)
+U cbcc_condition(U x) { int n = 0; while (f_condition(x) > 9u && n < 5) { x = x * 7u + f_condition(x) + f_condition(x + 1u) + f_condition(x + 2u) + f_condition(x + 3u) + f_condition(x + 4u); n++; } return x; }
+static U f_step BODY(S8)
+U cbcc_step(U x) { for (int n = 0; n < 5; n++, x = f_step(f_step(f_step(f_step(f_step(f_step(x))))))) { x += 3u; } return x; }
+static U f_do BODY(S8)
+U cbcc_do(U x) { int n = 0; do { x += 5u; } while (++n < 5 && f_do(f_do(f_do(f_do(f_do(f_do(x)))))) > 3u); return x; }
+// Behind a loop and in a loop's first part it isn't in one.
+static U f_behind BODY(S8)
+U cccc_behind(U x) { for (int i = f_behind(x) & 3; i < 5; i++) { x += 3u; } do { x += 9u; } while (x < 5u); while (x < 3u) { x++; } return f_behind(f_behind(f_behind(f_behind(f_behind(x))))); }
+
+// By what all calls together add: 100 rows, less the function itself if it is static. So 27 rows fit five times, but not six.
+static U f_fits_five BODY(S4 S1)
+U cbcc_fits_five(U x) { return f_fits_five(f_fits_five(f_fits_five(f_fits_five(f_fits_five(x))))); }
+static U f_fits_not_six BODY(S4 S1)
+U cccc_fits_not_six(U x) { return f_fits_not_six(f_fits_not_six(f_fits_not_six(f_fits_not_six(f_fits_not_six(f_fits_not_six(x)))))); }
+U f_external_four BODY(S4 S1)
+U cbcc_external_four(U x) { return f_external_four(f_external_four(f_external_four(f_external_four(x)))); }
+U f_external_five BODY(S4 S1)
+U cccc_external_five(U x) { return f_external_five(f_external_five(f_external_five(f_external_five(f_external_five(x))))); }
+static U f_two_large BODY(S16 S2)
+U cbcc_two_large(U x) { return f_two_large(f_two_large(x)); }
+static U f_two_larger BODY(S16 S2 S1)
+U cccc_two_larger(U x) { return f_two_larger(f_two_larger(x)); }
+// Two calls don't make the code larger if the function is small enough. Then even -O1 takes it.
+static U f_two_calls BODY(S2)
+U bbcc_two_calls(U x) { return f_two_calls(f_two_calls(x)); }
+
+// A static function's only call: 96 rows where the code may not grow, and 4,000 elsewhere. But the caller grows by no more than 2,000 rows and
+// one for each token of its own.
+static U f_once BODY(S16 S2)
+U bbcc_once(U x) { return f_once(x); }
+static U f_once_large BODY(S256 S64 S64 S8)
+U cbcc_once_large(U x) { return f_once_large(x); }
+static U f_once_too_large BODY(S256 S64 S64 S32)
+U cccc_once_too_large(U x) { return f_once_too_large(x); }
+U f_external_once BODY(S32)
+U cccc_external_once(U x) { return f_external_once(x); }
+// A table has its address, so its code stays whatever its only call does.
+static U f_in_table BODY(S16 S16)
+U (*const table[1])(U) = { f_in_table };
+U cccc_in_table(U x) { return f_in_table(x); }
+
+// `inline` counts for -fno-inline-functions.
+static inline U f_hinted BODY(S4)
+U cbcb_hinted(U x) { return CALLS(f_hinted); }
+static U f_never_mind(U x) __attribute__((noinline));
+static U f_never_mind BODY(S1)
+U cccc_never_mind(U x) { return f_never_mind(x); }
+static U f_always(U x) __attribute__((always_inline));
+static U f_always BODY(S16)
+U bbbb_always(U x) { return CALLS(f_always); }
+
+// What it calls itself is in it. A function that is called in one that others take counts with each of them.
+static U f_inner BODY(S1)
+static U f_outer(U x) { return f_inner(x) + 1u; }
+U cbcc_outer(U x) { return CALLS(f_outer); }
+static U f_inside BODY(S8)
+static inline __attribute__((always_inline)) U around(U x) { return f_inside(x) + 1u; }
+U cccc_inside(U x) { return CALLS(around); }
+
+// Through a pointer, only by the rows: nobody knows how many calls there will be.
+static inline __attribute__((always_inline)) U through(U (*f)(U), U x) { return f(f(f(x))); }
+static U f_passed BODY(S4)
+U cbcc_passed(U x) { return through(f_passed, x); }
+static U f_passed_large BODY(S8)
+U cccc_passed_large(U x) { return through(f_passed_large, x); }
+
+// What always stays a call.
+__attribute__((weak)) U f_weak BODY(S1)
+U cccc_weak(U x) { return f_weak(x); }
+#pragma weak f_pragma
+U f_pragma BODY(S1)
+U cccc_pragma(U x) { return f_pragma(x); }
+static U f_variable(U x, ...) { va_list a; va_start(a, x); x += va_arg(a, U); va_end(a); return x; }
+U cccc_variable(U x) { return f_variable(x, 5u); }
+static U f_itself(U x) { return x < 2u ? 1u : f_itself(x - 1u) + f_itself(x - 2u); }
+U cccc_itself(U x) { return f_itself(x % 9u); }
+static U f_twice(jmp_buf b) { return (U)_setjmp(b); }
+U cccc_twice(U x) { jmp_buf b; return f_twice(b) + x; }
+static __attribute__((target("avx2"))) U f_target BODY(S1)
+U cccc_target(U x) { return f_target(x); }
+static U f_static(U x) { static U n = 3; n += x; return n; }
+U cccc_static(U x) { return f_static(x); }
+static U f_name(U x) { return x + (U)__func__[2]; }
+U cccc_name(U x) { return f_name(x); }
+static __attribute__((noipa)) U f_noipa BODY(S1)
+U cccc_noipa(U x) { return f_noipa(x); }
+static __attribute__((optnone)) U f_optnone BODY(S1)
+U cccc_optnone(U x) { return f_optnone(x); }
+// An inline definition that isn't external: a call may mean another unit's function (C17 6.7.4p7).
+#ifdef OBJECT
+inline U f_elsewhere BODY(S1)
+U cccc_elsewhere(U x) { return f_elsewhere(x); }
+#endif
+// A cold one is taken where the code gets no larger.
+static __attribute__((cold)) U f_cold BODY(S4)
+U cccc_cold(U x) { return CALLS(f_cold); }
+static __attribute__((cold)) U f_cold_small BODY(S1)
+U bbcc_cold_small(U x) { return CALLS(f_cold_small); }
+
+// Its objects: 1,024 bytes a function, and 4 times that for all that are needed at once.
+__attribute__((noinline)) U sum(const unsigned char* p, U n) { U s = 0; for (U i = 0; i < n; i++) { s = s * 31u + p[i]; } return s; }
+static U f_kilobyte(U x) { unsigned char b[1024]; memset(b, (int)x, sizeof(b)); return sum(b, sizeof(b)); }
+U bbcc_kilobyte(U x) { return f_kilobyte(x) + f_kilobyte(x + 1u); }
+static U f_more_bytes(U x) { unsigned char b[1040]; memset(b, (int)x, sizeof(b)); return sum(b, sizeof(b)); }
+U cccc_more_bytes(U x) { return f_more_bytes(x); }
+typedef struct { unsigned char b[800]; } Large;
+__attribute__((noinline)) U sums(Large a, Large b, Large c, Large d, Large e, Large f) { return sum(a.b, 800) + sum(b.b, 800) * 3u + sum(c.b, 800) * 5u + sum(d.b, 800) * 7u + sum(e.b, 800) * 9u + sum(f.b, 800) * 11u; }
+static Large f_five_at_once(U x) { Large l; memset(&l, (int)x, sizeof(l)); return l; }
+U bbcc_five_at_once(U x) { Large l; memset(&l, 1, sizeof(l)); return sums(f_five_at_once(x), f_five_at_once(x + 1u), f_five_at_once(x + 2u), l, f_five_at_once(x + 4u), f_five_at_once(x + 5u)); }
+static Large f_six_at_once(U x) { Large l; memset(&l, (int)x, sizeof(l)); return l; }
+U cccc_six_at_once(U x) { return sums(f_six_at_once(x), f_six_at_once(x + 1u), f_six_at_once(x + 2u), f_six_at_once(x + 3u), f_six_at_once(x + 4u), f_six_at_once(x + 5u)); }
+
+// All bodies together count for that. Of 256 calls here, some stay.
+static U f_many BODY(S4)
+#define M(n) x = f_many(x) + n;
+#define M8 M(1u) M(2u) M(3u) M(4u) M(5u) M(6u) M(7u) M(8u)
+#define M64 M8 M8 M8 M8 M8 M8 M8 M8
+U cccc_many(U x) { M64 M64 M64 M64 return x; }
+static U f_fewer BODY(S4)
+#undef M
+#define M(n) x = f_fewer(x) + n;
+U cbcc_fewer(U x) { M64 return x; }
+
+// Bodies use the same objects one after the other.
+typedef struct { unsigned long a, b, c; } Three;
+static Three three(U x) { Three t = { x, x + 1u, x + 2u }; return t; }
+static U sum_of_three(Three t) { return (U)(t.a + t.b * 3u + t.c * 5u); }
+U frame_one(U x) { return sum_of_three(three(x)); }
+#define T x += sum_of_three(three(x));
+U frame_eight(U x) { T T T T T T T T return x; }
+
+// With PLANTED these two say the wrong thing, which the gate has to notice.
+#ifdef PLANTED
+static __attribute__((noinline)) U f_planted_call BODY(S1)
+U bbcc_planted_call(U x) { return f_planted_call(x); }
+static U f_planted_body BODY(S1)
+U cccc_planted_body(U x) { return f_planted_body(x); }
+#endif
+
+int main(void)
+{
+#define SHOW(call) printf("%s %u\n", #call, call)
+    U x = 12345;
+    SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(cbcc_nine_steps(x, 7)); SHOW(cccc_ten_steps(x, 7));
+    SHOW(cbcc_condition(x)); SHOW(cbcc_step(x)); SHOW(cbcc_do(x)); SHOW(cccc_behind(x)); SHOW(cbcc_fits_five(x)); SHOW(cccc_fits_not_six(x)); SHOW(cbcc_external_four(x));
+    SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cbcc_once_large(x));
+    SHOW(cccc_once_too_large(x)); SHOW(cccc_external_once(x)); SHOW(cccc_in_table(x)); SHOW(table[0](x)); SHOW(cbcb_hinted(x)); SHOW(cccc_never_mind(x)); SHOW(bbbb_always(x));
+    SHOW(cbcc_outer(x)); SHOW(cccc_inside(x)); SHOW(cbcc_passed(x)); SHOW(cccc_passed_large(x)); SHOW(cccc_weak(x)); SHOW(cccc_pragma(x)); SHOW(cccc_variable(x));
+    SHOW(cccc_itself(x)); SHOW(cccc_twice(x)); SHOW(cccc_target(x)); SHOW(cccc_static(x)); SHOW(cccc_static(x)); SHOW(cccc_name(x)); SHOW(cccc_noipa(x)); SHOW(cccc_optnone(x));
+    SHOW(cccc_cold(x)); SHOW(bbcc_cold_small(x)); SHOW(bbcc_kilobyte(x)); SHOW(cccc_more_bytes(x)); SHOW(bbcc_five_at_once(x)); SHOW(cccc_six_at_once(x)); SHOW(cccc_many(x)); SHOW(cbcc_fewer(x));
+    SHOW(frame_one(x)); SHOW(frame_eight(x));
+    return 0;
+}

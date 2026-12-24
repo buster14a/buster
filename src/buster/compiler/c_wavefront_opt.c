@@ -386,7 +386,10 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
         if (cfg->opt_level != WF_OPT_O0)
         {
             const uint32_t noinl_id = wf_pp_intern_raw(eng, (const uint8_t*)"__NO_INLINE__", 13u);
-            wf_pp_undef_id(eng, noinl_id);
+            if (!cfg->no_inline)
+            {
+                wf_pp_undef_id(eng, noinl_id);
+            }
             wf_pp_define_cstr_line_cold(eng, "__OPTIMIZE__ 1");
             if (cfg->opt_level == WF_OPT_OS || cfg->opt_level == WF_OPT_OZ)
             {
@@ -2201,7 +2204,7 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         {
                             attr_io->flags |= BUSTER_WF_OPT_ATTR_NORETURN;
                         }
-                        else if (nlen == 8u && memcmp(nm, "noinline", 8u) == 0)
+                        else if ((nlen == 8u && memcmp(nm, "noinline", 8u) == 0) || (nlen == 5u && memcmp(nm, "noipa", 5u) == 0) || (nlen == 7u && memcmp(nm, "optnone", 7u) == 0))
                         {
                             attr_io->flags |= BUSTER_WF_OPT_ATTR_NOINLINE;
                         }
@@ -4615,6 +4618,7 @@ typedef struct WfOptCodegen WfOptCodegen;
 static WfOptCodegen wf_opt_cg;
 static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
 static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
 static void wf_opt_codegen_end(WfOptCodegen* cg);
 #endif
 
@@ -4819,12 +4823,16 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 WfOptFnDesc* const fn = &s->fns[fi];
                 if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
                 {
-                    // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0).
-                    const bool defer_unity_static = eng->lazy_static_fns &&
-                                                    ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
-                                                    ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
-                                                    eng->ident_sym_idx[fn->name_id] == 0u;
-                    if (defer_unity_static)
+                    // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0). In others, those that go
+                    // into their callers do.
+                    const bool unreferenced = ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
+                                              ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
+                                              eng->ident_sym_idx[fn->name_id] == 0u;
+                    bool waits = unreferenced && eng->lazy_static_fns;
+#if BUSTER_WF_OPT_CODEGEN
+                    waits = waits || (unreferenced && wf_opt_codegen_waits(&wf_opt_cg, eng, fn, own_kind, own_data));
+#endif
+                    if (waits)
                     {
                         fn->flags |= BUSTER_WF_OPT_FN_DEFERRED_INLINE;
                     }

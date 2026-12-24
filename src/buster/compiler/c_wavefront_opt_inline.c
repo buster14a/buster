@@ -6,6 +6,9 @@
 // rows stay in the module, for its callers and, if the object needs it, for its own code. wf_inl_judge decides once, from the
 // rows, whether they may stand inside another function; wf_inl_body decides for each call whether the arguments fit.
 //
+// Which functions: every always_inline one, and an ordinary one where it is worth the code that it adds (wf_inl_worth): by its rows, by how
+// many calls of it the unit has, and in loops.
+//
 // The copy (wf_inl_take): names, labels, types and modes are resolved in the rows. What changes is where a value is: a table has
 // the place in the caller of each row of the callee, and rows go over four at a time with their operands looked up in it. A
 // parameter's place is the argument. The rows that need more than that have a bit in the callee's masks (wf_inl_note_rows): they go
@@ -28,46 +31,88 @@
 #define BUSTER_WF_INL_OBJECTS 256u // the most rows that a function's entry reserves for objects of bodies
 #define BUSTER_WF_INL_ROOM (UINT32_C(1) << 22) // the tables of the bodies on the stack, in 8 bytes
 #define BUSTER_WF_INL_STATES (UINT32_C(1) << 18) // the most homes times blocks that a look ahead follows
+#define BUSTER_WF_INL_KEPT 64u // the most objects that wait for the next body
+#define BUSTER_WF_INL_FRAME 1024u // the most bytes of the frame that an ordinary function may bring, and a quarter of what all of them may
 
 // What can follow a block (WfInlAhead.next), but for one block.
 #define BUSTER_WF_INL_WAYS UINT32_MAX
 #define BUSTER_WF_INL_STOP (UINT32_MAX - 1u)
 
-// Makes room for the unit's functions, if one of them is always_inline. False without memory. Of the tables only the start is used:
-// they get small pages.
-BUSTER_WF_COLD
-static bool wf_inl_begin(WfB1ModuleCtx* mc)
+// The code gets no larger with the first rule, which is for -O1, -Os and -Oz, and for cold functions. The second one's numbers were timed
+// (docs/commands/wavefront-inlining.md).
+static const WfInlRule wf_inl_even = { .rows = 8u, .loop = 8u, .few = 96u, .cost = 0, .once = 96u };
+static const WfInlRule wf_inl_fast = { .rows = 24u, .loop = 48u, .few = 96u, .cost = 100, .once = 4000u };
+
+// The identifiers among the 64 tokens of FN from token I on that have a `(` behind them, or, without CALLED, those that don't. What stands
+// behind the last of the 64 isn't known: it is the next step's first token.
+static inline uint64_t wf_inl_names(const WfOptUnitStore* s, const WfOptFnDesc* fn, uint32_t i, bool called)
 {
-    const WfOptCtx* const opt = mc->eng->opt;
-    WfInline* const inl = &mc->inl;
-    memset(inl, 0, sizeof(*inl));
-    bool ok = true;
-    if (opt != NULL && opt->store.always_inline)
+    const uint32_t left = fn->tok_count - i;
+    const __m512i k = _mm512_loadu_si512((const void*)(s->tok_kind + fn->tok_off + i));
+    const uint64_t before = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LPAREN)) >> 1;
+    const uint64_t names = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) & (called ? before : ~before & (UINT64_MAX >> 1));
+    return left < 64u ? _bzhi_u64(names, left) : names;
+}
+
+// Counts the calls of each function by its name. One in an always_inline function counts as often as that function is called. The unit is
+// gone through backwards for that, since what a function calls is mostly defined before it.
+BUSTER_WF_COLD
+static void wf_inl_count_uses(WfB1ModuleCtx* mc)
+{
+    const WfOptUnitStore* const s = &mc->eng->opt->store;
+    WfInlFn* const fns = mc->inl.fns;
+    for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
     {
-        const uint32_t count = opt->store.fn_count;
-        inl->mask_cap = 1u << 18;
-        inl->list_cap = 1u << 16;
-        inl->lane_cap = 1u << 20;
-        const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->mask_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
-                             ((size_t)inl->lane_cap + mc->mod->sym_cap) * sizeof(uint32_t) + BUSTER_WF_INL_DEPTH * sizeof(WfInlBody) +
-                             (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t) + 4096u;
-        ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
-        WfInlFn* const fns = ok ? (WfInlFn*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)count * sizeof(WfInlFn), 64u) : NULL;
-        inl->masks = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->mask_cap * sizeof(uint64_t), 64u) : NULL;
-        inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
-        inl->lanes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->lane_cap * sizeof(uint32_t), 64u) : NULL;
-        inl->fn_of_sym = ok ? (uint32_t*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)mc->mod->sym_cap * sizeof(uint32_t), 64u) : NULL;
-        inl->bodies = ok ? (WfInlBody*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_DEPTH * sizeof(WfInlBody), 64u) : NULL;
-        inl->room = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t), 64u) : NULL;
-        ok = fns != NULL && inl->masks != NULL && inl->lists != NULL && inl->lanes != NULL && inl->fn_of_sym != NULL && inl->bodies != NULL && inl->room != NULL;
-        inl->fns = ok ? fns : NULL;
-        inl->last = UINT32_MAX;
+        const WfOptFnDesc* const fn = &s->fns[left - 1u];
+        const uint32_t* const datas = s->tok_data + fn->data_off;
+        const bool always = (mc->eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
+        const uint32_t times = always && fns[left - 1u].uses > 1u ? fns[left - 1u].uses : 1u;
+        for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
+        {
+            uint64_t names = wf_inl_names(s, fn, i, true);
+            while (names != 0u)
+            {
+                const uint32_t id = datas[i + (uint32_t)_tzcnt_u64(names)];
+                const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+                if (callee != 0u)
+                {
+                    const uint32_t uses = fns[callee - 1u].uses + times;
+                    fns[callee - 1u].uses = uses < UINT16_MAX ? uses : UINT16_MAX;
+                }
+                names = _blsr_u64(names);
+            }
+        }
     }
-    return ok;
+}
+
+// The rule for function FI if it is an ordinary one that may go into its callers, else NULL. A program that has the definition of an `inline`
+// function without `static` may mean the external one with a call, and another definition can take the place of a weak function. Where a
+// function's own `target` differs, so may what its body relies on.
+static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
+{
+    const WfEngine* const eng = mc->eng;
+    const WfOptCfg* const cfg = &eng->opt->cfg;
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    bool weak = false; // by a pragma, which its flags don't have
+    for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
+    {
+        weak = eng->pragma_weak_ids[i] == fn->name_id;
+    }
+    const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
+    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
+                       (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
+    return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
+}
+
+// Whether function FI needs no code of its own once its only call has its body.
+static inline bool wf_inl_once(const WfB1ModuleCtx* mc, uint32_t fi)
+{
+    const WfOptFnDesc* const fn = &mc->eng->opt->store.fns[fi];
+    return mc->inl.fns[fi].uses == 1u && (fn->flags & (BUSTER_WF_OPT_FN_STATIC | BUSTER_WF_OPT_FN_KEEP)) == BUSTER_WF_OPT_FN_STATIC &&
+           mc->eng->ident_sym_idx[fn->name_id] == 0u;
 }
 
 // Finds out what the declarations of function FI say about its calls.
-BUSTER_WF_COLD
 static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
 {
     const WfOptCtx* const opt = mc->eng->opt;
@@ -77,43 +122,99 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
-    const bool may = always && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
+    // An ordinary function with far more tokens than its rows may be isn't lowered early only to find that out.
+    const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
+    const uint32_t most = rule == NULL ? 0u : wf_inl_once(mc, fi) ? rule->once : rule->few > rule->loop ? rule->few : rule->loop;
+    const bool ordinary = rule != NULL && fn->tok_count <= 4u * most + 64u;
+    const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
                      (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
-    f->flags = (uint8_t)(WF_INL_SEEN | (may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u));
+    f->flags = (uint8_t)((may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u) | (always ? WF_INL_ALWAYS : 0u));
 }
 
-// The function that a call of ID calls, if it is always_inline and defined in the unit. Else UINT32_MAX.
-static inline uint32_t wf_inl_callee(WfB1ModuleCtx* mc, uint32_t id)
+// Makes room for the unit's functions, if some may go into others. False without memory. Of the tables only the start is used: they get small
+// pages.
+BUSTER_WF_COLD
+static bool wf_inl_begin(WfB1ModuleCtx* mc)
 {
-    const bool always = id < mc->ident_cap && (mc->eng->binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
-    const uint32_t fi = always ? mc->ident_to_fn_desc[id] - 1u : UINT32_MAX;
-    if (fi != UINT32_MAX && (mc->inl.fns[fi].flags & WF_INL_SEEN) == 0u)
+    const WfOptCtx* const opt = mc->eng->opt;
+    WfInline* const inl = &mc->inl;
+    memset(inl, 0, sizeof(*inl));
+    bool ok = true;
+    const bool fast = opt != NULL && (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3);
+    inl->rule = opt == NULL || opt->cfg.no_inline || opt->cfg.opt_level == WF_OPT_O0 ? NULL : fast ? &wf_inl_fast : &wf_inl_even;
+    if (opt != NULL && opt->store.fn_count != 0u && (opt->store.always_inline || inl->rule != NULL))
     {
-        wf_inl_look(mc, fi);
+        const uint32_t count = opt->store.fn_count;
+        inl->mask_cap = 1u << 18;
+        inl->list_cap = 1u << 16;
+        inl->lane_cap = 1u << 20;
+        const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->mask_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
+                             ((size_t)inl->lane_cap + mc->mod->sym_cap) * sizeof(uint32_t) + BUSTER_WF_INL_DEPTH * sizeof(WfInlBody) +
+                             2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject) + (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t) + 4096u;
+        ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
+        WfInlFn* const fns = ok ? (WfInlFn*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)count * sizeof(WfInlFn), 64u) : NULL;
+        inl->masks = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->mask_cap * sizeof(uint64_t), 64u) : NULL;
+        inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
+        inl->lanes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->lane_cap * sizeof(uint32_t), 64u) : NULL;
+        inl->fn_of_sym = ok ? (uint32_t*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)mc->mod->sym_cap * sizeof(uint32_t), 64u) : NULL;
+        inl->bodies = ok ? (WfInlBody*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_DEPTH * sizeof(WfInlBody), 64u) : NULL;
+        inl->used = ok ? (WfInlObject*)wf_opt_ir_arena_alloc(&inl->arena, 2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject), 64u) : NULL;
+        inl->room = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t), 64u) : NULL;
+        ok = fns != NULL && inl->masks != NULL && inl->lists != NULL && inl->lanes != NULL && inl->fn_of_sym != NULL && inl->bodies != NULL && inl->used != NULL &&
+             inl->room != NULL;
+        inl->left = ok ? inl->used + BUSTER_WF_INL_KEPT : NULL;
+        inl->fns = ok ? fns : NULL;
+        inl->last = UINT32_MAX;
+        if (ok && inl->rule != NULL)
+        {
+            wf_inl_count_uses(mc);
+        }
+        for (uint32_t fi = 0u; fi < count && ok; fi += 1u)
+        {
+            wf_inl_look(mc, fi);
+        }
     }
-    return fi;
+    return ok;
+}
+
+// The function that a call of ID calls, if it is defined in the unit and its body may or must go into the caller. Else UINT32_MAX.
+static inline uint32_t wf_inl_callee(const WfB1ModuleCtx* mc, uint32_t id)
+{
+    const uint32_t fi = id < mc->ident_cap ? mc->ident_to_fn_desc[id] - 1u : UINT32_MAX;
+    return fi != UINT32_MAX && (mc->inl.fns[fi].flags & (WF_INL_MAY | WF_INL_NEEDED)) != 0u ? fi : UINT32_MAX;
+}
+
+// Whether a call where the caller is being lowered now may take the body of function FI: a call by its NAME, or one through a pointer.
+static inline bool wf_inl_here(const WfB1FnCtx* fc, uint32_t fi, bool name)
+{
+    const uint8_t flags = fc->mc->inl.fns[fi].flags;
+    return (flags & (WF_INL_FEW | WF_INL_LOOPS)) == 0u || (name && (flags & WF_INL_FEW) != 0u) ||
+           ((flags & WF_INL_LOOPS) != 0u && ((const WfB1SinkCtx*)fc->opt->b1_sink)->loops != 0u);
+}
+
+// Whether the function that is being lowered may grow by the body of function FI, which it takes then.
+static inline bool wf_inl_grows(const WfB1ModuleCtx* mc, WfInline* inl, uint32_t fi)
+{
+    const WfInlFn* const f = &inl->fns[fi];
+    const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
+    const uint32_t rows = always ? 0u : mc->mod->funcs[f->func].inst_count;
+    const bool grows = always || (inl->grown + rows <= inl->most && inl->frame + f->bytes <= 4u * BUSTER_WF_INL_FRAME);
+    inl->grown += grows ? rows : 0u;
+    return grows;
 }
 
 // The next one behind token *AT of function FI that it calls, or UINT32_MAX. With NAMES, the next one that it names without a call.
-static uint32_t wf_inl_next_callee(WfB1ModuleCtx* mc, uint32_t fi, uint32_t* at, bool names)
+static uint32_t wf_inl_next_callee(const WfB1ModuleCtx* mc, uint32_t fi, uint32_t* at, bool names)
 {
     const WfOptUnitStore* const s = &mc->eng->opt->store;
     const WfOptFnDesc* const fn = &s->fns[fi];
-    const uint8_t* const kinds = s->tok_kind + fn->tok_off;
     const uint32_t* const datas = s->tok_data + fn->data_off;
-    const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-    const __m512i paren = _mm512_set1_epi8((char)WF_TOK_LPAREN);
     uint32_t result = UINT32_MAX;
     uint32_t i = *at;
     while (i < fn->tok_count && result == UINT32_MAX)
     {
-        // A `(` in the last of the 64 is the next step's first token.
-        const uint32_t left = fn->tok_count - i;
-        const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
-        const uint64_t called = _mm512_cmpeq_epi8_mask(k, paren) >> 1;
-        uint64_t found = _mm512_cmpeq_epi8_mask(k, ident) & (names ? ~called & (UINT64_MAX >> 1) : called);
-        found = left < 64u ? _bzhi_u64(found, left) : found;
+        uint64_t found = wf_inl_names(s, fn, i, !names);
         const uint32_t from = i;
         i += 63u;
         while (found != 0u && result == UINT32_MAX)
@@ -662,6 +763,89 @@ static void wf_inl_look_ahead(const WfB1FnCtx* fc, WfInlBody* b)
 // The copy
 // ---------------------------------------------------------------------------
 
+// SIZE bytes of the frame, at a multiple of ALIGN, for B, the body on top of the stack: an object that an ended body has left, if one fits.
+// Returns the address in the caller that the object lies *OFF bytes behind.
+BUSTER_WF_COLD
+static uint32_t wf_inl_object(WfB1FnCtx* fc, const WfInlBody* b, uint32_t size, uint16_t align, uint32_t* off)
+{
+    WfInline* const inl = &fc->mc->inl;
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0u; i < inl->left_count; i += 1u)
+    {
+        const WfInlObject* const o = &inl->left[i];
+        const bool fits = o->value == BUSTER_WF_IR_VAL_NONE && o->size >= size && o->align >= align;
+        found = fits && (found == UINT32_MAX || o->size < inl->left[found].size) ? i : found;
+    }
+    WfInlObject object = { .size = size, .align = align, .value = BUSTER_WF_IR_VAL_NONE };
+    if (found != UINT32_MAX)
+    {
+        object = inl->left[found];
+        inl->left_count -= 1u;
+        inl->left[found] = inl->left[inl->left_count];
+    }
+    else
+    {
+        object.row = wf_opt_ssa_emit_stack_off(fc->ssa, size, align, &object.off);
+        inl->frame += (inl->fns[b->fi].flags & WF_INL_ALWAYS) == 0u ? size : 0u;
+    }
+    if (object.row != BUSTER_WF_IR_VAL_NONE && inl->used_count < BUSTER_WF_INL_KEPT)
+    {
+        inl->used[inl->used_count] = object;
+        inl->used_count += 1u;
+    }
+    *off = object.off;
+    return object.row;
+}
+
+// Whether one of the COUNT values VALS is row ID.
+static inline bool wf_inl_among(const WfB1Val* vals, uint32_t count, uint32_t id)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        found = wf_b1_v_id(vals[i]) == id;
+    }
+    return found;
+}
+
+// Whether row ID waits on the expression stacks, or is one of the COUNT arguments ARGS.
+static bool wf_inl_waits(const WfB1SinkCtx* sink, uint32_t id, const uint32_t* args, uint32_t count)
+{
+    bool waits = false;
+    for (uint32_t a = 0u; a < count && !waits; a += 1u)
+    {
+        waits = args[a] == id;
+    }
+    for (uint32_t d = 0u; d < sink->expr_depth && !waits; d += 1u)
+    {
+        waits = wf_inl_among(sink->vstk + sink->vstk_sb[d], sink->vstk_vsp[d], id);
+    }
+    for (const WfB1LiveFrame* f = sink->live_head; f != NULL && !waits; f = f->prev)
+    {
+        const uint32_t n = f->count_ptr != NULL ? *f->count_ptr : f->fixed_count;
+        waits = f->raw_ids == NULL && wf_inl_among(f->vals, n, id);
+        for (uint32_t r = 0u; r < n && f->raw_ids != NULL && !waits; r += 1u)
+        {
+            waits = f->raw_ids[r] == id;
+        }
+    }
+    return waits;
+}
+
+// Before a call with the COUNT arguments ARGS: ended bodies' objects are free if their aggregates have been read. An aggregate is a value, so
+// one that is still to be read would only cost a copy.
+static void wf_inl_free_objects(WfB1FnCtx* fc, const uint32_t* args, uint32_t count)
+{
+    WfInline* const inl = &fc->mc->inl;
+    const WfB1SinkCtx* const sink = (const WfB1SinkCtx*)fc->opt->b1_sink;
+    for (uint32_t i = 0u; i < inl->left_count; i += 1u)
+    {
+        WfInlObject* const o = &inl->left[i];
+        const bool free = o->value == BUSTER_WF_IR_VAL_NONE || !wf_inl_waits(sink, o->value, args, count);
+        o->value = free ? BUSTER_WF_IR_VAL_NONE : o->value;
+    }
+}
+
 // Goes on with block K of B, whose rows come next.
 static void wf_inl_enter(WfInlBody* b, uint32_t k)
 {
@@ -712,7 +896,7 @@ static void wf_inl_plan(WfB1FnCtx* fc, WfInlBody* b)
     {
         const uint64_t imm = g->aux[i].imm_u64;
         uint32_t off = 0u;
-        const uint32_t base = wf_opt_ssa_emit_stack_off(fc->ssa, wf_ir_aux_lo(imm), (uint16_t)wf_ir_aux_hi(imm), &off);
+        const uint32_t base = wf_inl_object(fc, b, wf_ir_aux_lo(imm), (uint16_t)wf_ir_aux_hi(imm), &off);
         s->values[i] = BUSTER_WF_INL_PLACE | (uint64_t)base << 32 | off;
         if (base == BUSTER_WF_IR_VAL_NONE)
         {
@@ -1085,13 +1269,13 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
         const bool direct = address && wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
         const uint32_t fi = direct && aggregates == 0u ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
         const WfOptFnDesc* const fns = fc->mc->eng->opt->store.fns;
-        bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access &&
+        bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, false) &&
                      inl->room_used + wf_inl_room(&fc->mc->mod->funcs[inl->fns[fi].func]) <= BUSTER_WF_INL_ROOM;
         for (uint32_t d = 0u; d < depth && takes; d += 1u)
         {
             takes = inl->bodies[d].fi != fi;
         }
-        if (takes)
+        if (takes && wf_inl_grows(fc->mc, inl, fi))
         {
             *inner = fi;
             b->args = count;
@@ -1130,7 +1314,9 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     }
     else if (b->one && in.op == WF_IR_OP_ALLOCA)
     {
-        id = wf_opt_ssa_emit_stack(ssa, wf_ir_aux_lo(ax.imm_u64), (uint16_t)wf_ir_aux_hi(ax.imm_u64));
+        uint32_t off = 0u;
+        id = wf_inl_object(fc, b, wf_ir_aux_lo(ax.imm_u64), (uint16_t)wf_ir_aux_hi(ax.imm_u64), &off);
+        id = id != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_ptradd_const(fc, id, off) : id;
     }
     else if (!b->one && wf_inl_known(b, b->block, i, &value, &address))
     {
@@ -1396,7 +1582,17 @@ static uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
     {
         id = wf_opt_ssa_read_var(fc->ssa, b->result, 0u, 0u);
     }
-    fc->mc->inl.room_used = b->mark;
+    // Another body may use its objects now, but for one that the call's aggregate may still be read from.
+    WfInline* const inl = &fc->mc->inl;
+    for (uint32_t i = b->used; i < inl->used_count && inl->left_count < BUSTER_WF_INL_KEPT; i += 1u)
+    {
+        WfInlObject* const o = &inl->left[inl->left_count];
+        *o = inl->used[i];
+        o->value = b->g->ret_ty == WF_IR_TY_AGG ? id : BUSTER_WF_IR_VAL_NONE;
+        inl->left_count += 1u;
+    }
+    inl->used_count = b->used;
+    inl->room_used = b->mark;
     return id;
 }
 
@@ -1415,6 +1611,7 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
     b->masks = inl->masks + f->masks;
     b->mask_words = (n + 63u) / 64u;
     b->mark = inl->room_used;
+    b->used = inl->used_count;
     b->one = g->block_count == 1u;
     b->whole = b->one;
     b->lists = inl->lists + f->lists;
@@ -1462,7 +1659,7 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
     if (aggregate && (returned == BUSTER_WF_IR_VAL_NONE || g->insts[returned].op == WF_IR_OP_UNDEF))
     {
         // An empty one has a byte, as elsewhere in B1.
-        b->object = wf_opt_ssa_emit_stack_off(ssa, g->ret_agg_size != 0u ? g->ret_agg_size : 1u, 16u, &b->object_off);
+        b->object = wf_inl_object(fc, b, g->ret_agg_size != 0u ? g->ret_agg_size : 1u, 16u, &b->object_off);
     }
     else if (!aggregate && returning == UINT32_MAX && g->ret_ty != WF_IR_TY_VOID)
     {
@@ -1485,6 +1682,7 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     uint32_t depth = 1u;
     inl->room_used = 0u;
+    wf_inl_free_objects(fc, args, nargs);
     wf_inl_open(fc, 0u, fi, args, nargs);
     while (depth != 0u && wf_b1_ok(fc))
     {
@@ -1512,23 +1710,70 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
 // Which functions go into their callers, and when they are lowered
 // ---------------------------------------------------------------------------
 
-// Whether the rows of G, which F's lowering just made, may stand inside another function.
-BUSTER_WF_COLD
-static bool wf_inl_judge(WfB1ModuleCtx* mc, const WfInlFn* f, const WfOptFunc* g)
+// Where the body of the ordinary function FI is worth its ROWS: WF_INL_MAY for everywhere, else WF_INL_FEW and WF_INL_LOOPS say where. 0 for
+// nowhere.
+static uint32_t wf_inl_worth(const WfB1ModuleCtx* mc, uint32_t fi, uint32_t rows)
 {
+    const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
+    const uint32_t uses = mc->inl.fns[fi].uses;
+    const bool only = (mc->eng->opt->store.fns[fi].flags & (BUSTER_WF_OPT_FN_STATIC | BUSTER_WF_OPT_FN_KEEP)) == BUSTER_WF_OPT_FN_STATIC;
+    // What the calls add: a call has some rows as well, and a static function needs no code of its own then.
+    const int64_t cost = (int64_t)uses * ((int64_t)rows - 4) - (only ? (int64_t)rows + 5 : 0);
+    uint32_t where = 0u;
+    if (rule != NULL && rows <= rule->rows)
+    {
+        where = WF_INL_MAY;
+    }
+    else if (rule != NULL)
+    {
+        // One without a call by its name is only passed on, and nothing says how often it is called.
+        const bool few = uses != 0u && ((rows <= rule->few && cost <= rule->cost) || (rows <= rule->once && wf_inl_once(mc, fi)));
+        where = (few ? WF_INL_FEW : 0u) | (rows <= rule->loop ? WF_INL_LOOPS : 0u);
+    }
+    return where;
+}
+
+// Whether the rows of G, which function FI's lowering just made, may stand inside another function, and are worth it somewhere.
+BUSTER_WF_COLD
+static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
+{
+    WfInlFn* const f = &mc->inl.fns[fi];
     const uint32_t n = g->inst_count;
-    bool ok = (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
+    const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
+    const uint32_t where = always ? WF_INL_MAY : wf_inl_worth(mc, fi, n);
+    bool ok = where != 0u && (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
     bool returns = false;
+    uint64_t bytes = 0u;
     for (uint32_t i = 0u; i < n && ok; i += 1u)
     {
         const WfOptInst* const in = &g->insts[i];
         const bool param = in->op == WF_IR_OP_PARAM;
         returns = returns || in->op == WF_IR_OP_RET;
+        bytes += in->op == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(g->aux[i].imm_u64) : 0u;
         ok = in->op != WF_IR_OP_BLOCKADDR && in->op != WF_IR_OP_INDIRECT_BR && in->op != WF_IR_OP_PHI && in->op != WF_IR_OP_VA_START &&
              (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) && param == (i < g->param_count) &&
              (!param || wf_ir_aux_lo(g->aux[i].imm_u64) == i) && (in->op != WF_IR_OP_PHI2 || (in->op0 < n && in->op1 < n));
     }
-    return ok && returns && !wf_inl_returns_twice(mc, g);
+    f->flags |= (uint8_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    f->bytes = bytes < UINT32_MAX ? (uint32_t)bytes : UINT32_MAX;
+    // Each call that waits for another one's end would keep a large object in the frame, too.
+    return ok && returns && (always || bytes <= BUSTER_WF_INL_FRAME) && !wf_inl_returns_twice(mc, g);
+}
+
+// Begins the function that is lowered next.
+static void wf_inl_start(WfInline* inl)
+{
+    inl->fn_flags = 0u;
+    inl->grown = 0u;
+    inl->frame = 0u;
+    inl->used_count = 0u;
+    inl->left_count = 0u;
+}
+
+// The most rows that ordinary functions may bring one of so many TOKENS, which itself has about half as many rows.
+static inline uint32_t wf_inl_most(uint32_t tokens)
+{
+    return tokens + 2000u;
 }
 
 // Lowers function FI, whose callees have been, and says what its calls become. Its rows are kept either way.
@@ -1539,13 +1784,14 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
-    inl->fn_flags = 0u;
+    inl->most = wf_inl_most(mc->eng->opt->store.fns[fi].tok_count);
+    wf_inl_start(inl);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {
         inl->list_count = lists;
         inl->lane_count = lanes;
-        inl->fn_flags = 0u;
+        wf_inl_start(inl);
         wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);
@@ -1557,10 +1803,10 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     // Rows that were moved when the function was finished have other numbers than its lists.
     const bool moved = built && g->insts != mc->ssa->draft_inst;
     f->func = built ? funcs : UINT32_MAX;
-    f->flags = (uint8_t)((f->flags & (WF_INL_MAY | WF_INL_NEEDED | WF_INL_SEEN)) | inl->fn_flags | (built && mc->ssa->has_goto ? WF_INL_GOTO : 0u));
+    f->flags = (uint8_t)((f->flags & (WF_INL_MAY | WF_INL_NEEDED | WF_INL_ALWAYS)) | inl->fn_flags | (built && mc->ssa->has_goto ? WF_INL_GOTO : 0u));
     f->lists = lists;
     f->list_count = moved ? 0u : inl->list_count - lists;
-    f->state = built && (f->flags & WF_INL_MAY) != 0u && wf_inl_judge(mc, f, g) ? WF_INL_TAKEN : WF_INL_CALLED;
+    f->state = built && (f->flags & WF_INL_MAY) != 0u && wf_inl_judge(mc, fi, g) ? WF_INL_TAKEN : WF_INL_CALLED;
     if (f->state == WF_INL_TAKEN)
     {
         wf_inl_note_rows(mc, f, g);
@@ -1573,32 +1819,17 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     }
 }
 
-// Whether the calls of ID may take its body, or must.
+// Whether calls of ID may take its body, or must. One that is being lowered itself isn't decided yet, and only its calls until then stay.
 static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id)
 {
     const uint32_t fi = mc->inl.fns != NULL ? wf_inl_callee(mc, id) : UINT32_MAX;
-    return fi != UINT32_MAX && (mc->inl.fns[fi].state == WF_INL_TAKEN || (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u);
+    return fi != UINT32_MAX && (mc->inl.fns[fi].state != WF_INL_CALLED || (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u);
 }
 
 static void wf_inl_no_check(void* data, uint32_t fi)
 {
     BUSTER_UNUSED(data);
     BUSTER_UNUSED(fi);
-}
-
-// Adds what a call of function FI may bring to ROOM. The bodies that its calls through a pointer take are mostly small, and one that needs
-// more has another try with eight times the room.
-static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlRoom* room)
-{
-    const WfInlFn* const f = &mc->inl.fns[fi];
-    if (f->state == WF_INL_TAKEN)
-    {
-        const WfOptFunc* const g = &mc->mod->funcs[f->func];
-        room->insts += g->inst_count + 32u + f->through * 16u;
-        room->blocks += g->block_count + 1u + f->through * 2u;
-        room->vars += g->home_count + g->param_count + 2u + f->through * 2u;
-        room->objects += f->objects;
-    }
 }
 
 // A function whose callees are being lowered before it.
@@ -1612,16 +1843,30 @@ struct WfInlStep
     WfInlRoom room;
 };
 
+// Adds what a call of function FI may bring to the room of STEP. The bodies that its calls through a pointer take are mostly small, and one that
+// needs more has another try with eight times the room.
+static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlStep* step)
+{
+    WfInlRoom* const room = &step->room;
+    const WfInlFn* const f = &mc->inl.fns[fi];
+    const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
+    if (f->state == WF_INL_TAKEN && (always || room->ordinary <= wf_inl_most(mc->eng->opt->store.fns[step->fn].tok_count)))
+    {
+        const WfOptFunc* const g = &mc->mod->funcs[f->func];
+        room->insts += g->inst_count + 32u + f->through * 16u;
+        room->blocks += g->block_count + 1u + f->through * 2u;
+        room->vars += g->home_count + g->param_count + 2u + f->through * 2u;
+        room->objects += f->objects;
+        room->ordinary += always ? 0u : g->inst_count;
+    }
+}
+
 // Lowers function ROOT if it hasn't been, after every function that may go into it, each one's callees first. CHECK is called
 // for each of them before. A function that is only named may go into it as well, where a callee calls through a pointer.
 static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, void* data)
 {
     WfInline* const inl = &mc->inl;
     WfInlStep steps[BUSTER_WF_INL_DEPTH];
-    if ((inl->fns[root].flags & WF_INL_SEEN) == 0u)
-    {
-        wf_inl_look(mc, root);
-    }
     uint32_t depth = inl->fns[root].state == WF_INL_NEW ? 1u : 0u;
     steps[0] = (WfInlStep){ .fn = root };
     inl->fns[root].state = depth != 0u ? WF_INL_OPEN : inl->fns[root].state;
@@ -1642,7 +1887,7 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, 
             inl->needs = (WfInlRoom){ 0 };
             if (depth != 0u && !steps[depth - 1u].names)
             {
-                wf_inl_add_room(mc, step->fn, &steps[depth - 1u].room);
+                wf_inl_add_room(mc, step->fn, &steps[depth - 1u]);
                 steps[depth - 1u].through = steps[depth - 1u].through || inl->fns[step->fn].through != 0u;
             }
         }
@@ -1655,7 +1900,7 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, 
         }
         else if (!step->names)
         {
-            wf_inl_add_room(mc, callee, &step->room);
+            wf_inl_add_room(mc, callee, step);
             step->through = step->through || (inl->fns[callee].state == WF_INL_TAKEN && inl->fns[callee].through != 0u);
         }
     }
@@ -1669,7 +1914,7 @@ static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, co
     const WfOptFnDesc* const fns = mc->eng->opt->store.fns;
     const uint32_t fi = wf_inl_callee(mc, id);
     uint32_t result = UINT32_MAX;
-    if (fi != UINT32_MAX && mc->inl.fns[fi].state == WF_INL_TAKEN && fns[fi].fenv_access == fc->fn_desc->fenv_access)
+    if (fi != UINT32_MAX && mc->inl.fns[fi].state == WF_INL_TAKEN && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, true))
     {
         const WfOptFunc* const g = &mc->mod->funcs[mc->inl.fns[fi].func];
         bool fits = g->param_count == nargs && g->ret_ty == ret;
@@ -1679,7 +1924,7 @@ static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, co
             fits = wf_opt_ssa_val_ty(fc->ssa, args[i]) == ty &&
                    (ty != WF_IR_TY_AGG || mc->mod->param_agg_sizes[g->param_off + i] == wf_type_byte_size(mc->eng, wf_ty_strip_bitfield(wtys[i])));
         }
-        result = fits ? fi : UINT32_MAX;
+        result = fits && wf_inl_grows(mc, &mc->inl, fi) ? fi : UINT32_MAX;
     }
     if (fi != UINT32_MAX && result == UINT32_MAX && (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u)
     {

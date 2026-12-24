@@ -84,16 +84,18 @@ enum WfInlState
     WF_INL_NEW = 0,
     WF_INL_OPEN = 1,   // it or its callees are being lowered: a call of it is recursion
     WF_INL_CALLED = 2, // its calls stay calls
-    WF_INL_TAKEN = 3,  // its body goes into its callers
+    WF_INL_TAKEN = 3,  // its body goes into its callers, or into some of them (WF_INL_FEW, WF_INL_LOOPS)
 };
 
 enum WfInlFlag
 {
     WF_INL_GOTO = 1u,     // its blocks may form a loop with two entries
     WF_INL_OWN_DATA = 2u, // it has a static object or its name
-    WF_INL_MAY = 4u,      // always_inline, and nothing in its declarations keeps its calls
+    WF_INL_MAY = 4u,      // nothing in its declarations keeps its calls, and it is always_inline or may be small enough
     WF_INL_NEEDED = 8u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
-    WF_INL_SEEN = 16u,    // its declarations have been looked at for the two above
+    WF_INL_ALWAYS = 16u,  // always_inline: its size and the place of the call don't matter
+    WF_INL_FEW = 32u,     // an ordinary one whose calls are so few that those by its name may take it
+    WF_INL_LOOPS = 64u,   // an ordinary one that a call in a loop may take
 };
 
 // The masks of a body's rows, one behind the other from WfInlFn.masks on. A body of one block has only the first.
@@ -119,6 +121,8 @@ struct WfInlFn
     uint32_t list_count;
     uint32_t through; // how many calls through a pointer it has
     uint32_t objects; // and in the frame, the one for its value included
+    uint32_t bytes;   // of the frame that they take
+    uint32_t uses;    // the calls of it by its name that the unit has
     uint8_t state;    // enum WfInlState
     uint8_t flags;    // enum WfInlFlag
 };
@@ -143,6 +147,7 @@ struct WfInlRoom
     uint32_t blocks;
     uint32_t vars;
     uint32_t objects;
+    uint32_t ordinary; // the rows of those that aren't always_inline
 };
 
 // What the arguments of one call say of a body of several blocks (wf_inl_look_ahead). A block can run if a way leads there on which
@@ -185,6 +190,7 @@ struct WfInlBody
     uint32_t result;         // the variable that several returns write, or UINT32_MAX
     uint32_t object;         // or the object that they write, OBJECT_OFF bytes behind this row
     uint32_t object_off;
+    uint32_t used;           // where its objects begin in WfInline.used
     uint32_t piece; // BUSTER_WF_IR_PIECE if the object holds a vector, else 0
     bool done;
     bool one;                // one block
@@ -212,6 +218,29 @@ struct WfInlBody
     WfInlAhead ahead;
 };
 
+// An object in the frame of the function that is being lowered, which bodies can use one after the other. VALUE is the row of the call's
+// aggregate that may still be read from it, or BUSTER_WF_IR_VAL_NONE.
+typedef struct WfInlObject WfInlObject;
+struct WfInlObject
+{
+    uint32_t row; // it begins OFF bytes behind this address
+    uint32_t off;
+    uint32_t size;
+    uint32_t align;
+    uint32_t value;
+};
+
+// Which ordinary functions go into their callers, by the rows that they have.
+typedef struct WfInlRule WfInlRule;
+struct WfInlRule
+{
+    uint32_t rows; // everywhere
+    uint32_t loop; // in a loop
+    uint32_t few;  // where the unit's calls of it bring no more than COST rows together
+    int32_t cost;
+    uint32_t once; // where a static function has only one call
+};
+
 typedef struct WfInline WfInline;
 struct WfInline
 {
@@ -219,6 +248,7 @@ struct WfInline
     WfInlFn* fns;  // NULL where no function of the unit is always_inline
     uint32_t last; // the function that was lowered last
     WfInlRoom needs; // the one being lowered
+    const WfInlRule* rule; // NULL where ordinary functions stay calls
     uint64_t* masks;
     uint32_t mask_used;
     uint32_t mask_cap;
@@ -233,6 +263,13 @@ struct WfInline
     uint64_t* room;
     uint32_t room_used;
     uint8_t fn_flags;    // of the function being lowered
+    uint32_t grown;      // the rows that ordinary functions have brought it, and the most that they may
+    uint32_t most;
+    uint32_t frame;      // and the bytes of its frame
+    WfInlObject* used;   // the objects of the bodies on the stack
+    uint32_t used_count;
+    WfInlObject* left;   // those that ended bodies have left
+    uint32_t left_count;
 };
 
 typedef void WfInlCheck(void* data, uint32_t fi);
