@@ -3768,6 +3768,11 @@ struct WfB1InitLevel
     uint32_t stride;
     uint32_t sid;
     bool is_array;
+    // The bytes, from `off` on, that may have a value from before the last designator, and where the values since then
+    // start, as in WfInitFrame.
+    uint32_t seen_lo;
+    uint32_t seen_hi;
+    uint32_t run_lo;
 };
 
 static inline bool wf_sink_ty_is_aggregate(uint32_t wty)
@@ -3810,21 +3815,17 @@ static uint32_t wf_sink_init_anon_member(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
 {
     WfEngine* const eng = fc->eng;
     uint32_t result = 0u;
-    const uint32_t asid = lv->is_array || lv->next == 0u ? 0u : wf_init_anon_member_sid_cold(eng, lv->sid, lv->next);
+    uint32_t base = 0u;
+    const uint32_t asid = lv->is_array || lv->next == 0u ? 0u : wf_init_anon_at_cold(eng, lv->sid, lv->next, &base);
     if (asid != 0u)
     {
         const uint32_t first = eng->structs[asid].first_field;
-        const uint32_t base = eng->struct_fields[lv->next].byte_off - eng->struct_fields[first].byte_off;
-        uint32_t next = lv->next;
-        for (uint32_t ci = first; ci != 0u && next != 0u; ci = eng->struct_fields[ci].next_field)
+        uint32_t last = lv->next;
+        for (uint32_t ci = eng->struct_fields[first].next_field; ci != 0u; ci = eng->struct_fields[ci].next_field)
         {
-            next = eng->struct_fields[next].next_field;
+            last = eng->struct_fields[last].next_field;
         }
-        while (next != 0u && eng->struct_fields[next].byte_off <= base && !wf_ty_is_bitfield(eng->struct_fields[next].field_type))
-        {
-            next = eng->struct_fields[next].next_field;
-        }
-        lv->next = next;
+        lv->next = wf_init_field_after_cold(eng, lv->sid, last);
         *off = lv->off + base;
         result = BUSTER_WF_TY_STRUCT | ((asid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
     }
@@ -3838,7 +3839,7 @@ static inline bool wf_sink_init_ended(const WfB1InitLevel* lv)
 
 static void wf_sink_init_step(WfB1FnCtx* fc, WfB1InitLevel* lv)
 {
-    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after_cold(fc->eng, lv->next);
+    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after_cold(fc->eng, lv->sid, lv->next);
 }
 
 // The type, optimizing type and offset of the subobject that LV fills next.
@@ -3873,9 +3874,58 @@ static uint32_t wf_sink_init_skip(const uint8_t* kinds, uint32_t p, uint32_t lim
     return p;
 }
 
+// Where LV fills its aggregate next, in bytes; behind the bits before it when that is inside a byte.
+static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
+{
+    return lv->is_array      ? lv->next * lv->stride
+           : lv->next != 0u ? (uint32_t)((wf_field_start_bit(&eng->struct_fields[lv->next]) + 7u) / 8u)
+           : lv->sid != 0u  ? eng->structs[lv->sid].size
+                            : 0u;
+}
+
+// Whether naming field FI of the struct that LV fills takes a union's value from another member, all of which has to go
+// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does. A union without a note may have any member when
+// it is inside an aggregate that got its value whole (wf_sink_init_whole), or when an anonymous member had braces.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, uint32_t fi)
+{
+    const WfInitFrame fr = {
+        .ty = BUSTER_WF_TY_STRUCT | ((lv->sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT),
+        .base_off = (int32_t)lv->off,
+        .seen_lo = lv->seen_lo,
+        .seen_hi = lv->seen_hi,
+    };
+    uint32_t off = 0u;
+    uint32_t size = 0u;
+    const bool inside = lv->off < eng->init_whole_hi && lv->off + eng->structs[lv->sid].size > eng->init_whole_lo && lv->off >= eng->init_whole_lo;
+    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, eng->init_note_inner || inside ? 0u : 1u, &off, &size);
+    wf_init_note(eng, (int32_t)lv->off, lv->sid, fi);
+    return change;
+}
+
+// The aggregate of size bytes at off, in lv[top], got its value whole, by braces or from an expression: what was noted
+// about the structs in it says nothing any more, and which members their unions have isn't known. The levels' own structs
+// are around it, and one may start where it does.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t top, uint32_t off, uint32_t size)
+{
+    for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < eng->init_note_count; i += 1u)
+    {
+        WfInitNote* const note = &eng->init_notes->at[i];
+        bool inside = (uint32_t)note->base - off < size;
+        for (uint32_t k = 0u; k <= top && inside; k += 1u)
+        {
+            inside = (int32_t)lv[k].off != note->base || lv[k].sid != note->sid;
+        }
+        note->fi = inside ? 0u : note->fi;
+    }
+    eng->init_whole_lo = eng->init_whole_hi == 0u || off < eng->init_whole_lo ? off : eng->init_whole_lo;
+    eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
+}
+
 // The designators at *P_IO, into the levels from LV[0] on; returns the last one's level. *RANGE is how many elements the
-// last one names.
-static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint32_t cap, uint32_t* p_io, uint32_t limit, uint32_t* range)
+// last one names. ENTERED says whether values went into the member that LV[0] fills next.
+static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint32_t cap, bool entered, uint32_t* p_io, uint32_t limit, uint32_t* range)
 {
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
@@ -3883,6 +3933,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
     uint32_t p = *p_io;
     uint32_t top = 0u;
     bool first = true;
+    bool stale = false; // the member that the last designator named may have a value
     const bool gnu = p + 1u < limit && kinds[p] == WF_TOK_IDENT; // GNU C's old `field: value`
     while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || (gnu && first)) && wf_b1_ok(fc))
     {
@@ -3898,8 +3949,15 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             }
             top += 1u;
             lv[top] = wf_sink_init_level(fc, wty, oty, off);
+            lv[top].seen_hi = stale ? wf_type_byte_size(eng, wty) : 0u;
         }
         first = false;
+        const uint32_t pos = wf_sink_init_pos(eng, &lv[top]) + (entered && top == 0u ? 1u : 0u);
+        if (pos > lv[top].run_lo)
+        {
+            lv[top].seen_lo = lv[top].seen_hi == 0u || lv[top].run_lo < lv[top].seen_lo ? lv[top].run_lo : lv[top].seen_lo;
+            lv[top].seen_hi = pos > lv[top].seen_hi ? pos : lv[top].seen_hi;
+        }
         if (kinds[p] == WF_TOK_DOT || gnu)
         {
             const uint32_t fid = p + 1u < limit ? datas[gnu ? p : p + 1u] : 0u;
@@ -3908,7 +3966,15 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             {
                 fi = eng->struct_fields[fi].next_field;
             }
+            const bool overlap = fi != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
+            if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], fi))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator that changes a union's member");
+            }
             lv[top].next = fi;
+            lv[top].run_lo = fi != 0u ? eng->struct_fields[fi].byte_off : 0u;
+            const uint32_t end = lv[top].run_lo + (fi != 0u ? wf_type_byte_size(eng, eng->struct_fields[fi].field_type) : 0u);
+            stale = lv[top].run_lo < lv[top].seen_hi && end > lv[top].seen_lo;
             p += 2u;
         }
         else
@@ -3927,6 +3993,8 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array designator outside its array");
             }
             lv[top].next = (uint32_t)lo;
+            lv[top].run_lo = wf_sink_init_pos(eng, &lv[top]);
+            stale = lv[top].run_lo < lv[top].seen_hi && (uint32_t)(hi + 1) * lv[top].stride > lv[top].seen_lo;
             *range = (uint32_t)(hi - lo) + 1u;
             p = after;
         }
@@ -4005,6 +4073,8 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     uint32_t str = p + 1u;
     uint32_t str_count = 0u;
     const bool vector = wf_ty_is_vector(eng, base_wty);
+    const bool outer_inner = eng->init_note_inner;
+    eng->init_note_inner = depth != 0u && outer_inner; // an object of its own, such as a compound literal in another's list
     if (depth == 0u && !vector)
     {
         wf_sink_zero_mem(fc, base_ptr, wf_type_byte_size(eng, base_wty), wf_type_align(eng, base_wty));
@@ -4041,15 +4111,25 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         WfB1InitLevel lv[LEVELS];
         uint32_t top = 0u;
         bool designated = false;
+        const uint32_t note_from = eng->init_note_from;
+        const uint32_t note_count = eng->init_note_count;
+        eng->init_note_from = note_count;
+        const bool note_inner = eng->init_note_inner;
+        eng->init_note_inner = false;
+        const uint32_t whole_lo = eng->init_whole_lo;
+        const uint32_t whole_hi = eng->init_whole_hi;
+        eng->init_whole_hi = 0u;
         lv[0] = wf_sink_init_level(fc, base_wty, base_oty, 0u);
         p += 1u;
         while (p + 1u < end && wf_b1_ok(fc))
         {
             uint32_t range = 1u;
+            bool named = false; // by a designator: its braces are the member's own, not those of an anonymous one around it
             if (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || (kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON))
             {
                 designated = true;
-                top = wf_sink_init_designators(fc, lv, LEVELS, &p, end, &range);
+                named = true;
+                top = wf_sink_init_designators(fc, lv, LEVELS, top != 0u, &p, end, &range);
             }
             while (top != 0u && wf_sink_init_ended(&lv[top]))
             {
@@ -4069,19 +4149,29 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                 uint32_t oty = 0u;
                 uint32_t off = 0u;
                 uint32_t wty = wf_sink_init_current(fc, &lv[top], &oty, &off);
+                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u) &&
+                    wf_sink_init_union_switch(eng, &lv[top], lv[top].next))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a value that changes a union's member");
+                }
                 const uint32_t stride = lv[top].stride;
-                const uint32_t member = kinds[p] == WF_TOK_LBRACE ? wf_sink_init_anon_member(fc, &lv[top], &off) : 0u;
+                const uint32_t member = kinds[p] == WF_TOK_LBRACE && !named ? wf_sink_init_anon_member(fc, &lv[top], &off) : 0u;
                 wty = member != 0u ? member : wty;
                 if (kinds[p] == WF_TOK_LBRACE)
                 {
                     const uint32_t size = wf_type_byte_size(eng, wty);
                     const uint32_t ptr = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off);
-                    if (designated)
+                    if (designated && wf_sink_ty_is_aggregate(wty))
                     {
                         // An earlier value for this subobject may have been stored, and none of it stays.
                         wf_sink_zero_mem(fc, ptr, size, 1u);
                     }
                     p = wf_sink_lower_brace_init(sink, ptr, wty, oty, p, limit, depth + 1u);
+                    if (wf_sink_ty_is_aggregate(wty))
+                    {
+                        wf_sink_init_whole(eng, lv, top, off, size * range);
+                        eng->init_note_inner = eng->init_note_inner || member != 0u;
+                    }
                     for (uint32_t k = 1u; k < range && wf_b1_ok(fc); k += 1u)
                     {
                         const uint32_t to = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off + (int64_t)k * stride);
@@ -4146,6 +4236,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                             {
                                 wf_sink_init_store(fc, wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off + (int64_t)k * stride), wty, oty, v);
                             }
+                            if (same)
+                            {
+                                wf_sink_init_whole(eng, lv, top, off, wf_type_byte_size(eng, wty) * range);
+                            }
                             stored = true;
                         }
                     }
@@ -4158,7 +4252,13 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             }
             p = p < end && kinds[p] == WF_TOK_COMMA ? p + 1u : p;
         }
+        eng->init_note_inner = note_inner;
+        eng->init_whole_lo = whole_lo;
+        eng->init_whole_hi = whole_hi;
+        eng->init_note_from = note_from;
+        wf_init_note_rewind(eng, note_count);
     }
+    eng->init_note_inner = depth == 0u ? outer_inner : eng->init_note_inner;
     return end;
 }
 

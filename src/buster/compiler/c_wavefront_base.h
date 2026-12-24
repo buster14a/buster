@@ -1678,6 +1678,8 @@ struct WfFnSymFixup
 
 #define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
 #define BUSTER_WF_STRUCT_HAS_ANON 0x02u
+// A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
+#define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
 
 typedef struct WfStructInfo WfStructInfo;
@@ -2280,6 +2282,24 @@ static inline __attribute__((always_inline)) bool wf_fn_sig_is_variadic(const Wf
     return (sig->abi_meta & BUSTER_WF_SIG_META_VARIADIC) != 0u;
 }
 
+// The elements that the GNU ranges of one designator name, `[0 ... 3].x[1 ... 2] =`: the walk initializes the last one, where
+// it also goes on, and the others are copies of it. cnt[i] elements, stride[i] bytes apart, for each range.
+#define BUSTER_WF_INIT_RANGES 3u
+#define BUSTER_WF_INIT_REPS 256u
+typedef struct WfInitRep WfInitRep;
+struct WfInitRep
+{
+    uint32_t cnt[BUSTER_WF_INIT_RANGES];
+    uint32_t stride[BUSTER_WF_INIT_RANGES];
+    uint32_t n;
+    bool stale; // some of the others may have been initialized before
+    uint32_t relocs; // the element's own relocations and notes come after the first ones, as in a frame
+    uint32_t notes;
+};
+
+// An aggregate whose members an initializer walk is giving values. An earlier value for the same subobject is replaced
+// whole (C17 6.7.9p19), so a frame knows which of its bytes had one: seen_lo to seen_hi before its last designator,
+// and from run_lo to where it is now since then. Offsets are from base_off, and seen_hi is 0 when there are none.
 typedef struct WfInitFrame WfInitFrame;
 struct WfInitFrame
 {
@@ -2290,10 +2310,41 @@ struct WfInitFrame
     uint32_t count;
     uint32_t stride;
     uint32_t elem_ty;
+    uint32_t seen_lo;
+    uint32_t seen_hi;
+    uint32_t run_lo;
+    uint32_t last_fi; // the field that its last designator named
     uint8_t trailing_rparen;
     bool is_struct;
     bool is_array;
     bool has_brace;
+    uint32_t rep; // the elements to copy this one to when it ends: eng->init_reps[rep - 1], or none when 0
+    // What it holds came after the first `relocs` relocations of its section and the first `notes` notes, so that taking a
+    // value back looks at no others: a table that replaces a value in each element takes linear time.
+    uint32_t relocs;
+    uint32_t notes;
+};
+
+// A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
+// union's value (wf_init_union_switch_cold). Only structs with overlapping fields are noted.
+// They are kept for as long as the initializer is read: a table of 2^22, mapped at the first note, that fails the compile
+// when it is full. The notes that hash alike are a list, the last one first.
+#define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
+#define BUSTER_WF_INIT_NOTE_HEADS 16384u
+typedef struct WfInitNote WfInitNote;
+struct WfInitNote
+{
+    int32_t base;
+    uint32_t sid;
+    uint32_t fi; // 0: no longer true
+    uint32_t prev; // the number from 1 on of the one before it in the list, or 0
+};
+
+typedef struct WfInitNotes WfInitNotes;
+struct WfInitNotes
+{
+    uint32_t heads[BUSTER_WF_INIT_NOTE_HEADS]; // each list's last one, from 1 on, or 0
+    WfInitNote at[BUSTER_WF_INIT_NOTES];
 };
 
 typedef struct WfStreamInit WfStreamInit;
@@ -2332,18 +2383,17 @@ struct WfGlobalLit
     bool in_tls; // ptr_off is in .tdata
 };
 
-// A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
-// evaluate is `ri` (wf_init_global_scalar_run_cold).
+// A static initializer's scalar element, possibly the last of a GNU range, part way through: a compound literal that it
+// names is initialized before it ends (wf_init_global_scalar_run_cold).
 typedef struct WfGInitScalar WfGInitScalar;
 struct WfGInitScalar
 {
     uint32_t op;
     uint32_t target_off;
     uint32_t target_ty;
-    uint32_t range_cnt;
-    uint32_t range_stride;
     uint32_t val_p;
-    uint32_t ri;
+    uint32_t rep; // as a frame's
+    bool evaluated;
     bool scalar_braced;
 };
 
@@ -2703,6 +2753,7 @@ struct WfEngine
     WfObjReloc* data_relocs;
     uint32_t data_reloc_count;
     uint32_t data_reloc_max_off;
+    uint32_t data_reloc_from; // an initializer's frame: no relocation before this one is about its bytes
 
     // Lexer cross-tile brace/paren carry & status
     uint8_t carry_brace;
@@ -3161,6 +3212,14 @@ struct WfEngine
     // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
     // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
     // tail so no hot field moves.
+    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
+    uint32_t init_rep_count;
+    WfInitNotes* init_notes;
+    uint32_t init_note_count;
+    uint32_t init_note_from; // the first note of the initializer being read
+    bool init_note_inner; // B1's: an anonymous member had braces of its own, whose notes are gone
+    uint32_t init_whole_lo; // B1's: the bytes, from the list's object on, of the aggregates that got their value whole
+    uint32_t init_whole_hi;
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;

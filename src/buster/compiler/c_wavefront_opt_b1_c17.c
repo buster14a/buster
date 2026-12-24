@@ -1265,6 +1265,8 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
             wf_bind_push(eng, id, bind, wf_ident_ex(eng, id));
         }
     }
+    // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
+    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_ex(eng, name_id));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
     eng->init_self_ty = wty;

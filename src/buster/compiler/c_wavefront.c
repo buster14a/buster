@@ -1530,6 +1530,11 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->t1_heap = false;
         eng->t1_heap_bytes = 0u;
     }
+    if (eng->init_notes != NULL)
+    {
+        (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
+        eng->init_notes = NULL;
+    }
     if (eng->ginit != NULL)
     {
         (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
@@ -2231,8 +2236,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
+    eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;
     eng->init_other.reloc_max_off = 0u;
+    wf_init_note_rewind(eng, 0u);
+    eng->init_rep_count = 0u;
+    eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
@@ -7215,8 +7224,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
+    eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;
     eng->init_other.reloc_max_off = 0u;
+    wf_init_note_rewind(eng, 0u);
+    eng->init_rep_count = 0u;
+    eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
