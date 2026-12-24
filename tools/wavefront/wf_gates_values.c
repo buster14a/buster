@@ -536,6 +536,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_string", false },
     { "macro_nest", true },
     { "memb_sat", false },
+    { "nan_fold", true },
     { "narrow_cast", true },
     { "nested_regs", true },
     { "numeric_literals", true },
