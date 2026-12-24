@@ -400,6 +400,34 @@ static void wf_b2v_check_order(const WfB2vCtx* c)
     }
 }
 
+// The code's layout must have each reachable block once, the entry first: a block that it leaves out has no code.
+static void wf_b2v_check_layout(const WfB2vCtx* c)
+{
+    const uint32_t* const layout = c->out->layout;
+    if (layout[0] != 0u)
+    {
+        wf_b2v_error(c, layout[0], 0u, "the layout doesn't start with the entry");
+    }
+    uint32_t seen = 0u;
+    for (uint32_t ri = 0u; ri < c->reach_count && c->err->ok; ri += 1u)
+    {
+        const uint32_t b = layout[ri];
+        if (b >= c->fn->block_count || c->reach[b] != 1u)
+        {
+            wf_b2v_error(c, b, ri, "the layout lists an unreachable or repeated block");
+        }
+        else
+        {
+            c->reach[b] = 2u;
+            seen += 1u;
+        }
+    }
+    for (uint32_t ri = 0u; ri < seen; ri += 1u)
+    {
+        c->reach[layout[ri]] = 1u;
+    }
+}
+
 // Independent least-fixed-point live set (instructions, homes, and live home_writes).
 static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_t* live, uint8_t* hw_live)
 {
@@ -608,6 +636,7 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
     else
     {
         wf_b2v_check_order(c);
+        wf_b2v_check_layout(c);
         for (uint32_t i = 0u; i < ni && err->ok; i += 1u)
         {
             if (wf_b2v_bit(out->live_bits, i) != (live[i] != 0u))

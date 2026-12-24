@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 block order (#5520, #5523 Opt-2.3): the reverse post-order that the producer's kernels run
 // in (wf_b2_compute_rpo), the natural-loop depth its weights use (wf_b2_compute_exact_loop_depth), and each loop's blocks
-// together in that order (wf_b2_place_loops, #6298). The checker does not include this file: it finds the reachable blocks
+// together in that order (wf_b2_place_loops, #6298), which the code's layout doesn't follow. The checker does not include this file: it finds the reachable blocks
 // itself and checks the order it is given (#5834).
 // Zero recursion, single return per function, zero goto.
 #pragma once
@@ -90,13 +90,12 @@ static __attribute__((noinline)) void wf_b2_compute_idom(const WfOptFunc* fn, co
 // INNER has each block's innermost loop, NEXT the number of blocks of each loop with those of the loops inside it, and
 // PARENT the loop around it. Loops count from 1, outer ones before those inside them, and 0 is the function. A loop takes
 // its places in its parent when its header comes, which is before its other blocks. The blocks of one loop keep the order
-// they had, and only blocks outside a loop move behind it, so an edge that went forward still does. OLD is scratch.
+// they had, and only blocks outside a loop move behind it, so an edge that went forward still does. OLD has the order before.
 static __attribute__((noinline)) void wf_b2_place_loops(uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
                                                         uint32_t rpo_count, const uint32_t* restrict hdrs,
                                                         const uint32_t* restrict inner, const uint32_t* restrict parent,
-                                                        uint32_t* restrict next, uint32_t* restrict old)
+                                                        uint32_t* restrict next, const uint32_t* restrict old)
 {
-    memcpy(old, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
     next[0] = 0u;
     BUSTER_B2_ORDER_NOVEC
     for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
@@ -116,18 +115,23 @@ static __attribute__((noinline)) void wf_b2_place_loops(uint32_t* restrict rpo_o
     }
 }
 
-// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With PLACE_LOOPS the
-// order is changed so that each loop's blocks are together.
+// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With LAYOUT the
+// order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
+// a loop that turns no time, such as Lua's for missing arguments, then falls through to what follows it.
 static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn,
                                                                      uint32_t* restrict rpo_order,
                                                                      uint32_t* restrict rpo_num,
                                                                      uint32_t rpo_count, uint32_t* restrict out_depth,
-                                                                     uint8_t* restrict out_is_hdr, bool place_loops)
+                                                                     uint8_t* restrict out_is_hdr, uint32_t* restrict layout)
 {
     bool ok = true;
     const uint32_t nb = fn->block_count;
     const size_t saved = scratch->used;
     memset(out_depth, 0, (size_t)nb * sizeof(uint32_t));
+    if (layout != NULL)
+    {
+        memcpy(layout, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
+    }
     if (out_is_hdr != NULL)
     {
         memset(out_is_hdr, 0, (size_t)nb);
@@ -280,9 +284,9 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                     }
                     members[hi + 1u] = count;
                 }
-                if (place_loops)
+                if (layout != NULL)
                 {
-                    wf_b2_place_loops(rpo_order, rpo_num, rpo_count, hdrs, inner, parent, members, wl);
+                    wf_b2_place_loops(rpo_order, rpo_num, rpo_count, hdrs, inner, parent, members, layout);
                 }
             }
         }

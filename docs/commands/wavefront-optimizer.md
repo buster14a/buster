@@ -88,7 +88,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --verify          # check K-LiveDCE, K-Match and K-RA on every function
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
-  K-LiveDCE's block order (each loop's blocks together, #6298), live set and live-in sets are checked against the CFG.
+  K-LiveDCE's block order (each loop's blocks together, #6298), layout, live set and live-in sets are checked against the CFG.
   Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
   operation its certificate
@@ -100,7 +100,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   it](#running-b2s-operations-5833), and the file's header lists the moves that K-RA leaves to the code generator. It
   works out for itself where System V puts every argument, parameter and result, which way a floating comparison must go
   to be right for a NaN, and which registers an operation clobbers. `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
-  changes one thing at a time in B2's finished output, 45 classes sampled across the module, and fails if the checker
+  changes one thing at a time in B2's finished output, 46 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Eight more classes need values of 32 or 64

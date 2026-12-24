@@ -71,6 +71,7 @@ enum B2FaultClass
     B2_FAULT_LIVE_BIT,
     B2_FAULT_ORDER_COUNT,
     B2_FAULT_ORDER_SWAP,
+    B2_FAULT_LAYOUT,
     B2_FAULT_COUNT,
 };
 
@@ -146,6 +147,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_LIVE_BIT] = { "K-LiveDCE: live row marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_COUNT] = { "K-LiveDCE: last block missing from the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_SWAP] = { "K-LiveDCE: entry and second block swapped in the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_LAYOUT] = { "K-LiveDCE: a block laid out twice, and another not at all", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
 };
 
 typedef struct B2FaultTally B2FaultTally;
@@ -940,6 +942,14 @@ static void b2_fault_tables(B2Faults* f)
         out->rpo_order[1] = second;
         out->rpo_num[0] = 0u;
         out->rpo_num[second] = 1u;
+    }
+    // Without a loop the layout is the order itself.
+    if (out->layout != out->rpo_order && out->rpo_count > 2u && b2_fault_take(f, B2_FAULT_LAYOUT))
+    {
+        const uint32_t last = out->layout[out->rpo_count - 1u];
+        out->layout[out->rpo_count - 1u] = out->layout[1];
+        b2_fault_try(f, B2_FAULT_LAYOUT, 0u, last, false);
+        out->layout[out->rpo_count - 1u] = last;
     }
 }
 

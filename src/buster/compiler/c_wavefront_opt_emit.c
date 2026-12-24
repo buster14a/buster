@@ -3204,7 +3204,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     uint32_t tables = 0u;
     for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
     {
-        const WfOptBlock* const blk = &fn->blocks[b2->rpo_order[ri]];
+        const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
         const uint32_t term = blk->inst_off + blk->inst_count - 1u;
         const bool big = fn->insts[term].op == WF_IR_OP_BR_TABLE && wf_ir_aux_hi(fn->aux[term].imm_u64) >= BUSTER_WF_EMIT_TABLE_CASES;
         entries += big ? BUSTER_WF_EMIT_TABLE_MOST : 0u;
@@ -3270,7 +3270,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         // A computed goto cannot make an edge's moves before it jumps, so a block's address is that edge's stub.
         for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
         {
-            const WfOptBlock* const blk = &fn->blocks[b2->rpo_order[ri]];
+            const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
             const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;
             for (uint32_t s = blk->succ_off; jumps && s < blk->succ_off + blk->succ_count; s += 1u)
             {
@@ -3285,8 +3285,8 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         wf_ke_params(&e, params, wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]), &e.places);
         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
         {
-            e.next_label = ri + 1u < b2->rpo_count ? b2->rpo_order[ri + 1u] : UINT32_MAX;
-            wf_ke_block(&e, arena, b2->rpo_order[ri]);
+            e.next_label = ri + 1u < b2->rpo_count ? b2->layout[ri + 1u] : UINT32_MAX;
+            wf_ke_block(&e, arena, b2->layout[ri]);
         }
         e.next_label = UINT32_MAX;
         for (uint32_t s = 0u; s < e.stub_count && e.refused == NULL; s += 1u)
