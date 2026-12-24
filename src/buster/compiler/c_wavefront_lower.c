@@ -17021,7 +17021,7 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static WfExprInfo wf_expr_element_cold(WfEngine* eng, WfExprInfo x)
 {
     wf_expr_steps_cold(eng, x.type);
-    return wf_ty_is_vector(eng, x.type.word) ? wf_expr_designated(wf_type_make(wf_vec_elem_ty(eng, x.type.word), wf_type_own_quals(eng, x.type.code)))
+    return wf_ty_is_vector(eng, x.type.word) ? wf_expr_designated(wf_type_make(wf_vec_elem_ty(eng, x.type.word), wf_type_lane_code(eng, x.type)))
                                              : wf_expr_deref(eng, x);
 }
 
@@ -33273,7 +33273,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         }
         if (eng->decl_vec_size != 0u && (t.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u)
         {
-            t = wf_type_make(wf_make_vector_type_cold(eng, t.word, eng->decl_vec_size, 0u), wf_type_own_quals(eng, t.code));
+            t = wf_type_make(wf_make_vector_type_cold(eng, t.word, eng->decl_vec_size, 0u), wf_type_lane_code(eng, t));
         }
         if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
         {

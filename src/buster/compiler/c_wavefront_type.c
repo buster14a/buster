@@ -841,6 +841,14 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
     return sid != 0u ? BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT) : want.vec_elem_ty;
 }
 
+// The code of a vector of lanes of this type, or of a lane of a vector of this type: the qualifiers, and the mark that tells
+// `long long` from `long` and `signed char` from `char`, which a vector has for its lanes.
+static WfTypeCode wf_type_lane_code(WfEngine* eng, WfType t)
+{
+    const WfTypeCode plain = wf_type_canonical(eng, t).code;
+    return wf_type_own_quals(eng, t.code) | ((plain & BUSTER_WF_TYPE_ROW) == 0u ? plain & BUSTER_WF_TYPE_MARK : 0u);
+}
+
 // The complex type of a real floating element type (float, double, long double).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_make_complex_type_cold(WfEngine* eng, uint32_t elem_ty)

@@ -211,6 +211,21 @@ static int twice(int x)
     return 2 * x;
 }
 
+// Vectors that differ in whether their lanes are `long` or `long long`, or `char` or `signed char`, are different types.
+typedef long longs __attribute__((vector_size(16)));
+typedef long long wides __attribute__((vector_size(16)));
+typedef long long wides_apart __attribute__((vector_size(16), aligned(1)));
+typedef char chars __attribute__((vector_size(16)));
+typedef signed char signeds __attribute__((vector_size(16)));
+#define LANES(e) _Generic((e), longs: 1, wides: 2, chars: 3, signeds: 4, default: 5)
+#define LANE(e) _Generic((e), long: 1, long long: 2, char: 3, signed char: 4, default: 5)
+static int lanes_apart(long* out, int n, longs a, wides b, wides_apart* c, chars d, signeds e)
+{
+    PUT(LANES(a) * 10000 + LANES(b) * 1000 + LANES(*c) * 100 + LANES(d) * 10 + LANES(e));
+    PUT(LANE(a[0]) * 10000 + LANE(b[0]) * 1000 + LANE((*c)[1]) * 100 + LANE(d[2]) * 10 + LANE(e[3]));
+    PUT(LANES(a + a) * 10000 + LANES(b + b) * 1000 + LANE((b + b)[1]) * 100 + LANES(-e) * 10 + LANES(&b == 0 ? b : *(wides*)c));
+    return n;
+}
 static int conditionals(long* out, int n, int one, int* ip, void* vp, double d, _Complex float z)
 {
     int (*row)[5] = grid;
@@ -479,6 +494,7 @@ int types_values(long* out)
     n = conditionals(out, n, 1, numbers, numbers, 2.5, 1.5f);
     n = steps(out, n, 3, twice, empties, numbers);
     n = positions(out, n);
+    n = lanes_apart(out, n, (longs){ 1, 2 }, (wides){ 3, 4 }, 0, (chars){ 5 }, (signeds){ 6 });
     n = nones(out, n, 1, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers);
     return selections(out, n, numbers, &first);
 }
