@@ -7,8 +7,9 @@
 //   host_cpu_read       CPUID leaves 1, 7 and 0x80000001 and XCR0, as this CPU and its OS give them
 //   host_tier_select    the version those values run: the Zen 5 version, the x86-64-v3 version, or neither
 //   host_tier_start     both, with a first argument --host-tier=NAME forcing a version; writes why it refuses
-//   host_tier_unbuilt   the refusal of a build that holds no x86-64-v3 version
-//   host_tier_exit      exit_group, for a refusal before glibc has started
+//   host_tier_unbuilt        the refusal of a build that holds no x86-64-v3 version
+//   host_tier_unbuilt_zen5   the refusal of a build that holds no Zen 5 version
+//   host_tier_exit           exit_group, for a refusal before glibc has started
 //
 // The Zen 5 version is selected on features, not on the CPU's model: x86-64-v4, host_isa.h's predicate and the OS's
 // AVX-512 state, which Zen 4 and Intel's AVX-512 CPUs from Ice Lake on have too. That version is built with those
@@ -242,4 +243,10 @@ BUSTER_MAYBE_UNUSED BUSTER_HOST_BASELINE static void host_tier_unbuilt(const cha
 {
     host_tier_error(tool, "this build has no x86-64-v3 version yet (buster14a/buster#5672): it needs AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, "
                           "GFNI, VAES and the OS's AVX-512 state");
+}
+
+// A build with the x86-64-v3 version alone, asked for the Zen 5 version by --host-tier=zen5.
+BUSTER_MAYBE_UNUSED BUSTER_HOST_BASELINE static void host_tier_unbuilt_zen5(const char* tool)
+{
+    host_tier_error(tool, "this build has no Zen 5 version (built for x86-64-v3 with AES-NI alone; buster14a/buster#5672)");
 }
