@@ -126,7 +126,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 | --- | --- |
 | `proved` | Equal for every input |
 | `proved to 3 turns`, `proved to fewer turns` | Equal for every input that goes round each loop at most 3 times, or fewer where the steps didn't suffice |
-| `wide` | Proved, but the code also reads a bit-field's neighbours and writes them back (#6255) |
+| `wide` | Proved, but the code also reads what is in a bit-field's unit beside the bytes that clang's code takes, and writes it back. That is allowed for padding and for fields of the same run, but not for other members, which it doesn't tell apart (`bitfield_neighbours.c` does, #6255) |
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them. In `x + f()` or `a[i] = f()`, C leaves open what comes first. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |

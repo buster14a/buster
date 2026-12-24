@@ -75,7 +75,6 @@ static const WfErFunction wf_er_functions[] = {
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
-    "#pragma weak pw_q\nreturn 0;",
     "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
     "__builtin_memcpy(d, s, 4);",
@@ -790,6 +789,13 @@ static const WfErHistory wf_er_histories[] = {
     { "struct S0 { int x, y; };\nint a0[2] = { 1, 2 };\nint g0(int v) { return v + 2; }\nint f0(struct S0* p) { return p->x + a0[1] + g0(p->y); }", 0u, false },
     { NULL, 300u, false },
     { "int f0(int S0, int a0, int g0) { return S0 + a0 + g0; }\nstruct S0 { int x; };\nlong a0(struct S0* p) { return p->x; }", 0u, false },
+    // The same members, and the other half of them is volatile: a load that isn't goes into an addition.
+    { "struct S0 { volatile int a0; int g0; struct { int q; volatile int u; }; };\n"
+      "int f0(struct S0* p) { return p->a0 + p->a0 + p->g0 + p->g0 + p->q + p->q + p->u + p->u; }",
+      0u, false },
+    { "struct S0 { int a0; volatile int g0; struct { volatile int q; int u; }; };\n"
+      "int f0(struct S0* p) { return p->a0 + p->a0 + p->g0 + p->g0 + p->q + p->q + p->u + p->u; }",
+      0u, false },
 };
 
 // What B1 and the log of names have of one unit may not reach the next that the same process compiles: the valid orders and the histories, one

@@ -2474,7 +2474,7 @@ static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t l
         else
         {
             const uint8_t c = src[p];
-            if (c == ' ' || c == '\t' || c == '\v' || c == '\f')
+            if (c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\0')
             {
                 p += 1u;
             }
@@ -3550,11 +3550,101 @@ static uint64_t wf_scan_ident_end(const uint8_t* src, uint64_t p, uint64_t limit
     return result;
 }
 
+// Whether nothing but blanks and comments stands from src[p], itself no blank or comment, to a directive line's end.
+static inline bool wf_pp_line_ends(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    return wf_pp_skip_ws(src, p, next) >= next;
+}
+
+// Whether src[p] begins an identifier: `$`, UTF-8 and a universal character name included, as in clang. The engine
+// reads no macro names of the last two yet (#5915), and leaves the directive without effect.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_pp_name_starts_cold(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    const uint8_t c = p < next ? src[p] : 0u;
+    return (wf_ident_char_lut[c] != 0u && (uint8_t)(c - '0') > 9u) || c >= 0x80u ||
+           (c == '\\' && p + 1u < next && (src[p + 1u] == 'u' || src[p + 1u] == 'U'));
+}
+
+// The offset of the macro name behind an active #define, #undef, #ifdef or #ifndef, whose own name ends at q. A name
+// that is missing or no identifier fails (#6340).
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    bool unclosed = false;
+    const uint64_t p = wf_skip_hash_gap_cold(src, q, next, &unclosed);
+    if (wf_pp_line_ends(src, p, next))
+    {
+        wf_fail_cold(eng, "macro name missing");
+    }
+    else if (!wf_pp_name_starts_cold(src, p, next))
+    {
+        wf_fail_cold(eng, "macro name must be an identifier");
+    }
+    return p;
+}
+
+// Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340). wf_pp_params_check takes the
+// plain lists; the comments, splices, `...`, `$` and long lists come here with everything that is wrong.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    const char* error = NULL;
+    bool unclosed = false;
+    bool open = true;
+    bool first = true;
+    while (open)
+    {
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        bool ellipsis = false;
+        const bool named = wf_pp_name_starts_cold(src, p, next);
+        if (named)
+        {
+            // '\\' only as the start of a universal character name; the splices between two characters are stepped over.
+            while (p < next && (wf_ident_char_lut[src[p]] != 0u || src[p] >= 0x80u || wf_pp_name_starts_cold(src, p, next)))
+            {
+                p = wf_spl_skip(src, p + 1u, next);
+            }
+            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        }
+        if (p < next && src[p] == '.')
+        {
+            const uint64_t second = wf_spl_skip(src, p + 1u, next);
+            const uint64_t third = wf_spl_skip(src, second + 1u, next);
+            ellipsis = third < next && src[second] == '.' && src[third] == '.';
+            p = ellipsis ? wf_skip_hash_gap_cold(src, third + 1u, next, &unclosed) : p;
+        }
+        const uint8_t c = p < next ? src[p] : 0u;
+        if (wf_pp_line_ends(src, p, next))
+        {
+            error = "missing ')' in macro parameter list";
+        }
+        else if (!named && !ellipsis && !(first && c == ')'))
+        {
+            error = "invalid token in macro parameter list";
+        }
+        else if (c != ')' && (ellipsis || c != ','))
+        {
+            error = ellipsis ? "missing ')' in macro parameter list" : "expected comma in macro parameter list";
+        }
+        open = error == NULL && c == ',';
+        first = false;
+        p += 1u;
+    }
+    if (error != NULL)
+    {
+        wf_fail_cold(eng, error);
+    }
+}
+
 // An active line whose directive name is none C17 6.10 defines, nor one of the GNU directives clang accepts and this
 // engine ignores (`#warning`, `#ident`, `#sccs`, `#assert`, `#unassert`): an invalid preprocessing directive, which
-// clang refuses (#5564). A `#` with no name is the null directive.
+// clang refuses (#5564). A `#` with nothing but blanks and comments behind it is the null directive; one with anything
+// else there, as `#@`, is none (#6340).
 BUSTER_WF_PRESERVE_COLD
-static void wf_pp_unknown_directive_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+static void wf_pp_unknown_directive_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint64_t next)
 {
     const bool known = (len == 7u && memcmp(name, "warning", 7u) == 0) || (len == 5u && memcmp(name, "ident", 5u) == 0) ||
                        (len == 4u && memcmp(name, "sccs", 4u) == 0) || (len == 6u && memcmp(name, "assert", 6u) == 0) ||
@@ -3573,7 +3663,14 @@ static void wf_pp_unknown_directive_cold(WfEngine* eng, const uint8_t* name, uin
             wf_fail_cold(eng, wf_stray_reason('"'));
         }
     }
-    if (!known && !eng->failed)
+    if (len == 0u)
+    {
+        if (!wf_pp_line_ends(eng->src, (uint64_t)(name - eng->src), next))
+        {
+            wf_fail_cold(eng, "invalid preprocessing directive");
+        }
+    }
+    else if (!known && !eng->failed)
     {
         const uint32_t cap = (uint32_t)sizeof(eng->fail_text) - 1u;
         const char* const head = "invalid preprocessing directive '#";
@@ -3628,7 +3725,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         {
             q += 1u;
         }
-        if (q < len && (src[q] == '\v' || src[q] == '\f' || src[q] == '/' || src[q] == '\\'))
+        if (q < len && (src[q] == '\v' || src[q] == '\f' || src[q] == '\0' || src[q] == '/' || src[q] == '\\'))
         {
             q = wf_skip_hash_gap_cold(src, q, len, &unclosed);
             if (BUSTER_UNLIKELY(unclosed))
@@ -3719,6 +3816,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         break;
                 }
             }
+            if (BUSTER_UNLIKELY(src[q] == '$' || src[q] == '\\' || src[q] >= 0x80u) && wf_pp_name_starts_cold(src, q, next))
+            {
+                kind = DIR_NONE; // `#define$X` and `#undef\u00e9` name no directive
+            }
             unknown_len = kind == DIR_NONE ? dlen : 0u;
             unknown_at = ds;
         }
@@ -3772,11 +3873,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 break;
             case DIR_DEFINE:
             {
-                uint64_t p = wf_pp_skip_ws(src, q, next); // splices and comments too (#5968)
-                const uint64_t ns = p;
-                p = wf_scan_ident_end(src, p, next);
+                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next); // past splices and comments too (#5968)
+                const uint64_t p = wf_scan_ident_end(src, ns, next);
                 const uint32_t nlen = (uint32_t)(p - ns);
-                if (nlen > 0u)
+                if (nlen > 0u && !eng->failed)
                 {
                     wf_pp_define_full_cold(eng, ns, nlen, p, next);
                 }
@@ -3785,10 +3885,13 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
             case DIR_IFDEF:
             case DIR_IFNDEF:
             {
-                uint64_t p = wf_pp_skip_ws(src, q, next);
-                const uint64_t ns = p;
-                p = wf_scan_ident_end(src, p, next);
-                if (wf_is_macro_defined_src(eng, src + ns, (uint32_t)(p - ns)) == (kind == DIR_IFDEF))
+                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
+                const uint64_t p = wf_scan_ident_end(src, ns, next);
+                if (BUSTER_UNLIKELY(eng->failed))
+                {
+                    result = next;
+                }
+                else if (wf_is_macro_defined_src(eng, src + ns, (uint32_t)(p - ns)) == (kind == DIR_IFDEF))
                 {
                     if (eng->pp_if_depth < 64u)
                     {
@@ -3854,13 +3957,9 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 break;
             case DIR_UNDEF:
             {
-                uint64_t p = wf_pp_skip_ws(src, q, next);
-                const uint64_t ns = p;
-                while (p < next && wf_ident_char_lut[src[p]] != 0u)
-                {
-                    p += 1u;
-                }
-                if (p > ns)
+                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
+                const uint64_t p = wf_scan_ident_end(src, ns, next);
+                if (p > ns && !eng->failed)
                 {
                     wf_unregister_define(eng, src + ns, (uint32_t)(p - ns));
                 }
@@ -3873,10 +3972,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 wf_pp_handle_line_cold(eng, q, next);
                 break;
             default:
-                if (BUSTER_UNLIKELY(unknown_len != 0u))
-                {
-                    wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len);
-                }
+                wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len, next);
                 break;
         }
     }
@@ -5257,7 +5353,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                 if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
                                 {
                                     const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
-                                    if (BUSTER_LIKELY(q + nl_off < len && nlen > 0u))
+                                    if (BUSTER_LIKELY(q + nl_off < len && (is_id_start & 1u) != 0u))
                                     {
                                         const uint64_t next = q + nl_off + 1u;
                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
@@ -5293,7 +5389,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         }
                                     }
                                 }
-                                else if (BUSTER_LIKELY(nlen > 0u && nlen < 63u))
+                                else if (BUSTER_LIKELY((is_id_start & 1u) != 0u && nlen < 63u))
                                 {
                                     // >64B #define (e.g. trailing comment or multi-line): single-pass tail scan avoids double /* */ scan (#5490 M2)!
                                     handled = src[q + nlen] == '\\' && wf_splice_line_cold(eng, pos, true);
@@ -5416,7 +5512,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
                                         tail_ok = wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, nlen, nl_off);
                                     }
-                                    if (BUSTER_LIKELY(nlen > 0u && tail_ok))
+                                    if (BUSTER_LIKELY(((is_a | is_u) & 1u) != 0u && tail_ok))
                                     {
                                         const uint64_t next = q + nl_off + 1u;
                                         const bool def = wf_is_macro_defined_src(eng, src + q, nlen);
@@ -5538,7 +5634,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
                                         tail_ok = wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, nlen, nl_off);
                                     }
-                                    if (BUSTER_LIKELY(nlen > 0u && tail_ok))
+                                    if (BUSTER_LIKELY(((is_a | is_u) & 1u) != 0u && tail_ok))
                                     {
                                         wf_unregister_define(eng, src + q, nlen);
                                         pos = q + nl_off + 1u;
