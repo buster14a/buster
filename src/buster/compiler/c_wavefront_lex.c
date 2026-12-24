@@ -3768,8 +3768,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 result = wf_warp_inactive_if(eng, next, len, is_elif ? 'i' : 's');
                 break;
             case DIR_ERROR:
-                eng->failed = true;
-                eng->fail_reason = "#error directive";
+                wf_fail_cold(eng, "#error directive"); // a malformed #if before it stays the error (#5916)
                 break;
             case DIR_DEFINE:
             {
