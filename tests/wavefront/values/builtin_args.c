@@ -262,8 +262,10 @@ int ba_any_undefined(int n)
     int from_object = __builtin_nondeterministic_value(ba_nowhere_object);
     int from_sum = __builtin_nondeterministic_value(ba_nowhere_object + n++);
     int from_thread = __builtin_nondeterministic_value(ba_nowhere_thread + 1);
+    int from_mixed = __builtin_nondeterministic_value(({ static int k = 1; static int* kp = &k; ba_nowhere(n) + *kp + ((int[2]){ n, 2 })[1]; }));
+    int from_static = __builtin_nondeterministic_value(({ static int (*q)(int) = ba_nowhere; static int z; static int* zp = &z; q(n++) + *zp; }));
     int (*pointer)(int) = __builtin_nondeterministic_value((ba_nowhere(1), n)) ? ba_next : ba_next;
-    (void)from_call, (void)from_double, (void)from_object, (void)from_sum, (void)from_thread;
+    (void)from_mixed, (void)from_static, (void)from_call, (void)from_double, (void)from_object, (void)from_sum, (void)from_thread;
     return pointer(n);
 }
 
@@ -363,6 +365,7 @@ int ba_any_fallback(int n)
     int from_step = __builtin_nondeterministic_value(n++);
     int from_call = __builtin_nondeterministic_value(ba_next(n) + ba_nowhere(n));
     ba_i4 from_vector = __builtin_nondeterministic_value((v[1]++, v));
-    (void)from_quad, (void)from_step, (void)from_call, (void)from_vector;
+    int from_static = __builtin_nondeterministic_value(({ static int (*p)(int) = ba_nowhere; p(n++); }));
+    (void)from_static, (void)from_quad, (void)from_step, (void)from_call, (void)from_vector;
     return n + 10 * ba_calls + 100 * v[1] + 1000 * (int)(q + 1);
 }

@@ -7412,7 +7412,9 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
 
 // The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
 // is lowered, since that is what finds the errors in it and what knows a builtin's type, and then its code is taken back, with the
-// branches and relocations in it and the undefined symbols that only it named. Its labels may stay: only that code branches there.
+// branches and relocations in it. A static object in it stays without its relocations, as nothing refers to it. So nothing refers to
+// a symbol that only the argument named, and the undefined ones at the end of the table go too. Its labels may stay: only that
+// code branches there.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
 {
@@ -7432,7 +7434,9 @@ static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_
         const uint32_t relocs = eng->reloc_count;
         const uint32_t tls_relocs = eng->tls_reloc_count;
         const uint32_t syms = eng->sym_count;
-        const uint32_t data_relocs = eng->data_reloc_count + eng->init_other.reloc_count;
+        const uint32_t data_relocs = eng->data_reloc_count;
+        const uint32_t other_relocs = eng->init_other.reloc_count;
+        const uint32_t label_fixups = eng->label_data_fixup_count;
         ty = wf_val_type(wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live));
         wf_encode_flush(eng);
         wf_drain_raw_relocs_cold(eng);
@@ -7440,8 +7444,11 @@ static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_
         eng->patch_count = patches;
         eng->reloc_count = relocs;
         eng->tls_reloc_count = tls_relocs;
-        // A static object in the argument may refer to a symbol: then all of them stay.
-        bool last = eng->data_reloc_count + eng->init_other.reloc_count == data_relocs;
+        eng->data_reloc_count = data_relocs;
+        wf_data_reloc_index_cut(eng);
+        eng->init_other.reloc_count = other_relocs;
+        eng->label_data_fixup_count = label_fixups;
+        bool last = true;
         while (last && eng->sym_count > syms)
         {
             const uint32_t si = eng->sym_count - 1u;
