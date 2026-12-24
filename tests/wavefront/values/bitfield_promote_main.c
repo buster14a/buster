@@ -8,10 +8,10 @@ void bp_values(long* longs, double* doubles);
 
 int main(void)
 {
-    long longs[47];
+    long longs[64];
     double doubles[12];
     bp_values(longs, doubles);
-    for (int i = 0; i < 47; i += 1)
+    for (int i = 0; i < 64; i += 1)
     {
         printf("l %d %ld\n", i, longs[i]);
     }
