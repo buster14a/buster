@@ -318,14 +318,14 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         {
             const char* arm = arms[job % 2u];
             const char* pad = wfs_pads[job / 2u];
-            // buster-wf-opt keeps its own flags (#5819), here as wf_gates.c has them. Either driver has the name that
+            // buster-wf-opt keeps its own flags (#5819, #5965), here as wf_gates.c has them. Either driver has the name that
             // --corpora looks for.
             char* command = wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                                      "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/driver.o && "
                                      "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/pad.o && "
                                      "clang $o/pad.o $o/driver.o -o $o/buster-wf-cc $(sed -n 's/^buster-wf-cc link //p' tools/wavefront/drivers.flags) && rm $o/driver.o $o/pad.o",
                                      directory, arm, arm, arm, pad, arm,
-                                     optimizing ? "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie"
+                                     optimizing ? "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie"
                                                 : "$(sed -n 's/^buster-wf-cc compile //p' tools/wavefront/drivers.flags)",
                                      pad, optimizing ? "wf_opt_cc.c" : "wf_cc.c", pad);
             char* const arguments[] = { "sh", "-c", command, NULL };

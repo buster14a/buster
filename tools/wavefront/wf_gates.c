@@ -1917,7 +1917,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k] = NULL;
     }
     // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1) and its Release / ASan+UBSan unit test binaries.
-    // wf_bench_sweep.c's wfs_build times a driver with the object's flags: change them there too.
+    // wf_bench_sweep.c's wfs_build and tools/ci/same-code.c build with the object's flags: change them there too.
+    // Drops -mllvm -enable-ipra (#5965) as well as the four #5819 LLVM options.
     k = 0u;
     av[6][k++] = (char*)cfg->clang_bin;
     av[6][k++] = "-O3";
@@ -1926,8 +1927,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[6][k++] = "-Wall";
     av[6][k++] = "-Wextra";
     av[6][k++] = "-Werror";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-enable-ipra";
     av[6][k++] = "-fno-pie";
     av[6][k++] = src_inc;
     av[6][k++] = "-c";
