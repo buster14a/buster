@@ -6892,7 +6892,8 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 daemon_forget_output(daemon, 0, (uint64_t)written.st_dev, (uint64_t)written.st_ino);
             }
 
-            if (run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
+            // Only the host's own, which the link looked up: one that the line gave is that line's alone (#6312).
+            if (run.driver.interpreter.length == 0 && run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
                 runtime_kind_is_dynamic_executable(run.out_driver.kind) && run.out_driver.interpreter.length < sizeof(daemon->cached_interpreter_buf))
             {
                 memcpy(daemon->cached_interpreter_buf, run.out_driver.interpreter.pointer, run.out_driver.interpreter.length);

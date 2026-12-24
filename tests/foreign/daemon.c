@@ -20,6 +20,9 @@
 // member, a library off the line. Each is changed between two links of one line, and the daemon must then do as a fresh
 // link does, while it keeps the output as long as nothing that the link read or missed has changed.
 //
+// What one client gives must not reach another's link, nor the daemon's own state stand in for a client's (#6312): an
+// interpreter that a line named.
+//
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
 // any slack, as a PIE, a position-dependent executable and a shared library, by default, with --incremental and
@@ -1905,6 +1908,32 @@ static void daemon_test_beside(DaemonTest* test)
     }
 }
 
+// Links a line (its first words alone given) through the daemon into `client`, and without it into `client-fresh`: whether
+// both succeed and write the same bytes, or, `refused`, whether neither succeeds.
+static bool daemon_test_client_same(const DaemonTest* test, const DaemonTestBeside* line, bool refused)
+{
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    bool full = false;
+    snprintf(path, sizeof(path), "%s/client", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/client-fresh", test->directory);
+    const bool linked = daemon_test_beside_link(test, line, true, "client", &full) == 0;
+    const bool fresh_linked = daemon_test_beside_link(test, line, false, "client-fresh", &full) == 0;
+    return linked == !refused && fresh_linked == !refused && (refused || daemon_test_same_bytes(path, fresh));
+}
+
+// What a client has of its own, with the units and libraries that daemon_test_beside made. The daemon is a new one, which
+// hasn't looked up the host's interpreter.
+static void daemon_test_client(DaemonTest* test)
+{
+    static const DaemonTestBeside given = { .line = { "-pie", "beside-main.o", "value.so", "-dynamic-linker", "/lib/given.so" } };
+    static const DaemonTestBeside other = { .line = { "-pie", "beside-main.o", "value.so", "--dynamic-linker=/lib/other.so" } };
+    static const DaemonTestBeside none = { .line = { "-pie", "beside-main.o", "value.so" } };
+    daemon_test_expect(test, daemon_test_client_same(test, &given, false), "a line's interpreter is its own", "the first line, which gives one");
+    daemon_test_expect(test, daemon_test_client_same(test, &none, false), "a line's interpreter is its own", "a line without one after it");
+    daemon_test_expect(test, daemon_test_client_same(test, &other, false), "a line's interpreter is its own", "a line that gives another");
+}
+
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
 // twice, as a kept link must not swallow the version line, and without it.
 static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
@@ -2069,6 +2098,13 @@ int main(int argc, char** argv)
         }
         daemon_test_expect(&test, !beside_started || daemon_test_stop(&test), "the daemon for what else decides a link stops with status 0", "after its links");
         unsetenv("BUSTER_TEST_LD_SO_CONF");
+        const bool client_started = beside_started && daemon_test_start(&test, NULL);
+        daemon_test_expect(&test, client_started, "the daemon for what a client has of its own starts", test.socket);
+        if (client_started)
+        {
+            daemon_test_client(&test);
+        }
+        daemon_test_expect(&test, !client_started || daemon_test_stop(&test), "the daemon for what a client has of its own stops with status 0", "after its links");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or
         // reseeded; its output must still be the fresh link's.
         const bool started = daemon_test_start(&test, "2");
