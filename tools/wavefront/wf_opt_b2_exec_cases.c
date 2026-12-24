@@ -799,7 +799,7 @@ static void b2x_gen_homes(B2xGen* g, const B2xAggregate* a)
                 "  %20:i8 = load %19 align 1 alias 0\n  %9:ptr = ptradd %7, %8\n  store %7, %4 align 8 alias 0\n"
                 "  agg.store %9, %2 size $b align 8 alias 0\n$e  %10:i64 = load %7 align 8 alias 0\n  %21:i8 = trunc %10\n  %11:i8 = xor %20, %21\n  %12:i8 = xor %6, %11\n  %13:ptr = symaddr @slot\n  store %13, %12 align 1 alias 0\n"
                 "  %14:i8 = load %5 align 1 alias 0\n  %15:i1 = icmp slt %14, %6\n  cond_br %15, bb1, bb2\n"
-                "bb1:\n  %16:agg = agg.load %3 size $b align 8 alias 0\n  ret %16 abi $c\nbb2:\n  %17:agg = agg.load %9 size $b align 8 alias 0\n  ret %17 abi $c\n}\n",
+                "bb1:\n  %16:agg = agg.load %3 size $b align 8 alias 0\n  ret %16 abi $c\nbb2:\n  %22:ptr = ptradd %7, %8\n  %17:agg = agg.load %22 size $b align 8 alias 0\n  ret %17 abi $c\n}\n",
              args);
     static const char* const variables = "  %50:ptr = alloca size $b align 8\n  %51:ptr = alloca size 136 align 8\n  %52:i64 = iconst 8\n  %53:ptr = ptradd %51, %52\n  %54:ptr = symaddr @buf\n"
                                          "  %55:agg = agg.load %0 size $b align 1 alias 0\n  agg.store %50, %55 size $b align 8 alias 0\n  %56:agg = agg.load %54 size $b align 1 alias 0\n"

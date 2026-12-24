@@ -988,13 +988,14 @@ static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* 
 
 // Structures that go straight to where they are needed (#6086). opt_exec/struct_copies.c has 35 kinds, whose uses print what clang's
 // code does. That a copy is left out shows only in the object: read_at stores the two registers of its parameter and nothing else,
-// and through those of its parameter and of two results. A load of both halves at once, in a vector register, would wait for the
-// stores. The other way round, whole is about vectors and moves none of them in halves. With --opt-strict no function falls back.
+// through those of its parameter and of two results, and put those of its parameter and of a result that is copied on. A load of
+// both halves at once, in a vector register, would wait for the stores. The other way round, whole is about vectors and moves none
+// of them in halves. With --opt-strict no function falls back.
 static bool wf_opt_struct_copies(const WfGateCfg* cfg)
 {
     static const char* const levels[3] = { "-O1", "-O2", "-O3" };
-    static const char* const functions[3] = { "read_at", "through", "whole" };
-    static const uint32_t wanted[3] = { 2u, 6u, 0u };
+    static const char* const functions[4] = { "read_at", "through", "put", "whole" };
+    static const uint32_t wanted[4] = { 2u, 6u, 4u, 0u };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/struct_copies.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_struct_copies.o", cfg->tmp_dir);
@@ -1015,15 +1016,16 @@ static bool wf_opt_struct_copies(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: opt_exec/struct_copies.c %s doesn't print what clang's code does\n", levels[l]);
             ok = false;
         }
-        for (uint32_t f = 0u; f < 3u && ok; f += 1u)
+        for (uint32_t f = 0u; f < 4u && ok; f += 1u)
         {
+            const bool vectors = f == 3u;
             uint32_t stores = 0u;
             uint32_t wide = 0u;
-            ok = wf_opt_frame_use(cfg, obj, functions[f], &stores, &wide) && stores == wanted[f] && (wide != 0u) == (f == 2u);
+            ok = wf_opt_frame_use(cfg, obj, functions[f], &stores, &wide) && stores == wanted[f] && (wide != 0u) == vectors;
             if (!ok)
             {
                 fprintf(stderr, "[self] FAIL: opt_exec/struct_copies.c %s: %s stores general registers to the frame %u times, not %u, and uses vector registers %u times, which it %s\n",
-                        levels[l], functions[f], stores, wanted[f], wide, f == 2u ? "should" : "shouldn't");
+                        levels[l], functions[f], stores, wanted[f], wide, vectors ? "should" : "shouldn't");
             }
         }
     }
