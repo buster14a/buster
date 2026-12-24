@@ -10622,13 +10622,19 @@ struct WfExprOut
     uint32_t cc;
 };
 
-// Single-pass op-cache-locked Pratt expression evaluator (#5098):
-//   dst_live_flags = (outer_live << 8) | (allow_comma << 4) | dst_reg.
+// Single-pass op-cache-locked Pratt expression evaluator (#5098). c_wavefront_walk_expr.c has d_osp's fields. Of its bits BUSTER_WF_EXPR_USES
+// a statement's expression has only BUSTER_WF_EXPR_UNUSED: nobody uses its value, so an assignment to a narrow object that ends it may leave the
+// right operand there. Every other caller sets another of these bits or lacks that one, and gets the converted value (#5741).
+#define BUSTER_WF_EXPR_UNUSED 0x40u
+#define BUSTER_WF_EXPR_USES   0x800c0u
 #if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
 BUSTER_WF_HOT_BE_PM
 #endif
 static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
 
+// The tokens START to END as an expression. OUTER_LIVE has the registers whose values wait outside of it, or is BUSTER_WF_LIVE_UNUSED for an
+// expression whose value nobody uses.
+#define BUSTER_WF_LIVE_UNUSED (UINT32_C(1) << 31)
 BUSTER_WF_WARM_OZ
 static WfVal wf_lower_expr_slice_ex(
     WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live)
@@ -10648,9 +10654,9 @@ static WfVal wf_lower_expr_slice_ex(
         const uint32_t saved_end = eng->expr_end;
         tile->kind[end] = WF_TOK_EOF;
         eng->expr_end = end;
-        uint32_t d_osp = ((uint32_t)dst_reg << 8) | 0x40u;
+        uint32_t d_osp = ((uint32_t)dst_reg << 8) | BUSTER_WF_EXPR_UNUSED;
         const uint32_t saved_ol = eng->expr_outer_live;
-        if (outer_live != 0u)
+        if (outer_live != BUSTER_WF_LIVE_UNUSED)
         {
             eng->expr_outer_live = outer_live;
             const uint32_t m = ((outer_live >> 8) & 7u) | (((outer_live >> 6) & 3u) << 3) | (((outer_live >> 2) & 1u) << 5) | (((outer_live >> 1) & 1u) << 6);
@@ -10669,6 +10675,12 @@ static WfVal wf_lower_expr_slice_ex(
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg)
 {
     return wf_lower_expr_slice_ex(eng, start, end, dst_reg, 0u);
+}
+
+// An expression of a `for` whose value nobody uses.
+static inline __attribute__((always_inline)) void wf_lower_expr_unused(WfEngine* eng, uint32_t start, uint32_t end)
+{
+    (void)wf_lower_expr_slice_ex(eng, start, end, WF_REG_RAX, BUSTER_WF_LIVE_UNUSED);
 }
 
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(
@@ -13855,14 +13867,10 @@ static uint32_t wf_postfix_eval_idx_expr_cold(
     }
     eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
     eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
-    uint32_t id_osp = 0x40u;
     const uint32_t saved_ol = eng->expr_outer_live;
-    if (live != 0u)
-    {
-        eng->expr_outer_live = live;
-        const uint32_t m = ((live >> 8) & 7u) | (((live >> 6) & 3u) << 3) | (((live >> 2) & 1u) << 5) | (((live >> 1) & 1u) << 6);
-        id_osp |= 0x80u | ((m != 0u ? (32u - (uint32_t)__builtin_clz(m)) : 0u) << 16);
-    }
+    eng->expr_outer_live = live;
+    const uint32_t m = ((live >> 8) & 7u) | (((live >> 6) & 3u) << 3) | (((live >> 2) & 1u) << 5) | (((live >> 1) & 1u) << 6);
+    const uint32_t id_osp = 0xc0u | ((m != 0u ? (32u - (uint32_t)__builtin_clz(m)) : 0u) << 16);
     const WfExprOut ie = wf_eval_expr(eng, p + 1u, id_osp);
     eng->expr_outer_live = saved_ol;
     eng->expr_stk_top = (uint16_t)sb;
@@ -29759,7 +29767,7 @@ static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t i
     }
     else
     {
-        (void)wf_lower_expr_slice(eng, init_s, init_e, WF_REG_RAX);
+        wf_lower_expr_unused(eng, init_s, init_e);
     }
     return eng->fn_next_slot;
 }
@@ -29858,7 +29866,7 @@ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32
             const uint32_t step_start = wf_ctrl_step_start(&fr);
             if (step_start < fr.step_end)
             {
-                (void)wf_lower_expr_slice(eng, step_start, fr.step_end, WF_REG_RAX);
+                wf_lower_expr_unused(eng, step_start, fr.step_end);
             }
             if (fr.undo_mark < eng->undo_count)
             {
@@ -30018,12 +30026,12 @@ static uint64_t wf_close_brace_slow_cold(WfEngine* eng, uint32_t p, uint32_t bod
                     }
                     else
                     {
-                        (void)wf_lower_expr_slice(eng, ss, se, WF_REG_RAX);
+                        wf_lower_expr_unused(eng, ss, se);
                     }
                 }
                 else
                 {
-                    (void)wf_lower_expr_slice(eng, ss, se, WF_REG_RAX);
+                    wf_lower_expr_unused(eng, ss, se);
                 }
             }
             if (fr.undo_mark < eng->undo_count)
@@ -30541,7 +30549,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                         else
                                         {
                                             const uint32_t before = p;
-                                            p = wf_eval_expr(eng, p, 0x40u).next_p;
+                                            p = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED).next_p;
                                             if (p < body_end && kinds[p] == WF_TOK_SEMI)
                                             {
                                                 p += 1u;
@@ -30748,7 +30756,7 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
             }
             else
             {
-                (void)wf_lower_expr_slice(eng, init_s, init_e, WF_REG_RAX);
+                wf_lower_expr_unused(eng, init_s, init_e);
             }
         }
         const uint32_t cond_s = p;
@@ -30841,7 +30849,7 @@ static uint64_t wf_close_brace_for_warm(WfEngine* eng, uint32_t p, uint32_t body
         const uint32_t step_start = wf_ctrl_step_start(&fr);
         if (step_start < fr.step_end)
         {
-            (void)wf_lower_expr_slice(eng, step_start, fr.step_end, WF_REG_RAX);
+            wf_lower_expr_unused(eng, step_start, fr.step_end);
         }
         if (fr.undo_mark < eng->undo_count)
         {

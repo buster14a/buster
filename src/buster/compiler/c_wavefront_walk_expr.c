@@ -9,6 +9,7 @@
 // Op-cache-locked, sentinel-terminated, zero-end-param single-pass Pratt expression evaluator (#5098).
 // d_osp packs: osp[5:0] | comma_ok[6] | has_ol[7] | dst_reg[11:8] | vtop_cc[15:12] | reg_base[19:16] | cast_sp[23:20] | rel_p[31:24].
 // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
+// Where comma_ok, has_ol and reg_base's top bit, which a condition sets, are just BUSTER_WF_EXPR_UNUSED, nobody uses the value (#5741).
 
 #if BUSTER_WF_WALK_IR
 // Around a call that reads tokens itself: what waits here is where that call's own walk doesn't write.
@@ -478,7 +479,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                             const uint32_t r_imm_i32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
                             const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
                             const uint32_t w_bad = (uint32_t)(lsz == 3u) & (uint32_t)(rsz != 3u) & (1u - r_imm_i32);
-                            const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)((push_op | otop) != 0u));
+                            // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
+                            const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
+                            const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)(used != 0u));
                             if (BUSTER_LIKELY(((lv_ty & lm) | (rv_ty & rm) | w_bad | n_bad) == 0u))
                             {
                                 const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
