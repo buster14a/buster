@@ -76,7 +76,7 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
     ld=build/test-daemon-buster-ld
 fi
 test -x "$ld"
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
+clang -std=c17 -O2 -Isrc -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
 mkdir -p build/test-daemon-client
 clang -Os -Isrc -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -nostdlib -static -Wl,--build-id=none src/buster/compiler/buster_ld_client.c -o build/test-daemon-client/buster-ldc
 ln -sfn "$(realpath -- "$ld")" build/test-daemon-client/buster-ld
@@ -101,7 +101,7 @@ mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 clang -Isrc -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -nostdlib -static -Wl,--build-id=none \
     src/buster/compiler/buster_ld_client.c -o build/test-client-ldc
 clang -Isrc -O2 -Wall -Wextra -Werror -DBUSTER_LD_CLIENT_LIBC=1 "${sanitizer_flags[@]}" src/buster/compiler/buster_ld_client.c -o build/test-client-ldc-libc
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/client.c -o build/test-client
+clang -std=c17 -O2 -Isrc -Wall -Wextra -Werror tests/foreign/client.c -o build/test-client
 ./build/test-client "$ld" build/test-client-ldc build/test-client-ldc-libc
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile

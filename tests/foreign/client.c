@@ -36,32 +36,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <buster/compiler/buster_ld_wire.h>
+
 extern char** environ;
 
-#define CLIENT_TEST_MAGIC 0x36444C42u // BUSTER_LD_MAGIC
 #define CLIENT_TEST_TIMEOUT 120000    // milliseconds, for a link or a connection
 #define CLIENT_TEST_AFTER 5000        // for what stands behind the socket, once the client has ended
 #define CLIENT_TEST_ARGUMENTS 4096
 #define CLIENT_TEST_LONG 1500 // arguments of 64 bytes or so: more than BUSTER_LD_STACK_WIRE
-#define CLIENT_TEST_MESSAGES (32u << 20) // the most that a client takes, BUSTER_LD_MAX_PAYLOAD
 #define CLIENT_TEST_ENOUGH 20            // failures, after which the rest isn't run
-
-typedef struct ClientTestRequest ClientTestRequest;
-struct ClientTestRequest
-{
-    uint32_t magic;
-    uint32_t kind;
-    uint32_t argc;
-    uint32_t payload_bytes;
-};
-
-typedef struct ClientTestResponse ClientTestResponse;
-struct ClientTestResponse
-{
-    uint32_t magic;
-    int32_t exit_code;
-    uint32_t stderr_bytes;
-};
 
 // What stands behind the client's socket.
 typedef enum ClientTestDaemon
@@ -72,7 +55,7 @@ typedef enum ClientTestDaemon
     // False daemons, each for one connection.
     CLIENT_TEST_HANGS_UP,      // before it reads the request
     CLIENT_TEST_SAYS_NOTHING,  // after it has read the request
-    CLIENT_TEST_WRONG_MAGIC,   // another program's answer, with status 0
+    CLIENT_TEST_WRONG_MAGIC,   // the answer of a daemon of the version before, with status 0
     CLIENT_TEST_HALF_ANSWER,   // half of the answer's header
     CLIENT_TEST_SHORT_MESSAGE, // fewer bytes of messages than its header says, with status 0
     CLIENT_TEST_LONG_MESSAGE,  // more messages than a client takes, with status 0
@@ -81,7 +64,7 @@ typedef enum ClientTestDaemon
 } ClientTestDaemon;
 
 static const char* const client_test_daemons[] = {
-    "the daemon behind a relay", "no socket", "a dead socket", "a daemon that hangs up", "a daemon that says nothing", "an answer with another magic number",
+    "the daemon behind a relay", "no socket", "a dead socket", "a daemon that hangs up", "a daemon that says nothing", "the answer of an older daemon",
     "half an answer", "an answer with too few messages", "an answer with too many messages", "a daemon that serves the second request",
 };
 
@@ -274,9 +257,9 @@ static int client_test_accept(int listener)
 // Reads a request with all its arguments: header and payload in one buffer, or null if it isn't one of `count` arguments.
 static uint8_t* client_test_request(int client, uint32_t count, size_t* length)
 {
-    ClientTestRequest request = { 0 };
+    DaemonWireRequest request = { 0 };
     uint8_t* bytes = NULL;
-    if (client_test_move(client, &request, sizeof(request), true) && request.magic == CLIENT_TEST_MAGIC && request.kind == 0 && request.argc == count)
+    if (client_test_move(client, &request, sizeof(request), true) && request.magic == BUSTER_LD_MAGIC && request.kind == 0 && request.argc == count)
     {
         *length = sizeof(request) + request.payload_bytes;
         bytes = malloc(*length);
@@ -296,9 +279,9 @@ static bool client_test_relay(int client, const char* path, uint32_t count)
     size_t length = 0;
     uint8_t* const request = client_test_request(client, count, &length);
     const int daemon = request != NULL ? client_test_socket(path, false) : -1;
-    ClientTestResponse response = { 0 };
+    DaemonWireResponse response = { 0 };
     bool good = daemon >= 0 && client_test_move(daemon, request, length, false) && client_test_move(daemon, &response, sizeof(response), true);
-    good = good && response.magic == CLIENT_TEST_MAGIC;
+    good = good && response.magic == BUSTER_LD_MAGIC;
     char* const messages = good ? malloc(response.stderr_bytes + 1u) : NULL;
     good = good && client_test_move(daemon, messages, response.stderr_bytes, true);
     good = good && client_test_move(client, &response, sizeof(response), false) && client_test_move(client, messages, response.stderr_bytes, false);
@@ -315,13 +298,13 @@ static bool client_test_break(int client, ClientTestDaemon kind, uint32_t count)
     {
         size_t length = 0;
         uint8_t* const request = client_test_request(client, count, &length);
-        ClientTestResponse response = { .magic = CLIENT_TEST_MAGIC };
-        response.magic += kind == CLIENT_TEST_WRONG_MAGIC ? 1u : 0u;
-        response.stderr_bytes = kind == CLIENT_TEST_SHORT_MESSAGE ? 100u : kind == CLIENT_TEST_LONG_MESSAGE ? CLIENT_TEST_MESSAGES + 1u : 0u;
+        DaemonWireResponse response = { .magic = BUSTER_LD_MAGIC };
+        response.magic -= kind == CLIENT_TEST_WRONG_MAGIC ? 1u << 24 : 0u; // the version is its last byte
+        response.stderr_bytes = kind == CLIENT_TEST_SHORT_MESSAGE ? 100u : kind == CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
         const size_t answer = kind == CLIENT_TEST_SAYS_NOTHING ? 0 : kind == CLIENT_TEST_HALF_ANSWER ? sizeof(response) / 2 : sizeof(response);
         good = request != NULL && client_test_move(client, &response, answer, false);
         // A client that has read enough may hang up meanwhile.
-        const size_t messages = kind == CLIENT_TEST_SHORT_MESSAGE ? 11u : kind == CLIENT_TEST_LONG_MESSAGE ? CLIENT_TEST_MESSAGES + 1u : 0u;
+        const size_t messages = kind == CLIENT_TEST_SHORT_MESSAGE ? 11u : kind == CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
         char* const text = messages != 0u ? malloc(messages) : NULL;
         if (good && text != NULL)
         {

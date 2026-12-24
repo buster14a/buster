@@ -94,9 +94,10 @@ directory is gone.
 A link that comes to read anything else of its process has to get it from there.
 Between links the daemon keeps the interpreter that it looked up on the host, for
 lines without `-dynamic-linker`, never one that a line gave. `buster-ld` and the
-thin client `buster-ldc` (`buster_ld_client.c`) each write the request: change
-both, and `BUSTER_LD_MAGIC` with them, so that a daemon of another version gives
-no answer. The test runs these cases through both.
+thin client `buster-ldc` (`buster_ld_client.c`) each write the request, whose
+form is in `buster_ld_wire.h`, as is the answer's, for both, the daemon and the
+tests. Change `BUSTER_LD_MAGIC` there with it, so that a daemon of another
+version gives no answer. The test runs these cases through both.
 
 **Times that prove nothing.** Without the finer timestamps of Linux 6.13 and
 later (ext4, XFS, btrfs, tmpfs), the kernel stamps a change with its clock's
