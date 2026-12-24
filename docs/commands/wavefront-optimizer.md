@@ -319,6 +319,9 @@ since LLVM's assembler takes them all: under each of 25 sets of features the enc
 is 31 instructions whose 16- and 32-byte EVEX forms `as` 2.42 to 2.47 takes without AVX512VL, against the manual. Which
 instructions read the register that they write is the processor's to say, since LLVM's text and bytes are the same for both
 kinds: the test runs each one twice, with other bits in that register alone.
+An instruction that names a mask register must have LLVM's very bytes ([#6249](https://github.com/buster14a/buster/issues/6249)).
+LLVM's listing shows register 17 as `%k1` where a comparison's result goes, and an Intel processor refuses that instruction,
+so the judge alone would take it.
 `--vectors --iters N` times a stream of vector instructions alone.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's

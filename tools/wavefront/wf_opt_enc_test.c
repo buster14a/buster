@@ -31,6 +31,7 @@
 #define BUSTER_WF_ENC_TEST_PLAIN_SYMS 4u // the others are thread-local
 #define BUSTER_WF_ENC_TEST_SYMS 6u
 #define BUSTER_WF_ENC_TEST_NONE BUSTER_WF_B2_REG_NONE
+#define BUSTER_WF_ENC_INSN_BYTES 16u // no instruction is longer than 15
 
 // Every feature that a vector instruction may need.
 #define BUSTER_WF_ENC_ISA_ALL \
@@ -913,6 +914,101 @@ static bool enc_no_longer_than_evex(const EncTools* tools, const EncStream* s, c
     return ok;
 }
 
+// Whether a relocation fills in a 32-bit displacement, as every one of an instruction with a mask register does.
+static bool enc_is_disp32(const char* type)
+{
+    return strcmp(type, "R_X86_64_PC32") == 0 || strcmp(type, "R_X86_64_TPOFF32") == 0;
+}
+
+// Puts the bytes of IN, which TEXT holds, at the front of OUT, with the displacements that relocations fill in blank. Returns
+// false for a longer instruction, another kind of relocation, or one whose field isn't all in the instruction.
+static bool enc_insn_bytes(const WfObj* o, const WfObjInsn* in, const uint8_t* text, uint8_t out[BUSTER_WF_ENC_INSN_BYTES])
+{
+    const WfObjRel* const rels = (const WfObjRel*)o->rels.data + in->rel_first;
+    bool ok = in->size <= BUSTER_WF_ENC_INSN_BYTES;
+    memset(out, 0, BUSTER_WF_ENC_INSN_BYTES);
+    memcpy(out, text + in->addr, ok ? in->size : 0u);
+    for (uint32_t r = 0u; r < in->rel_count && ok; r += 1u)
+    {
+        const uint64_t at = rels[r].offset - in->addr;
+        ok = enc_is_disp32(rels[r].type) && at < in->size && in->size - at >= 4u;
+        if (ok)
+        {
+            memset(out + at, 0, 4u);
+        }
+    }
+    return ok;
+}
+
+static bool enc_same_bytes(const WfObj* ours, const WfObjInsn* a, const uint8_t* text, const WfObj* llvm, const WfObjInsn* b)
+{
+    uint8_t mine[BUSTER_WF_ENC_INSN_BYTES];
+    uint8_t theirs[BUSTER_WF_ENC_INSN_BYTES];
+    const bool read = enc_insn_bytes(ours, a, text, mine) && enc_insn_bytes(llvm, b, llvm->file + llvm->sections[llvm->text_section].sh_offset, theirs);
+    return read && a->size == b->size && memcmp(mine, theirs, sizeof(mine)) == 0;
+}
+
+// The bits of a VEX or EVEX prefix that add to a register's number, as byte * 8 + bit. Returns how many.
+static uint32_t enc_extension_bits(const uint8_t* prefix, uint32_t bits[6])
+{
+    static const uint8_t evex[6] = { 8u + 7u, 8u + 6u, 8u + 5u, 8u + 4u, 16u + 6u, 24u + 3u }; // R, X, B, R', vvvv's last and V'
+    static const uint8_t vex3[4] = { 8u + 7u, 8u + 6u, 8u + 5u, 16u + 6u };
+    static const uint8_t vex2[2] = { 8u + 7u, 8u + 6u };
+    const uint8_t* const from = prefix[0] == 0x62u ? evex : prefix[0] == 0xC4u ? vex3 : vex2;
+    const uint32_t count = prefix[0] == 0x62u ? 6u : prefix[0] == 0xC4u ? 4u : prefix[0] == 0xC5u ? 2u : 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        bits[i] = from[i];
+    }
+    return count;
+}
+
+// Whether every instruction that names a mask register has LLVM's very bytes. x86 may have several encodings of one, but the
+// encoder means to choose LLVM's. The judge reads LLVM's listing, which shows register 17 as %k1 where a comparison's result
+// goes, and Intel's processors refuse that instruction.
+// As a control, each instruction with one bent bit of its prefix must be refused, a different bit for each one after another.
+// TEXT is our machine code, which is as it was afterwards.
+static bool enc_masks_same(const WfObj* ours, uint8_t* text, const WfObj* llvm, const char* name, bool quiet)
+{
+    const WfObjInsn* const a = (const WfObjInsn*)ours->insns.data;
+    const WfObjInsn* const b = (const WfObjInsn*)llvm->insns.data;
+    bool ok = ours->insns.count == llvm->insns.count;
+    uint32_t masks = 0u;
+    uint32_t bent = 0u;
+    for (uint32_t i = 0u; i < ours->insns.count && ok; i += 1u)
+    {
+        if (strstr(a[i].operands, "%k") != NULL)
+        {
+            uint8_t* const at = text + a[i].addr;
+            uint32_t bits[6];
+            const uint32_t count = enc_extension_bits(at, bits);
+            ok = count != 0u && enc_same_bytes(ours, &a[i], text, llvm, &b[i]);
+            if (!ok)
+            {
+                fprintf(stderr, "%s: '%s %s' at %#lx doesn't have LLVM's bytes\n", name, a[i].mnemonic, a[i].operands, (unsigned long)a[i].addr);
+            }
+            else
+            {
+                const uint32_t bit = bits[masks % count];
+                at[bit / 8u] ^= (uint8_t)(1u << (bit % 8u));
+                ok = !enc_same_bytes(ours, &a[i], text, llvm, &b[i]);
+                at[bit / 8u] ^= (uint8_t)(1u << (bit % 8u));
+                bent += 1u;
+                if (!ok)
+                {
+                    fprintf(stderr, "%s: the check takes '%s %s' with bit %u of its prefix bent\n", name, a[i].mnemonic, a[i].operands, bit);
+                }
+            }
+            masks += 1u;
+        }
+    }
+    if (ok && masks != 0u && !quiet)
+    {
+        printf("  %-10s %7u instructions with a mask register have LLVM's bytes, and none of %u with a bent prefix does\n", name, masks, bent);
+    }
+    return ok;
+}
+
 // Encodes the stream, has clang assemble its text and compares the two objects. As a control, one byte of ours is then
 // changed, and the comparison must fail.
 static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEncWork* work, const char* name, bool quiet)
@@ -947,6 +1043,7 @@ static bool enc_check_stream(const EncTools* tools, const EncStream* s, WfOptEnc
             fprintf(stderr, "%s: %s\n", name, why);
         }
         ok = ok && enc_no_longer(&ours, &llvm) && (!enc_has_vectors(s) || enc_no_longer_than_evex(tools, s, &ours, name));
+        ok = ok && enc_masks_same(&ours, o.text, &llvm, name, quiet);
         if (ok && !quiet)
         {
             printf("  %-10s %7u ops, %7u instructions, %8u bytes (LLVM %lu), %u relocations, %u branches, %u long, %u rounds\n",
