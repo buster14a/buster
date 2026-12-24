@@ -119,6 +119,7 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 "extern const char* corpus_name(int);\n"
                 "extern double corpus_scale(double);\n"
                 "extern int corpus_shared_work(int);\n"
+                "extern int corpus_in_data(const void*);\n"
                 "extern void corpus_weak_hook(void) __attribute__((weak));\n"
                 "extern int corpus_pick(int);\n"
                 "extern int corpus_clone(int);\n"
@@ -157,6 +158,7 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 "    volatile int jumped = 0;\n"
                 "    if (setjmp(corpus_jump) == 0) { jumped = 1; longjmp(corpus_jump, 3); }\n"
                 "    printf(\"name %s scale %.3f counter %d shared %d jumped %d\\n\", corpus_name(argc), corpus_scale(2.0), corpus_counter, corpus_shared_work(argc), jumped);\n"
+                "    printf(\"in data %d %d\\n\", corpus_in_data(&constructed), corpus_in_data(&corpus_counter));\n"
                 "    printf(\"weak %d env %d args %d %s\\n\", corpus_weak_hook == 0, environ != 0 && getenv(\"CORPUS_ENV\") != 0, argc, argc > 1 ? argv[1] : \"-\");\n"
                 "    corpus_picked = corpus_pick;\n"
                 "    printf(\"ifunc %d %d %d %d %d %d\\n\", corpus_pick(argc), corpus_picked(argc), corpus_clone(argc), corpus_ifuncs[0](argc), corpus_ifuncs[1](argc), corpus_ifuncs[0] == corpus_picked);\n"
@@ -173,6 +175,8 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 "struct corpus_entry { const char* name; long value; };\n"
                 "static const struct corpus_entry corpus_entry_counter __attribute__((used, section(\"corpus_registry\"))) = { \"counter\", 5 };\n"
                 "int corpus_counter = 41;\n"
+                "extern char __data_start[] __attribute__((weak));\n"
+                "int corpus_in_data(const void* p) { return __data_start != 0 && (const char*)p >= __data_start; }\n"
                 "static char corpus_table[4096];\n"
                 "int corpus_shared_work(int n) { memset(corpus_table, n, sizeof(corpus_table)); int total = 0; for (unsigned i = 0; i < sizeof(corpus_table); i += 512) total += corpus_table[i]; return total; }\n"
                 "static int corpus_pick_one(int x) { return x + 1; }\n"
@@ -198,7 +202,7 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
     },
     {
         .file = "corpus.versions",
-        .text = "CORPUS_1 { global: corpus_counter; corpus_shared_work; corpus_pick; corpus_name; corpus_twice; local: *; };\n"
+        .text = "CORPUS_1 { global: corpus_counter; corpus_shared_work; corpus_in_data; corpus_pick; corpus_name; corpus_twice; local: *; };\n"
                 "CORPUS_2 { global: corpus_scale; corpus_clone; corpus_twice; } CORPUS_1;\n",
     },
     {
