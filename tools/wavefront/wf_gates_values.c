@@ -3158,9 +3158,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
     static const char* const names[4] = { "inline_linkage_a", "inline_linkage_b", "inline_linkage_c", "inline_linkage_d" };
     static const char* const kinds[3] = { "cold", "clang", "opt" };
     static const char* const symbols[4] = {
-        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-",
-        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_static_local:t il_unused_ext:-",
-        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_static_local:t il_unused_ext:-",
+        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_unused_ext:- il_extern_here:-",
+        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_unused_ext:-",
+        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_unused_ext:-",
         "il_direct:T il_predecl:T il_direct_caller:T",
     };
     // The programs: which build each of the four units comes from.
@@ -3188,6 +3188,8 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             ok = wf_dr_need(fx, names[i], k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/%s.c' -o %s/%s.o", options[k], include, where, names[i], kinds[k], names[i]) && ok;
             wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), symbols[i]);
+            // The optimizer takes a small static function's body (#6090). An inline definition alone stays a call of the external function.
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), k == 2u || i == 3u ? "il_static_local:-" : "il_static_local:t");
         }
         if (wf_dr_need(fx, "inline_linkage_only.c", k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/extra/inline_linkage_only.c' -o only.o", options[k], include, where))
         {

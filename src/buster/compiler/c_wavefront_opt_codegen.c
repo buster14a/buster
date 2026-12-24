@@ -860,9 +860,9 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     return ok;
 }
 
-// FN, which the capture store holds, with the unit's state made on first use. *WHY is the reason of a refusal, and stays NULL
-// for -O0 itself.
-static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
+// Checks FN, which the capture store holds, and with the inliner lowers it, behind the functions that may go into it. The unit's state is made
+// on first use. *WHY is the reason of a refusal, and stays NULL for -O0 itself.
+static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
 {
     bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
     if (ok && !cg->ready && !wf_opt_codegen_begin(cg, eng))
@@ -881,7 +881,18 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
             WfOptReader reader = { cg, eng, own_kind, own_data };
             wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_read, &reader);
         }
-        ok = !eng->failed && wf_opt_codegen_fn(cg, eng, fi);
+        ok = !eng->failed;
+    }
+    return ok;
+}
+
+// Compiles FN. *WHY as above.
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
+{
+    bool ok = wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, why);
+    if (ok)
+    {
+        ok = wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
         if (BUSTER_UNLIKELY(!ok && !eng->failed && eng->opt->cfg.opt_strict))
         {
             // -O0's copy has an error for some limits that stop the code generation, such as a frame's size.
@@ -890,4 +901,15 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
         *why = eng->failed ? NULL : cg->why;
     }
     return ok;
+}
+
+// Whether the code of FN, a static function that nothing in the object refers to yet, can wait until something does, because its calls take its
+// body. It has been checked by then, here in its place in the file.
+static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    const WfOptCfg* const cfg = &eng->opt->cfg;
+    const char* why = NULL;
+    bool waits = (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
+                 wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
+    return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }

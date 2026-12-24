@@ -1138,9 +1138,8 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
-                // The calls that take their callee's body go the slow way (wf_b1_emit_call).
                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
-                                    !(opt_sig != NULL && opt_sig->is_kr != 0u) && !wf_inl_may_take(mc, id);
+                                    !(opt_sig != NULL && opt_sig->is_kr != 0u);
                 if (ret_ok && sig_ok)
                 {
                     const uint32_t idx = mc->fn_cache_count;
@@ -1176,6 +1175,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                         df->fixed_params = (uint16_t)fixed_params;
                         df->ret_ir_ty = ret_ir_ty;
                         df->fast_ok = 1u;
+                        df->may_take = wf_inl_may_take(mc, id);
                         mc->fn_cache_count = idx + 1u;
                         out_ci = idx;
                     }
@@ -1213,6 +1213,18 @@ static WfB1Val wf_sink_eval_direct_call_slow_cold(WfB1SinkCtx* sink, uint32_t id
     }
     *p_io = p;
     return res;
+}
+
+// The value of a call of the function that DF describes, with the COUNT arguments ARGS, which takes its body, function FI's rows.
+BUSTER_WF_OPT_B1_WARM
+static WfB1Val wf_sink_take_body(WfB1FnCtx* fc, const WfB1DirectFn* df, uint32_t fi, const uint32_t* args, uint32_t count)
+{
+    uint32_t mine[8]; // the body's own calls go where the arguments may be
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        mine[i] = args[i];
+    }
+    return wf_inl_take(fc, fi, mine, count, df->ret_wty, df->ret_opt_ty);
 }
 
 // Fused 1-cache-line direct call evaluator: avoids 1 KiB WfB1Val args[64], double binds/opt_sig chases, and vk dispatch!
@@ -1442,7 +1454,12 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a call with another number of arguments");
         }
         *p_io = p;
-        if (BUSTER_LIKELY(wf_b1_ok(fc)))
+        const uint32_t body = BUSTER_UNLIKELY(df->may_take) && wf_b1_ok(fc) ? wf_inl_body(fc, id, cur_dst, NULL, n, df->ret_ir_ty) : UINT32_MAX;
+        if (BUSTER_UNLIKELY(body != UINT32_MAX))
+        {
+            res = wf_sink_take_body(fc, df, body, cur_dst, n);
+        }
+        else if (BUSTER_LIKELY(wf_b1_ok(fc)))
         {
             uint32_t arg_off = fast_off;
             bool cap_ok = true;
@@ -2821,6 +2838,7 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
             {
                 wf_b1_switch_bb(fc, bb_head);
             }
+            sink->loops += 1u;
         }
         if (BUSTER_LIKELY(wf_b1_ok(fc)))
         {
@@ -2957,6 +2975,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         {
             wf_b1_emit_br(fc, sc.bb_head);
         }
+        sink->loops -= 1u;
         wf_opt_ssa_set_block(ssa, sc.bb_end);
         fc->cur_terminated = false;
         wf_b1_loc_pop_to(fc, sc.loc_mark);
@@ -2978,6 +2997,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
         p = wf_sink_token(sink, p, WF_TOK_RPAREN);
         p += kinds[p] == WF_TOK_SEMI ? 1u : 0u;
+        sink->loops -= 1u;
         if (wf_b1_ok(fc))
         {
             const uint32_t c_i1 = wf_b1_to_cond_i1(fc, cv);
@@ -3097,6 +3117,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
         {
             const uint32_t bb_head = sink->sctrl[csp].bb_head;
             const uint32_t bb_end = sink->sctrl[csp].bb_end;
+            sink->loops -= 1u;
             if (!fc->cur_terminated)
             {
                 wf_b1_emit_br(fc, bb_head);
@@ -3584,6 +3605,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         else
         {
             wf_b1_switch_bb(fc, bb_cond);
+            sink->loops += 1u;
             if (p < cond_e)
             {
                 const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
@@ -3636,6 +3658,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         else
         {
             wf_b1_switch_bb(fc, bb_head);
+            sink->loops += 1u;
             const bool braced = (p < body_end && kinds[p] == WF_TOK_LBRACE);
             const uint8_t nbd = braced ? bdepths[p] : 255u;
             if (braced)
@@ -3863,6 +3886,55 @@ static void wf_sink_zero_mem(WfB1FnCtx* fc, uint32_t ptr, uint32_t sz, uint32_t 
         const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)sz);
         (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMSET, WF_IR_TY_VOID, 0u, ptr, z8, csz, 0u, 0u,
                                  wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(align), 0u));
+    }
+}
+
+// Drops the zeros that row FILL gives the SIZE bytes at PTR if the rows behind it, in the same block, store all of them: `String8 s = { text,
+// length };`. In a function that goes into its callers they would come with every call. A load keeps them, since a bit-field's store begins with
+// one. What else may read the object meanwhile finds its last value or a new one (C17 6.7.9p23), and no zeros.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_drop_fill(WfB1FnCtx* fc, uint32_t ptr, uint32_t size, uint32_t fill)
+{
+    enum
+    {
+        PLACES = 16,
+        ROWS = 64,
+    };
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    uint32_t place[PLACES] = { ptr }; // the rows with an address in the object, and how far in
+    uint64_t at[PLACES] = { 0u };
+    uint32_t places = 1u;
+    uint64_t left = _bzhi_u64(UINT64_MAX, size);
+    bool ok = size <= 64u && ssa->draft_count - fill <= ROWS;
+    for (uint32_t i = fill + 1u; i < ssa->draft_count && ok; i += 1u)
+    {
+        const WfOptInst in = ssa->draft_inst[i];
+        const uint64_t imm = ssa->draft_aux[i].imm_u64;
+        const bool store = in.op == WF_IR_OP_STORE || in.op == WF_IR_OP_AGG_STORE;
+        uint32_t to = UINT32_MAX;
+        for (uint32_t k = 0u; k < places; k += 1u)
+        {
+            to = in.op0 == place[k] ? k : to;
+        }
+        uint64_t by = 0u;
+        if (to != UINT32_MAX && in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, in.op1, &by) && places < PLACES)
+        {
+            place[places] = i;
+            at[places] = at[to] + by;
+            places += 1u;
+        }
+        else if (to != UINT32_MAX)
+        {
+            const uint32_t bytes = in.op == WF_IR_OP_AGG_STORE ? wf_ir_aux_lo(imm) : store ? wf_ir_type_bytes(wf_opt_ssa_val_ty(ssa, in.op1)) : 0u;
+            ok = store && (in.flags & BUSTER_WF_IR_F_VOLATILE) == 0u && bytes <= 64u && at[to] < 64u;
+            left &= ok ? ~(_bzhi_u64(UINT64_MAX, bytes) << at[to]) : UINT64_MAX;
+        }
+    }
+    if (ok && left == 0u)
+    {
+        const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+        ssa->draft_inst[fill] = (WfOptInst){ WF_IR_OP_NOP, WF_IR_TY_VOID, 0u, none, none, none };
+        ssa->draft_aux[fill] = (WfOptInstAux){ 0u, 0u, 0u };
     }
 }
 
@@ -4242,10 +4314,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     const bool vector = wf_ty_is_vector(eng, base_wty);
     const bool outer_inner = eng->init_note_inner;
     eng->init_note_inner = depth != 0u && outer_inner; // an object of its own, such as a compound literal in another's list
-    if (depth == 0u && !vector)
-    {
-        wf_sink_zero_mem(fc, base_ptr, wf_type_byte_size(eng, base_wty), wf_type_align(eng, base_wty));
-    }
+    const uint32_t zeroed = depth == 0u && !vector ? wf_type_byte_size(eng, base_wty) : 0u;
+    wf_sink_zero_mem(fc, base_ptr, zeroed, wf_type_align(eng, base_wty));
+    const uint32_t fill = fc->ssa->draft_count - 1u;
+    const uint32_t fill_bb = fc->ssa->cur_bb;
     if (depth >= 32u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "brace initializer depth exceeded");
@@ -4428,6 +4500,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         eng->init_whole_hi = whole_hi;
         eng->init_note_from = note_from;
         wf_init_note_rewind(eng, note_count);
+    }
+    if (zeroed != 0u && wf_b1_ok(fc) && fc->ssa->cur_bb == fill_bb)
+    {
+        wf_sink_drop_fill(fc, base_ptr, zeroed, fill);
     }
     eng->init_note_inner = depth == 0u ? outer_inner : eng->init_note_inner;
     return end;
@@ -5268,6 +5344,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint8_t* const saved_k = tile->kind;
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
+    wf_inl_start(mc, fn_desc_idx);
 
     // Resolve lazy parameters if this was a deferred static/inline function.
     const uint32_t* pids = s->param_ids + fn->param_off;
@@ -5500,6 +5577,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.expr_depth = 0u;
         sink_ctx.live_depth = 0u;
         sink_ctx.stmt_depth = 0u;
+        sink_ctx.loops = 0u;
         sink_ctx.cast_top = 0u;
         sink_ctx.sc_top = 0u;
         sink_ctx.sw_count = 0u;

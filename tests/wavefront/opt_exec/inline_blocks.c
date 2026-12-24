@@ -319,6 +319,59 @@ int early(int x) { return ends_early(x, 2) + ends_early(x, x & 3) * 3 + ends_ear
 AI long cuts(const char* p, int k) { const short s = (short)p; const unsigned char c = (unsigned char)p; const int i = (int)p; if (k > 2) { return s * 3L + c; } return i + (k & 1 ? s : c); }
 long cut(int x) { return cuts((const char*)0x123456789abcdefL, x) + cuts((const char*)0x123456789abcdefL, 3) * 3 + cuts((const char*)-2L, x & 3) * 5; }
 
+// Values that a look ahead doesn't follow: of 128 bits, and floating ones. A constant of such a type is no known argument.
+typedef __int128 Wide;
+AI Wide adds_wide(Wide x, int k) { Wide r = x; if (k) { r += k; } return r; }
+AI Wide starts_wide(Wide x, int k) { Wide r = 7; if (k) { r += x; } while (k > 5) { k -= 3; r *= 3; } return r; }
+AI Wide widens_by(int k, Wide x) { Wide r = (Wide)k * x; if (x > 5) { r += (Wide)k * ((Wide)1 << 90); } return r; }
+AI Wide repeats_wide(Wide x, int k) { Wide r = x; for (int i = 0; i < k; i++) { r = r * 2 + x; } return k > 2 ? r : x + r; }
+AI unsigned long narrows_too(Wide x, int k) { unsigned long r = (unsigned long)(x >> 64) + (unsigned long)x; if (k > 1) { r ^= (unsigned long)(x >> 3); } return r; }
+AI _Bool compares(Wide x, Wide y) { _Bool r = x < y; if (x == 5) { r = !r; } return r; }
+AI double floats(double x, int k) { double r = x; if (k) { r += k; } return r; }
+AI long double floats_long(long double x, int k) { long double r = x; if (k) { r += k; } return r; }
+AI Wide divides(Wide a, Wide b) { return a / b; }
+__attribute__((noinline)) Wide only_divides(Wide a, Wide b) { return divides(a, b) + 1; } // no other call here
+AI unsigned long folded(Wide v) { return (unsigned long)(v >> 64) * 31u + (unsigned long)v; }
+unsigned long wide(int x)
+{
+    const Wide y = ((Wide)0x1234567 << 64) + 0x89abcdef00112233 + x;
+    unsigned long r = folded(adds_wide(5, x)) + folded(adds_wide(-5, x)) * 3u + folded(adds_wide(5, 2)) * 5u + folded(adds_wide(y, 2)) * 7u;
+    r = r * 31u + folded(adds_wide(((Wide)1 << 100) + 3, x)) + folded(starts_wide(5, x)) * 3u + folded(starts_wide(5, 9)) * 5u + folded(starts_wide(y, 9)) * 7u;
+    r = r * 31u + folded(widens_by(x, 5)) + folded(widens_by(9, 6)) * 3u + folded(widens_by(9, y)) * 5u + folded(widens_by(-9, y)) * 7u;
+    r = r * 31u + folded(repeats_wide(5, x & 3)) + folded(repeats_wide(-1, 3)) * 3u + folded(repeats_wide(y, 3)) * 5u + narrows_too(5, x) * 7u + narrows_too(-5, 2) * 9u;
+    r = r * 31u + compares(5, y) + compares(y, 5) * 3u + compares(5, 6) * 5u + folded(only_divides(y, (x & 7) + 3)) * 7u + folded(only_divides(-y, 7)) * 9u;
+    return r * 31u + (unsigned long)(floats(200.5, x) * 4) + (unsigned long)(floats(200.5, 2) * 8) + (unsigned long)(floats_long(200.5L, x) * 16);
+}
+
+// A variable that is passed. The body's blocks read it where it is, unless it changes before they do, or a join needs its value.
+AI int parts(int a, int b) { int r = a; if (a > 3) { r += b; } if (b > a) { r ^= a * 5; } while (r > 900) { r -= (b & 7) + 1; } return r + a * 3 + b; }
+AI int larger(int a, int b) { return a > b ? a : b; }
+AI int rewritten(int a, int b) { if (a > b) { a -= 2; } else { b += a; } if (a & 1) { a = b; } return a * 7 + b; }
+AI int nested(int a, int b) { int c = a + 1; if (b > 2) { c = parts(a, b) + parts(b, a); a = c & 15; } return parts(a, c & 7) + parts(c & 31, a) + larger(a, b); }
+AI int late(int a, int b, int k) { if (k > 1) { b = returns(b, k); } if (k > 2) { b -= a; } return b + (k > 3 ? a : 1); }
+int passed(int x)
+{
+    int v = x, w = 3, r = parts(v, w);
+    r += parts(v++, w) * 3;
+    r += parts(++v, w--) * 5;
+    r += parts(v, v) * 7;
+    v += 2;
+    r += parts(v, w) * 9;
+    r += parts(v = w + 4, 2) * 11;
+    r += larger(v, w) * 13 + larger(v, v) * 15;
+    r += larger(w++, v--) * 17;
+    for (int i = 0; i < 6; i++)
+    {
+        r += parts(i, v) + parts(v, i) * 3 + late(v, i, i);
+        const int old = v;
+        v = (larger(v, i) + rewritten(i, v)) & 63;
+        w += nested(v & 7, i) & 31;
+        r = (r ^ old) + late(old, v, i + (w & 1)) + late(v, old, x & 7);
+    }
+    r += rewritten(v & 31, w & 15) * 19 + nested(w & 7, v & 3) * 21;
+    return r + v + w;
+}
+
 // A body that doesn't return with these arguments.
 AI int stops(int x, int k) { if (k == 3) { printf("stops %d\n", x); exit(0); } while (k == 4) { x += 1; if (x > 99) { exit(4); } } return x + k; }
 
@@ -327,7 +380,8 @@ int main(void)
     for (int x = -3; x < 14; x++)
     {
         printf("%d: %u %d %u %d %ld %d ", x, moves(x), loops(x), settles(x), joins(x), cases(x), conditions(x));
-        printf("%u %d %u %d %d %d %ld\n", ends(x), functions(x), places(x), waits(x), stops(x, 1), early(x), cut(x));
+        printf("%u %d %u %d %d %d\n", ends(x), functions(x), places(x), waits(x), passed(x), stops(x, 1));
+        printf("   %d %ld %lx\n", early(x), cut(x), wide(x));
     }
     printf("%ld %u\n", cases(200), moves(250));
     return stops(5, 3) + 1;
