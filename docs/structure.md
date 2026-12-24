@@ -5,9 +5,9 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Of the first step, two parts are built: `same-code` ([guide](commands/same-code.md)) and the inventory's check
-([guide](commands/ci.md#the-inventory)). [The steps](#the-steps) come one at a time, one pull request each, and the first
-in several.
+**Status.** Of the first step, two parts are built: `same-code` ([guide](commands/same-code.md)) and the inventory's
+check ([guide](commands/ci.md#the-inventory)). [Modules](modules.md) says which modules there will be, and what each has
+and may use. [The steps](#the-steps) come one at a time, one pull request each, and the first in several.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -51,6 +51,8 @@ The owner's, of December 23, 2026:
 | The IR splitters | Decided after a measurement on the 9700X |
 | Big files | Split only where a module needs it, unless size becomes a problem |
 | CI | Wall time first, runner minutes later, no test removed |
+| The modules' interfaces | Designed before any file moves ([Modules](modules.md)). Of December 24 |
+| Files that use each other in circles | Allowed inside an area, through headers. A list names each use, and it may only get shorter. Of December 24 |
 | Deleted | Guides about deleted code, the ownership checks, `link-foreign`, the performance web viewer, 26 dead functions |
 | Kept for now | [Every other candidate](#editor-and-prune) |
 
@@ -62,12 +64,12 @@ src/
     base.h system.h os.{h,c} cpu.h isa.h time.h hash.h crc32.h elf.h
     os_linux.h os_macos.h os_windows.h       behind os.h, one for each system
     vec_generic.h vec_avx2.h vec_neon.h      behind isa.h, for hosts without AVX-512
-    arena lane exit_helper string file process sha256 json inflate zstd   (.h and .c each)
+    arena lane exit_helper string file process sha256 json   (.h and .c each)
     compiler/     lex pp intern lower encode number ...   today c_wavefront_*
       target/     the parts of each target's description
       sem/ cxx/ rust/                                     the other front ends (#6135)
       opt/        ir b1 b2 ... and x86_64/ aarch64/       today c_wavefront_opt_*
-    linker/       import resolve place gc unwind debug write driver daemon ...
+    linker/       import resolve place gc unwind debug write driver daemon inflate zstd ...
     app/          cc.c opt.c cxx.c ld.c ldc.c ...         entry points only
     tools/        ci/  dev/  codegen/                     buster-ci, buster-dev
   tests/          test.{h,c}  runner.c  then the same paths as src/buster
@@ -80,12 +82,18 @@ src/
 | `buster-ld`, `buster-ldc` | the same |
 | `build/compiler`, `buster-wf` | gone. Their commands go to the test programs, the runner and `buster-dev` |
 
+[Modules](modules.md) has the list, what each may use, and who owns the state that they share. `modules check` holds the
+code to it. The rules for every file:
+
 - **`name.h`** has types, declarations and the very short hot functions as `static inline`. **`name.c`** includes what
   it uses and compiles alone. `name_internal.h` exists only where tests or a sibling need more.
 - **A function is `static` or declared in its header.** Modules builds use `-Wmissing-prototypes`.
 - **A header holds no state that changes.** With an object for each `.c`, each object would have a copy of its own.
   `wf_libc_late` and `wf_libc_late_init` are the only two cases today, and they move to `os.c`.
-- **Base modules need no AVX-512,** so tools run on any CPU. Only modules with vectors include `isa.h`.
+- **An inline function in a header has no static variable,** not even a table: [the one-file build](#build) couldn't
+  make it internal.
+- **Base modules need no AVX-512,** so tools run on any CPU, and CI compiles each for plain x86-64. Only modules with
+  vectors include `isa.h`. `inflate` is one, so it stands in `linker/`, with `zstd`.
 - **A text that is included more than once,** like the walk that `-O0` and the optimizer are to share
   ([#6089](https://github.com/buster14a/buster/issues/6089)), gets default hooks, so that it also compiles alone.
 - **Reuse, don't rewrite.** `os.h` is `c_wavefront_sys.h`, `cpu.h` is `host_tier.h`, `isa.h` is `host_isa.h`. Arena,
@@ -117,18 +125,26 @@ runs again on the newest `main` just before a merge, and an open branch runs it 
   inlines there, so samples and gates always run the shipped programs.
 - **`build.sh`** keeps build, test, clean, configure, the toolchain's choice and publication, and gains `dist`. macOS
   and Windows call CMake directly, since macOS's own Bash is too old for `build.sh`.
+- **The table gives a program its switches,** such as `BUSTER_WF_OPT`. Today the entry file defines them, which a file
+  that compiles alone doesn't see.
 - **What goes away:** the `main_unit_*.c` files, the `BUSTER_UNIT` guards, the `BUSTER_*_ENTRY` macros, the stand-in
   units, `wavefront-build.c`, `drivers.flags`, and in Mod 7 `build/compiler` with its start-order script.
 
 **The file of a one-file build**, in this order:
 
 1. What clang refuses inside the pragma: `system.h`, the vector headers behind `isa.h`, `<cpuid.h>`, the sanitizers'
-   headers, and each declaration of something that the program doesn't define, such as `strtof128` and the link
-   script's `buster_start_probe`. A weak declaration such as `inflate_zlib` goes away or stands here too.
-2. `#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))`.
+   headers, and each declaration of something that the program doesn't define, such as `strtof128` and the link script's
+   `buster_start_probe`. What is declared weak goes away or stands here too, as `inflate_zlib` does with its file.
+2. The modules' headers, under
+   `#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))`.
    With functions alone, tables and state that are `static` today would become visible outside, and code could change.
-3. The modules' `.c` files, and the end of the pragma.
+3. The modules' `.c` files, under the same pragma with `apply_to = function`. What they define at their top is `static`,
+   or internal by its header's declaration. The first form also covers static variables inside functions. Clang then
+   asks the linker for them, and nothing defines them.
 4. The entry file.
+
+`no_builtin` is allowed on definitions alone. So `BUSTER_HOST_BASELINE`, which has it, gets a second form for
+declarations.
 
 **The linker's start order stays.** `cmake/BusterLdStartOrder.txt` has 297 names. The linker also takes the C library's
 names from `cmake/BusterStartOrder.txt`, the list of `build/compiler`: 148, of which 115 are in both. Before that list
@@ -255,11 +271,11 @@ Each step changes its guides in the same pull request. Every new check first fai
 
 | Step | Needs | Delivers | Done when |
 | --- | --- | --- | --- |
-| **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, a hot function that moved, a changed binding, visibility, size of thread-local storage and section flag, and two start functions in another order. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
-| **Mod 2** | Mod 1 | Files, directories and programs move, C++'s sources, driver, checker and fixtures among them. `.clangd`. A `.gitattributes` rule that keeps every sample's bytes | *Code* is the same. Workflows, hooks, `changes.c`, `build_regression.c`, guides and notices use the new paths. A check refuses new files in old places |
-| **Mod 3** | Mod 2 | The base modules, from `lane.c`, `c_wavefront_sys.h` and `tools/performance` | The compiler's *code* is the same. `wf_libc_late` and `wf_libc_late_init` exist once. `buster-ld` on `os.h` loses nothing in a full comparison |
-| **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `test.h`, the test programs for base and linker, the editor's database. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | *Code* is the same. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
-| **Mod 5** | Mod 4 | Compiler, optimizer and C++ driver as modules in the same build, with their test programs. `wf_gates` runs the build's programs instead of building its own | The same as Mod 4, with `wf_gates` |
+| **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds. [What Mod 2's proof needs](#the-move). [The design of the modules](modules.md) with its check | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, a hot function that moved, a changed binding, visibility, size of thread-local storage and section flag, and two start functions in another order. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
+| **Mod 2** | Mod 1, and the owner's OK to the modules' design | Files, directories and programs move, C++'s sources, driver, checker and fixtures among them. `.clangd`. A `.gitattributes` rule that keeps every sample's bytes | [All of this](#the-move) holds. Workflows, hooks, `changes.c`, `build_regression.c`, guides and notices use the new paths. A check refuses new files in old places |
+| **Mod 3** | Mod 2 | The base modules, from `lane.c`, `c_wavefront_sys.h` and `tools/performance`. CI checks what they use, and that they compile for plain x86-64 | The compiler's *code* is the same. `wf_libc_late` and `wf_libc_late_init` exist once. `buster-ld` on `os.h` loses nothing in a full comparison |
+| **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `test.h`, the test programs for base and linker, the editor's database. CI checks what the linker's modules use. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | *Code* is the same. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
+| **Mod 5** | Mod 4 | Compiler, optimizer and C++ driver as modules in the same build, with their test programs. CI checks what all modules use. `wf_gates` runs the build's programs instead of building its own | The same as Mod 4, with `wf_gates` |
 | **Mod 6** | Mod 5 | The runner, and the tools' test program | Every entry that the runner owns runs through it, and every other one still runs under its owner. A planted failure, crash and hang are reported in every area, and the run finishes |
 | **Mod 7** | Mod 6 | `buster-ci`, `buster-dev`, the smaller workflows and the editor check. `start-order` and `start-trace` move to `buster-dev`. The old entry points go: `build/compiler`, `wf_gates`, `correctness.tests`. Benchmarks keep their rows' names, so the nightly's history still compares | Nothing that was deleted has a caller left. `buster-ld` is the same *file*. Median and 95th percentile of wall time, and runner minutes, over 20 runs before and after |
 | **Mod 8** | Mod 7 | Functions and types renamed with the same tool and map, `cmake/BusterLdStartOrder.txt` included | *Code* is the same. No name clashes in any program |
@@ -302,7 +318,8 @@ C++ is a set of flags of its own, with `BUSTER_WF_CXX` and `BUSTER_WF_NO_BAKED_P
 | *File* | The executables are byte-identical | Mod 7 for `buster-ld`, and some [host](hosts.md#the-steps) and [target](targets.md#the-steps) steps |
 | *Code* | The same functions in the same order, instruction for instruction. The same data: constants, tables, initial values, and what each relocation points to. A reference may move if it still points to the same thing. The same [view from outside](#seen-from-outside). Otherwise only the program's own name and `assert`'s text may differ | Mod 2, 3, 4, 5 and 8, and some host steps |
 
-- **Allowed differences stand in a file** that the tool reads: the function, the reason, and what removes the entry.
+- **Allowed differences stand in a file** that the tool reads: the function, the reason, and what removes the entry. An
+  entry proves nothing about its function. Wherever one is used, another comparison has to cover that function.
 - **Code that only moves can still cost up to 1%.** So the tool also reports each hot function whose place in its
   64-byte line or its page has changed. Then a full comparison runs, although every instruction is the same.
 
@@ -318,6 +335,37 @@ program starts or links without changing an instruction:
 - each section's flags and alignment, and each segment's permissions.
 
 The names of all other functions and variables don't count, because the steps rename them and make them internal.
+
+### The same output
+
+Whether the objects that Buster writes stay the same is shown by the parent's drivers and the new ones side by side, in
+every step that promises it. Both compile each unit of all eight corpora at `-O0` and at `-O2`, the same file with the
+same flags. Then each unit must have exactly one object from each side, with the same hash. A missing, an extra and a
+double object fail, and so does an empty corpus.
+
+### The move
+
+**Mod 2 has two parents.** *The unchanged parent* is the commit before the move. *The renamed parent* is the same commit
+with the programs' new names in the few lines that hold one. That patch is written by hand, without the move's tool, and
+stands in the pull request. All of this holds on the revision that merges:
+
+1. **Nothing is left to move.** The tool finds nothing, and a second run changes nothing. A new file that no rule covers
+   fails.
+2. **The code is the renamed parent's,** in all five programs, with no allowed difference.
+3. **The objects are the unchanged parent's,** [as above](#the-same-output).
+4. **The other outputs are too:** `buster-cxx`'s tokens and declarations on its fixtures, and what is linked from the
+   ten inputs of the linker's full comparison: by `buster-ld`, by `buster-ldc` alone with the daemon, and by
+   `buster-ldc` through its fallback.
+5. **All tests pass.** Each message that holds a program's name is compared as a whole by a test, so a length that is
+   wrong in both builds of point 2 shows here.
+6. **No hot function has moved.** If one has, a full comparison on the 9700X shows no loss against the unchanged parent.
+   A timing counts only for the places that it timed.
+7. **Build times** stand beside the unchanged parent's.
+
+**Just before the merge,** in a quiet hour, the tool runs again on the newest `main`, and points 1 to 4, the inventory,
+and the check for hot functions that moved are repeated with both parents made anew. The queue's candidate must start
+from the `main` that was checked, and have exactly the tree that was checked. If another pull request got in first, this
+one leaves the queue and repeats.
 
 ### A full comparison on the 9700X
 
@@ -388,7 +436,8 @@ Builds, in CPU time on a container with 4 CPUs, clang 23.1.8:
 - **For one file per program:** about 40% less work in all, optimization of the whole program, no linkage macros.
   **Against it:** one thread, a full recompile on every edit, too slow under sanitizers. Hence Release only by default.
 - **The pragma changes nothing:** 1,531 functions of `buster-ld` give the same IR as `static` and under
-  `internal_linkage`, apart from source positions.
+  `internal_linkage`, apart from source positions. All four programs, made of [the modules' files](modules.md#the-trial)
+  and built as above, have the same machine code as today.
 - **No name collides** when the toolkit, its tests, the daemon and the `-O0` engine compile together. The optimizing
   engine is the same source built a second time, and C++'s a third time, so each stays an object of its own.
 

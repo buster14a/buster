@@ -454,6 +454,7 @@ index](docs/commands/README.md#detailed-sections).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
 - `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).
 - `inventory check` (`tests/inventory.txt` names every test and check) — `tools/ci/inventory.c` — [guide](docs/commands/ci.md#the-inventory).
+- `modules check` (what each module may use of the others) — `tools/ci/modules.c` — [guide](docs/modules.md#the-check).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `executable.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
