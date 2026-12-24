@@ -260,6 +260,11 @@ Part of [the wavefront guide](wavefront.md).
   ([#5740](https://github.com/buster14a/buster/issues/5740)). `__typeof__(f)` and the type name `int(int)` give the same
   type ([#6042](https://github.com/buster14a/buster/issues/6042)). Verified against clang and at every tile target from
   16 to 80.
+- `transparent_union.c` ([#6261](https://github.com/buster14a/buster/issues/6261)): arguments for parameters of a transparent
+  union, which `bind`, `connect` and `accept` have under `_GNU_SOURCE`: pointers, null, strings, integers and floats, in
+  registers and on the stack, through pointers, variadic, and to functions that are inlined. The argument goes where the
+  union would. A float for a union that also has an integer passes its bits in a general register, as from gcc; clang
+  converts it to the first member, so it gets those unions written out.
 - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
   [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
   call, under C17 6.5.2.2p7 and the SysV x86-64 ABI as clang and gcc implement it.

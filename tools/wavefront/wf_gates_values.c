@@ -336,6 +336,7 @@ struct WfVlUnit
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
+// transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
 // value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
 // context that takes one (#5741, #5839, #5853); at every tile target too.
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
@@ -618,6 +619,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "tiles", true },
     { "tls_addr", true },
     { "tls_label", true },
+    { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
     { "ucn", false },

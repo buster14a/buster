@@ -8038,6 +8038,36 @@ static bool wf_eval_extra_builtin_cold(
     return result;
 }
 
+// AV, which is no structure, as the argument for a parameter of the type PTY. If that is a union, it is a transparent one, such as
+// glibc's __SOCKADDR_ARG for bind and accept, and AV is one of its members (#6261). Returns the union with AV in it, in the frame.
+// An integer fills all of it, up to 8 bytes: a null pointer constant is an int.
+BUSTER_WF_COLD_OZ
+static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
+{
+    const uint32_t bytes = wf_type_byte_size(eng, pty); // its members are read
+    const uint32_t sid = (pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+    const bool wide = (aty & BUSTER_WF_TY_I128) != 0u || wf_ty_is_ldouble(aty);
+    WfVal result = av;
+    if (!wf_ty_is_vector(eng, pty) && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u && !wide)
+    {
+        const bool widens = !wf_ty_is_float(aty) && (aty & BUSTER_WF_TY_ARRAY) == 0u && wf_ty_size_log2(aty) < 3u;
+        (void)wf_frame_sub(eng, bytes > 8u ? (bytes + 7u) & ~7u : 8u);
+        const int32_t slot = eng->fn_next_slot;
+        if (wf_val_is_imm(av) && widens && (aty & BUSTER_WF_TY_UNSIGNED) == 0u)
+        {
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), WF_REG_RAX, 0u, wf_val_disp(av));
+        }
+        else
+        {
+            wf_load_widen_warm(eng, av, WF_REG_RAX, widens);
+        }
+        wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slot);
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, pty, slot);
+    }
+    return result;
+}
+
 BUSTER_WF_COLD_OZ
 static uint32_t wf_sysv_struct_info_cold(WfEngine* eng, uint32_t ty, uint32_t* out_sz)
 {
@@ -8080,6 +8110,11 @@ static WfVal wf_call_full_cast_arg_cold(
             {
                 aty = pty;
             }
+        }
+        else if (BUSTER_UNLIKELY(p_st))
+        {
+            av = wf_transparent_union_cold(eng, av, pty);
+            aty = wf_val_type(av);
         }
         else if (!p_st && !a_st)
         {

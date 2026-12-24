@@ -11195,6 +11195,10 @@ static uint32_t wf_call_reg_eval_non_gp_cold(
     {
         av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX); // a real or other complex argument for a complex parameter
     }
+    else if (BUSTER_UNLIKELY(pk <= 12u && (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT))
+    {
+        av = wf_transparent_union_cold(eng, av, pty);
+    }
     if (pk >= 14u)
     {
         if (pty != aty)
