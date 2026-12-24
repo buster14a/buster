@@ -47,6 +47,23 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+## A value that nobody uses (#6230)
+
+The engine keeps the place of an object until something needs its value. Where nothing does, a `volatile` or `_Atomic` object
+still has to be read (C17 5.1.2.3p2). Four places have such a value: a statement, a part of a `for`, the left operand of a
+comma and a cast to `void`. If a place is left there, they ask `wf_discard_access_cold`, which finds what the tokens name and
+takes its qualifiers from the typer ([type extras](wavefront-language.md#type-extras-qualifiers-signed-char-and-long-long-5959-6008)).
+
+- **Read:** scalars, bit-fields, structs, vectors and complex values, behind parentheses, casts, `__extension__`, `_Generic`,
+  `__builtin_expect` and the last operand of a comma, from the arms of `?:`, and as a statement expression's last statement.
+- **Not read:** any other object, as with clang `-O0`; the object that an assignment wrote; what a call returned.
+- **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value. A comma goes through the cold
+  `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its type word on the cast stack.
+- **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
+  type of the expression ([#6229](https://github.com/buster14a/buster/issues/6229)).
+- **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member
+  clang and gcc disagree; it has clang's type, so nothing is read.
+
 ## Calls of `always_inline` functions are expanded where they stand (#5830)
 
 clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17

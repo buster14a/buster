@@ -332,7 +332,8 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                         }
                         if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                         {
-                            sink->stmt_last_val = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
+                            const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
+                            wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
                         }
                     }
                     next_p = wf_sink_semi(sink, q);
@@ -378,7 +379,8 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                     sink->stmt_last_val = wf_b1_store_to_lval(fc, mv, rv);
                     if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                     {
-                        sink->stmt_last_val = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
+                        const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
+                        wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
                     }
                 }
                 next_p = wf_sink_semi(sink, q);
@@ -1997,7 +1999,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 else
                 {
                     sink->cast_wty[cslot] = tw;
-                    sink->cast_oty[cslot] = to;
+                    sink->cast_oty[cslot] = wf_b1_is_void(tw) ? q : to; // a cast to void needs no type, but the operand's first token
                     if (otop != 0u)
                     {
                         eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
@@ -2137,12 +2139,36 @@ static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1
     return out;
 }
 
+// Reads the object at the place V if the expression [s, e), which names it and whose value nobody uses, has to. The operand of a cast to void
+// has UINT32_MAX for its end. The place's own flags don't answer this: an assignment has the ones of what it wrote.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    if (wf_b1_ok(fc) && (v.wf_ty & BUSTER_WF_TY_ARRAY) == 0u)
+    {
+        const uint32_t end = e == UINT32_MAX ? wf_cast_operand_end_cold(eng, s, sink->body_limit) : e;
+        const uint32_t access = wf_discard_access_cold(eng, s, end);
+        if (access != 0u)
+        {
+            v.meta |= (access & BUSTER_WF_DISCARD_VOLATILE) != 0u ? BUSTER_WF_IR_F_VOLATILE : 0u;
+            (void)wf_b1_materialize_rval(fc, v);
+        }
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t coty)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfB1Val out;
-    if (uop == 0xfeu)
+    if (uop == 0xfeu && wf_b1_is_void(cty))
+    {
+        wf_sink_discard(sink, v, coty, UINT32_MAX);
+        out = wf_b1_make_imm_i(0, wf_ty_void());
+    }
+    else if (uop == 0xfeu)
     {
         out = wf_b1_emit_cast(fc, v, cty, coty);
     }
@@ -2472,6 +2498,11 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
     if (sc_kind == 5u)
     {
         // Comma `,`: discard already-evaluated LHS vtop and parse RHS!
+        if (BUSTER_UNLIKELY(wf_b1_v_kind(vtop) >= WF_B1_V_VAR && wf_b1_v_kind(vtop) <= WF_B1_V_BF_VAR))
+        {
+            const uint32_t comma = *p_io - 1u;
+            wf_sink_discard_cold(sink, vtop, wf_comma_left_cold(eng->tok_kind, comma), comma);
+        }
         ok = wf_b1_ok(fc);
     }
     else if (sc_kind == 1u || sc_kind == 2u)
@@ -2963,7 +2994,8 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         {
             wf_b1_switch_bb(fc, sc.bb_step);
             uint32_t sp = sc.step_start;
-            (void)wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
+            const WfB1Val v = wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
+            wf_sink_discard(sink, v, sc.step_start, sp);
             wf_expect(eng, sp == sc.step_end, sp);
             if (!fc->cur_terminated)
             {
@@ -3575,7 +3607,9 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         }
         else if (p < init_e)
         {
-            (void)wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+            const uint32_t init_s = p;
+            const WfB1Val v = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+            wf_sink_discard(sink, v, init_s, p);
             wf_expect(eng, p == init_e, p);
         }
         p = init_e + 1u;
@@ -3853,7 +3887,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         wf_b1_ensure_open_bb(fc);
         const uint32_t p0 = p;
         const WfB1Val ev = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
-        sink->stmt_last_val = ev;
+        wf_sink_stmt_value(sink, kinds, ev, p0, p, body_end);
         p = wf_sink_semi(sink, p);
         if (p == p0)
         {

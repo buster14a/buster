@@ -300,6 +300,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 35u, "", 0u },
+    { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 

@@ -5,9 +5,9 @@
 // (wf_sink_walk_body). What stands outside `#if BUSTER_WF_WALK_IR` is the same for both: which statement starts where, where it has to
 // end, and what a block's end closes.
 
-// An expression statement: the expression and its `;`.
+// An expression statement: the expression and its `;`. The IR's walk may have read its first operand already, so it starts at START.
 #if BUSTER_WF_WALK_IR
-static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p)
+static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p, uint32_t body_end)
 #else
 static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p)
 #endif
@@ -16,13 +16,15 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     const uint32_t before = p;
 #if BUSTER_WF_WALK_IR
     const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
-    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
-    {
-        sink->stmt_last_val = ev;
-    }
     result = sink->expr_next_p;
+    wf_sink_stmt_value(sink, kinds, ev, start, result, body_end);
 #else
-    result = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED).next_p;
+    const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
+    result = er.next_p;
+    if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)))
+    {
+        wf_discard_cold(eng, er.v, before, result, WF_REG_RAX);
+    }
 #endif
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
@@ -43,7 +45,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 }
 
 #if BUSTER_WF_WALK_IR
-#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p)
+#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p, body_end)
 // A statement that can be reached gets a block where the one before it ended in a jump.
 #define BUSTER_WF_WALK_OPEN()               \
     do                                      \
@@ -149,6 +151,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             else if (k1 == WF_TOK_LPAREN && (local & BUSTER_WF_B1_LOC_ANY_MASK) == 0u &&
                      wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
             {
+                const uint32_t start = p;
                 const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
                 {
@@ -161,7 +164,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 else if (BUSTER_LIKELY(*refused_ptr == 0u))
                 {
                     sink->pre_vtop = ev;
-                    p = BUSTER_WF_WALK_STMT_EXPR();
+                    p = wf_sink_stmt_expr(eng, sink, kinds, start, p, body_end);
                 }
             }
             else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&

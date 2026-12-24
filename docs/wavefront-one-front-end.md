@@ -499,8 +499,7 @@ and cause, and a test fails when any of it changes.
 - **Qualifiers,** in B1's IR (`wf_opt_b1_test`): the width, `volatile` and memory order of loads, stores, compound
   assignments and `++`, on objects, members, members of qualified structs, elements, and through one and two pointers.
   Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`. B1
-  loses both in some places today ([#6229](https://github.com/buster14a/buster/issues/6229)), and reads no volatile
-  object that is a whole statement ([#6230](https://github.com/buster14a/buster/issues/6230)).
+  loses `volatile` in some places today ([#6229](https://github.com/buster14a/buster/issues/6229)).
 - **The typed trace,** with the typed operations: both copies log each operation with its token and its kinds. The
   differences are listed, and the list only shrinks.
 - **Conversions,** in [`wf_sema`](https://github.com/buster14a/buster/pull/6200): every scalar type in every place where
