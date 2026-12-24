@@ -4,7 +4,11 @@
 #pragma once
 
 #include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_interp.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
@@ -1203,8 +1207,101 @@ static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uin
     }
 }
 
+// What became of the functions that a process ran.
+typedef struct B2xTotals B2xTotals;
+struct B2xTotals
+{
+    uint32_t counts[B2X_VERDICTS];
+    uint32_t wrong;
+    uint64_t runs;
+    bool done;
+};
+
+#define BUSTER_B2X_WORKERS 8u
+
+// Runs every STEP-th generated function of S from FIRST on over INPUTS inputs at most, and counts them in T. SHAPES, if not NULL, are
+// two: what the functions ran, then one's.
+static void b2x_run_share(B2xSuite* s, uint32_t inputs, uint32_t first, uint32_t step, WfB2iShapes* shapes, B2xTotals* t)
+{
+    for (uint32_t i = first; i < s->gen.count; i += step)
+    {
+        const B2xCase* const c = &s->gen.cases[i];
+        if (shapes != NULL)
+        {
+            memset(&shapes[1], 0, sizeof(shapes[1]));
+        }
+        const B2xFinding f = b2x_find(s, c, inputs, shapes != NULL ? &shapes[1] : NULL, &t->runs);
+        t->counts[f.verdict] += 1u;
+        if (f.verdict == B2X_MATCH && shapes != NULL)
+        {
+            b2x_add_shapes(shapes, &shapes[1]);
+        }
+        if (f.verdict != B2X_MATCH || !f.accepted)
+        {
+            t->wrong += 1u;
+            if (t->wrong <= 40u)
+            {
+                b2x_report(s, c, &f);
+            }
+        }
+    }
+    t->done = true;
+}
+
+// As b2x_run_share for all the functions, in a process per CPU: each function starts from the module's fresh memory, so the shares
+// don't depend on each other. For a sanitized build, whose one process took 100 s (#6245). False, with a message, if a process
+// doesn't finish or a sanitizer reports something in one.
+static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
+{
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    const uint32_t allowed = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
+    const uint32_t workers = allowed < BUSTER_B2X_WORKERS ? allowed : BUSTER_B2X_WORKERS;
+    const size_t bytes = BUSTER_B2X_WORKERS * sizeof(B2xTotals);
+    B2xTotals* const shared = (B2xTotals*)mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    bool ok = shared != MAP_FAILED;
+    if (!ok)
+    {
+        fprintf(stderr, "[exec] FAIL: no memory for the processes' counts\n");
+    }
+    else
+    {
+        pid_t pids[BUSTER_B2X_WORKERS] = { 0 };
+        (void)fflush(NULL);
+        for (uint32_t w = 1u; w < workers; w += 1u)
+        {
+            pids[w] = fork();
+            if (pids[w] == 0)
+            {
+                b2x_run_share(s, inputs, w, workers, NULL, &shared[w]);
+                // With the exit handlers: LeakSanitizer looks for this process's leaks in one.
+                exit(0);
+            }
+        }
+        b2x_run_share(s, inputs, 0u, workers, NULL, &shared[0]);
+        for (uint32_t w = 0u; w < workers; w += 1u)
+        {
+            int status = w == 0u ? 0 : -1;
+            const bool ended = w == 0u || (pids[w] > 0 && waitpid(pids[w], &status, 0) == pids[w]);
+            if (!ended || status != 0 || !shared[w].done)
+            {
+                fprintf(stderr, "[exec] FAIL: process %u of %u, which runs every %uth function, ended with wait status 0x%x\n", w, workers, workers, (unsigned)status);
+                ok = false;
+            }
+            for (uint32_t v = 0u; v < B2X_VERDICTS; v += 1u)
+            {
+                t->counts[v] += shared[w].counts[v];
+            }
+            t->wrong += shared[w].wrong;
+            t->runs += shared[w].runs;
+        }
+        (void)munmap(shared, bytes);
+    }
+    return ok;
+}
+
 // Runs every generated function of S, which is made, as machine operations and as IR over INPUTS inputs at most, then, with FAULTS,
-// the seeded faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
+// the seeded faults, and without them or COVERED on every CPU. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
 static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inputs, bool faults)
 {
     WfB2iShapes* const shapes = (WfB2iShapes*)calloc(2u, sizeof(WfB2iShapes)); // all functions', then one's
@@ -1229,37 +1326,22 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
         [B2X_CONTROL_OUTPUT] = { .name = "no operations" },
     };
     const uint64_t t0 = b2x_now_ns();
+    B2xTotals t = { 0 };
     const bool ok = shapes != NULL && b2x_suite_ready(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
-    uint32_t counts[B2X_VERDICTS] = { 0u };
-    uint32_t wrong = 0u;
-    uint64_t runs = 0u;
-    for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
+    bool finished = true;
+    if (ok && covered == NULL && !faults)
     {
-        const B2xCase* const c = &s->gen.cases[i];
-        if (covered != NULL)
-        {
-            memset(&shapes[1], 0, sizeof(shapes[1]));
-        }
-        const B2xFinding f = b2x_find(s, c, inputs, covered != NULL ? &shapes[1] : NULL, &runs);
-        counts[f.verdict] += 1u;
-        if (f.verdict == B2X_MATCH && covered != NULL)
-        {
-            b2x_add_shapes(shapes, &shapes[1]);
-        }
-        if (f.verdict != B2X_MATCH || !f.accepted)
-        {
-            wrong += 1u;
-            if (wrong <= 40u)
-            {
-                b2x_report(s, c, &f);
-            }
-        }
+        finished = b2x_run_shares(s, inputs, &t);
+    }
+    else if (ok)
+    {
+        b2x_run_share(s, inputs, 0u, 1u, covered != NULL ? shapes : NULL, &t);
     }
     const uint64_t t1 = b2x_now_ns();
     if (ok)
     {
         printf("[exec] run: %u functions over %llu inputs: %u match the IR, %u differ, %u have an operation without a meaning, %u are not compiled; %u fail or are rejected by B2's checker (%.0f ms)\n",
-               s->gen.count, (unsigned long long)runs, counts[B2X_MATCH], counts[B2X_MISMATCH], counts[B2X_REFUSED], counts[B2X_GIVEN_UP], wrong, (double)(t1 - t0) / 1e6);
+               s->gen.count, (unsigned long long)t.runs, t.counts[B2X_MATCH], t.counts[B2X_MISMATCH], t.counts[B2X_REFUSED], t.counts[B2X_GIVEN_UP], t.wrong, (double)(t1 - t0) / 1e6);
     }
     for (uint32_t i = 0u; ok && faults && i < s->gen.count; i += 1u)
     {
@@ -1294,5 +1376,5 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
     }
     const bool covers = !ok || covered == NULL || b2x_covers(shapes, covered);
     free(shapes);
-    return ok && wrong == 0u && seen && covers;
+    return ok && finished && t.wrong == 0u && seen && covers;
 }

@@ -215,6 +215,49 @@ static bool wf_files_equal(const char* a, const char* b)
     return eq;
 }
 
+// The commands started last with a time limit, by their process id, so that the wait for one that ran out of time says which
+// and after how long (#6245). A later process may take a slot; the message is then without them.
+#define BUSTER_WF_LIMIT_SLOTS 1024u
+typedef struct WfProcLimit WfProcLimit;
+struct WfProcLimit
+{
+    pid_t pid;
+    uint32_t sec;
+    char command[200];
+};
+static WfProcLimit wf_proc_limits[BUSTER_WF_LIMIT_SLOTS];
+
+static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
+{
+    if (pid > 0)
+    {
+        WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+        const char* const slash = strrchr(argv[0], '/');
+        limit->pid = pid;
+        limit->sec = timeout_sec;
+        size_t n = 0u;
+        for (uint32_t i = 0u; argv[i] != NULL && n < sizeof(limit->command); i += 1u)
+        {
+            const char* const word = i == 0u && slash != NULL ? slash + 1 : argv[i];
+            n += (size_t)snprintf(limit->command + n, sizeof(limit->command) - n, "%s%s", i != 0u ? " " : "", word);
+        }
+    }
+}
+
+// Says that PID was ended by its time limit's alarm: its log is often empty, and the caller's message reads as a failed check.
+static void wf_limit_report(pid_t pid)
+{
+    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+    if (limit->pid == pid)
+    {
+        fprintf(stderr, "[time] FAIL: ran out of time after %u s, before it could pass or fail: %s\n", limit->sec, limit->command);
+    }
+    else
+    {
+        fprintf(stderr, "[time] FAIL: process %d ran out of time, before it could pass or fail\n", (int)pid);
+    }
+}
+
 static pid_t wf_spawn_proc(
     char* const* argv, const char* cwd, const char* stdin_path,
     const char* stdout_path, const char* stderr_path,
@@ -272,10 +315,11 @@ static pid_t wf_spawn_proc(
         execvp(argv[0], argv);
         _exit(127);
     }
+    wf_limit_note(pid, argv, timeout_sec);
     return pid;
 }
 
-// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. CPU_SEC, if not NULL, gets the CPU
+// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1; says so when that was its time limit. CPU_SEC, if not NULL, gets the CPU
 // time of the process and of the children it waited for.
 static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
 {
@@ -309,6 +353,10 @@ static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
                 if (WIFSIGNALED(status))
                 {
                     result = 128 + WTERMSIG(status);
+                    if (WTERMSIG(status) == SIGALRM)
+                    {
+                        wf_limit_report(pid);
+                    }
                 }
                 else
                 {

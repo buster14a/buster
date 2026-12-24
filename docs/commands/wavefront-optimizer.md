@@ -199,7 +199,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
-    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, and nothing is planted.
+    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, nothing is planted, and
+    the operations run in a process per CPU (#6245: 59 s, not 118 s, on 4 CPUs).
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
