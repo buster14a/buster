@@ -3067,7 +3067,7 @@ static BUSTER_WF_COLD void wf_opt_ssa_note_special_cold(WfOptSsaBuilder* b, uint
     if (((uint32_t)(op - WF_IR_OP_CALL) <= 3u) || ((flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) != 0u))
     {
         b->call_site_count += 1u;
-        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
         {
             const uint32_t off = wf_ir_aux_lo(imm_u64);
             const uint32_t ac = wf_ir_aux_hi(imm_u64);
@@ -6507,11 +6507,15 @@ struct WfOptBinFuncHdr
     uint64_t isa;
 };
 
-// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 3u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
+// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it. So does an
+// operation or an x86-64 instruction whose number means another one than before; new ones at the end of their list need no new version.
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
+                   WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
+               "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");
 
 static uint32_t wf_opt_crc32c(const uint8_t* data, size_t len)
 {
@@ -6844,7 +6848,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_scan_inst_reads(const WfOptFunc* sr
             }
         }
     }
-    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND && ins->op0 >= src_ni && ins->op0 < nvals)
         {
@@ -6882,7 +6886,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_remap_inst(WfOptFunc* dst, uint32_t
 {
     WfOptInst* const ins = &dst->insts[di];
     const uint8_t op = ins->op;
-    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND)
         {

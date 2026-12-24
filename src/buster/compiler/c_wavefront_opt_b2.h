@@ -165,7 +165,7 @@ static inline bool wf_b2_ir_is_root_side_effect(uint8_t op, uint16_t flags, uint
     {
         root = true;
     }
-    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_X86_NUL) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
     {
         root = true;
     }
@@ -185,7 +185,7 @@ static inline bool wf_b2_ir_is_mem_barrier(uint8_t op, uint16_t flags)
     {
         bar = true;
     }
-    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_X86_NUL) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
     {
         bar = true;
     }
@@ -278,6 +278,12 @@ static inline uint32_t wf_b2_icmp_swap(uint32_t pred)
 static const uint8_t wf_b2_sysv_gpr_args[6] = {
     BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
     BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9,
+};
+
+// Where the instruction syscall has the call's number and its arguments.
+static const uint8_t wf_b2_kernel_gpr_args[BUSTER_WF_IR_SYSCALL_ARGS] = {
+    BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+    BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9,
 };
 
 // Fixed operand count (0..3) in op0/op1/op2 for standard IR opcodes (PHI, CALL*, ALLOCA handled explicitly)

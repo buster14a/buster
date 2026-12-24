@@ -105,12 +105,12 @@ static bool wf_b2v_is_phi(uint8_t op)
 
 static bool wf_b2v_is_call(uint8_t op)
 {
-    return op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER;
+    return op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL;
 }
 
-static bool wf_b2v_is_volatile_load(const WfOptInst* ins)
+static bool wf_b2v_is_volatile_read(const WfOptInst* ins)
 {
-    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD) &&
+    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD || ins->op == WF_IR_OP_X86_NUL) &&
            (ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u;
 }
 
@@ -119,7 +119,7 @@ static bool wf_b2v_is_barrier(const WfOptInst* ins)
     const uint8_t op = ins->op;
     return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
-           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_load(ins);
+           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins);
 }
 
 // A row that runs whether or not its value is used.
@@ -780,6 +780,7 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_X86_UN] = { WF_MOP2_X86, 1u, 1u, 0u },
     [WF_IR_OP_X86_BIN] = { WF_MOP2_X86, 2u, 1u, 0u },
     [WF_IR_OP_X86_SYS] = { WF_MOP2_X86_SYS, 1u, 1u, 0u },
+    [WF_IR_OP_X86_NUL] = { WF_MOP2_X86, 0u, 1u, 0u },
     [WF_IR_OP_VEC_UN] = { WF_MOP2_VEC, 1u, 1u, 1u },
     [WF_IR_OP_VEC_BIN] = { WF_MOP2_VEC, 2u, 1u, 0u },
     [WF_IR_OP_VEC_CMP] = { WF_MOP2_VEC, 3u, 1u, 1u },
@@ -1170,7 +1171,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
 static bool wf_b2v_absorbs_load(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t load)
 {
     const WfOptFunc* const fn = c->fn;
-    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_load(&fn->insts[load]) &&
+    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_read(&fn->insts[load]) &&
            c->inst_bb[load] == b && load < i && c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
 }
 
@@ -1532,7 +1533,7 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t v)
 {
     const WfOptFunc* const fn = c->fn;
-    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_load(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
+    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_read(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
            c->use_cnt[v] == 1u && c->mem_epoch[v] == c->mem_epoch[i];
 }
 
@@ -1730,6 +1731,33 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     return ok;
 }
 
+// The N operations of a system call's row: its number and arguments in order, in the registers that the kernel reads them from (Linux,
+// syscall(2)), and the instruction, which has its result in rax.
+static bool wf_b2v_syscall_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint32_t n)
+{
+    static const uint8_t regs[7] = { BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+                                     BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t off = wf_ir_aux_lo(fn->aux[i].imm_u64);
+    const uint32_t args = wf_ir_aux_hi(fn->aux[i].imm_u64);
+    bool ok = args <= 7u && n == args + 1u;
+    for (uint32_t k = 0u; k < args && ok; k += 1u)
+    {
+        const uint32_t v = fn->call_args[off + k];
+        WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, 8u, none, v, none, none);
+        want.cc_scale = regs[k];
+        ok = wf_b2v_val_ty(c, v) == WF_IR_TY_I64 && wf_b2v_same(c, &m[k], want);
+    }
+    if (ok)
+    {
+        WfOptMop want = wf_b2v_want(WF_MOP2_CALL_REL, 8u, i, none, none, none);
+        want.cc_scale = BUSTER_WF_B2_CALL_KERNEL;
+        ok = wf_b2v_same(c, &m[args], want);
+    }
+    return ok;
+}
+
 // A copy or a fill of memory. An aggregate's value is the address of a copy in the frame; a load that only a store reads,
 // with no write to memory between the two, may copy straight to where the store does. A store may have its place in the frame.
 static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint32_t n)
@@ -1888,7 +1916,11 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     const WfOptMop* const last = &m[n - 1u];
     uint8_t cc = 0u;
     bool ok = false;
-    if (wf_b2v_is_call(op))
+    if (op == WF_IR_OP_SYSCALL)
+    {
+        ok = wf_b2v_syscall_row(c, i, m, n);
+    }
+    else if (wf_b2v_is_call(op))
     {
         ok = wf_b2v_call_row(c, b, i, m, n);
     }

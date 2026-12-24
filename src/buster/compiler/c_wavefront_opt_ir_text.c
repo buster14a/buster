@@ -502,6 +502,10 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                     wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
                 }
                 break;
+            case WF_IR_OP_X86_NUL:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_cstr(ob, wf_ir_aux_lo(aux->imm_u64) < WF_X86_COUNT ? wf_ir_x86_names[wf_ir_aux_lo(aux->imm_u64)] : "badinsn");
+                break;
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
             case WF_IR_OP_VEC_CMP:
@@ -543,12 +547,15 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
                 break;
             case WF_IR_OP_CALL:
-            case WF_IR_OP_CALL_HELPER:
+            case WF_IR_OP_SYSCALL:
             {
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
                 wf_ir_out_str(ob, " ", 1u);
-                wf_ir_out_sym(ob, mod, aux->alias_id);
+                if (inst->op == WF_IR_OP_CALL)
+                {
+                    wf_ir_out_sym(ob, mod, aux->alias_id);
+                }
                 wf_ir_out_str(ob, "(", 1u);
                 for (uint32_t k = 0u; k < cnt; k += 1u)
                 {
@@ -2404,6 +2411,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 case WF_IR_OP_X86_UN:
                 case WF_IR_OP_X86_BIN:
                 case WF_IR_OP_X86_SYS:
+                case WF_IR_OP_X86_NUL:
                 {
                     const char* name = NULL;
                     uint32_t name_len = 0u;
@@ -2414,7 +2422,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         insn += 1u;
                     }
-                    inst->op0 = named ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    inst->op0 = named && inst->op != WF_IR_OP_X86_NUL ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
                     const bool two = inst->op == WF_IR_OP_X86_BIN;
                     if (!named || insn == WF_X86_COUNT || (two && !wf_ir_consume_ch(lx, ',')))
                     {
@@ -2515,9 +2523,9 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     break;
                 }
                 case WF_IR_OP_CALL:
-                case WF_IR_OP_CALL_HELPER:
+                case WF_IR_OP_SYSCALL:
                 {
-                    const uint32_t sid = wf_ir_parse_sym_ref(lx, mod);
+                    const uint32_t sid = inst->op == WF_IR_OP_CALL ? wf_ir_parse_sym_ref(lx, mod) : 0u;
                     uint32_t off = 0u;
                     uint32_t cnt = 0u;
                     if (!lx->failed && wf_ir_parse_call_arglist(lx, &tmp, &off, &cnt))

@@ -157,8 +157,7 @@ static const char ir_dump_version_2[] =
     "00000000000000000000000000000000000000000001000000010000000000000000000000000000000000000000000000000000000000000002000000010000"
     "00010000000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000";
 
-// And in version 3 for the same function, with -march=x86-64-v3. A build whose structures have changed under the same number reads
-// another function. A new version puts its own dump here.
+// And in version 3, with -march=x86-64-v3, when syscall's number was call.helper's.
 static const char ir_dump_version_3[] =
     "5746495242494e3103000000f6b87961010000000100000004000000000000000000000001000000000000000000000000000000030000000004000400000000"
     "ffffffff000000000100000000000000000000000000000001000000040000000073756d00000000000400000000000000080000000000000001000000010000"
@@ -173,6 +172,31 @@ static const char ir_dump_version_3[] =
     "00000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000"
     "00000000000000000000000000000000000000000000000000000000000100000001000000000000000000000000000000000000000000000000000000000000"
     "000200000001000000010000000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000";
+
+// Version 4 (#6094) of the same function, and behind it of one with a volatile x86.nul that nobody reads and a syscall:
+//     long ask(long n) { void* t; long r; __asm__ __volatile__("mov %%fs:0,%0" : "=r"(t));
+//                        __asm__ __volatile__("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory"); return r; }
+// A build whose structures or numbers have changed under the same version reads other functions. A new version puts its own dump here.
+static const char ir_dump_version_4[] =
+    "5746495242494e3104000000f173ff91020000000200000008000000000000000000000002000000000000000000000000000000030000000004000400000000"
+    "ffffffff00000000010000000000000000000000000000000100000004000000030000000005000401000000ffffffff00000000010000000000000000000000"
+    "01000000010000000405000000000000000073756d0061736b000000000004000000000000000800000000000000010000000100000000000000000000000400"
+    "00000c000000040000000400000000000000000000000000000000000000000000000200000004000000ffff0300000000000000000004000000000000000000"
+    "0000000000000000000001000000ffffffff0000000000000000000000000200000004000000030000000000000000000000020000000100000002000000ffff"
+    "ffff0100000002000000000000000000000007000000040000000000000002000000010000000300000001000000ffffffff0100000002000000020000000200"
+    "00000b000000010000000000000003000000010000000400000000000000ffffffff0000000000000000000000000000000002040000ffffffffffffffffffff"
+    "ffff03040000ffffffffffffffffffffffff03040000ffffffffffffffffffffffff4b000000ffffffffffffffffffffffff03040000ffffffffffffffffffff"
+    "ffff230100000c00000004000000ffffffff4c0000000500000002000000030000000b0400000d0000000c000000ffffffff03040000ffffffffffffffffffff"
+    "ffff0c0400000c00000008000000ffffffff4b000000ffffffffffffffffffffffff4f0000000d000000ffffffffffffffff0000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000"
+    "00000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000"
+    "00000000000000000000000000000000000001000000010000000000000000000000000000000000000000000000000000000000000002000000010000000100"
+    "00000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000010000000500000000000000"
+    "04000000010000000100000000000000000000000100000001000000050000000000000000000000000000000100000000000000000000000000000000000000"
+    "00000000ffff03000000000000000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000002050000"
+    "ffffffffffffffffffffffff5e051000ffffffffffffffffffffffff3007000001000000ffffffffffffffff45050000ffffffffffffffffffffffff4f000000"
+    "03000000ffffffffffffffff00000000000000000000000000000000130000000000000000000000000000000000000000000000000000000000000000000000"
+    "0100000000000000000000000000000000000000000000000000000000000000";
 
 static size_t ir_dump_bytes(const char* hex, uint8_t* out)
 {
@@ -211,6 +235,14 @@ static bool test_binary_version(void)
                               "bb3:\n"
                               "  ret %h1\n"
                               "}\n";
+    static const char ask[] = "fn @ask(i64) -> i64 [acyclic, x86-64-v3, loop_count=0] {\n"
+                              "bb0:\n"
+                              "  %0:i64 = param 0\n"
+                              "  %1:i64 = x86.nul.volatile fs0\n"
+                              "  %2:ptr = inttoptr %1\n"
+                              "  %3:i64 = syscall (%0)\n"
+                              "  ret %3\n"
+                              "}\n";
     bool ok = false;
     uint8_t* const bin = (uint8_t*)calloc(1u, 2048u);
     uint8_t* const again = (uint8_t*)calloc(1u, 2048u);
@@ -220,13 +252,13 @@ static bool test_binary_version(void)
     if (bin != NULL && again != NULL && text != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
     {
         char why[256] = "";
-        const char* const old[2] = { ir_dump_version_1, ir_dump_version_2 };
+        const char* const old[3] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3 };
         ok = true;
-        for (uint32_t v = 0u; v < 2u; v += 1u)
+        for (uint32_t v = 0u; v < 3u; v += 1u)
         {
             char version[16];
             snprintf(version, sizeof(version), "version %u of", v + 1u);
-            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 3 ") != NULL &&
+            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 4 ") != NULL &&
                                  strstr(why, "wf_opt_b1_test --dump-bin") != NULL;
             if (!refused)
             {
@@ -235,41 +267,49 @@ static bool test_binary_version(void)
             ok = refused && ok;
         }
 
-        size_t len = ir_dump_bytes(ir_dump_version_3, bin);
+        size_t len = ir_dump_bytes(ir_dump_version_4, bin);
         size_t text_len = 0u;
         size_t again_len = 0u;
         WfInterpVal ten;
         memset(&ten, 0, sizeof(ten));
         ten.ty = WF_IR_TY_I32;
         ten.v.u64 = 10u;
+        WfInterpVal nothing; // the number of no system call
+        memset(&nothing, 0, sizeof(nothing));
+        nothing.ty = WF_IR_TY_I64;
+        nothing.v.u64 = 0x1000u;
         WfOptInterpResult result;
+        WfOptInterpResult answer;
         memset(&result, 0, sizeof(result));
+        memset(&answer, 0, sizeof(answer));
         snprintf(why, sizeof(why), "loaded");
         const bool same = wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && wf_opt_verify_module(&vs, &mod).ok && wf_opt_print_ir(&mod, text, 4096u, &text_len) &&
-                          strstr(text, sum) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
-                          wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u;
+                          strstr(text, sum) != NULL && strstr(text, ask) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
+                          wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u &&
+                          wf_opt_interp_run(&mod, "ask", &nothing, 1u, 1000u, &answer) && answer.ret_u64 == (uint64_t)-ENOSYS;
         if (!same)
         {
-            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 3 is another function now (%s):\n%s\n", why, text);
+            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 4 has other functions now (%s):\n%s\n", why, text);
         }
         wf_opt_interp_result_destroy(&result);
+        wf_opt_interp_result_destroy(&answer);
 
         // Each refusal has its own reason: the version is read before the checksum, which a dump that is cut short lacks too.
         bin[len - 1u] ^= 1u;
         const bool sum_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "checksum") != NULL;
-        bin[8] = 4u;
-        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 4 of") != NULL;
+        bin[8] = 5u;
+        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 5 of") != NULL;
         const bool short_seen = !wf_opt_load_bin(bin, 40u, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         bin[0] ^= 1u;
         const bool other_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         if (!sum_seen || !later_seen || !short_seen || !other_seen)
         {
-            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 4 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
+            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 5 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
         }
         ok = ok && same && sum_seen && later_seen && short_seen && other_seen;
         if (ok)
         {
-            printf("  [binary_version] PASS (a stored dump of version 3 loads, prints and runs as it was written, those of versions 1 and 2 are refused with what to do)\n");
+            printf("  [binary_version] PASS (a stored dump of version 4 loads, prints and runs as it was written, those of versions 1 to 3 are refused with what to do)\n");
         }
         wf_opt_ir_arena_destroy(&vs);
         wf_opt_mod_destroy(&mod);
@@ -899,11 +939,14 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         "  %2:i64 = call.ind %0(%1)\n"
         "  ret %2\n"
         "}\n"
-        "fn @f_helper(i64) -> i64 [auto] {\n"
+        "fn @f_syscall(i64) -> i64 [auto] {\n"
         "bb0:\n"
         "  %0:i64 = param 0\n"
-        "  %1:i64 = call.helper @ext(%0)\n"
-        "  ret %1\n"
+        "  %1:i64 = syscall (%0, %0)\n"
+        "  %2:i64 = x86.nul fs0\n"
+        "  %3:i64 = x86.nul.volatile fs0\n"
+        "  %4:i64 = syscall (%2, %1, %0, %2, %1, %0, %2)\n"
+        "  ret %4\n"
         "}\n"
         "fn @f_asm() -> void [auto] {\n"
         "bb0:\n"
@@ -1113,11 +1156,34 @@ static bool test_verifier_negative_suite(void)
         "extern fn @ext() -> void\n"
         "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  call @ext()\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
-    // 5. Fake leaf with call.helper
-    ok = wf_test_expect_verify_err("fake_leaf_helper",
-        "extern fn @__divti3(i64) -> i64\n"
+    // 5. Fake leaf with a system call, and calls that no kernel takes
+    ok = wf_test_expect_verify_err("fake_leaf_syscall",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
-        "bb0:\n  %0:i64 = param 0\n  %1:i64 = call.helper @__divti3(%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    ok = wf_test_expect_verify_err("syscall_no_number",
+        "fn @f() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = syscall ()\n  ret %0\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_seven_arguments",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0, %0, %0, %0, %0, %0, %0, %0)\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_variadic",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0) variadic\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_argument",
+        "fn @f(i64, i32) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = param 1\n  %2:i64 = syscall (%0, %1)\n  ret %2\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_result",
+        "fn @f(i64) -> i32 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_no_operand",
+        "fn @f() -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = x86.nul bswap\n  ret %0\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_volatile_with_an_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un.volatile bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_FLAGS) && ok;
+    ok = wf_test_expect_verify_err("x86_thread_pointer_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fs0 %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     // 6. x86-64 instructions on a type or in an operation that hasn't them
     ok = wf_test_expect_verify_err("x86_narrow",
         "fn @f(i16) -> i16 [acyclic, leaf, loop_count=0] {\n"
@@ -4000,6 +4066,12 @@ static bool test_wide_instructions(bool sha)
           0u },
         { "wide_undefined_mask", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vmovdqu8 %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
         { "wide_undefined_address", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %1, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
+        // System calls (#6094): an argument without a value, one that has it, and calls that the interpreter doesn't make.
+        { "wide_syscall_undefined", "  %20:i64 = iconst 56\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8",
+          WF_INTERP_ERR_UNDEF_USE },
+        { "wide_syscall_defined", "  %20:i64 = iconst 48\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8", 0u },
+        { "wide_syscall_getpid", "  %20:i64 = iconst 39\n  %21:i64 = syscall (%20)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
+        { "wide_syscall_futex_wait", "  %20:i64 = iconst 202\n  %21:i64 = iconst 0\n  %22:i64 = syscall (%20, %14, %21, %21, %21, %14, %21)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
         { "rounds_undefined_constant", "  %20:i64 = iconst 39\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", WF_INTERP_ERR_UNDEF_USE },
         { "rounds_unread_half", "  %20:i64 = iconst 40\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", 0u },
     };

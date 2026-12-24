@@ -76,10 +76,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
     first to its last place, and a variable's has stretches in between in which nobody needs it.
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
-  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 3, the
-    first with [each function's features](wavefront-wide.md#values-in-registers-6125), and refuses any other by its number. A
-    stored structure that changes needs the next version. A static assertion has the structures' sizes, and `wf_opt_test --ir`
-    a stored dump, which must stay the same function.
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
+    first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
+    changes, or a number that comes to mean another operation or instruction, needs the next version. Static assertions have the
+    structures' sizes and those numbers, and `wf_opt_test --ir` a stored dump, which must keep its two functions.
 
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `src/buster/compiler/c_wavefront_opt_b2_verify.c`, #5834):**
   ```sh
@@ -153,7 +153,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
   - **`--exec`** generates about 6,800 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
+    pattern by type and address form, each instruction of `x86.un`, `x86.bin` and `x86.nul`, system calls, each operation of `vec.un` and
     `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
     sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
@@ -432,7 +432,18 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     doesn't touch the bytes that its mask leaves out.
   - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
     lane by lane. A lane that may be anything is zero there.
-- **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
+- **System calls (#6094),** as musl's `syscall_arch.h` writes them (`wf_sink_syscall_cold`): one row of the IR, `syscall`, with the
+  number and up to six arguments as a call has them. K-Match moves them to `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, and K-RA
+  keeps nothing in a register that a call may change, though the kernel changes only `rcx` and `r11`. A call can read and write any
+  memory, with `"memory"` among the clobbers or not. No constraint names the last three registers, so a local is bound to each
+  (`register long r10 __asm__("r10")`), and is like any other variable elsewhere. Any other assembler name of a local falls back.
+- **The thread pointer,** `mov %%fs:0,%0`, is `x86.nul fs0`, a value like any other: it goes if nobody reads it, and stays in its
+  place, on its side of each call, if somebody does. A `volatile` one is `x86.nul.volatile fs0`, a root as a volatile load is, and nothing
+  moves across it. `wf_opt_thread_pointer` in `wf_gates`' `self` reads both forms in the objects.
+- B1 checks all of these two statements itself, so `-O0`'s copy doesn't read such a function again.
+- **Interpreters:** `x86.nul fs0` is the pointer of the thread that interprets. They ask the kernel for the few system calls that do
+  nothing but give a result and write memory that they know of (`wf_interp_syscall`), and refuse any other by its number.
+- **Other inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
   `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.
 - **Alignment above 16 bytes,** asked for by `aligned`, `_Alignas`, a typedef or a type: the frame stays aligned to 16, and
@@ -448,8 +459,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 600 of their functions take `-O0`'s code, mostly for inline
-  assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
+  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
 - `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
   instructions the processor lacks is left out and named on the last line. A masked load ends at a page that can't be read.
