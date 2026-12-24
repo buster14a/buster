@@ -214,6 +214,7 @@ values/elvis_wide	cc	u_s_memory	order	memory at the end: what is read around a c
 values/empty_asm	cc	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
 values/expr_types	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
+values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
 values/fn_declarators	both	functions	order	memory at the call of variadic: what is read around a call
 values/fn_declarators	both	locals	order	the function called: what is read around a call
 values/fn_declarators	both	objects	order	the function called: what is read around a call
