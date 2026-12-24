@@ -69,7 +69,7 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
   no intrinsic and no function that is only passed on has code of its own, and calls that must stay calls are among the instructions that
   `objdump` reads. In a build with two planted ones that aren't, the check has to name exactly these.
 - **A sort to time:** `opt_bench/inline_sort.c` sorts 8-byte integers or 24-byte structures with one body for both. It takes 1.2
-  and 1.35 times the cycles of clang's code, where calls took 1.8 times as many.
+  and 1.35 times the cycles of clang's code, where calls took 1.7 times as many.
 
   ```sh
   buster-wf-opt -O2 -c tests/wavefront/opt_bench/inline_sort.c -o sort.o && clang sort.o -o sort

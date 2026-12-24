@@ -187,8 +187,9 @@ static inline uint64_t wf_inl_place_at(uint64_t place, int64_t by)
 
 static inline bool wf_inl_place_fits(uint64_t place, int64_t by)
 {
-    const int64_t to = (int64_t)(int32_t)(uint32_t)place + by;
-    return by >= INT32_MIN && by <= INT32_MAX && to >= INT32_MIN && to <= INT32_MAX;
+    const bool near = by >= INT32_MIN && by <= INT32_MAX;
+    const int64_t to = (int64_t)(int32_t)(uint32_t)place + (near ? by : 0);
+    return near && to >= INT32_MIN && to <= INT32_MAX;
 }
 
 // Whether the value of row IN of G may follow from its operands' (wf_inl_row_value).
@@ -478,11 +479,11 @@ static uint32_t wf_inl_follows(const WfInlBody* b, uint32_t k)
         bool address = false;
         const bool known = wf_inl_known(b, k, in.op0, &v, &address) && !address;
         next = !known ? BUSTER_WF_INL_WAYS : in.op == WF_IR_OP_BR_TABLE || v != 0u ? in.op1 : in.op2;
-        const WfOptSwitchCase* const cases = g->switch_cases + wf_ir_aux_lo(imm);
         const uint32_t count = known && in.op == WF_IR_OP_BR_TABLE ? wf_ir_aux_hi(imm) : 0u;
         for (uint32_t c = count; c > 0u; c -= 1u)
         {
-            next = _bzhi_u64((uint64_t)cases[c - 1u].value, wf_inl_bits[wf_inl_type(g, in.op0)]) == v ? cases[c - 1u].target_bb : next;
+            const WfOptSwitchCase* const one = &g->switch_cases[wf_ir_aux_lo(imm) + c - 1u];
+            next = _bzhi_u64((uint64_t)one->value, wf_inl_bits[wf_inl_type(g, in.op0)]) == v ? one->target_bb : next;
         }
     }
     return next;

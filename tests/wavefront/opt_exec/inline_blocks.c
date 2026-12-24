@@ -11,13 +11,15 @@
 #define AI static inline __attribute__((always_inline))
 #define CALLED static __attribute__((noinline))
 
-// A size that counts down through a loop and several branches, as in RAD's sort.
-typedef struct { char c[64]; } C64;
-typedef struct { char c[32]; } C32;
-typedef struct { char c[16]; } C16;
-typedef struct { char c[8]; } C8;
-typedef struct { char c[4]; } C4;
-typedef struct { char c[2]; } C2;
+// A size that counts down through a loop and several branches, as in RAD's sort. RAD copies any object with such structures, which
+// GNU C's may_alias allows.
+#define ANY __attribute__((may_alias))
+typedef struct { char c[64]; } ANY C64;
+typedef struct { char c[32]; } ANY C32;
+typedef struct { char c[16]; } ANY C16;
+typedef struct { char c[8]; } ANY C8;
+typedef struct { char c[4]; } ANY C4;
+typedef struct { char c[2]; } ANY C2;
 AI void move(void* a, const void* b, size_t n)
 {
 #define MOVE(word, type) word (n >= sizeof(type)) { *(type*)a = *(const type*)b; a = (char*)a + sizeof(type); b = (const char*)b + sizeof(type); n -= sizeof(type); }
@@ -279,8 +281,9 @@ int waits(int x)
     for (int i = 0; i < 5; i++)
     {
         const int old = v;
-        v = v * 2 + i;
-        r = (v + 1) * (outer(old, 3) + (w ^ straight(v, 0))) + outer(v++, i) - (old > 6 && outer(w, 1) > 9 ? straight(old, 4) : r);
+        const int now = v * 2 + i;
+        v = now + 1;
+        r = v * (outer(old, 3) + (w ^ straight(now, 0))) + outer(now, i) - (old > 6 && outer(w, 1) > 9 ? straight(old, 4) : r);
         w = old + straight(w, 1);
     }
     return r + v + w;

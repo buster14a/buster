@@ -6,7 +6,7 @@
 //
 //   inline_sort u64|rec24 ROUNDS
 //
-// sorts 20,000 elements ROUNDS times and prints a checksum that depends on their order. docs/commands/wavefront-optimizer.md has the
+// sorts 20,000 elements ROUNDS times and prints a checksum that depends on their order. docs/commands/wavefront-inlining.md has the
 // commands that time it.
 #include <stddef.h>
 #include <stdint.h>
@@ -18,9 +18,11 @@
 #define COUNT 20000u
 #define FEW 12u
 
-typedef struct { char c[16]; } Bytes16;
-typedef struct { char c[8]; } Bytes8;
-typedef struct { char c[4]; } Bytes4;
+// As RAD does, the copies and the comparisons use any object, and the bytes on the stack, through a pointer to another type.
+#define ANY __attribute__((may_alias))
+typedef struct { char c[16]; } ANY Bytes16;
+typedef struct { char c[8]; } ANY Bytes8;
+typedef struct { char c[4]; } ANY Bytes4;
 typedef int Before(const void*, const void*);
 
 AI void copy(void* to, const void* from, size_t size)
@@ -44,7 +46,7 @@ AI void swap(void* a, void* b, size_t size)
 AI void insert(char* first, char* end, size_t size, Before* before)
 {
     _Alignas(16) char t[64];
-    for (char* p = first + size; p < end; p += size)
+    for (char* p = first == end ? end : first + size; p < end; p += size)
     {
         if (before(p, p - size))
         {
@@ -100,11 +102,13 @@ AI void sort(void* base, size_t count, size_t size, Before* before)
 }
 
 typedef struct { uint64_t key; uint32_t second; char name[12]; } Rec24;
-AI int before_u64(const void* a, const void* b) { return *(const uint64_t*)a < *(const uint64_t*)b; }
+typedef uint64_t ANY AnyU64;
+typedef Rec24 ANY AnyRec24;
+AI int before_u64(const void* a, const void* b) { return *(const AnyU64*)a < *(const AnyU64*)b; }
 AI int before_rec(const void* a, const void* b)
 {
-    const Rec24* const x = a;
-    const Rec24* const y = b;
+    const AnyRec24* const x = a;
+    const AnyRec24* const y = b;
     return x->key != y->key ? x->key < y->key : x->second < y->second;
 }
 
