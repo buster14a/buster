@@ -2102,6 +2102,7 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, v
     while (depth != 0u && !mc->eng->failed)
     {
         const uint32_t fn = fns[depth - 1u];
+        (void)wf_opt_names_for(mc->eng, fn);
         WfInlStep* const step = &steps[depth - 1u];
         const uint32_t callee = step->names ? wf_inl_next_name(mc, fn, &step->at) : wf_inl_next_call(inl, fn, &step->at);
         if (callee == UINT32_MAX && step->through && !step->names)

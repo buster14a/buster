@@ -93,7 +93,7 @@ static const WfOptType* wf_opt_test_type_of(const WfEngine* eng, const char* nam
 }
 
 // Test 1: Opt-1.2 persistent WfOptUnitStore capture across multi-tile boundaries, pragma pack,
-// deferred static inline, shadowing/redeclaration bind_log, and fallback ref tracking.
+// deferred static inline, the names of a definition, and fallback ref tracking.
 static bool test_opt1_capture_store(void)
 {
     bool ok = true;
@@ -157,17 +157,20 @@ static bool test_opt1_capture_store(void)
                 fprintf(stderr, "FAIL [capture_store]: fell_back_to_o0 flag not recorded\n");
                 ok = false;
             }
-            // Verify point-in-time bind_log lookup distinguishes pre-definition `extern int g_arr[]` vs `int g_arr[4]`.
-            WfOptBindLog b_before;
-            WfOptBindLog b_after;
-            if (!wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_pack->bind_log_mark, &b_before) ||
-                !wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_after->bind_log_mark, &b_after) ||
-                b_before.opt_ty == 0u || b_after.opt_ty == 0u ||
-                t_opt.types[b_before.opt_ty].aux != 0u || t_opt.types[b_after.opt_ty].aux != 4u)
+            // The names of a definition: `extern int g_arr[]` before f_packed, and `int g_arr[4]` before f_after.
+            uint32_t sizes[2] = { 0u, 0u };
+            const WfOptFnDesc* const both[2] = { f_pack, f_after };
+            for (uint32_t k = 0u; k < 2u; k += 1u)
             {
-                fprintf(stderr, "FAIL [capture_store]: bind_log point-in-time lookup failed (before_aux=%u after_aux=%u)\n",
-                        b_before.opt_ty != 0u ? t_opt.types[b_before.opt_ty].aux : 999u,
-                        b_after.opt_ty != 0u ? t_opt.types[b_after.opt_ty].aux : 999u);
+                (void)wf_opt_names_for(&t_eng, both[k]->fn_index);
+                const uint32_t ty = t_opt.ident_meta[g_arr_id].opt_ty;
+                sizes[k] = ty != 0u ? t_opt.types[ty].aux : 999u;
+                sizes[k] += wf_type_byte_size(&t_eng, wf_val_type(t_eng.binds[g_arr_id])) << 16;
+            }
+            (void)wf_opt_names_for(&t_eng, BUSTER_WF_OPT_NAMES_END);
+            if (sizes[0] != 0u || sizes[1] != (16u << 16 | 4u))
+            {
+                fprintf(stderr, "FAIL [capture_store]: g_arr's size and elements are %x before its definition and %x after\n", sizes[0], sizes[1]);
                 ok = false;
             }
             // Verify fallback ref list contains `cb_target` for `get_cb` and `dead_helper` for `f_after`.
@@ -199,9 +202,9 @@ static bool test_opt1_capture_store(void)
     }
     if (ok)
     {
-        printf("  [opt1_capture_store] PASS (fns=%u, toks=%u, bind_log=%u, fallback_refs=%u)\n",
+        printf("  [opt1_capture_store] PASS (fns=%u, toks=%u, name_log=%u, fallback_refs=%u)\n",
                t_opt.stats.captured_fns, t_opt.stats.captured_body_toks,
-               t_opt.stats.bind_log_entries, t_opt.stats.fallback_refs_total);
+               t_opt.stats.name_log_entries, t_opt.stats.fallback_refs_total);
     }
     return ok;
 }
