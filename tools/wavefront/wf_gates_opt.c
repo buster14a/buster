@@ -272,6 +272,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
     { "case_range", 2u, "", 0u },
     { "comma_inside", 2u, "", 0u },
+    { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -289,6 +290,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
+    { "return_bounds", 38u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
@@ -1227,6 +1229,93 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
+// A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
+// frame and loads it again, once each, however the loop is made. A volatile one has just the accesses that the program makes. When its
+// old value lived on, the case that only calls moved it too, which no output shows. lives_on is the control: its double is declared
+// before the loop and that case changes it, so it has to have more moves than the others may.
+static bool wf_opt_dead_locals(const WfGateCfg* cfg)
+{
+    enum
+    {
+        FUNCTIONS = 5,
+        VOLATILES = 2, // the first volatile one
+        CONTROL = 4,
+    };
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const functions[FUNCTIONS] = { "<in_for>:", "<by_goto>:", "<volatile_in_for>:", "<volatile_by_goto>:", "<lives_on>:" };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_dead_locals.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_dead_locals.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_dead_locals.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, "void g(void); int h(double*, int); extern double out;\n"
+                                 "#define CASES(LOCAL, CALL) switch (code[i++]) { case 0: return i; case 1: { LOCAL if (h(v, i) ? (n = v[i], 1) : 0) out = n * 2.0; break; } case 2: g(); CALL break; }\n"
+                                 "int in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(double n;, ) } }\n"
+                                 "int by_goto(const int* code, double* v) { int i = 0; again: CASES(double n;, ) goto again; }\n"
+                                 "int volatile_in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(volatile double n;, ) } }\n"
+                                 "int volatile_by_goto(const int* code, double* v) { int i = 0; again: CASES(volatile double n;, ) goto again; }\n"
+                                 "int lives_on(const int* code, double* v) { int i = 0; double n = v[0]; for (;;) { CASES(, n += 1.0;) } }\n");
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: can't write %s\n", src);
+    }
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        uint32_t stores[FUNCTIONS] = { 0u };
+        uint32_t loads[FUNCTIONS] = { 0u };
+        uint32_t found = 0u;
+        uint32_t in = FUNCTIONS; // the function of this line, or none of them
+        (void)unlink(obj);
+        FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? popen(cmd, "r") : NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            const char* const frame = strstr(line, "(%rbp") != NULL ? strstr(line, "(%rbp") : strstr(line, "(%rsp");
+            const char* const xmm = strstr(line, "%xmm");
+            const char* const ymm = strstr(line, "%ymm");
+            const char* const vector = xmm != NULL ? xmm : ymm != NULL ? ymm : strstr(line, "%zmm");
+            if (strstr(line, ">:") != NULL)
+            {
+                in = 0u;
+                while (in < FUNCTIONS && strstr(line, functions[in]) == NULL)
+                {
+                    in += 1u;
+                }
+                found += in < FUNCTIONS ? 1u : 0u;
+            }
+            else if (in < FUNCTIONS && frame != NULL && vector != NULL)
+            {
+                // The destination comes last.
+                stores[in] += vector < frame ? 1u : 0u;
+                loads[in] += vector < frame ? 0u : 1u;
+            }
+        }
+        ok = fp != NULL && pclose(fp) == 0 && found == FUNCTIONS;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-opt %s on opt_dead_locals.c, or objdump on its object:\n", levels[l]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t f = 0u; f < FUNCTIONS && ok; f += 1u)
+        {
+            const bool once = stores[f] == 1u && loads[f] == 1u;
+            const bool at_most_once = stores[f] <= 1u && loads[f] <= 1u;
+            ok = f == CONTROL ? !at_most_once : f >= VOLATILES ? once : at_most_once;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: buster-wf-opt %s: %s stores vector registers to the frame %u times and loads them from it %u times; it should be %s\n", levels[l],
+                        functions[f], stores[f], loads[f], f == CONTROL ? "more than once" : f >= VOLATILES ? "once each" : "at most once each");
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] a local's value ends where its lifetime does (#6074): no case of a loop moves another case's double, a volatile one has the program's accesses alone, and "
+               "a double that lives on is seen to move, at -O1 to -O3 PASS\n");
+    }
+    return ok;
+}
+
 // What a function of values/atomic_paths.c has to have, by the start of its name, and how many each driver makes.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
@@ -1858,6 +1947,394 @@ static bool wf_opt_diff_self_test(const WfGateCfg* cfg)
     return ok;
 }
 
+static bool wf_opt_write_text(const char* path, const char* text)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        const size_t n = strlen(text);
+        ok = fwrite(text, 1u, n, fp) == n;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+static bool wf_opt_write_large_arena_unit(const char* path)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        // >800,000 tokens (unsigned arithmetic, zero UB) so wf_opt_codegen_begin exercises the 256 MiB -> 2 GiB mod.arena grow path (#6142).
+        fprintf(fp,
+                "static const unsigned char u2_tag[] = \"large-arena-unit-2\";\n"
+                "unsigned int u2_data[256] = { 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u };\n"
+                "unsigned int u2_bss[512];\n"
+                "static inline __attribute__((always_inline)) unsigned int u2_inl(unsigned int a, unsigned int b)\n"
+                "{\n"
+                "    return (a ^ b) + (a & 7u);\n"
+                "}\n");
+        for (uint32_t fi = 0u; fi < 420u; fi += 1u)
+        {
+            fprintf(fp, "static unsigned int u2_f%u(unsigned int x)\n{\n    unsigned int v = x + %u;\n", fi, fi + 1u);
+            for (uint32_t k = 0u; k < 115u; k += 1u)
+            {
+                fprintf(fp, "    v = (v * 3 + x + %u) ^ (v >> 2);\n", (fi + k) & 63u);
+            }
+            fprintf(fp, "    return u2_inl(v, %u);\n}\n", fi & 31u);
+        }
+        fprintf(fp, "unsigned int u2_run(unsigned int x)\n{\n    unsigned int s = (unsigned int)u2_tag[x & 7] + u2_data[x & 7] + u2_bss[x & 7];\n");
+        for (uint32_t fi = 0u; fi < 420u; fi += 1u)
+        {
+            fprintf(fp, "    s ^= u2_f%u(x + %u);\n", fi, fi & 15u);
+        }
+        fprintf(fp, "    u2_bss[x & 7] = s;\n    return s;\n}\n");
+        ok = !ferror(fp);
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+static bool wf_opt_parse_capture_toks(const char* log, uint32_t* toks, uint32_t want)
+{
+    uint32_t count = 0u;
+    FILE* const fp = fopen(log, "r");
+    if (fp != NULL)
+    {
+        char line[1024];
+        while (fgets(line, sizeof(line), fp) != NULL && count < want)
+        {
+            const char* const p = strstr(line, "body_toks=");
+            if (p != NULL)
+            {
+                unsigned long v = 0u;
+                if (sscanf(p + 10, "%lu", &v) == 1)
+                {
+                    toks[count] = (uint32_t)v;
+                    count += 1u;
+                }
+            }
+        }
+        fclose(fp);
+    }
+    return count == want;
+}
+
+static int wf_opt_run_minflt_nothp(char* const* av, const char* cwd, const char* log, uint32_t timeout_sec, long* out_minflt)
+{
+    int rc = -1;
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (timeout_sec > 0u)
+        {
+            alarm(timeout_sec);
+        }
+        if (prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0 || prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) != 1)
+        {
+            _exit(125);
+        }
+        const int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0)
+        {
+            (void)dup2(fd, STDOUT_FILENO);
+            (void)dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        if (cwd != NULL && chdir(cwd) != 0)
+        {
+            _exit(126);
+        }
+        execv(av[0], av);
+        _exit(127);
+    }
+    if (pid > 0)
+    {
+        int status = 0;
+        struct rusage ru = { 0 };
+        pid_t got = -1;
+        do
+        {
+            got = wait4(pid, &status, 0, &ru);
+        } while (got < 0 && errno == EINTR);
+        if (got == pid)
+        {
+            if (WIFEXITED(status))
+            {
+                rc = WEXITSTATUS(status);
+                if (rc == 0)
+                {
+                    *out_minflt = ru.ru_minflt;
+                }
+            }
+            else if (WIFSIGNALED(status))
+            {
+                rc = 128 + WTERMSIG(status);
+            }
+        }
+    }
+    return rc;
+}
+
+// Durable arena-lifetime regression (#6142):
+// - Small -> no-always_inline -> large (>800K tokens, growing mod.arena) -> small -> no-always_inline batch vs standalone
+//   in both -O2 --opt-strict and -O2 --opt-strict --opt-verify, verifying >800K capture tokens on the large unit,
+//   byte-identical objects, and UBSan-qualified clang reference output.
+// - Repeatable non-THP (PR_SET_THP_DISABLE verified) minor-fault test distinguishing reused arenas from per-unit mapping.
+static bool wf_opt_arena_reuse(const WfGateCfg* cfg, const char* bin, const char* gate, const char* const* env, uint32_t env_count, bool check_faults)
+{
+    static const char* const names[5] = { "u0_small_inl", "u1_small_noinl", "u2_large", "u3_small_inl2", "u4_small_noinl2" };
+    static const char* const small_src[5] = {
+        "static const unsigned char s0_msg[] = \"alpha-unit-0\";\n"
+        "unsigned int s0_g = 7u;\n"
+        "unsigned int s0_z[8];\n"
+        "static inline __attribute__((always_inline)) unsigned int s0_step(unsigned int x, unsigned int y) { return (x * 5u + y) ^ 0x13u; }\n"
+        "unsigned int u0_run(unsigned int x)\n"
+        "{\n"
+        "    static unsigned int s0_acc = 11u;\n"
+        "    unsigned int r = s0_step(x + s0_g, s0_acc + (unsigned int)s0_msg[x & 7u]);\n"
+        "    s0_z[x & 7u] = r;\n"
+        "    s0_acc += r & 15u;\n"
+        "    return r + s0_z[x & 7u];\n"
+        "}\n",
+        "static const unsigned char s1_msg[] = \"beta-no-inline-1\";\n"
+        "static unsigned int s1_tbl[4] = { 19u, 23u, 29u, 31u };\n"
+        "unsigned int s1_bss[16];\n"
+        "static unsigned int s1_calc(unsigned int a, unsigned int b) { return (a + b * 3u) ^ (a >> 1u); }\n"
+        "unsigned int u1_run(unsigned int x)\n"
+        "{\n"
+        "    unsigned int r = s1_calc(x + s1_tbl[x & 3u], (unsigned int)s1_msg[x & 7u]);\n"
+        "    s1_bss[x & 15u] = r;\n"
+        "    return r + s1_bss[x & 15u];\n"
+        "}\n",
+        NULL,
+        "static const unsigned char s3_msg[] = \"gamma-post-grow-3\";\n"
+        "unsigned int s3_g = 41u;\n"
+        "unsigned int s3_z[12];\n"
+        "static inline __attribute__((always_inline)) unsigned int s3_mix(unsigned int a, unsigned int b) { return (a * 9u - b) ^ 0x5Au; }\n"
+        "unsigned int u3_run(unsigned int x)\n"
+        "{\n"
+        "    static unsigned int s3_acc = 27u;\n"
+        "    unsigned int r = s3_mix(x + s3_g, s3_acc + (unsigned int)s3_msg[x & 7u]);\n"
+        "    s3_z[x & 7u] = r;\n"
+        "    s3_acc ^= r & 31u;\n"
+        "    return r + s3_z[x & 7u];\n"
+        "}\n",
+        "static const unsigned char s4_msg[] = \"delta-no-inline-4\";\n"
+        "unsigned int s4_g = 53u;\n"
+        "unsigned int s4_z[10];\n"
+        "unsigned int u4_run(unsigned int x)\n"
+        "{\n"
+        "    unsigned int r = (x * 13u + s4_g) ^ (unsigned int)s4_msg[x & 7u];\n"
+        "    s4_z[x & 7u] = r;\n"
+        "    return r + s4_z[x & 7u];\n"
+        "}\n",
+    };
+    static const char* const driver_src =
+        "#include <stdio.h>\n"
+        "unsigned int u0_run(unsigned int); unsigned int u1_run(unsigned int); unsigned int u2_run(unsigned int);\n"
+        "unsigned int u3_run(unsigned int); unsigned int u4_run(unsigned int);\n"
+        "int main(void)\n"
+        "{\n"
+        "    printf(\"%u %u %u %u %u\\n\", u0_run(5u), u1_run(5u), u2_run(5u), u3_run(5u), u4_run(5u));\n"
+        "    return 0;\n"
+        "}\n";
+    char root[PATH_MAX], src[5][PATH_MAX + 64], drv[PATH_MAX + 64], log[PATH_MAX + 64];
+    char bdir[2][PATH_MAX + 64], sdir[2][PATH_MAX + 64];
+    snprintf(root, sizeof(root), "%s/opt_arena_%s", cfg->tmp_dir, gate);
+    snprintf(drv, sizeof(drv), "%s/driver.c", root);
+    snprintf(log, sizeof(log), "%s/run.log", root);
+    bool ok = wf_mkdir_p(root) && wf_opt_write_text(drv, driver_src);
+    for (uint32_t i = 0u; ok && i < 5u; i += 1u)
+    {
+        snprintf(src[i], sizeof(src[i]), "%s/%s.c", root, names[i]);
+        ok = small_src[i] != NULL ? wf_opt_write_text(src[i], small_src[i]) : wf_opt_write_large_arena_unit(src[i]);
+    }
+    uint32_t large_toks = 0u;
+    for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+    {
+        snprintf(bdir[mode], sizeof(bdir[mode]), "%s/batch_%u", root, mode);
+        snprintf(sdir[mode], sizeof(sdir[mode]), "%s/solo_%u", root, mode);
+        ok = wf_mkdir_p(bdir[mode]) && wf_mkdir_p(sdir[mode]);
+        if (ok)
+        {
+            char* av_b[13];
+            uint32_t k = 0u;
+            av_b[k++] = (char*)bin;
+            av_b[k++] = "-w";
+            av_b[k++] = "-O2";
+            av_b[k++] = "--opt-strict";
+            av_b[k++] = "--opt-capture-stats";
+            if (mode == 1u)
+            {
+                av_b[k++] = "--opt-verify";
+            }
+            av_b[k++] = "-c";
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                av_b[k++] = src[i];
+            }
+            av_b[k] = NULL;
+            ok = wf_run_proc(av_b, bdir[mode], NULL, log, log, env, env_count, 120u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse batch (mode=%u) failed:\n", gate, mode);
+                wf_print_file_tail(log, 4096u);
+            }
+            else if (mode == 0u)
+            {
+                uint32_t toks[5] = { 0 };
+                if (!wf_opt_parse_capture_toks(log, toks, 5u) || toks[0] >= 800000u || toks[2] <= 800000u || toks[3] >= 800000u)
+                {
+                    fprintf(stderr, "[%s] FAIL: arena-reuse fixture did not cross >800K grow threshold (u0=%u u2=%u u3=%u)\n",
+                            gate, toks[0], toks[2], toks[3]);
+                    ok = false;
+                }
+                else
+                {
+                    large_toks = toks[2];
+                }
+            }
+        }
+        for (uint32_t i = 0u; ok && i < 5u; i += 1u)
+        {
+            char b_obj[PATH_MAX + 96], s_obj[PATH_MAX + 96];
+            snprintf(b_obj, sizeof(b_obj), "%s/%s.o", bdir[mode], names[i]);
+            snprintf(s_obj, sizeof(s_obj), "%s/%s.o", sdir[mode], names[i]);
+            char* av_s[10];
+            uint32_t k = 0u;
+            av_s[k++] = (char*)bin;
+            av_s[k++] = "-w";
+            av_s[k++] = "-O2";
+            av_s[k++] = "--opt-strict";
+            if (mode == 1u)
+            {
+                av_s[k++] = "--opt-verify";
+            }
+            av_s[k++] = "-c";
+            av_s[k++] = src[i];
+            av_s[k++] = "-o";
+            av_s[k++] = s_obj;
+            av_s[k] = NULL;
+            ok = wf_run_proc(av_s, sdir[mode], NULL, log, log, env, env_count, 120u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse standalone %s (mode=%u) failed:\n", gate, names[i], mode);
+                wf_print_file_tail(log, 4096u);
+            }
+            else if (!wf_files_equal(b_obj, s_obj))
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse batch != standalone on %s (mode=%u)\n", gate, names[i], mode);
+                ok = false;
+            }
+        }
+    }
+    if (ok && check_faults)
+    {
+        char ref_exe[PATH_MAX + 64], ref_out[PATH_MAX + 64], drv_o[PATH_MAX + 64];
+        snprintf(ref_exe, sizeof(ref_exe), "%s/ref_exe", root);
+        snprintf(ref_out, sizeof(ref_out), "%s/ref.out", root);
+        snprintf(drv_o, sizeof(drv_o), "%s/driver.o", root);
+        char* av_ref[] = {
+            (char*)cfg->clang_bin, "-w", "-O0", "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
+            drv, src[0], src[1], src[2], src[3], src[4], "-o", ref_exe, NULL,
+        };
+        char* av_drv[] = { (char*)cfg->clang_bin, "-w", "-O0", "-c", drv, "-o", drv_o, NULL };
+        ok = wf_run_proc(av_ref, root, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_opt_run_to(ref_exe, root, ref_out) == 0 &&
+             wf_run_proc(av_drv, root, NULL, log, log, NULL, 0u, 60u) == 0;
+        for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+        {
+            char obj[5][PATH_MAX + 96], exe[PATH_MAX + 64], out[PATH_MAX + 64];
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                snprintf(obj[i], sizeof(obj[i]), "%s/%s.o", bdir[mode], names[i]);
+            }
+            snprintf(exe, sizeof(exe), "%s/opt_exe_%u", root, mode);
+            snprintf(out, sizeof(out), "%s/opt_%u.out", root, mode);
+            char* ld[] = { drv_o, obj[0], obj[1], obj[2], obj[3], obj[4], "-o", exe, NULL };
+            ok = wf_link(cfg, ld, false, root, log, 60u) && wf_opt_run_to(exe, root, out) == 0 && wf_files_equal(ref_out, out);
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse linked program (mode=%u) disagrees with clang UBSan reference:\n", gate, mode);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    long flt_1 = 0, flt_32 = 0;
+    if (ok && check_faults)
+    {
+        char rep_dir[PATH_MAX + 64], rep_src[32][PATH_MAX + 96];
+        snprintf(rep_dir, sizeof(rep_dir), "%s/rep32", root);
+        ok = wf_mkdir_p(rep_dir);
+        for (uint32_t i = 0u; ok && i < 32u; i += 1u)
+        {
+            char body[512];
+            snprintf(rep_src[i], sizeof(rep_src[i]), "%s/rep_%02u.c", rep_dir, i);
+            snprintf(body, sizeof(body),
+                     "static const unsigned char m_%u[] = \"rep-%u\";\n"
+                     "static inline __attribute__((always_inline)) unsigned int h_%u(unsigned int x) { return (x * 3u + %uu) ^ 7u; }\n"
+                     "unsigned int f_%u(unsigned int x) { static unsigned int a = %uu; a += h_%u(x + (unsigned int)m_%u[x & 3u]); return a; }\n",
+                     i, i, i, i + 1u, i, i + 5u, i, i);
+            ok = wf_opt_write_text(rep_src[i], body);
+        }
+        if (ok)
+        {
+            char* av1[] = { (char*)bin, "-w", "-O2", "--opt-strict", "-c", rep_src[0], NULL };
+            char* av32[38];
+            av32[0] = (char*)bin;
+            av32[1] = "-w";
+            av32[2] = "-O2";
+            av32[3] = "--opt-strict";
+            av32[4] = "-c";
+            for (uint32_t i = 0u; i < 32u; i += 1u)
+            {
+                av32[5u + i] = rep_src[i];
+            }
+            av32[37] = NULL;
+            const int rc1 = wf_opt_run_minflt_nothp(av1, rep_dir, log, 60u, &flt_1);
+            const int rc32 = rc1 == 0 ? wf_opt_run_minflt_nothp(av32, rep_dir, log, 60u, &flt_32) : rc1;
+            if (rc1 == 125 || rc32 == 125)
+            {
+                fprintf(stderr, "[%s] FAIL: PR_SET_THP_DISABLE unsupported or refused by kernel\n", gate);
+                ok = false;
+            }
+            else if (rc1 == 128 + SIGALRM || rc32 == 128 + SIGALRM)
+            {
+                fprintf(stderr, "[%s] FAIL: non-THP arena-reuse fault probe timed out after 60s\n", gate);
+                ok = false;
+            }
+            else if (rc1 != 0 || rc32 != 0)
+            {
+                fprintf(stderr, "[%s] FAIL: non-THP arena-reuse fault probe failed (rc1=%d rc32=%d):\n", gate, rc1, rc32);
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
+            else if (flt_32 - flt_1 > 31L * 30L)
+            {
+                fprintf(stderr, "[%s] FAIL: arenas appear remapped per unit without THP (1u=%ld minflt, 32u=%ld minflt, delta=%ld > %ld)\n",
+                        gate, flt_1, flt_32, flt_32 - flt_1, 31L * 30L);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        if (check_faults)
+        {
+            printf("  [%s] arena reuse (#6142: small->no-inline->large(%u body toks, grow)->small->no-inline, batch==standalone normal & --opt-verify, "
+                   "UBSan clang ref, non-THP minflt 1u=%ld 32u=%ld delta=%ld) PASS\n", gate, large_toks, flt_1, flt_32, flt_32 - flt_1);
+        }
+        else
+        {
+            printf("  [%s] buster-wf-opt-san arena reuse & teardown (#6142: small->no-inline->large(%u body toks, grow)->small->no-inline, "
+                   "batch==standalone normal & --opt-verify, ASan+UBSan+LSan) PASS\n", gate, large_toks);
+        }
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -1870,8 +2347,10 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
+    const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
@@ -1880,7 +2359,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

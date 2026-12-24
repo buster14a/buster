@@ -1284,12 +1284,6 @@ static void wf_emit_bitfield_store_split_cold(WfEngine* eng, uint8_t base, int32
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
 }
 
-// The parts of a short field of 3, 5, 6 or 7 bytes (#6006): 2 and 1, 4 and 1, 4 and 2, and 4, 2 and 1 bytes.
-static inline uint32_t wf_bitfield_part_log2(uint32_t left)
-{
-    return left >= 4u ? 2u : (left >= 2u ? 1u : 0u);
-}
-
 static inline uint32_t wf_bitfield_load_op(uint32_t ssz)
 {
     return ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
@@ -1300,7 +1294,7 @@ static inline uint32_t wf_bitfield_store_op(uint32_t ssz)
     return ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
 }
 
-// Loads the 3, 5, 6 or 7 bytes of a short field into dst_reg, zero-extended, in two loads that end with its last byte.
+// Loads the 3, 5, 6 or 7 bytes of a narrow field into dst_reg, zero-extended, in two loads that end with its last byte.
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_load_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint8_t dst_reg)
 {
@@ -1316,7 +1310,7 @@ static void wf_emit_bitfield_load_parts_cold(WfEngine* eng, uint8_t base, int32_
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, lo, 0u, 0u, 0u, 0));
 }
 
-// Stores val_reg's low bw bits into a short field of 3, 5, 6 or 7 bytes, part by part.
+// Stores val_reg's low bw bits into a narrow field of 3, 5, 6 or 7 bytes, part by part.
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_store_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint32_t boff, uint32_t bw, uint8_t val_reg)
 {
