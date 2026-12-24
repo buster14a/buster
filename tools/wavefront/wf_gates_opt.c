@@ -611,6 +611,59 @@ static bool wf_opt_thread_local(const WfGateCfg* cfg, bool weak)
     return ok;
 }
 
+// A body that declares x weak has x reached through its address in the whole unit, before that body too, but in no other
+// unit of a batch: each has the object that it has alone, in either order, and names its data directly (#6106).
+static bool wf_opt_weak_units(const WfGateCfg* cfg)
+{
+    static const char* const unit[2] = { "weak", "plain" };
+    static const char* const text[2] = {
+        "extern int x; int a_get(void) { return x; } int a_is(void) { extern int x __attribute__((weak)); return &x != 0; }\n",
+        "extern int x; int b_get(void) { __attribute__((aligned(8))) int t = x; return t; } void b_set(int v) { x = v; }\n",
+    };
+    char log[PATH_MAX], dir[3][PATH_MAX], src[2][PATH_MAX], obj[3][2][PATH_MAX + 16];
+    snprintf(log, sizeof(log), "%s/opt_weak_units.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t u = 0u; u < 2u; u += 1u)
+    {
+        snprintf(src[u], sizeof(src[u]), "%s/%s.c", cfg->tmp_dir, unit[u]);
+        ok = wf_write_text(src[u], text[u]) && ok;
+    }
+    for (uint32_t d = 0u; d < 3u && ok; d += 1u)
+    {
+        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u", cfg->tmp_dir, d);
+        ok = mkdir(dir[d], 0755) == 0;
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            snprintf(obj[d][u], sizeof(obj[d][u]), "%s/%s.o", dir[d], unit[u]);
+        }
+        // Alone first, then as batches.
+        for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+        {
+            char* const batch[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "-c", src[d == 2u ? 1u : u], d == 0u ? NULL : src[d == 2u ? 0u : 1u], NULL };
+            ok = (d != 0u && u != 0u) || wf_run_proc(batch, dir[d], NULL, log, log, NULL, 0u, 60u) == 0;
+        }
+        ok = ok && wf_files_equal(obj[0][0], obj[d][0]) && wf_files_equal(obj[0][1], obj[d][1]);
+    }
+    if (ok)
+    {
+        WfFxLines weak = wf_fx_view(obj[0][0], WF_FX_RELOCATIONS);
+        WfFxLines plain = wf_fx_view(obj[0][1], WF_FX_TABLE);
+        ok = weak.ok && plain.ok && !wf_fx_has_line(&weak, ".rela.text 2 x") && wf_fx_has_line(&weak, ".rela.text 42 x") && plain.count == 0u;
+        wf_fx_free(&weak);
+        wf_fx_free(&plain);
+    }
+    if (ok)
+    {
+        printf("  [self] a weak declaration in a body, from buster-wf-opt -O2 (#6106: for its whole unit, and no other one of a batch) PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: a unit with a weak declaration in a body, or one beside it in a batch, has other relocations than it should:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // What the path can't compile is refused by function and reason: --opt-strict fails and leaves no object, and --opt-report
 // names it and compiles the unit.
 static bool wf_opt_refusals(const WfGateCfg* cfg)
@@ -2373,7 +2426,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false);
-    const bool weak_objects = wf_opt_thread_local(cfg, true);
+    const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols");
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
