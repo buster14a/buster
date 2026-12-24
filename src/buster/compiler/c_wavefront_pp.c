@@ -6242,69 +6242,192 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
     return result;
 }
 
-BUSTER_WF_WARM_FE
-static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t src_off, uint8_t flags)
+// Whether a token's spelling of SL characters, which fill SP_CAP bytes if it was cut, fits in the string at W of CAP bytes: in
+// front of it come a space and a prefix, behind the last one the quote, and each character may need a backslash.
+static inline bool wf_pp_spelling_fits(uint32_t sl, uint32_t sp_cap, uint32_t w, uint32_t cap)
 {
-    uint8_t buf[4096];
+    return sl + 16u < sp_cap && w + 2u * sl + 8u <= cap;
+}
+
+// What `#` makes of COUNT tokens, quotes included, in BUF of CAP bytes; SP, of SP_CAP bytes, is for one token's spelling.
+// Returns its length, or 0 where the string or a token needs more room.
+static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_text(
+    WfEngine* eng, const WfPpTok* toks, uint32_t count, uint8_t* buf, uint32_t cap, uint8_t* sp, uint32_t sp_cap)
+{
     uint32_t w = 0u;
+    bool fits = true;
     buf[w++] = '"';
-    for (uint32_t i = 0u; i < count && w + 8u < sizeof(buf); i += 1u)
+    for (uint32_t i = 0u; i < count && fits; i += 1u)
     {
         if (toks[i].kind == WF_TOK_PP_PLACEMARKER)
         {
             continue;
         }
-        if (i > 0u && (toks[i].flags & BUSTER_WF_PP_SPACE) != 0u && w > 1u && buf[w - 1u] != ' ')
-        {
-            buf[w++] = ' ';
-        }
-        uint8_t sp[1024];
 #if BUSTER_WF_CXX
-        const uint32_t sl = cxx_spell_for_string(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
+        const uint32_t sl = cxx_spell_for_string(eng, &toks[i], sp, sp_cap - 1u);
 #else
-        const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
+        const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, sp_cap - 1u);
 #endif
-        if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+        fits = wf_pp_spelling_fits(sl, sp_cap, w, cap);
+        if (fits)
         {
-            w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
-            w = wf_pp_stringize_open_cold(sp, sl, buf, w, (uint32_t)sizeof(buf));
-        }
-        else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
-            toks[i].kind == WF_TOK_STRAY)
-        {
-            if (toks[i].kind == WF_TOK_STR)
+            if (i > 0u && (toks[i].flags & BUSTER_WF_PP_SPACE) != 0u && w > 1u && buf[w - 1u] != ' ')
+            {
+                buf[w++] = ' ';
+            }
+            if (BUSTER_UNLIKELY(toks[i].kind == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
             {
                 w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
+                w = wf_pp_stringize_open_cold(sp, sl, buf, w, cap);
             }
-            for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
+            else if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL ||
+                toks[i].kind == WF_TOK_STRAY)
             {
+                if (toks[i].kind == WF_TOK_STR)
+                {
+                    w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
+                }
+                for (uint32_t j = 0u; j < sl; j += 1u)
+                {
 #if BUSTER_WF_CXX
-                if (sp[j] == '\n') // in a raw string
-                {
-                    buf[w++] = '\\';
-                    sp[j] = 'n';
-                }
-                else
+                    if (sp[j] == '\n') // in a raw string
+                    {
+                        buf[w++] = '\\';
+                        sp[j] = 'n';
+                    }
+                    else
 #endif
-                if (sp[j] == '\\' || sp[j] == '"')
-                {
-                    buf[w++] = '\\';
+                    if (sp[j] == '\\' || sp[j] == '"')
+                    {
+                        buf[w++] = '\\';
+                    }
+                    buf[w++] = sp[j];
                 }
-                buf[w++] = sp[j];
             }
-        }
-        else
-        {
-            for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
+            else
             {
-                buf[w++] = sp[j];
+                memcpy(buf + w, sp, sl);
+                w += sl;
             }
         }
     }
     buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
+    return fits ? w : 0u;
+}
+
+// Room for a string or a pasted token that the caller's buffers don't hold: SIZE bytes and 64 more, which vector loads and
+// stores behind the text may touch. NULL, and the unit has failed, where there is no such memory.
+BUSTER_WF_COLD
+static uint8_t* wf_pp_long_text_cold(WfEngine* eng, uint32_t size)
+{
+    uint8_t* const memory = size <= (UINT32_C(1) << 30) ? (uint8_t*)malloc((size_t)size + 64u) : NULL;
+    if (memory == NULL)
+    {
+        wf_fail_cold(eng, "a token that '#' or '##' makes is too long");
+    }
+    return memory;
+}
+
+// The string of a `#` that is longer than the stack's buffers: shader or SQL text, for example. Its source offset.
+BUSTER_WF_COLD
+static uint32_t wf_pp_stringify_long_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t* out_length)
+{
+    uint32_t soff = 0u;
+    uint32_t length = 0u;
+    for (uint32_t cap = 65536u; length == 0u && !eng->failed; cap *= 2u)
+    {
+        uint8_t* const memory = wf_pp_long_text_cold(eng, 2u * cap);
+        if (memory != NULL)
+        {
+            length = wf_pp_stringify_text(eng, toks, count, memory, cap, memory + cap, cap);
+            soff = length != 0u ? wf_src_arena_copy_literal_cold(eng, memory, length, 0u) : 0u;
+            free(memory);
+        }
+    }
+    *out_length = length;
+    return soff;
+}
+
+BUSTER_WF_WARM_FE
+static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t src_off, uint8_t flags)
+{
+    uint8_t buf[4096];
+    uint8_t sp[1024];
+    uint32_t w = wf_pp_stringify_text(eng, toks, count, buf, (uint32_t)sizeof(buf), sp, (uint32_t)sizeof(sp));
+    const uint32_t soff = BUSTER_LIKELY(w != 0u) ? wf_src_arena_copy_literal_cold(eng, buf, w, 0u) : wf_pp_stringify_long_cold(eng, toks, count, &w);
     WfPpTok out = { .kind = WF_TOK_STR, .len = (uint8_t)(w < 255u ? w : 255u), .flags = flags, .hs_len = 0u, .data = soff, .src_off = src_off, .hs_off = 0u };
     return out;
+}
+
+// The token that LHS and RHS make, each spelled in at most CAP bytes of BUF, which has 2 * CAP and 64 more. Returns false
+// where one of them is longer.
+BUSTER_WF_COLD
+static bool wf_pp_paste_text_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpTok* rhs, uint8_t* buf, uint32_t cap, WfPpTok* result)
+{
+#if BUSTER_WF_CXX
+    // The prefix of a string stands in front of its place.
+    const uint32_t prefix = lhs->kind == WF_TOK_STR ? wf_pp_str_prefix_cold(eng, lhs->data, buf) : 0u;
+#else
+    const uint32_t prefix = 0u;
+#endif
+    const uint32_t l1 = prefix + wf_pp_spell_tok_cold(eng, lhs, buf + prefix, cap - prefix);
+    const uint32_t l2 = wf_pp_spell_tok_cold(eng, rhs, buf + l1, cap);
+    const bool fits = l1 + 16u < cap && l2 + 16u < cap;
+    if (fits)
+    {
+        const uint32_t total = l1 + l2;
+        // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text.
+        _mm512_storeu_si512((void*)(buf + total), _mm512_setzero_si512());
+        WfPpTok tmp[4];
+#if BUSTER_WF_CXX
+        const uint8_t lk = lhs->kind;
+        const bool lhs_id = (lk == WF_TOK_IDENT || lk == WF_TOK_MACRO_IDENT || (lk >= WF_TOK_KW_FIRST && lk <= WF_TOK_KW_LAST));
+        uint32_t start = 0u;
+        uint32_t length = total;
+        const uint8_t* text = buf;
+        if (rhs->kind == WF_TOK_STR && lhs_id)
+        {
+            text = cxx_pasted_text(eng, buf, total, &start, &length); // `R ## "(a)"`
+        }
+        const uint32_t nt = wf_pp_lex_buffer_cold(eng, text, length, lhs->src_off, false, tmp, 4u);
+        if (nt != 1u)
+        {
+            // `::`, `.*`, `->*` and `<=>` are two tokens up to the tape, so a paste can't make them.
+            wf_fail_cold(eng, "'##' doesn't make one token, or makes '::', '.*', '->*' or '<=>', which isn't supported");
+        }
+#else
+        const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
+#endif
+        if (nt > 0u)
+        {
+            tmp[0].flags = (uint8_t)((tmp[0].flags & ~BUSTER_WF_PP_SPACE) | (lhs->flags & BUSTER_WF_PP_SPACE));
+            tmp[0].src_off = lhs->src_off;
+            *result = tmp[0];
+        }
+        else
+        {
+            *result = *lhs;
+        }
+    }
+    return fits;
+}
+
+// The same for tokens that the stack's buffer doesn't hold.
+BUSTER_WF_COLD
+static WfPpTok wf_pp_paste_long_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpTok* rhs)
+{
+    WfPpTok result = *lhs;
+    bool done = false;
+    for (uint32_t cap = 65536u; !done && !eng->failed; cap *= 2u)
+    {
+        uint8_t* const memory = wf_pp_long_text_cold(eng, 2u * cap);
+        if (memory != NULL)
+        {
+            done = wf_pp_paste_text_cold(eng, lhs, rhs, memory, cap, &result);
+            free(memory);
+        }
+    }
+    return result;
 }
 
 BUSTER_WF_WARM_FE
@@ -6396,44 +6519,9 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
             if (!done)
             {
                 uint8_t buf[512 + 64];
-#if BUSTER_WF_CXX
-                // The prefix of a string stands in front of its place.
-                const uint32_t prefix = lk == WF_TOK_STR ? wf_pp_str_prefix_cold(eng, lhs->data, buf) : 0u;
-                const uint32_t l1 = prefix + wf_pp_spell_tok_cold(eng, lhs, buf + prefix, 246u);
-#else
-                const uint32_t l1 = wf_pp_spell_tok_cold(eng, lhs, buf, 250u);
-#endif
-                const uint32_t l2 = wf_pp_spell_tok_cold(eng, rhs, buf + l1, 250u);
-                const uint32_t total = l1 + l2;
-                // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the at most 500 bytes of text.
-                _mm512_storeu_si512((void*)(buf + total), _mm512_setzero_si512());
-                WfPpTok tmp[4];
-#if BUSTER_WF_CXX
-                uint32_t start = 0u;
-                uint32_t length = total;
-                const uint8_t* text = buf;
-                if (rk == WF_TOK_STR && lhs_id)
+                if (BUSTER_UNLIKELY(!wf_pp_paste_text_cold(eng, lhs, rhs, buf, 256u, &result)))
                 {
-                    text = cxx_pasted_text(eng, buf, total, &start, &length); // `R ## "(a)"`
-                }
-                const uint32_t nt = wf_pp_lex_buffer_cold(eng, text, length, lhs->src_off, false, tmp, 4u);
-                if (nt != 1u)
-                {
-                    // `::`, `.*`, `->*` and `<=>` are two tokens up to the tape, so a paste can't make them.
-                    wf_fail_cold(eng, "'##' doesn't make one token, or makes '::', '.*', '->*' or '<=>', which isn't supported");
-                }
-#else
-                const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
-#endif
-                if (nt > 0u)
-                {
-                    tmp[0].flags = (uint8_t)((tmp[0].flags & ~BUSTER_WF_PP_SPACE) | (lhs->flags & BUSTER_WF_PP_SPACE));
-                    tmp[0].src_off = lhs->src_off;
-                    result = tmp[0];
-                }
-                else
-                {
-                    result = *lhs;
+                    result = wf_pp_paste_long_cold(eng, lhs, rhs);
                 }
             }
         }
@@ -6989,20 +7077,40 @@ static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* ma
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
 {
-    uint8_t buf[512];
-    uint32_t w = 0u;
-    buf[w++] = '"';
+    // Its characters, escaped, between two quotes. In front of the string, 0 and no prefix (wf_src_arena_copy_literal_cold).
     const uint8_t* const p = eng->src_arena + fr->virt_file_off;
-    for (uint32_t i = 0u; i < fr->virt_file_len && w + 4u < sizeof(buf); i += 1u)
+    uint32_t w = fr->virt_file_len + 2u;
+    for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
     {
-        if (p[i] == '\\' || p[i] == '"')
-        {
-            buf[w++] = '\\';
-        }
-        buf[w++] = p[i];
+        w += p[i] == '\\' || p[i] == '"' ? 1u : 0u;
     }
-    buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
+    uint32_t soff = wf_src_arena_alloc_cold(eng, w + 3u);
+    if (eng->failed)
+    {
+        soff = 0u;
+        w = 0u;
+    }
+    else
+    {
+        uint8_t* out = eng->src_arena + soff;
+        out[0] = 0u;
+        out[1] = 0u;
+        out[2] = '"';
+        out += 3;
+        for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
+        {
+            if (p[i] == '\\' || p[i] == '"')
+            {
+                *out = '\\';
+                out += 1;
+            }
+            *out = p[i];
+            out += 1;
+        }
+        out[0] = '"';
+        out[1] = 0u;
+        soff += 2u;
+    }
     fr->quoted_file_off = soff;
     fr->quoted_file_len = w;
     fr->quoted_file_virt_off = fr->virt_file_off;
@@ -17004,6 +17112,150 @@ static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, c
     return result;
 }
 
+// wf_pp_stringify_text for the tokens as to ae of the tile or of a macro's body, which have no WfPpTok.
+static inline __attribute__((always_inline)) uint32_t wf_pp_stringify_soa_text(
+    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t as, uint32_t ae, bool src_is_body, uint8_t* buf, uint32_t cap, uint8_t* sp, uint32_t sp_cap)
+{
+    uint32_t w = 0u;
+    bool fits = true;
+    buf[w++] = '"';
+    for (uint32_t ti = as; ti < ae && fits; ti += 1u)
+    {
+        const uint8_t k = kinds[ti];
+        if (k == WF_TOK_PP_PLACEMARKER)
+        {
+            continue;
+        }
+        if (ti > as && w > 1u && buf[w - 1u] != ' ')
+        {
+            uint8_t sp_fl = 0u;
+            if (src_is_body)
+            {
+                sp_fl = eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE;
+            }
+            else if (BUSTER_UNLIKELY(k == WF_TOK_STR || (k == WF_TOK_STRAY && eng->src[datas[ti]] == '"')))
+            {
+                sp_fl = wf_pp_str_space_flag_cold(eng, kinds, datas, ti);
+            }
+            else
+            {
+                sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
+            }
+            if (sp_fl != 0u)
+            {
+                buf[w++] = ' ';
+            }
+        }
+        const uint8_t* direct_src = NULL;
+        uint32_t direct_len = 0u;
+        bool handled_direct = false;
+        if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER ||
+            (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+        {
+            const uint32_t id = datas[ti];
+            handled_direct = true;
+            if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
+            {
+                direct_src = wf_ident_ptr(eng, id);
+                direct_len = (uint32_t)eng->ident_str_len[id];
+            }
+        }
+        if (handled_direct)
+        {
+            fits = w + direct_len + 8u <= cap;
+            if (direct_len > 0u && fits)
+            {
+                wf_copy_small_16(buf + w, direct_src, direct_len);
+#if BUSTER_WF_CXX
+                if (k == WF_TOK_PP_NUMBER)
+                {
+                    cxx_number_restore(buf + w, direct_len);
+                }
+#endif
+                w += direct_len;
+            }
+        }
+        else
+        {
+            uint32_t sl = 0u;
+            // An INT64 spelled from its literal (#5448) may be a character constant, whose \ and " take a \.
+            bool lit_raw = false;
+            if (BUSTER_UNLIKELY(k == WF_TOK_INT || k == WF_TOK_INT64))
+            {
+                sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, sp_cap - 1u);
+            }
+            if (sl == 0u)
+            {
+                WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
+#if BUSTER_WF_CXX
+                sl = cxx_spell_for_string(eng, &tmp, sp, sp_cap - 1u);
+#else
+                sl = wf_pp_spell_tok_cold(eng, &tmp, sp, sp_cap - 1u);
+#endif
+                lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
+            }
+            fits = wf_pp_spelling_fits(sl, sp_cap, w, cap);
+            if (BUSTER_UNLIKELY(!fits))
+            {
+                // Again with more room.
+            }
+            else if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
+            {
+                w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
+                w = wf_pp_stringize_open_cold(sp, sl, buf, w, cap);
+            }
+            else if (k == WF_TOK_STR || lit_raw)
+            {
+                if (k == WF_TOK_STR)
+                {
+                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
+                }
+                for (uint32_t j = 0u; j < sl; j += 1u)
+                {
+#if BUSTER_WF_CXX
+                    if (sp[j] == '\n') // in a raw string
+                    {
+                        buf[w++] = '\\';
+                        sp[j] = 'n';
+                    }
+                    else
+#endif
+                    if (sp[j] == '\\' || sp[j] == '"')
+                    {
+                        buf[w++] = '\\';
+                    }
+                    buf[w++] = sp[j];
+                }
+            }
+            else if (sl > 0u)
+            {
+                wf_copy_small_16(buf + w, sp, sl);
+                w += sl;
+            }
+        }
+    }
+    buf[w++] = '"';
+    return fits ? w : 0u;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_stringify_soa_long_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t as, uint32_t ae, bool src_is_body)
+{
+    uint32_t result = 0u;
+    uint32_t length = 0u;
+    for (uint32_t cap = 65536u; length == 0u && !eng->failed; cap *= 2u)
+    {
+        uint8_t* const memory = wf_pp_long_text_cold(eng, 2u * cap);
+        if (memory != NULL)
+        {
+            length = wf_pp_stringify_soa_text(eng, kinds, datas, as, ae, src_is_body, memory, cap, memory + cap, cap);
+            result = length != 0u ? wf_src_arena_copy_literal_cold(eng, memory, length, 0u) : 0u;
+            free(memory);
+        }
+    }
+    return result;
+}
+
 // Direct SoA `#param` stringifier (matches wf_pp_stringify_cold byte-for-byte without WfPpTok AoS round-trip!).
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
@@ -17013,127 +17265,9 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
     if (BUSTER_LIKELY(!(src_is_body && kinds != eng->pp_tok_kind && ae > as + 1u)))
     {
         uint8_t buf[4096];
-        uint32_t w = 0u;
-        buf[w++] = '"';
-        for (uint32_t ti = as; ti < ae && w + 8u < sizeof(buf); ti += 1u)
-        {
-            const uint8_t k = kinds[ti];
-            if (k == WF_TOK_PP_PLACEMARKER)
-            {
-                continue;
-            }
-            if (ti > as && w > 1u && buf[w - 1u] != ' ')
-            {
-                uint8_t sp_fl = 0u;
-                if (src_is_body)
-                {
-                    sp_fl = eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE;
-                }
-                else if (BUSTER_UNLIKELY(k == WF_TOK_STR || (k == WF_TOK_STRAY && eng->src[datas[ti]] == '"')))
-                {
-                    sp_fl = wf_pp_str_space_flag_cold(eng, kinds, datas, ti);
-                }
-                else
-                {
-                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti, 0u);
-                }
-                if (sp_fl != 0u)
-                {
-                    buf[w++] = ' ';
-                }
-            }
-            const uint32_t rem = (uint32_t)sizeof(buf) - 4u - w;
-            const uint8_t* direct_src = NULL;
-            uint32_t direct_len = 0u;
-            bool handled_direct = false;
-            if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER ||
-                (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
-            {
-                const uint32_t id = datas[ti];
-                handled_direct = true;
-                if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
-                {
-                    direct_src = wf_ident_ptr(eng, id);
-                    direct_len = (uint32_t)eng->ident_str_len[id];
-                }
-            }
-            if (handled_direct)
-            {
-                const uint32_t dcap = rem < 1023u ? rem : 1023u;
-                const uint32_t cp = direct_len < dcap ? direct_len : dcap;
-                if (cp > 0u)
-                {
-                    wf_copy_small_16(buf + w, direct_src, cp);
-#if BUSTER_WF_CXX
-                    if (k == WF_TOK_PP_NUMBER)
-                    {
-                        cxx_number_restore(buf + w, cp);
-                    }
-#endif
-                    w += cp;
-                }
-            }
-            else
-            {
-                uint8_t sp[1024];
-                uint32_t sl = 0u;
-                // An INT64 spelled from its literal (#5448) may be a character constant, whose \ and " take a \.
-                bool lit_raw = false;
-                if (BUSTER_UNLIKELY(k == WF_TOK_INT || k == WF_TOK_INT64))
-                {
-                    sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, (uint32_t)sizeof(sp) - 1u);
-                }
-                if (sl == 0u)
-                {
-                    WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
-#if BUSTER_WF_CXX
-                    sl = cxx_spell_for_string(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
-#else
-                    sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
-#endif
-                    lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL || k == WF_TOK_STRAY;
-                }
-                if (BUSTER_UNLIKELY(k == WF_TOK_STRAY && sl != 0u && sp[0] == '"'))
-                {
-                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
-                    w = wf_pp_stringize_open_cold(sp, sl, buf, w, (uint32_t)sizeof(buf));
-                }
-                else if (k == WF_TOK_STR || lit_raw)
-                {
-                    if (k == WF_TOK_STR)
-                    {
-                        w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
-                    }
-                    for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
-                    {
-#if BUSTER_WF_CXX
-                        if (sp[j] == '\n') // in a raw string
-                        {
-                            buf[w++] = '\\';
-                            sp[j] = 'n';
-                        }
-                        else
-#endif
-                        if (sp[j] == '\\' || sp[j] == '"')
-                        {
-                            buf[w++] = '\\';
-                        }
-                        buf[w++] = sp[j];
-                    }
-                }
-                else
-                {
-                    const uint32_t cp = sl < rem ? sl : rem;
-                    if (cp > 0u)
-                    {
-                        wf_copy_small_16(buf + w, sp, cp);
-                        w += cp;
-                    }
-                }
-            }
-        }
-        buf[w++] = '"';
-        res = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
+        uint8_t sp[1024];
+        const uint32_t w = wf_pp_stringify_soa_text(eng, kinds, datas, as, ae, src_is_body, buf, (uint32_t)sizeof(buf), sp, (uint32_t)sizeof(sp));
+        res = BUSTER_LIKELY(w != 0u) ? wf_src_arena_copy_literal_cold(eng, buf, w, 0u) : wf_pp_stringify_soa_long_cold(eng, kinds, datas, as, ae, src_is_body);
     }
     return res;
 }

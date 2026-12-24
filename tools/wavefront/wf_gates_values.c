@@ -288,6 +288,9 @@ struct WfVlUnit
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
 // expressions converted only after evaluation.
+// long_tokens.c has names that differ behind their 255th character only, and `#`, `##` and __FILE__ on both sides of the
+// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). A name of 65,536 characters must be
+// refused: its length has 16 bits.
 // long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 // concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 // shorter, at file scope, as locals and as struct members (#5606).
@@ -545,6 +548,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
+    { "long_tokens", true },
     { "macro_nest", true },
     { "memb_sat", false },
     { "nan_fold", true },
@@ -3031,6 +3035,21 @@ static void wf_vl_growth(WfFx* fx)
         fclose(fp);
         wf_vl_clang(fx, "138,240 hexadecimal literals", wf_dr_at(fx, "pool.c"), "-nostdinc", true);
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-nostdinc", "-w", "-c", wf_dr_at(fx, "pool.c"), "-o", wf_dr_at(fx, "pool.o")), "138,240 hexadecimal literals");
+    }
+    // `##` doubles 16 characters twelve times, once to 65,536 and once with one character less, which is the longest name.
+    fp = fopen(wf_dr_at(fx, "long_name.c"), "wb");
+    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing long_name.c"))
+    {
+        fputs("#define P_(a, b) a##b\n#define P(a, b) P_(a, b)\n#define A4 a123456789abcdef\n#define B4 b123456789abcde\n", fp);
+        for (uint32_t i = 5u; i < 17u; i += 1u)
+        {
+            fprintf(fp, "#define A%u P(A%u, A%u)\n#define B%u P(B%u, A%u)\n", i, i - 1u, i - 1u, i, i - 1u, i - 1u);
+        }
+        fputs("int B16 = 1;\n#ifdef TOO_LONG\nint A16 = 1;\n#endif\n", fp);
+        fclose(fp);
+        wf_vl_clang(fx, "a name of 65,536 characters", wf_dr_at(fx, "long_name.c"), "-DTOO_LONG", true);
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-w", "-c", wf_dr_at(fx, "long_name.c"), "-o", wf_dr_at(fx, "long_name.o")), "a name of 65,535 characters");
+        wf_vl_refuse(fx, "a name of 65,536 characters", wf_dr_at(fx, "long_name.c"), "-DTOO_LONG", NULL, "more than 65535 characters", NULL, 0u);
     }
     // A unity unit with >50K distinct 9..24 B identifiers must grow 2 MiB T1M (shift=15 -> 16) cleanly (#5371).
     static const uint32_t bounds[4] = { 0u, 18000u, 36000u, 52500u };
