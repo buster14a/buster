@@ -2000,7 +2000,7 @@ static bool wf_b1_fold_icmp(uint8_t pred, uint64_t a, uint64_t b, int64_t sa, in
 
 // Folds the integer operation OP of type TY on constants, as -O0's lowering folds what it parses: *VALUE gets the result. The
 // ones without a defined result (a division by 0 or of the least value by -1, a shift past the width) are left for the code.
-static bool wf_b1_fold_const(uint8_t op, uint32_t bits, uint32_t from, uint64_t a, uint64_t b, uint64_t* value)
+static inline __attribute__((always_inline)) bool wf_b1_fold_const(uint8_t op, uint32_t bits, uint32_t from, uint64_t a, uint64_t b, uint64_t* value)
 {
     const int64_t sa = wf_b1_sext(a, from);
     const int64_t sb = wf_b1_sext(b, from);

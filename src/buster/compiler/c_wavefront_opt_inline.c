@@ -1474,6 +1474,7 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
 }
 
 // The value of a call of function FI with ARGS: the function's rows, copied into the caller's current block and new ones.
+BUSTER_WF_OPT_B1_WARM
 static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
