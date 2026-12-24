@@ -2112,10 +2112,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         {
             memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
         }
-        eng->asm_dirty_count = 0u;
         eng->has_asm_renames = false;
-    eng->asm_str_top = (8u << 20) - 64u;
+        eng->asm_str_top = (8u << 20) - 64u;
     }
+    eng->asm_dirty_count = 0u;
     if (!eng->failed && eng->ty_extra_dirty_count <= 4096u)
     {
         uint16_t* const restrict te = eng->ident_ty_extra;
