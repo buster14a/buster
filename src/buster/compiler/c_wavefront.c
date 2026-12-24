@@ -3418,6 +3418,35 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
 }
 #endif
 
+// Pushes a `-include` file. As clang and gcc, a relative name is looked for in the working directory and then in the
+// include directories, not beside the unit, and a file that can't be found or opened fails the unit (#6303).
+BUSTER_WF_COLD
+static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
+{
+    char resolved[1024];
+    uint32_t dir_idx = UINT32_MAX;
+    const char* path = name;
+    bool found = access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name);
+    if (!found && name[0] != '/')
+    {
+        // Without a current file's path, the search starts at the include directories.
+        WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
+        const uint32_t path_len = cur->file_path_len;
+        cur->file_path_len = 0u;
+        found = wf_pp_resolve_include_cold(eng, name, false, false, resolved, (uint32_t)sizeof(resolved), &dir_idx);
+        cur->file_path_len = path_len;
+        path = resolved;
+    }
+    if (found)
+    {
+        eng->lex_pos = wf_pp_push_file_by_path_cold(eng, path, dir_idx, eng->lex_pos);
+    }
+    else
+    {
+        wf_fail_named_cold(eng, name, " file not found");
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
@@ -3567,12 +3596,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     }
     for (int32_t ci = (int32_t)eng->cli_include_count - 1; ci >= 0; ci -= 1)
     {
-        char resolved[1024];
-        uint32_t dir_idx = 0u;
-        if (wf_pp_resolve_include_cold(eng, eng->cli_includes[ci], false, false, resolved, (uint32_t)sizeof(resolved), &dir_idx))
-        {
-            eng->lex_pos = wf_pp_push_file_by_path_cold(eng, resolved, dir_idx, eng->lex_pos);
-        }
+        wf_push_cli_include_cold(eng, eng->cli_includes[ci]);
     }
 #if BUSTER_WF_CXX
     cxx_push_command_text(eng);

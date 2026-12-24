@@ -12813,6 +12813,7 @@ static uint64_t wf_pp_push_file_by_path_cold(WfEngine* eng, const char* full_pat
     const int fd = wf_pp_header_fd(open(full_path, O_RDONLY), &st);
     if (fd < 0)
     {
+        wf_fail_named_cold(eng, full_path, " could not be opened");
         result = resume_pos;
     }
     else
