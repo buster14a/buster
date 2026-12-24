@@ -13,6 +13,8 @@ uint32_t iw_inner(uint64_t* out, int32_t v);
 int32_t iw_mixed(int32_t n);
 uint32_t iw_replaced(uint64_t* out, int32_t v);
 uint32_t iw_whole(uint64_t* out, int32_t v);
+uint32_t iw_ranged_calls(uint64_t* out);
+uint32_t iw_ranged_text(uint64_t* out);
 
 int main(void)
 {
@@ -56,6 +58,16 @@ int main(void)
     for (uint32_t i = 0u; i < whole; i += 1u)
     {
         printf("whole %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    const uint32_t calls = iw_ranged_calls(sizes);
+    for (uint32_t i = 0u; i < calls; i += 1u)
+    {
+        printf("ranged calls %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    const uint32_t texts = iw_ranged_text(sizes);
+    for (uint32_t i = 0u; i < texts; i += 1u)
+    {
+        printf("ranged text %u: %llu\n", i, (unsigned long long)sizes[i]);
     }
     return 0;
 }
