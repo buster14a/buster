@@ -1674,6 +1674,8 @@ static bool import_test_objects(Arena* arena)
         const uint64_t rela_data = f->headers[IMPORT_TEST_RELA_DATA];
         import_test_case(&tally, o, f, "SHT_REL", rela_data + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL,
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, rela_data, IMPORT_TEST_RELA_DATA, 0, 0, SHT_REL), arena);
+        import_test_case(&tally, o, f, "SHT_CREL", rela_data + offsetof(Elf64_Shdr, sh_type), 4, BUSTER_IMPORT_SHT_CREL,
+                         import_test_result(IMPORT_ERROR_UNSUPPORTED, rela_data, IMPORT_TEST_RELA_DATA, 0, 0, BUSTER_IMPORT_SHT_CREL), arena);
         const uint64_t init_array = f->headers[IMPORT_TEST_INIT_ARRAY];
         import_test_case(&tally, o, f, "SHT_PREINIT_ARRAY", init_array + offsetof(Elf64_Shdr, sh_type), 4, SHT_PREINIT_ARRAY,
                          import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);

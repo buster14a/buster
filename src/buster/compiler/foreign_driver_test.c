@@ -4372,6 +4372,132 @@ static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char
     }
 }
 
+// The section header of `name` in an object's bytes, to change it in place; 0 without one.
+static Elf64_Shdr* foreign_driver_test_header(String8 bytes, const char* name)
+{
+    ImportElf elf;
+    Elf64_Shdr* result = 0;
+    if (bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE)
+    {
+        for (uint32_t s = 1; result == 0 && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            String8 found = { 0 };
+            const bool named = import_section_name(&elf, &header, &found) && found.length == strlen(name) && memcmp(found.pointer, name, found.length) == 0;
+            result = named ? (Elf64_Shdr*)(void*)(bytes.pointer + elf.section_offset + (uint64_t)s * sizeof(Elf64_Shdr)) : 0;
+        }
+    }
+    return result;
+}
+
+// Relocations that the linker doesn't read, SHT_REL's and SHT_CREL's: they fail the link by the object's, the archive
+// member's and the section's name, where the link once lost SHT_CREL's without a word. Ones that apply to an excluded
+// section are left out with it, as clang's call-graph profile and its SHT_REL section are (#6305), also when real ones
+// come after them. The types are written into an object by hand, so that no particular clang has to know them.
+static void foreign_driver_test_unread_relocations(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char text[] = ".section .profile,\"e\",@progbits\n.quad unread_function\n"
+                               ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                               "call unread_function\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                               ".section .text.unread,\"ax\",@progbits\n.globl unread_function\n.type unread_function,@function\nunread_function:\n"
+                               "mov $42,%eax\nret\n.size unread_function,.-unread_function\n"
+                               ".section .note.GNU-stack,\"\",@progbits\n";
+    // What each object's two relocation sections become: the profile's, which comes first, and the code's.
+    static const struct
+    {
+        const char* name;
+        uint32_t profile;
+        uint32_t code;
+        const char* says;
+    } cases[] = {
+        { "unread_rel", SHT_REL, SHT_RELA, 0 },
+        { "unread_crel", BUSTER_IMPORT_SHT_CREL, SHT_RELA, 0 },
+        { "unread_rel_code", SHT_REL, SHT_REL, "SHT_REL" },
+        { "unread_crel_code", SHT_REL, BUSTER_IMPORT_SHT_CREL, "CREL" },
+    };
+    ForeignTestPath source;
+    ForeignTestPath object;
+    snprintf(source, sizeof(source), "%s/fdriver_unread.S", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_unread.o", directory);
+    char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
+    const bool made = foreign_test_write(source, text, sizeof(text) - 1) && test_run(compile, "/dev/null", "/dev/null") == 0;
+    foreign_test_expect(tally, made, "assemble the object of unread relocations", 0);
+    for (uint32_t c = 0; made && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const String8 bytes = foreign_test_read(arena, object);
+        Elf64_Shdr* const profile = foreign_driver_test_header(bytes, ".profile");
+        Elf64_Shdr* const profiled = foreign_driver_test_header(bytes, ".rela.profile");
+        Elf64_Shdr* const code = foreign_driver_test_header(bytes, ".rela.text.start");
+        ForeignTestPath changed;
+        snprintf(changed, sizeof(changed), "%s/fdriver_%s.o", directory, cases[c].name);
+        bool ready = profile != 0 && profiled != 0 && code != 0 && profiled < code;
+        if (ready)
+        {
+            profile->sh_type = BUSTER_IMPORT_SHT_LLVM_CALL_GRAPH_PROFILE;
+            profiled->sh_type = cases[c].profile;
+            code->sh_type = cases[c].code;
+            ready = foreign_test_write(changed, bytes.pointer, bytes.length);
+        }
+        foreign_test_expect(tally, ready, "change an object's relocation sections", cases[c].name);
+        static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+        for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+        {
+            char name[64];
+            char* arguments[] = { (char*)lanes[l], changed, (char*)"-r" };
+            snprintf(name, sizeof(name), "%s_%c", cases[c].name, lanes[l][8]);
+            if (cases[c].says == 0)
+            {
+                foreign_driver_test_invoke(tally, directory, name, "-o", arguments, 2, true, 42, arena);
+                foreign_driver_test_link_errors(tally, directory, name, arguments, 3, arena);
+                ForeignTestPath merged;
+                snprintf(merged, sizeof(merged), "%s/fdriver_%s_link", directory, name);
+                const String8 written = foreign_test_read(arena, merged);
+                foreign_test_expect(tally, foreign_driver_test_header(written, ".text.start") != 0 && foreign_driver_test_header(written, ".profile") == 0,
+                                    "-r drops the call-graph profile", name);
+                char* again[] = { (char*)lanes[l], merged };
+                snprintf(name, sizeof(name), "%s_%c_again", cases[c].name, lanes[l][8]);
+                foreign_driver_test_invoke(tally, directory, name, "-o", again, 2, true, 42, arena);
+            }
+            else
+            {
+                for (uint32_t count = 2; count <= 3; count += 1)
+                {
+                    const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, name, arguments, count, arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, cases[c].says) && foreign_driver_test_contains(diagnostic, changed) &&
+                                                   foreign_driver_test_contains(diagnostic, ".rela.text.start"),
+                                        "relocations that aren't read are refused by object and section", diagnostic.pointer);
+                }
+            }
+        }
+        const char* const members[] = { "fdriver_unread_crel_code.o" };
+        if (ready && cases[c].code == BUSTER_IMPORT_SHT_CREL)
+        {
+            char* const archive = foreign_test_archive(directory, "libfdriver_unread.a", members, 1, false, arena);
+            foreign_test_expect(tally, archive != 0, "write the archive of unread relocations", 0);
+            char* arguments[] = { (char*)"-u", (char*)"_start", archive };
+            const String8 diagnostic = archive != 0 ? foreign_driver_test_diagnostic(tally, directory, "unread_member", arguments, 3, arena) : (String8){ 0 };
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, archive != 0 ? archive : "") && foreign_driver_test_contains(diagnostic, members[0]) &&
+                                           foreign_driver_test_contains(diagnostic, ".rela.text.start"),
+                                "a member's compact relocations are refused by archive, member and section", diagnostic.pointer);
+        }
+    }
+    // The same from a clang that writes them (19 and later).
+    ForeignTestPath compact;
+    snprintf(compact, sizeof(compact), "%s/fdriver_unread_clang.o", directory);
+    char* compile_compact[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-Wa,--crel,--allow-experimental-crel", source, (char*)"-o", compact, 0 };
+    if (made && test_run(compile_compact, "/dev/null", "/dev/null") == 0)
+    {
+        char* arguments[] = { compact };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "unread_clang", arguments, 1, arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, ".crel.text.start") && foreign_driver_test_contains(diagnostic, "CREL"),
+                            "clang's compact relocations are refused by section", diagnostic.pointer);
+    }
+    else
+    {
+        printf("foreign driver: this clang writes no compact relocations; only the ones made by hand are tested\n");
+    }
+}
+
 // Legacy .ctors/.dtors (#5028): GNU ld's order (prioritized groups first, plain entries reversed) in static and
 // PIE kinds, on the vector and exact paths alike.
 static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -10106,6 +10232,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_execstack(&tally, directory, &files, arena);
         foreign_driver_test_plain_groups(&tally, directory, &files, arena);
+        foreign_driver_test_unread_relocations(&tally, directory, arena);
         foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_init_priorities(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);

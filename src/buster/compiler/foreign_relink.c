@@ -10,7 +10,8 @@
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
 // inputs' own relocations for the rest, debug sections included), with a .note.gnu.build-id for --build-id. A compressed input section is decompressed into the
 // output. Clang's .llvm_addrsig is dropped (#5909): it names symbols by the input's indices, and a later link
-// without one takes every address as significant. Refused by name: any other SHF_EXCLUDE section (the import gives
+// without one takes every address as significant. So is its .llvm.call-graph-profile with its relocations (#6305), which
+// the import doesn't read: it only orders code. Refused by name: any other SHF_EXCLUDE section (the import gives
 // none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
 // contributions, and an atom no walk places. A linker script places sections by the same first-match rule
 // as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
@@ -367,8 +368,9 @@ static void relink_place_all(RelinkState* state)
                 }
                 continue;
             }
-            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA || header.sh_type == SHT_REL ||
-                header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG || (input->discarded != 0 && input->discarded[section] != 0))
+            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA ||
+                import_type_is_unread_relocations(header.sh_type) || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG ||
+                header.sh_type == BUSTER_IMPORT_SHT_LLVM_CALL_GRAPH_PROFILE || (input->discarded != 0 && input->discarded[section] != 0))
             {
                 continue;
             }

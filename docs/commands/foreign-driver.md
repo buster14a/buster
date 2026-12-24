@@ -83,7 +83,10 @@ requirements. [Command index](README.md).
   refuses a direct object or loaded archive member that is a slim LTO object
   (one defining `__gnu_lto_slim`), or raw LLVM bitcode, by input, member and
   section (#816). A fat LTO object's ordinary sections link and its
-  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). The needed libraries' reference and version check for executable
+  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). It refuses
+  relocations that it doesn't read, clang's compact ones (`-Wa,--crel`,
+  `SHT_CREL`) and `SHT_REL`, by input, member and section, but takes those that
+  apply to an `SHF_EXCLUDE` section, as `-fprofile-use` objects have them (#6305). The needed libraries' reference and version check for executable
   kinds is on by default (#4947; `--allow-shlib-undefined` and `-z undefs`
   turn it off, `--no-undefined`/`--no-allow-shlib-undefined` and `-z defs`
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
@@ -150,7 +153,8 @@ requirements. [Command index](README.md).
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
   `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
   and refuses `--merge-strings` and `--dedup-unwind`; it drops clang's
-  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses an
+  `.llvm_addrsig`, whose symbol indices it would make wrong, and its
+  `.llvm.call-graph-profile` (#6305), and refuses an
   object with any other `SHF_EXCLUDE` section, which the import gives no atom,
   by its file and section, unless the section goes with a COMDAT group that
   lost (#5909). Section GC is off by default. Its process
