@@ -55,6 +55,9 @@ Part of [the wavefront guide](wavefront.md).
   A named bit-field of type `__int128` is refused, whatever its width: the type word has six bits each for a field's
   offset and width, over `__int128`'s flag. One without a name is laid out
   ([#6221](https://github.com/buster14a/buster/issues/6221)).
+- `bitfield_cond.c` ([#6260](https://github.com/buster14a/buster/issues/6260)): a bit-field of each width, 1 to 64 bits, as
+  the condition of `if`, `while`, `for` and `do`, with no bit set, each bit alone and every bit. The fields begin a unit, end
+  one, or lie at bit 3 of a packed struct. At every tile target.
 - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
   qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
   `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and

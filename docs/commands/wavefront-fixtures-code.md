@@ -389,6 +389,11 @@ Part of [the wavefront guide](wavefront.md).
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
   via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
+- `compare_exchange.c` ([#6259](https://github.com/buster14a/buster/issues/6259)): `__atomic_compare_exchange_n` on 1 to 16
+  bytes writes `*expected` only when it fails. After a success that memory may be another thread's, which two threads show only
+  by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
+  `buster-wf-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
+  the exchange, and stepped before it (`a++`), are also used behind that block.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
   their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
   declaration, `returns_twice`, makes known. `returns_twice_main.c` has that function, which jumps to `_setjmp`.
