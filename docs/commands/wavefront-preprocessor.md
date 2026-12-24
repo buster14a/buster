@@ -324,12 +324,14 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
 - **`wf_try_eval_if_flat`** reads the text of a plain line. It evaluates every operand, also behind `0 &&` and `1 ||`, and refuses a
-  line that it can't read to its end. It reports nothing.
+  line that it can't read to its end. It reports nothing. A query behind those is read for its form alone
+  (`wf_if_dead_query_cold`): clang's `<stddef.h>` has `defined(__MVS__) && __has_include_next(<stddef.h>)`, and looking for that
+  header cost Lua's units 2%. A unit with a depfile looks, because the depfile lists such a header.
 - **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
 - **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
-  (`wf_pp_if_unknown_query`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
+  (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
 - **Fixtures:** the `values` suite's `condition` rows, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which

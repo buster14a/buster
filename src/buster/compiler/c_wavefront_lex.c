@@ -1555,7 +1555,7 @@ BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng,
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
-BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
+BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, bool dead, int64_t* out_val);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -4080,7 +4080,7 @@ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
+static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, bool dead, int64_t* out_val)
 {
     bool result;
     bool done = false;
@@ -4159,20 +4159,20 @@ static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i
         }
         else
         {
-            result = wf_pp_if_name_value(eng, s, ns, len, io_i, n, out_val);
+            result = wf_pp_if_name_value(eng, s, ns, len, io_i, n, dead, out_val);
         }
     }
     return result;
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
+static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, bool dead, int64_t* out_val)
 {
     bool result;
     bool done = false;
     uint32_t i = *io_i;
     int64_t v = 0;
-    if (!wf_if_parse_atom_val(eng, s, &i, n, &v))
+    if (!wf_if_parse_atom_val(eng, s, &i, n, dead, &v))
     {
         result = false;
     }
@@ -4184,7 +4184,7 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
             const uint8_t op = s[p];
             uint32_t j = wf_if_skip_ws(s, p + 1u, n);
             int64_t rhs = 0;
-            if (j >= n || !wf_ident_char_lut[s[j]] || !wf_if_parse_atom_val(eng, s, &j, n, &rhs))
+            if (j >= n || !wf_ident_char_lut[s[j]] || !wf_if_parse_atom_val(eng, s, &j, n, dead, &rhs))
             {
                 result = false;
                 done = true;
@@ -4215,6 +4215,87 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
     return result;
 }
 
+// The queries of a #if. The first BUSTER_WF_IF_QUERIES have an answer (wf_pp_eval_has_query_cold). clang or gcc answers the others in
+// C, and this engine doesn't: `defined` says no, but a line that asks it first goes on to name the query, as in
+// `defined(__has_c_attribute) && __has_c_attribute(nodiscard)`, and clang's own headers ask `__building_module(...)` behind
+// `__has_feature(modules) &&`. The answer is 0.
+#define BUSTER_WF_IF_QUERIES 6u
+typedef struct WfIfQuery WfIfQuery;
+struct WfIfQuery
+{
+    char name[32];
+    uint32_t len;
+};
+#define BUSTER_WF_IF_QUERY(name) { name, (uint32_t)(sizeof(name) - 1u) }
+static const WfIfQuery wf_if_query_names[] = {
+    BUSTER_WF_IF_QUERY("__has_include"),
+    BUSTER_WF_IF_QUERY("__has_include_next"),
+    BUSTER_WF_IF_QUERY("__has_feature"),
+    BUSTER_WF_IF_QUERY("__has_extension"),
+    BUSTER_WF_IF_QUERY("__has_attribute"),
+    BUSTER_WF_IF_QUERY("__has_builtin"),
+    BUSTER_WF_IF_QUERY("__has_c_attribute"),
+    BUSTER_WF_IF_QUERY("__has_cpp_attribute"),
+    BUSTER_WF_IF_QUERY("__has_embed"),
+    BUSTER_WF_IF_QUERY("__has_warning"),
+    BUSTER_WF_IF_QUERY("__has_declspec_attribute"),
+    BUSTER_WF_IF_QUERY("__has_constexpr_builtin"),
+    BUSTER_WF_IF_QUERY("__is_identifier"),
+    BUSTER_WF_IF_QUERY("__building_module"),
+    BUSTER_WF_IF_QUERY("__is_target_arch"),
+    BUSTER_WF_IF_QUERY("__is_target_vendor"),
+    BUSTER_WF_IF_QUERY("__is_target_os"),
+    BUSTER_WF_IF_QUERY("__is_target_environment"),
+    BUSTER_WF_IF_QUERY("__is_target_variant_os"),
+    BUSTER_WF_IF_QUERY("__is_target_variant_environment"),
+};
+#undef BUSTER_WF_IF_QUERY
+
+// The place of the len bytes at name in wf_if_query_names, or UINT32_MAX.
+BUSTER_WF_COLD
+static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
+{
+    uint32_t result = UINT32_MAX;
+    for (uint32_t k = 0u; k < sizeof(wf_if_query_names) / sizeof(wf_if_query_names[0]) && result == UINT32_MAX; k += 1u)
+    {
+        result = wf_if_query_names[k].len == len && memcmp(wf_if_query_names[k].name, name, len) == 0 ? k : result;
+    }
+    return result;
+}
+
+// The text behind the query at s[i], whose answer doesn't count, or 0 where wf_pp_eval_if_cold has to read the line: for a query of
+// another form than NAME(name), NAME(<header>) or NAME("header"). clang's <stddef.h> has
+// `defined(__MVS__) && __has_include_next(<stddef.h>)`, and the search for the header costs more than the rest of the line.
+BUSTER_WF_COLD
+static uint32_t wf_if_dead_query_cold(const uint8_t* s, uint32_t i, uint32_t n)
+{
+    const uint32_t end = wf_if_ident_end(s, i, n);
+    const uint32_t query = wf_if_query_cold(s + i, end - i);
+    uint32_t p = wf_if_skip_ws(s, end, n);
+    bool ok = query != UINT32_MAX && p < n && s[p] == '(';
+    p = ok ? wf_if_skip_ws(s, p + 1u, n) : n;
+    const uint32_t operand = p;
+    if (ok && query < 2u)
+    {
+        const uint8_t close = p < n && s[p] == '<' ? '>' : '"';
+        ok = p < n && (s[p] == '<' || s[p] == '"');
+        p += ok ? 1u : 0u;
+        while (ok && p < n && s[p] != close)
+        {
+            ok = s[p] != '\\' && s[p] != '\n';
+            p += 1u;
+        }
+        p += 1u;
+    }
+    else if (ok)
+    {
+        p = wf_if_ident_end(s, p, n);
+        ok = p != operand && !wf_num_digit(s[operand]);
+    }
+    p = ok ? wf_if_skip_ws(s, p, n) : n;
+    return p < n && s[p] == ')' ? p + 1u : 0u;
+}
+
 // Compact flat non-recursive #if/#elif evaluator: handles inline comments, splices,
 // nested (...) groups (depth <= 8), mixed &&/|| precedence, !, defined(X), (X+-N) cmp INT. It reads the operands that don't
 // count too, since they have to be well formed (#5916), and refuses any line that it can't read to its end:
@@ -4228,12 +4309,14 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         bool and_acc;
         bool has_atom;
         bool neg;
+        bool dead; // the whole group doesn't count: it stands behind `0 &&` or `1 ||`
     } stk[8];
     uint32_t sp = 0u;
     stk[0].or_acc = false;
     stk[0].and_acc = true;
     stk[0].has_atom = false;
     stk[0].neg = false;
+    stk[0].dead = false;
     uint32_t i = 0u;
     bool result = false;
     bool running = true;
@@ -4247,6 +4330,8 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         bool parens_val = false;
         int64_t parens_lhs = 0;
         bool prefix = ok;
+        // Whether the operand at i doesn't count. It has to be well formed all the same (#5916).
+        const bool dead = stk[sp].dead || stk[sp].or_acc || (stk[sp].has_atom && !stk[sp].and_acc);
         while (prefix && i < n)
         {
             if (s[i] == '!')
@@ -4273,7 +4358,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                         {
                             uint32_t tj = inner;
                             int64_t tv = 0;
-                            if (wf_if_parse_val(eng, s, &tj, n, &tv) && wf_if_skip_ws(s, tj, n) == scan)
+                            if (wf_if_parse_val(eng, s, &tj, n, dead, &tv) && wf_if_skip_ws(s, tj, n) == scan)
                             {
                                 parens_val = true;
                                 parens_lhs = tv;
@@ -4295,6 +4380,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                     stk[sp].and_acc = true;
                     stk[sp].has_atom = false;
                     stk[sp].neg = neg;
+                    stk[sp].dead = dead;
                     neg = false;
                     i = inner;
                 }
@@ -4339,10 +4425,18 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             int64_t lhs = parens_lhs;
             if (!parens_val)
             {
-                ok = wf_if_parse_val(eng, s, &i, n, &lhs);
+                const uint32_t atom = i;
+                ok = wf_if_parse_val(eng, s, &i, n, dead, &lhs);
                 if (ok)
                 {
                     i = wf_if_skip_ws(s, i, n);
+                }
+                if (BUSTER_UNLIKELY(dead && !eng->dep_track && (!ok || (i < n && s[i] == '('))))
+                {
+                    // A query, unless a depfile lists the header that it finds, whether or not the operand counts (#5301).
+                    const uint32_t behind = wf_if_dead_query_cold(s, atom, n);
+                    ok = behind != 0u;
+                    i = ok ? wf_if_skip_ws(s, behind, n) : i;
                 }
             }
             uint32_t cmp_op = 0u;
@@ -4406,7 +4500,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                         i = wf_if_skip_ws(s, i + 1u, n);
                     }
                     int64_t rhs = 0;
-                    ok = i < n && wf_ident_char_lut[s[i]] && wf_if_parse_val(eng, s, &i, n, &rhs);
+                    ok = i < n && wf_ident_char_lut[s[i]] && wf_if_parse_val(eng, s, &i, n, dead, &rhs);
                     if (ok)
                     {
                         if (rneg)

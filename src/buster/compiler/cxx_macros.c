@@ -504,6 +504,7 @@ static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, in
     WfIfx x;
     x.eng = eng;
     x.line = eng->src;
+    x.dead = false;
     x.nhide = 0u;
     x.pbuf_used = 0u;
     x.pool_used = 0u;
