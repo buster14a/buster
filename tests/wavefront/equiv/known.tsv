@@ -142,20 +142,6 @@ musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
 musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00189	opt	main	order	the function called: what is read around a call
-ctest/00204	cc	fr_s1	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s10	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s11	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s12	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s13	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s14	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s15	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s2	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s3	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s4	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s5	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s6	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s7	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_s9	differs	#6257: the last bytes of a small struct are read 8 at a time
 ctest/00204	cc	fr_hfa23	order	overlap: return hfa23; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00204	cc	fr_hfa24	order	overlap: return hfa24; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00204	both	fr_hfa32	order	overlap: return hfa32; only if the result's place partly overlaps it, which the ABI rules out

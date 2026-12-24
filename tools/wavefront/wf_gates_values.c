@@ -121,6 +121,8 @@ struct WfVlUnit
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
+// no load may leave the structure (#6257). The opt gate runs it through buster-wf-opt -O2, too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -565,6 +567,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "record_layout", true },
     { "request_align", false },
     { "returns_twice", true },
+    { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
     { "sizeof_operand", true },

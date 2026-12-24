@@ -1300,19 +1300,27 @@ static inline uint32_t wf_bitfield_store_op(uint32_t ssz)
     return ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
 }
 
-// Loads the 3, 5, 6 or 7 bytes of a short field into dst_reg, zero-extended, in two loads that end with its last byte.
+// Loads the 3, 5, 6 or 7 bytes at base + disp into dst_reg, zero-extended, in two loads that end with the last byte. The
+// first one goes to lo, which is neither dst_reg nor base; dst_reg may be base.
 BUSTER_WF_PRESERVE_COLD
-static void wf_emit_bitfield_load_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint8_t dst_reg)
+static void wf_emit_load_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint8_t dst_reg, uint8_t lo)
 {
-    const uint8_t lo = wf_bitfield_scratch_cold((1u << dst_reg) | (1u << base));
     const uint32_t first = bytes == 3u ? 1u : 2u;
     const uint32_t last = bytes == 7u ? 2u : wf_bitfield_part_log2(bytes - (1u << first));
     const uint32_t at = bytes - (1u << last);
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, lo, 0u, 0u, 0u, 0));
     wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(first), 2u, lo, base, 0u, 0u, disp));
     wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(last), 2u, dst_reg, base, 0u, 0u, disp + (int32_t)at));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(at * 8u)));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, dst_reg, lo, 0u, 0u, 0));
+}
+
+// Loads the 3, 5, 6 or 7 bytes of a short field into dst_reg, zero-extended.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitfield_load_parts_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t bytes, uint8_t dst_reg)
+{
+    const uint8_t lo = wf_bitfield_scratch_cold((1u << dst_reg) | (1u << base));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, lo, 0u, 0u, 0u, 0));
+    wf_emit_load_parts_cold(eng, base, disp, bytes, dst_reg, lo);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, lo, 0u, 0u, 0u, 0));
 }
 

@@ -27,6 +27,14 @@ Part of [the wavefront guide](wavefront.md).
   and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
   clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
   under ASan+UBSan in `san`.
+- `return_bounds.c` ([#6257](https://github.com/buster14a/buster/issues/6257)): structures, unions and vectors of 1 to 16
+  bytes that are returned in `rax`, or in `rax` and `rdx`, alone or after a `double` or a hole. `wf_emit_return_eightbyte_cold`
+  loads an eightbyte that the value doesn't fill from the value's own bytes: 1, 2 or 4 of them at once, the last of 9 to 15 with
+  the 8 bytes that end there and a shift, and 3, 5, 6 or 7 in two parts. A local's come in one load of 8 bytes, since the saved
+  `rbp` and the return address follow it. The harness puts each value at the start and at the end of a page between two
+  `PROT_NONE` ones and returns it through a pointer, an element, a member, `?:`, past a `cleanup` variable (which
+  `buster-wf-opt` leaves to this lowering), from a local, from a parameter in memory and out of an expanded body with six
+  operands waiting in registers.
 - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
   the two sides of calls with arguments aligned to 32, 64 and 4,096 bytes, by `_Alignas`, `aligned`, a nested member,
   a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
