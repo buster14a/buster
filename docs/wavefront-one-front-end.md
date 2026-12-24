@@ -1,10 +1,13 @@
 # One reader for `-O0` and `buster-wf-opt`
 
-**Status: a design.** Nothing of it is built. It has `buster-wf-opt` read each function once instead of twice, and one
-piece of code decide what an expression or a statement means, for both paths. Part of
-[#5520](https://github.com/buster14a/buster/issues/5520), tracked in
+**Status: being built, in [this order](#slices).** The design has `buster-wf-opt` read each function once instead of
+twice, and one piece of code decide what an expression or a statement means, for both paths. The tests and the shared
+walks are done. `buster-wf-opt` still reads each function twice, and that goes next. [The prototype](#the-prototype)
+without the second reading compiles `sqlite3.c` in 14.1% fewer cycles, to the same object.
+
+Part of [#5520](https://github.com/buster14a/buster/issues/5520), tracked in
 [#6089](https://github.com/buster14a/buster/issues/6089). Cycles are from the Ryzen 7 9700X. Every figure is marked
-measured, estimate or open. The measurements without a link are in [this design's
+measured or estimate. The measurements without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-front-end-6089-2026-12-23),
 taken at `9dd989d`.
 
@@ -17,13 +20,13 @@ when something names it: an `inline` one, or any `static` one in a unity unit.
 ## In brief
 
 - **Today** `buster-wf-opt` lowers each function with `-O0` first, only to find errors. Then B1 reads the same tokens
-  with walks of its own and its checks off.
-- **The two walks become one text,** compiled once for `-O0`'s emitter and once for B1's. The text checks what it reads,
-  so the first lowering goes. That saves up to 33 M of the 228 M user cycles that `sqlite3.c` takes, less what the
-  checks cost.
+  again, with its checks off.
+- **The two walks are one text,** compiled once for `-O0`'s emitter and once for B1's. The text checks what it reads.
+  Once B1's checks are on, the first lowering goes. That saves up to 33 M of the 228 M user cycles that `sqlite3.c`
+  takes, less what the checks cost.
 - **A function sees the names as they were at its definition,** although all bodies are read at the end of the file.
 - **Something that the optimizer can't do never hides an error.**
-- **`buster-wf-cc` doesn't change** until the last slice, which corrects its conversions.
+- **`buster-wf-cc` doesn't change,** but for its errors for incomplete types and, in the last slice, its conversions.
 
 ## Contents
 
@@ -33,23 +36,28 @@ when something names it: an `inline` one, or any `static` one in a unity unit.
   [references](#references-to-held-back-functions), [builtins](#builtins)
 - [Until the types design is built](#until-the-types-design-is-built), [what else uses the first
   lowering](#what-else-uses-the-first-lowering)
-- [What it costs](#what-it-costs), [what would show it wrong](#what-would-show-it-wrong), [slices](#slices),
-  [tests](#tests), [left open](#left-open)
+- [What it costs](#what-it-costs), [the prototype](#the-prototype), [slices](#slices), [tests](#tests), [left
+  open](#left-open)
 
 ## What is read twice
 
 `wf_opt_codegen_try` calls `wf_opt_codegen_check`, which lowers the function as `-O0` does and takes everything back
-that it wrote. Then `wf_opt_codegen_fn` has B1 read the same tokens. The walks are two texts in
-`src/buster/compiler/c_wavefront_lower.c` with the same structure:
+that it wrote. Then `wf_opt_codegen_fn` has B1 read the same tokens. The walks were two texts with the same structure,
+and are one now, in `src/buster/compiler/`:
 
-| Walk over | `-O0` | B1 ([#6103](https://github.com/buster14a/buster/pull/6103)) |
-| --- | --- | --- |
-| an expression | `wf_eval_expr`, 481 lines | `wf_sink_walk_expr`, 341 lines |
-| a body | `wf_lower_function_body_impl`, 386 lines | `wf_sink_walk_body`, 257 lines |
+| Walk over | `-O0`'s before | B1's before | One text | Lines for both, for `-O0`, for B1 |
+| --- | --- | --- | --- | --- |
+| an expression | `wf_eval_expr`, 481 lines | `wf_sink_walk_expr`, 341 lines | `c_wavefront_walk_expr.c` | 145, 319, 193 |
+| a body | `wf_lower_function_body_impl`, 386 lines | `wf_sink_walk_body`, 257 lines | `c_wavefront_walk_body.c` | 118, 273, 93 |
 
-**B1's walks rely on the first one having checked.** After an expression they step over a `;` if there is one, and go on
-if there isn't, where `-O0` stops with an error (`wf_fail_expected_semi_cold`). Where an operand is missing they keep
-the previous value, where `-O0` hands the token to a reader that refuses it (`wf_expr_rare_atom_warm`).
+**One fault went with B1's own text.** Where a token wasn't an operand, it kept the value before. The shared text hands
+the token to the reader of the rare operands, which refuses it, so the function gets `-O0`'s code. That gave `static
+struct S s = (struct S){ { 4, 5 }, 6 };` in a function its right value
+([#6168](https://github.com/buster14a/buster/issues/6168)).
+
+**B1 still relies on the first lowering having checked.** The checks in the shared text are off while B1 reads
+(`wf_checks_on`), and its own readers of calls, declarations and other statements lack some. After a declaration, for
+example, they step over a `;` if there is one, and go on if there isn't.
 
 So the first lowering can't just be dropped. Without it, `buster-wf-opt` misses 149 of the 495 errors that
 `buster-wf-cc` finds in 580 invalid units (measured). Five of them it misses today as well: two names that are declared
@@ -92,11 +100,12 @@ functions. This design calls those functions and has none of its own.
 | every constraint, and its message | which builtins it has |
 | which held-back functions are referred to | |
 
-**How it is compiled.** The text moves to a file of its own that is included twice. Each inclusion defines the names of
-the hooks. For `-O0` a hook expands to the lines that stand there today, so `wf_cc.o` stays identical byte for byte. For
-B1 it calls the IR emitter, in `.text.wf_opt_b1`. `WfEngine*` is passed directly and never through a struct. That hides
-the engine from clang's constant propagation, which cost 1.5% more instructions in
-[#5770](https://github.com/buster14a/buster/pull/5770).
+**How it is compiled.** `c_wavefront_lower.c` includes each walk's file twice, with `BUSTER_WF_WALK_IR` as 0 for `-O0`
+and, in the optimizing driver, as 1 for B1. What stands outside `#if BUSTER_WF_WALK_IR` is the same for both. For `-O0`
+the rest is the lines that stood there before, so `wf_cc.o` stays identical byte for byte. For B1 it calls the IR
+emitter, in `.text.wf_opt_b1`. The typed operations are to take the place of most of these parts, as hooks with a name.
+`WfEngine*` is passed directly and never through a struct. That hides the engine from clang's constant propagation,
+which cost 1.5% more instructions in [#5770](https://github.com/buster14a/buster/pull/5770).
 
 **Where the hooks are.** Both expression walks already have the same shape, so the hooks are where they differ today: a
 name, a call, a literal, a parenthesis before a type, the rare operands, `.` and `->`, the other postfix operators,
@@ -119,8 +128,8 @@ for both, `wf_infer_expr_type_cold`. B1's shortcuts beside it (`wf_b1d_expr_type
 
 **The limits on code size stay.** `.text.wf_hot_be` and `.text.wf_warm_be` can't change, since `wf_cc.o` doesn't.
 `.text.wf_opt_b1` stays within 24 KiB and without `vzeroupper`, as
-[#5601](https://github.com/buster14a/buster/issues/5601) asks. #6103 brings it to 22.01 KiB, so the checks have about 2
-KiB of room there, and their messages belong in cold code. Hot lines cost time even when they save instructions: the
+[#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.02 KiB with the shared walks, so the checks have
+about 2 KiB of room there, and their messages belong in cold code. Hot lines cost time even when they save instructions: the
 lowerer of [#5822](https://github.com/buster14a/buster/issues/5822) needed 163 hot cache lines where `wf_eval_expr`
 needs 75, and took 3.6% more cycles with 5% fewer instructions.
 
@@ -365,9 +374,8 @@ order.
 | First lowering | 106 | 1.03 | 1.75 | 33.1, measured | 0 | 0 |
 | B1 before #6103 | 231 | 0.97 | 2.64 | 47.9, measured | | |
 | B1 with #6103 | 156 | 0.84 | 2.35 | 36.5, measured | 36.5 and the next rows | 22 to 25 |
-| Names as of the definition | 1 to 2 | 0 | | 0 | 0.5 to 0.7, estimate | |
-| The checks | | | | 0 | open. One cycle for each body token is 0.55 | |
-| What sharing the text costs B1 | | | | 0 | open | 0 |
+| The checks, the references and the shared text | 8 | 0.04 | | 0 | 1.7, measured in the prototype | 0 |
+| Names as of the definition | 0.4 | 0 | | 0 | 0.5, measured in the prototype | |
 
 - **The first lowering** is the difference of two builds of the baseline that write the same object: 15 interleaved
   rounds at each of two placements (33.0 and 33.3 M). On `9dd989d` it is 33.9 M. The stage table of [#5520's
@@ -388,7 +396,7 @@ order.
   is measured.
 
 **The alternative without B1** rebuilds typed IR from `-O0`'s micro-ops, so that the first lowering is the only reading.
-Compile time alone doesn't rule it out until this design's overhead is known:
+Compile time alone doesn't rule it out:
 
 | M cycles, with #6103 | Low | High |
 | --- | ---: | ---: |
@@ -396,83 +404,75 @@ Compile time alone doesn't rule it out until this design's overhead is known:
 | reading 295,651 micro-ops ([counted](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt10-encoder-corpus-5525-2026-12-22)) at 5 to 20 cycles, estimate | 1.5 | 5.9 |
 | building the IR, estimate | 8.0 | 15.2 |
 | **together** | **29.2** | **52.4** |
-| **this design** | 36.5 and its overhead | |
+| **this design,** with the prototype's overhead | 38.7 | |
 
 Its run time could at best equal today's, since the IR and everything after it would be the same. And the faults of
 `-O0`'s register use, such as [#5852](https://github.com/buster14a/buster/issues/5852), would reach optimized code. It
 stays a fallback.
 
-## What would show it wrong
+## The prototype
 
-A prototype of slices 2 to 6 is built and timed first. If the owner then chooses this design, it is cut into those
-slices' pull requests. It has to meet [slice 6's conditions](#slices) before it is timed, except for two parts of #5564:
-`-O0` needn't refuse incomplete types yet, and the crashes on invalid code may stay.
+Slices 2 to 6 were built and timed before anything was decided, on `main` at `a4b4b48fd`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-reader-prototype-6089-2026-12-24)).
+User and kernel cycles together, in millions, the means of four code placements:
 
-**Its base is the `main` that has #6103,** and #6090's inliner if that is merged by then.
+| Build | `sqlite3.c` | | `raddbg_main.c` | |
+| --- | ---: | ---: | ---: | ---: |
+| its base | 222.7 | | 631.1 | |
+| **the prototype** | **191.4** | **-14.1%** | **561.4** | **-11.0%** |
+| the base without the first lowering, and without its errors: the most that can be saved | 189.2 | -15.0% | 555.3 | -12.0% |
+| the prototype with the names as of the end of the file | 190.9 | -14.3% | 560.8 | -11.1% |
+| the base with a first lowering that makes no code, #6089's second way | 220.1 | -1.2% | | |
 
-| Build | What it shows | Timed on |
-| --- | --- | --- |
-| the prototype | the design itself | both |
-| its base | what the prototype saves | both |
-| the control: the base without the first lowering, with masks and prototypes of B1's own | the most that can be saved. The difference to the prototype is the design's whole overhead | both |
-| the prototype with the names as of the end of the file | what the names cost | both |
-| the prototype without its checks | their part of the overhead | `sqlite3.c` |
-| the base with a first lowering that makes no micro-ops, relocations or code | #6089's second way, the cheapest step if the shared text fails | `sqlite3.c` |
-| `2f5b6515f` | #5520's running total | `sqlite3.c` |
+It writes the same objects as its base, and none of the 144 errors is lost. The owner chose this design for that on
+2026-12-24, with the faster compiles first. It would have failed on any of these, and they stay its limits:
 
-"Both" is `sqlite3.c` and `raddbg_main.c`, with `--opt-strict`.
-
-- **Cycles are user and kernel cycles together,** in every build and in the limits below. The two parts are also
-  reported on their own, with the L1I and op-cache misses.
-- **The control says something only about files that it compiles like the base,** with `--opt-strict` and to the same
-  object, so that no refusal gets into the comparison. Both files qualify at `9dd989d`, and that is checked again before
-  the timing. A function that a body declares first is still refused there, so a file that has one doesn't qualify.
-
-The design fails if
-
-- the overhead comes within 2.5 M cycles of what the first lowering costs on `sqlite3.c`, 1% of the 251.9 M that the
-  baseline takes with the kernel's;
-- `.text.wf_opt_b1` can't stay within 24 KiB;
-- `wf_cc.o` can't stay identical;
-- names as of the definition cost more than 1% on `sqlite3.c` or on the RAD Debugger.
-
-**B1's code has to move between placements.** It comes after the page-aligned hot sections, so [a pad object alone
-doesn't move it](commands/wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc) within its page. Three placements
-have to put it at three places in its cache line.
+| It fails if | The prototype has |
+| --- | --- |
+| its overhead comes within 2.5 M cycles of what the first lowering costs on `sqlite3.c` | 2.2 M of 33.5 M |
+| `.text.wf_opt_b1` can't stay within 24 KiB | 23,321 bytes |
+| `wf_cc.o` can't stay identical | the same bytes |
+| names as of the definition cost more than 1% on `sqlite3.c` or on the RAD Debugger | 0.25% and 0.1% |
 
 ## Slices
 
-Each is one pull request, claimed on #6089.
+They are numbered as they were designed, and built in the order of this table. Each row is one pull request, claimed on
+#6089.
 
-| | Slice | What goes | Waits for |
+| Slice | What it does | What goes | |
 | --- | --- | --- | --- |
-| 1 | The tests below | | |
-| 2 | Names as of the definition | names from later in the file | 1, #5564's checks for incomplete types |
-| 3 | The typed operations, then one walk over expressions and one over bodies | `wf_sink_walk_expr`, `wf_sink_walk_body` | 1, #6103 |
-| 4 | The reader records references. With `--opt-strict`, `-O0`'s copy checks what B1 refuses | the loop in `wf_opt_codegen_rewind` that records them | 3 |
-| 5 | The shared checks on in B1, and the missing checks in its reader for declarations | the switch `wf_checks_on` | 1, #6103 |
-| 6 | The first lowering goes for every function that gets code | its calls in `wf_opt_codegen_try`, #6090's for a callee among them | 2, 4, 5 |
-| 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5839](https://github.com/buster14a/buster/issues/5839), [#5853](https://github.com/buster14a/buster/issues/5853) and [#5996](https://github.com/buster14a/buster/issues/5996) | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | 3, the types design's T1 |
+| 1 | The tests below | | done |
+| 3, the walks | One walk over expressions and one over bodies | B1's own texts of `wf_sink_walk_expr` and `wf_sink_walk_body` | done |
+| 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations gets the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, #6090's for a callee, and the loop in `wf_opt_codegen_rewind` that records references | next |
+| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | |
+| part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | |
+| 3, the operations | The typed operations | most of what differs between the two copies of a walk, and B1's own readers of expressions and statements, about 4,000 lines | gets a plan of its own |
+| 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5839](https://github.com/buster14a/buster/issues/5839), [#5853](https://github.com/buster14a/buster/issues/5853) and [#5996](https://github.com/buster14a/buster/issues/5996) | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
+
+- **Why 4, 5 and 6 are one:** while the first lowering runs, it finds every error first. So no test can show whether
+  B1's own checks work, and they would cost up to 1% for nothing.
+- **Why the names wait:** 4, 5 and 6 don't need them. Until then a function sees later names as it does today (#6172).
 
 `wf_opt_codegen_check` stays for the two rare cases above, and `wf_opt_codegen_rewind` for those and for a function that
 is refused in the last step.
 
-**Every slice** passes `wf_gates` in full with `--opt-verify`. `wf_cc.o` stays identical except in slice 7, which takes
-the 1% gate of [#4961](https://github.com/buster14a/buster/issues/4961).
+**Every slice** passes `wf_gates` in full with `--opt-verify`. `wf_cc.o` stays identical except in the errors for
+incomplete types and in slice 7, which take the 1% gate of [#4961](https://github.com/buster14a/buster/issues/4961).
+
+**Slice 2 also needs this:** names, tags, array sizes, prototypes and completions that come later behave as in clang, in
+ordinary, held-back and recursive functions.
 
 **Slice 6 also needs all of this:**
 
-1. **Names, tags, array sizes, prototypes and completions** that come later behave as in clang, in ordinary, held-back
-   and recursive functions.
-2. **Refusals** in the return type, in a parameter, or before or after an error in the body never hide that error.
-3. **References:** on every corpus, exactly the functions are checked that `buster-wf-cc` lowers.
-4. **Qualifiers:** B1's IR has the right width, `volatile` and memory order for every access.
-5. **Errors:** none of the 144 is lost, and a sanitizer build survives every invalid unit. `buster-wf-opt` crashes today
+1. **Refusals** in the return type, in a parameter, or before or after an error in the body never hide that error.
+2. **References:** on every corpus, exactly the functions are checked that `buster-wf-cc` lowers.
+3. **Qualifiers:** B1's IR has the right width, `volatile` and memory order for every access.
+4. **Errors:** none of the 144 is lost, and a sanitizer build survives every invalid unit. `buster-wf-opt` crashes today
    on a member of an `int` or of a pointer (`p.a`), and on a cast to a struct.
-6. **Valid code** is never refused, in the gates or in SQLite, Lua, musl and the RAD Debugger. The objects equal the
+5. **Valid code** is never refused, in the gates or in SQLite, Lua, musl and the RAD Debugger. The objects equal the
    parent's, except for faults fixed by name. `sqlite3VdbeExec`, `yy_reduce` and `luaV_execute` are optimized as before.
-7. **Hot code** stays within its 24 KiB.
-8. **Inline-only bodies:** #6166's fixtures pass with the decision in the call step. `always_linkage*.c` has two units
+6. **Hot code** stays within its 24 KiB.
+7. **Inline-only bodies:** #6166's fixtures pass with the decision in the call step. `always_linkage*.c` has two units
    whose bodies differ, `inline_late.c` has definitions behind their callers. New ones have a local variable and a
    function pointer that hide such a function.
 
@@ -497,8 +497,8 @@ and cause, and a test fails when any of it changes.
   Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`. B1
   loses both in some places today ([#6229](https://github.com/buster14a/buster/issues/6229)), and reads no volatile
   object that is a whole statement ([#6230](https://github.com/buster14a/buster/issues/6230)).
-- **The typed trace,** with slice 3: both copies log each operation with its token and its kinds. While there are two
-  texts, the differences are listed, and the list only shrinks.
+- **The typed trace,** with the typed operations: both copies log each operation with its token and its kinds. The
+  differences are listed, and the list only shrinks.
 - **Conversions,** in [`wf_sema`](https://github.com/buster14a/buster/pull/6200): every scalar type in every place where
   C converts a value at run time, against frozen answers of clang and gcc. The record's matrix has 43,474 such cells. At
   `9dd989d` `buster-wf-cc` got 436 of them wrong, 124 of those by #6060 and #6181, which are fixed since.
@@ -513,6 +513,6 @@ reference, a lost `volatile`, a kind of state left out of the log.
 
 ## Left open
 
-- The rows marked open in [the cost table](#what-it-costs).
+- What the typed operations cost. Nothing of them is built.
 - `buster-wf-cc` also lets a function see some names that come after it (#6172). It has no log and must not get slower,
   so it needs an answer of its own.
