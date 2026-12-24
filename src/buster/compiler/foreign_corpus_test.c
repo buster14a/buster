@@ -70,6 +70,8 @@ struct ForeignCorpusProgram
     // Its library part, for the shared kind: these sources (of `sources` and `archived`), compiled with -fPIC, make
     // libcorpus.so, which each linker links, and the others a PIE that lld links against it. None leaves the kind out.
     const char* library[BUSTER_FOREIGN_CORPUS_MAX_SOURCES];
+    // The library part's version script, a file beside the sources, or 0 for none.
+    const char* version_script;
     // The kinds left out, a bit per ForeignCorpusKind.
     uint32_t skipped;
 };
@@ -177,7 +179,18 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
     },
     {
         .file = "corpus_scale.c",
-        .text = "#include <math.h>\ndouble corpus_scale(double x) { return pow(x, 1.5) + sin(x) + cbrt(x * 4.0); }\n",
+        // In the library, which alone is compiled as position-independent code that isn't a PIE's, a name at two versions.
+        .text = "#include <math.h>\ndouble corpus_scale(double x) { return pow(x, 1.5) + sin(x) + cbrt(x * 4.0); }\n"
+                "#if defined(__PIC__) && !defined(__PIE__)\n"
+                "int corpus_twice_old(int x) { return x + x + 1; }\n"
+                "int corpus_twice_new(int x) { return x + x; }\n"
+                "__asm__(\".symver corpus_twice_old,corpus_twice@CORPUS_1\\n.symver corpus_twice_new,corpus_twice@@CORPUS_2\\n\");\n"
+                "#endif\n",
+    },
+    {
+        .file = "corpus.versions",
+        .text = "CORPUS_1 { global: corpus_counter; corpus_shared_work; corpus_pick; corpus_name; corpus_twice; local: *; };\n"
+                "CORPUS_2 { global: corpus_scale; corpus_clone; corpus_twice; } CORPUS_1;\n",
     },
     {
         .file = "corpus_unused.c",
@@ -645,19 +658,50 @@ static void foreign_corpus_symbols(const DynamicTestImage* image, ForeignCorpusR
     }
 }
 
-// The version name of .dynsym's entry `index`, through .gnu.version and .gnu.version_r (and .gnu.version_d for an
-// executable's own, which link-foreign doesn't write), or "".
-static const char* foreign_corpus_version(const DynamicTestImage* image, uint64_t index)
+// A version by its index in .gnu.version: its name, and the library that a needed one comes from ("" for one of the
+// output's own).
+typedef struct ForeignCorpusVersion ForeignCorpusVersion;
+struct ForeignCorpusVersion
 {
-    const Elf64_Shdr* versions = dynamic_test_section(image, ".gnu.version");
-    const Elf64_Shdr* needs = dynamic_test_section(image, ".gnu.version_r");
+    const char* name;
+    const char* library;
+};
+
+// An image's versions, from .gnu.version_r and .gnu.version_d, by index (none for the indices without one).
+typedef struct ForeignCorpusVersions ForeignCorpusVersions;
+struct ForeignCorpusVersions
+{
+    const Elf64_Half* indices;
+    uint64_t index_count;
+    ForeignCorpusVersion* versions;
+    uint32_t count;
+};
+
+static void foreign_corpus_set_version(ForeignCorpusVersions* versions, uint32_t index, const char* name, const char* library)
+{
+    if (index > VER_NDX_GLOBAL && index < versions->count)
+    {
+        versions->versions[index] = (ForeignCorpusVersion){ .name = name, .library = library };
+    }
+}
+
+static ForeignCorpusVersions foreign_corpus_versions(const DynamicTestImage* image, Arena* arena)
+{
+    ForeignCorpusVersions result = { .count = 0x8000 };
+    const Elf64_Shdr* indices = dynamic_test_section(image, ".gnu.version");
     const Elf64_Shdr* strings = dynamic_test_section(image, ".dynstr");
-    const Elf64_Half* indices = (const Elf64_Half*)dynamic_test_bytes(image, versions);
-    const uint8_t* need = dynamic_test_bytes(image, needs);
-    const Elf64_Half wanted = indices != 0 && index < versions->sh_size / sizeof(Elf64_Half) ? indices[index] & 0x7fff : 0;
-    const char* result = "";
+    result.indices = (const Elf64_Half*)dynamic_test_bytes(image, indices);
+    result.index_count = result.indices != 0 ? indices->sh_size / sizeof(Elf64_Half) : 0;
+    result.versions = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusVersion, result.count);
+    result.count = result.versions != 0 ? result.count : 0;
+    for (uint32_t v = 0; v < result.count; v += 1)
+    {
+        result.versions[v] = (ForeignCorpusVersion){ .name = "", .library = "" };
+    }
+    const Elf64_Shdr* needs = dynamic_test_section(image, ".gnu.version_r");
+    const uint8_t* need = strings != 0 ? dynamic_test_bytes(image, needs) : 0;
     uint64_t offset = 0;
-    for (uint32_t entry = 0; wanted > VER_NDX_GLOBAL && need != 0 && strings != 0 && entry < needs->sh_info && offset + sizeof(Elf64_Verneed) <= needs->sh_size; entry += 1)
+    for (uint32_t entry = 0; need != 0 && entry < needs->sh_info && offset + sizeof(Elf64_Verneed) <= needs->sh_size; entry += 1)
     {
         Elf64_Verneed file;
         memcpy(&file, need + offset, sizeof(file));
@@ -666,17 +710,46 @@ static const char* foreign_corpus_version(const DynamicTestImage* image, uint64_
         {
             Elf64_Vernaux version;
             memcpy(&version, need + aux, sizeof(version));
-            result = version.vna_other == wanted ? foreign_corpus_string(image, strings, version.vna_name) : result;
+            foreign_corpus_set_version(&result, version.vna_other & 0x7fff, foreign_corpus_string(image, strings, version.vna_name),
+                                       foreign_corpus_string(image, strings, file.vn_file));
             aux += version.vna_next;
         }
         offset += file.vn_next;
     }
+    // An own version's name is its first Verdaux's; the others name the versions that it follows. The base version is
+    // the output itself.
+    const Elf64_Shdr* definitions = dynamic_test_section(image, ".gnu.version_d");
+    const uint8_t* definition = strings != 0 ? dynamic_test_bytes(image, definitions) : 0;
+    offset = 0;
+    for (uint32_t entry = 0; definition != 0 && entry < definitions->sh_info && offset + sizeof(Elf64_Verdef) <= definitions->sh_size; entry += 1)
+    {
+        Elf64_Verdef own;
+        Elf64_Verdaux name = { 0 };
+        memcpy(&own, definition + offset, sizeof(own));
+        const bool inside = own.vd_cnt != 0 && offset + own.vd_aux + sizeof(name) <= definitions->sh_size;
+        if (inside && (own.vd_flags & VER_FLG_BASE) == 0)
+        {
+            memcpy(&name, definition + offset + own.vd_aux, sizeof(name));
+            foreign_corpus_set_version(&result, own.vd_ndx & 0x7fff, foreign_corpus_string(image, strings, name.vda_name), "");
+        }
+        offset += own.vd_next;
+    }
     return result;
 }
 
-// .dynsym's rows: "name@version defined"; mold leaves out a weak undefined name that nothing defines and that has no
-// version, which `weak_undefined` counts apart.
-static void foreign_corpus_dynamic_symbols(const DynamicTestImage* image, ForeignCorpusRows* rows, uint32_t* weak_undefined)
+// The version of .dynsym's entry `index`, and whether it is hidden: one that a reference gets only by naming it.
+static ForeignCorpusVersion foreign_corpus_version(const ForeignCorpusVersions* versions, uint64_t index, bool* hidden)
+{
+    const Elf64_Half value = index < versions->index_count ? versions->indices[index] : 0;
+    const uint32_t version = value & 0x7fff;
+    *hidden = (value & 0x8000) != 0;
+    return version < versions->count ? versions->versions[version] : (ForeignCorpusVersion){ .name = "", .library = "" };
+}
+
+// .dynsym's rows: "name@@version defined" for a default version, "name@version defined" for a hidden one, and "name@version
+// undefined library" for an import, with the library that its version comes from; mold leaves out a weak undefined name that
+// nothing defines and that has no version, which `weak_undefined` counts apart.
+static void foreign_corpus_dynamic_symbols(const DynamicTestImage* image, const ForeignCorpusVersions* versions, ForeignCorpusRows* rows, uint32_t* weak_undefined)
 {
     const Elf64_Shdr* table = dynamic_test_section(image, ".dynsym");
     const Elf64_Shdr* strings = dynamic_test_section(image, ".dynstr");
@@ -685,16 +758,21 @@ static void foreign_corpus_dynamic_symbols(const DynamicTestImage* image, Foreig
     {
         const Elf64_Sym* symbol = &symbols[i];
         const char* name = foreign_corpus_string(image, strings, symbol->st_name);
-        const char* version = foreign_corpus_version(image, i);
+        bool hidden = false;
+        const ForeignCorpusVersion version = foreign_corpus_version(versions, i, &hidden);
         const bool defined = symbol->st_shndx != SHN_UNDEF;
         const bool weak = ELF64_ST_BIND(symbol->st_info) == STB_WEAK;
-        if (!defined && weak && version[0] == 0)
+        if (!defined && weak && version.name[0] == 0)
         {
             *weak_undefined += 1;
         }
+        else if (defined)
+        {
+            foreign_corpus_row(rows, "%s%s%s defined %s", name, hidden ? "@" : "@@", version.name, version.library);
+        }
         else
         {
-            foreign_corpus_row(rows, "%s@%s %s", name, version, defined ? "defined" : "undefined");
+            foreign_corpus_row(rows, "%s@%s undefined %s", name, version.name, version.library);
         }
     }
 }
@@ -1040,6 +1118,13 @@ static bool foreign_corpus_link(ForeignCorpus* corpus, const ForeignCorpusProgra
     {
         foreign_corpus_append(arguments, &count, kind_options[kind][i]);
     }
+    char version_script[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    if (kind == FOREIGN_CORPUS_SHARED && program->version_script != 0)
+    {
+        snprintf(version_script, sizeof(version_script), "%s/%s", corpus->directory, program->version_script);
+        foreign_corpus_append(arguments, &count, "--version-script");
+        foreign_corpus_append(arguments, &count, version_script);
+    }
     foreign_corpus_append(arguments, &count, "-o");
     foreign_corpus_append(arguments, &count, output);
     if (kind == FOREIGN_CORPUS_PIE)
@@ -1290,6 +1375,7 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_KEPT_LOCAL,
     FOREIGN_CORPUS_REASON_EXTRA_MEMBER,
     FOREIGN_CORPUS_REASON_LOCAL_REFERENCE,
+    FOREIGN_CORPUS_REASON_VERSION_NAME,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1305,7 +1391,7 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_RELATIVE] = "a few GOT slots that lld and link-foreign relax keep relative relocations",
     [FOREIGN_CORPUS_REASON_CANONICAL_IFUNC] = "an IFUNC whose address is taken is written as a function of no size at its stub, where link-foreign keeps the IFUNC at its resolver",
     [FOREIGN_CORPUS_REASON_LINK_WARNING] = "the symbols of libc.a's .gnu.warning sections, which GNU ld reads for link-time warnings and link-foreign leaves out with them, are kept",
-    [FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY] = "in a static executable and a static PIE, a symbol of hidden visibility, written local, is written with default visibility",
+    [FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY] = "a symbol that hidden visibility or a version script makes local is written with default visibility, where link-foreign writes a hidden one",
     [FOREIGN_CORPUS_REASON_IFUNC_FUNCTION] = "in a static executable, an IFUNC is written as a function at its stub",
     [FOREIGN_CORPUS_REASON_UNREFERENCED_BOUNDS] = "the __start_ and __stop_ names of every section named as a C identifier are defined, local, though nothing refers to them",
     [FOREIGN_CORPUS_REASON_LOCAL_BINDING] = "mold localizes non-exported executable symbols in its regular symbol table",
@@ -1317,6 +1403,7 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_KEPT_LOCAL] = "a definition of a member mold extracts for a vague-linkage name another loaded member also defines, where GNU ld, lld and link-foreign leave the member unextracted",
     [FOREIGN_CORPUS_REASON_EXTRA_MEMBER] = "a definition of a member link-foreign extracts for a vague-linkage name another loaded member also defines, where GNU ld and lld leave the member unextracted",
     [FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] = "a reference to a vague-linkage definition is bound locally, where the reference linker keeps it symbolic",
+    [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
 typedef enum ForeignCorpusCategory
@@ -1333,6 +1420,10 @@ struct ForeignCorpusContext
     const char* linker;
     bool mold;
     bool lld;
+    // Whether the rows that one side has alone aren't printed, as where a fault was planted.
+    bool quiet;
+    // Our image's versions.
+    const ForeignCorpusVersions* versions;
     // The names our image defines at a COPY relocation's address, a copy and its aliases.
     ForeignCorpusRows copied;
     uint32_t documented[FOREIGN_CORPUS_REASONS];
@@ -1434,6 +1525,18 @@ static bool foreign_corpus_has_local_ifunc(const char* row, bool ours, const For
     return result;
 }
 
+// Whether one of an output's own versions has the name of `length` bytes.
+static bool foreign_corpus_defines_version(const ForeignCorpusVersions* versions, const char* name, uint64_t length)
+{
+    bool result = false;
+    for (uint32_t v = 0; versions != 0 && !result && v < versions->count; v += 1)
+    {
+        const ForeignCorpusVersion* version = &versions->versions[v];
+        result = version->name[0] != 0 && version->library[0] == 0 && strlen(version->name) == length && strncmp(version->name, name, length) == 0;
+    }
+    return result;
+}
+
 // The reason a row that one side has alone (ours, or the reference's) is the reference linker's documented choice.
 static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* context, ForeignCorpusCategory category, bool ours, const char* row,
                                                  const ForeignCorpusRows* other, const uint32_t* other_unmatched, uint32_t other_count)
@@ -1445,7 +1548,19 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
     snprintf(name, sizeof(name), "%.*s", (int)length, row);
     char fields[6][BUSTER_FOREIGN_CORPUS_ROW_BYTES] = { 0 };
     const bool parsed = category == FOREIGN_CORPUS_SYMBOLS && foreign_corpus_fields(row, fields);
-    if (category == FOREIGN_CORPUS_SYMBOLS && context->lld)
+    const bool versioned = ours && (category == FOREIGN_CORPUS_SYMBOLS || category == FOREIGN_CORPUS_VERSIONS);
+    const char* version = versioned && category == FOREIGN_CORPUS_VERSIONS ? strstr(name, "@@") : 0;
+    const uint64_t base = version != 0 ? (uint64_t)(version - name) : strlen(name);
+    if (versioned && (version != 0 ? strlen(version + 2) == base && strncmp(name, version + 2, base) == 0 : parsed && strcmp(fields[5], "absolute") == 0) &&
+        foreign_corpus_defines_version(context->versions, name, base))
+    {
+        result = FOREIGN_CORPUS_REASON_VERSION_NAME;
+    }
+    else if (parsed && strcmp(fields[1], "0") == 0 && foreign_corpus_paired(row, other, other_unmatched, other_count, 3, ours ? "2" : "0", ours ? "0" : "2"))
+    {
+        result = FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY;
+    }
+    else if (category == FOREIGN_CORPUS_SYMBOLS && context->lld)
     {
         bool canonical = false;
         for (uint32_t i = 0; i < other_count; i += 1)
@@ -1499,11 +1614,6 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
              foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1"))
     {
         result = FOREIGN_CORPUS_REASON_DATA_START_BINDING;
-    }
-    else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && parsed && strcmp(fields[1], "0") == 0 &&
-             foreign_corpus_paired(row, other, other_unmatched, other_count, 3, ours ? "2" : "0", ours ? "0" : "2"))
-    {
-        result = FOREIGN_CORPUS_REASON_LOCAL_VISIBILITY;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && parsed &&
              foreign_corpus_paired(row, other, other_unmatched, other_count, 2, ours ? "10" : "2", ours ? "2" : "10"))
@@ -1600,7 +1710,7 @@ static bool foreign_corpus_same_rows(ForeignCorpusRows* ours, ForeignCorpusRows*
                                                                      our_side ? theirs_count : ours_count);
             context->documented[reason] += reason != FOREIGN_CORPUS_REASON_NONE ? 1 : 0;
             same = same && reason != FOREIGN_CORPUS_REASON_NONE;
-            if (reason == FOREIGN_CORPUS_REASON_NONE && printed < 12)
+            if (reason == FOREIGN_CORPUS_REASON_NONE && printed < 12 && !context->quiet)
             {
                 printf("    %s only in %s's: %s\n", what[category], our_side ? "link-foreign" : context->linker, row);
                 printed += 1;
@@ -1632,6 +1742,7 @@ static void foreign_corpus_copied(const DynamicTestImage* image, ForeignCorpusRo
 }
 
 static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage* ours_image, String8 file, bool linked, const char* linker, const char* detail);
+static void foreign_corpus_planted_versions(ForeignCorpus* corpus, String8 file, const char* detail);
 
 // An output as dynamic_test_image reads one, but a static executable (ET_EXEC) too, which it doesn't take.
 static DynamicTestImage foreign_corpus_image(String8 file)
@@ -1805,6 +1916,10 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
     }
     // The files.
     const DynamicTestImage ours = foreign_corpus_image(files[0]);
+    if (linked[0] && shared && program->version_script != 0)
+    {
+        foreign_corpus_planted_versions(corpus, files[0], what);
+    }
     for (uint32_t l = 1; linked[0] && l <= corpus->linker_count; l += 1)
     {
         foreign_corpus_compare(corpus, &ours, files[l], linked[l], linkers[l], what);
@@ -1848,6 +1963,82 @@ static void foreign_corpus_program(ForeignCorpus* corpus, const ForeignCorpusPro
     arena_pop_to(arena, saved);
 }
 
+// Whether two images have the same dynamic symbols at the same versions, but for the documented rows.
+static bool foreign_corpus_same_versions(const DynamicTestImage* ours, const DynamicTestImage* theirs, ForeignCorpusContext* context, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignCorpusRows our_rows = foreign_corpus_rows(arena);
+    ForeignCorpusRows their_rows = foreign_corpus_rows(arena);
+    const ForeignCorpusVersions our_versions = foreign_corpus_versions(ours, arena);
+    const ForeignCorpusVersions their_versions = foreign_corpus_versions(theirs, arena);
+    uint32_t our_weak = 0;
+    uint32_t their_weak = 0;
+    foreign_corpus_dynamic_symbols(ours, &our_versions, &our_rows, &our_weak);
+    foreign_corpus_dynamic_symbols(theirs, &their_versions, &their_rows, &their_weak);
+    context->documented[FOREIGN_CORPUS_REASON_WEAK_UNDEFINED] += our_weak > their_weak ? our_weak - their_weak : their_weak - our_weak;
+    const bool result = foreign_corpus_same_rows(&our_rows, &their_rows, FOREIGN_CORPUS_VERSIONS, context, arena);
+    arena_pop_to(arena, mark);
+    return result;
+}
+
+// Faults in the versions, planted one at a time into a copy of a library of ours that has versions of its own: the
+// comparison with the original has to see each. The first must leave the copy as it is and be seen as equal.
+static void foreign_corpus_planted_versions(ForeignCorpus* corpus, String8 file, const char* detail)
+{
+    static const char* const faults[] = { "no change", "two exports with each other's versions", "a default version made hidden", "an import from another library" };
+    Arena* arena = corpus->arena;
+    const DynamicTestImage ours = foreign_corpus_image(file);
+    for (uint32_t fault = 0; fault < BUSTER_ARRAY_LENGTH(faults); fault += 1)
+    {
+        const uint64_t mark = arena->length;
+        char* copy = arena_push(arena, file.length, 64);
+        memcpy(copy, file.pointer, copy != 0 ? file.length : 0);
+        const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? file.length : 0 });
+        const ForeignCorpusVersions versions = foreign_corpus_versions(&changed, arena);
+        Elf64_Half* indices = (Elf64_Half*)(uintptr_t)versions.indices;
+        // The first two exports of versions of the output's own that differ.
+        uint64_t exports[2] = { 0 };
+        uint32_t found = 0;
+        for (uint64_t i = 1; found < 2 && i < versions.index_count; i += 1)
+        {
+            bool hidden = false;
+            const ForeignCorpusVersion version = foreign_corpus_version(&versions, i, &hidden);
+            if (version.name[0] != 0 && version.library[0] == 0 && !hidden && (found == 0 || indices[i] != indices[exports[0]]))
+            {
+                exports[found] = i;
+                found += 1;
+            }
+        }
+        const Elf64_Shdr* needs = dynamic_test_section(&changed, ".gnu.version_r");
+        const bool two_libraries = needs != 0 && needs->sh_info >= 2;
+        const bool ready = found == 2 && two_libraries;
+        if (ready && fault == 1)
+        {
+            const Elf64_Half first = indices[exports[0]];
+            indices[exports[0]] = indices[exports[1]];
+            indices[exports[1]] = first;
+        }
+        else if (ready && fault == 2)
+        {
+            indices[exports[0]] |= 0x8000;
+        }
+        else if (ready && fault == 3)
+        {
+            Elf64_Verneed* first = (Elf64_Verneed*)(uintptr_t)dynamic_test_bytes(&changed, needs);
+            Elf64_Verneed* second = (Elf64_Verneed*)((char*)first + first->vn_next);
+            const Elf64_Word name = first->vn_file;
+            first->vn_file = second->vn_file;
+            second->vn_file = name;
+        }
+        ForeignCorpusContext context = { .linker = "the changed copy", .quiet = true };
+        const bool same = foreign_corpus_same_versions(&ours, &changed, &context, arena);
+        char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
+        snprintf(what, sizeof(what), "%s, planted: %s", detail, faults[fault]);
+        foreign_test_expect(&corpus->tally, ready && same == (fault == 0), "the comparison of versions sees a planted fault", what);
+        arena_pop_to(arena, mark);
+    }
+}
+
 // The comparison of link-foreign's file with one reference linker's (see the top of the file).
 static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage* ours_image, String8 file, bool linked, const char* linker, const char* detail)
 {
@@ -1867,6 +2058,8 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
     if (linked && ours_image->valid && theirs.valid)
     {
         foreign_corpus_copied(ours_image, &context.copied);
+        const ForeignCorpusVersions our_versions = foreign_corpus_versions(ours_image, arena);
+        context.versions = &our_versions;
         ForeignCorpusRows our_rows = foreign_corpus_rows(arena);
         ForeignCorpusRows their_rows = foreign_corpus_rows(arena);
         printf("  %s:\n", what);
@@ -1879,15 +2072,7 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
         foreign_corpus_dynamic(ours_image, &our_rows);
         foreign_corpus_dynamic(&theirs, &their_rows);
         foreign_test_expect(&corpus->tally, foreign_corpus_same_rows(&our_rows, &their_rows, FOREIGN_CORPUS_DYNAMIC, &context, arena), "the same dynamic section", what);
-        our_rows.count = 0;
-        their_rows.count = 0;
-        uint32_t our_weak = 0;
-        uint32_t their_weak = 0;
-        foreign_corpus_dynamic_symbols(ours_image, &our_rows, &our_weak);
-        foreign_corpus_dynamic_symbols(&theirs, &their_rows, &their_weak);
-        context.documented[FOREIGN_CORPUS_REASON_WEAK_UNDEFINED] += our_weak > their_weak ? our_weak - their_weak : their_weak - our_weak;
-        foreign_test_expect(&corpus->tally, foreign_corpus_same_rows(&our_rows, &their_rows, FOREIGN_CORPUS_VERSIONS, &context, arena),
-                            "the same dynamic symbols at the same versions", what);
+        foreign_test_expect(&corpus->tally, foreign_corpus_same_versions(ours_image, &theirs, &context, arena), "the same dynamic symbols at the same versions", what);
         our_rows.count = 0;
         their_rows.count = 0;
         const ForeignCorpusResolvers our_resolvers = foreign_corpus_resolvers(ours_image, arena);
@@ -1902,13 +2087,16 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
         ForeignCorpusRows* sides[2] = { &our_rows, &their_rows };
         for (uint32_t side = 0; side < 2; side += 1)
         {
+            const ForeignCorpusVersions versions = foreign_corpus_versions(images[side], arena);
             uint32_t kept = 0;
             for (uint32_t i = 0; i < sides[side]->count; i += 1)
             {
                 Elf64_Sym symbol = { 0 };
                 const bool slot = strncmp(sides[side]->rows[i], "slot ", 5) == 0;
                 const uint32_t index = slot ? foreign_dynamic_test_symbol(images[side], sides[side]->rows[i] + 5, &symbol) : 0;
-                const bool weak = index != 0 && symbol.st_shndx == SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) == STB_WEAK && foreign_corpus_version(images[side], index)[0] == 0;
+                bool hidden = false;
+                const bool weak = index != 0 && symbol.st_shndx == SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) == STB_WEAK &&
+                                  foreign_corpus_version(&versions, index, &hidden).name[0] == 0;
                 if (!weak)
                 {
                     memcpy(sides[side]->rows[kept], sides[side]->rows[i], BUSTER_FOREIGN_CORPUS_ROW_BYTES);
@@ -2083,6 +2271,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
                 { .arguments = { "first", "second" } },
             },
             .library = { "corpus_counter.c", "corpus_names.c", "corpus_scale.c", "corpus_unused.c" },
+            .version_script = "corpus.versions",
         };
         programs[count++] = (ForeignCorpusProgram){
             .name = "cxx-fixture",
