@@ -17,32 +17,32 @@ refusal	base	247	#6265	a _Complex type
 refusal	base	196	#6265	a binary128 value
 refusal	base	53	#6352	an aggregate result aligned to more than 16 bytes
 refusal	base	2	#6352	arguments that trade general and vector registers
-refusal	base	88	#6098	a local aligned above 16 bytes in a variadic function is not supported
-refusal	base	20	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
+refusal	base	61	#6098	a local aligned above 16 bytes in a variadic function is not supported
+refusal	base	14	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
 refusal	v3	91	#6265	a complex value
 refusal	v3	63	#6265	a _Complex type
 refusal	v3	48	#6265	a binary128 value
-refusal	v3	62	#6352	an aggregate result aligned to more than 16 bytes
+refusal	v3	63	#6352	an aggregate result aligned to more than 16 bytes
 refusal	v3	3	#6352	arguments that trade general and vector registers
 refusal	v3	1	#6352	a parameter is read after other code
-refusal	v3	134	#6098	a local aligned above 16 bytes in a variadic function is not supported
-refusal	v3	40	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
+refusal	v3	83	#6098	a local aligned above 16 bytes in a variadic function is not supported
+refusal	v3	31	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
 refusal	v4	78	#6265	a complex value
 refusal	v4	51	#6265	a _Complex type
 refusal	v4	50	#6265	a binary128 value
 refusal	v4	76	#6352	an aggregate result aligned to more than 16 bytes
 refusal	v4	2	#6352	arguments that trade general and vector registers
-refusal	v4	156	#6098	a local aligned above 16 bytes in a variadic function is not supported
-refusal	v4	48	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
+refusal	v4	96	#6098	a local aligned above 16 bytes in a variadic function is not supported
+refusal	v4	31	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
 
 // Cases.
 base	46	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
-base	145	clang>gcc,gcc>clang,cc>clang,opt>clang	wide-result
+base	145	clang>gcc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	264	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	279	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	419	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	468	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	double1-result
-base	497	clang>gcc,gcc>clang,cc>clang,opt>clang	wide-result
+base	497	clang>gcc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	613	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	670	clang>gcc,clang>cc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	674	clang>gcc,clang>cc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
@@ -53,7 +53,7 @@ base	744	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	double1-result
 base	820	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	double1-result
 base	826	clang>gcc,clang>cc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	940	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
-base	1028	clang>gcc,gcc>clang,cc>clang,opt>clang	wide-result
+base	1028	clang>gcc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	1071	clang>gcc,clang>cc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	1077	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	1087	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
@@ -62,27 +62,27 @@ base	1233	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
 base	1260	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	double1-result
 base	1262	clang>gcc,clang>cc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	1280	clang>gcc,clang>cc,clang>opt,gcc>clang,opt>clang	wide-result
-base	1335	clang>gcc,gcc>clang,cc>clang,opt>clang	wide-result
+base	1335	clang>gcc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	1354	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	unnamed-bits
-base	1363	clang>gcc,gcc>clang,cc>clang,opt>clang	wide-result
+base	1363	clang>gcc,clang>opt,gcc>clang,cc>clang,opt>clang	wide-result
 base	1399	clang>gcc,gcc>clang,gcc>cc,gcc>opt	unnamed-bits
 base	1439	clang>gcc,gcc>clang,gcc>cc,gcc>opt,cc>gcc,opt>gcc	double1-result
 base	1479	clang>gcc,gcc>gcc,cc>gcc,opt>gcc	unnamed-bits
 v3	41	clang>gcc,gcc>clang,gcc>opt0,gcc>opt,opt0>gcc,opt>gcc	double1-result
-v3	150	clang>gcc,gcc>clang,gcc>gcc,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
+v3	150	clang>gcc,gcc>clang,gcc>gcc,gcc>opt,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
 v3	357	clang>gcc,gcc>clang,gcc>opt0,gcc>opt,opt0>gcc,opt>gcc	double1-result
 v3	358	clang>gcc,gcc>clang,opt0>clang,opt>clang	named-wide
 v3	387	clang>gcc,gcc>clang,gcc>opt0,gcc>opt,opt0>gcc,opt>gcc	unnamed-bits
-v3	411	clang>gcc,gcc>clang,opt0>clang,opt>clang,->gcc	named-wide
-v3	412	clang>gcc,gcc>clang,opt0>clang,opt>clang	named-wide
+v3	411	clang>gcc,clang>opt,gcc>clang,opt0>clang,opt>clang,->gcc	named-wide
+v3	412	clang>gcc,clang>opt,gcc>clang,opt0>clang,opt>clang	named-wide
 v3	415	clang>gcc,clang>opt0,clang>opt,gcc>clang,opt0>clang,opt>clang	wide-union
 v3	598	clang>gcc,gcc>clang,gcc>opt0,gcc>opt,opt0>gcc,opt>gcc	unnamed-bits
-v4	2	clang>gcc,gcc>clang,opt0>clang,opt>clang	named-wide
+v4	2	clang>gcc,clang>opt,gcc>clang,opt0>clang,opt>clang	named-wide
 v4	50	clang>gcc,gcc>clang,gcc>opt0,gcc>opt,opt0>gcc,opt>gcc	unnamed-bits
 v4	53	gcc>clang,gcc>gcc,gcc>opt0,gcc>opt,gcc>-	unnamed-wide-union
-v4	76	clang>gcc,gcc>clang,gcc>gcc,opt0>gcc,opt>gcc	unnamed-wide-union
-v4	113	clang>gcc,gcc>clang,gcc>gcc,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
-v4	219	clang>gcc,gcc>clang,gcc>gcc,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
-v4	346	clang>gcc,gcc>clang,gcc>gcc,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
+v4	76	clang>gcc,gcc>clang,gcc>gcc,gcc>opt,opt0>gcc,opt>gcc	unnamed-wide-union
+v4	113	clang>gcc,gcc>clang,gcc>gcc,gcc>opt,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
+v4	219	clang>gcc,gcc>clang,gcc>gcc,gcc>opt,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
+v4	346	clang>gcc,gcc>clang,gcc>gcc,gcc>opt,opt0>gcc,opt>gcc,->gcc	unnamed-wide-union
 v4	403	clang>gcc,clang>opt0,clang>opt,gcc>clang,opt0>clang,opt>clang	wide-union
 v4	539	clang>gcc,clang>opt0,clang>opt,gcc>clang,opt0>clang,opt>clang	wide-union
