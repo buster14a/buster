@@ -22,7 +22,8 @@
 // - A row has two holds at least, since the machine's state lasts for a hold.
 //
 // A row is within 1% if the upper end of its 95% interval is, and over it if the lower end isn't. Any other row is open and is
-// timed again, twice at most. The interval is the median's by order statistics, over the rounds of all its holds.
+// timed again, up to eight holds in all. The interval is a trimmed mean's, over the rounds of all its holds: with two equal
+// builds the holds of a row were no further apart than the rounds inside one explain.
 //
 // A cell of samples counts only if it is whole: its receipt names the comparison, what was linked (raw/inputs) and the rounds,
 // and every one of them has to be there once. Otherwise it is timed again. What was linked is the objects, the link lines and
@@ -46,7 +47,7 @@
 #define BUSTER_LINKER_LEAST 10u
 #define BUSTER_LINKER_FRESH 10
 #define BUSTER_LINKER_HOLDS 2u
-#define BUSTER_LINKER_TRIES 4u
+#define BUSTER_LINKER_TRIES 8u
 #define BUSTER_LINKER_SAMPLES (BUSTER_LINKER_TRIES * BUSTER_LINKER_ROUNDS)
 #define BUSTER_LINKER_CELL_NS UINT64_C(40000000000)
 #define BUSTER_LINKER_HOLD_NS UINT64_C(100000000000)
@@ -473,24 +474,42 @@ static const char* linker_receipt(const LinkerSettings* settings, LinkerCell cel
 typedef struct LinkerInterval LinkerInterval;
 struct LinkerInterval
 {
-    double median;
+    double middle;
     double lower;
     double upper;
 };
 
-// The median of `values`, which it sorts, and the 95% interval that order statistics give it.
+// The middle of `values`, the logarithms of ratios or times, which it sorts: the mean without the lowest and the highest fifth, and
+// its 95% interval from their winsorized variance (Tukey and McLaughlin). A disturbed round changes it as little as the median,
+// and on the default lanes a quarter fewer rounds are as exact (#6322).
 static LinkerInterval linker_interval(double* values, uint32_t count)
 {
     LinkerInterval interval = { 0 };
-    if (count != 0u)
+    if (count > 1u)
     {
         qsort(values, count, sizeof(double), wfb_cmp_double);
-        const double middle = 0.5 * (double)(count - 1u);
-        const double reach = 0.98 * sqrt((double)count);
-        const uint32_t low = middle > reach ? (uint32_t)(middle - reach) : 0u;
-        interval.median = 0.5 * (values[(count - 1u) / 2u] + values[count / 2u]);
-        interval.lower = values[low];
-        interval.upper = values[count - 1u - low];
+        const uint32_t cut = count / 5u;
+        const uint32_t left = count - 2u * cut;
+        const double lowest = values[cut];
+        const double highest = values[count - 1u - cut];
+        double sum = 0.0;
+        for (uint32_t i = cut; i < cut + left; i += 1u)
+        {
+            sum += values[i];
+        }
+        // As if each value that was cut were the nearest one that is left.
+        const double mean = (sum + (double)cut * (lowest + highest)) / (double)count;
+        double squares = (double)cut * ((lowest - mean) * (lowest - mean) + (highest - mean) * (highest - mean));
+        for (uint32_t i = cut; i < cut + left; i += 1u)
+        {
+            squares += (values[i] - mean) * (values[i] - mean);
+        }
+        // Student's t for left - 1 degrees of freedom, within 0.5% from five on.
+        const double freedom = (double)(left - 1u);
+        const double reach = (1.96 + 2.4 / freedom + 3.0 / (freedom * freedom)) * sqrt(squares / (double)(count - 1u)) * sqrt((double)count) / (double)left;
+        interval.middle = exp(sum / (double)left);
+        interval.lower = exp(sum / (double)left - reach);
+        interval.upper = exp(sum / (double)left + reach);
     }
     return interval;
 }
@@ -565,24 +584,27 @@ static bool linker_read(LinkerRow* row, const char* directory, const LinkerSetti
     return whole;
 }
 
-// The time of an arm's four places in a round, their geometric mean.
-static double linker_round_ns(const LinkerRow* row, uint32_t arm, uint32_t round)
+// The logarithm of the time of an arm's four places in a round, their geometric mean.
+static double linker_round_log(const LinkerRow* row, uint32_t arm, uint32_t round)
 {
     double sum = 0.0;
     for (uint32_t place = 0u; place < BUSTER_LINKER_PLACES; place += 1u)
     {
         sum += log(row->times[arm * BUSTER_LINKER_PLACES + place][round]);
     }
-    return exp(sum / BUSTER_LINKER_PLACES);
+    return sum / BUSTER_LINKER_PLACES;
 }
 
-// An arm's ratio to main in the rounds from `first` to before `end`, or its own time in milliseconds for `over` false.
+// An arm's ratio to main in the rounds from `first` to before `end`, or its own time in milliseconds for `over` false. Main runs
+// twice in each round: the head is compared with both, and main again with the first.
 static LinkerInterval linker_rounds(const LinkerRow* row, uint32_t arm, bool over, uint32_t first, uint32_t end)
 {
     static double values[BUSTER_LINKER_SAMPLES];
     for (uint32_t round = first; round < end; round += 1u)
     {
-        values[round - first] = linker_round_ns(row, arm, round) / (over ? linker_round_ns(row, 0u, round) : 1e6);
+        const double main = linker_round_log(row, 0u, round);
+        const double both = 0.5 * (main + linker_round_log(row, 2u, round));
+        values[round - first] = linker_round_log(row, arm, round) - (!over ? log(1e6) : arm == 1u ? both : main);
     }
     return linker_interval(values, end - first);
 }
@@ -1603,7 +1625,7 @@ static int linker_send(const char* directory, const char* owner, const char* tit
 
 static void linker_print_interval(LinkerInterval interval)
 {
-    printf(" %.3f [%.3f, %.3f] |", interval.median, interval.lower, interval.upper);
+    printf(" %.3f [%.3f, %.3f] |", interval.middle, interval.lower, interval.upper);
 }
 
 // The rows of a mode, and how many are over the limit or open.
@@ -1622,7 +1644,7 @@ static void linker_print_mode(const char* results, const LinkerSettings* setting
             const LinkerInterval head = linker_ratio(row, 1u);
             const LinkerInterval again = linker_ratio(row, 2u);
             const LinkerVerdict verdict = linker_verdict(row);
-            printf("| %s | %.3f | %.3f |", linker_inputs[i].title, linker_rounds(row, 0u, false, 0u, row->rounds).median, linker_rounds(row, 1u, false, 0u, row->rounds).median);
+            printf("| %s | %.3f | %.3f |", linker_inputs[i].title, linker_rounds(row, 0u, false, 0u, row->rounds).middle, linker_rounds(row, 1u, false, 0u, row->rounds).middle);
             linker_print_interval(head);
             linker_print_interval(again);
             for (uint32_t hold = 0u; hold < BUSTER_LINKER_TRIES; hold += 1u)
@@ -1630,7 +1652,7 @@ static void linker_print_mode(const char* results, const LinkerSettings* setting
                 const uint32_t first = hold != 0u ? row->ends[hold - 1u] : 0u;
                 if (row->ends[hold] > first)
                 {
-                    printf(" %.3f", linker_rounds(row, 1u, true, first, row->ends[hold]).median);
+                    printf(" %.3f", linker_rounds(row, 1u, true, first, row->ends[hold]).middle);
                 }
             }
             // Other bytes are a change of what buster-ld writes. A program that then runs differently is a wrong one.
@@ -1638,8 +1660,8 @@ static void linker_print_mode(const char* results, const LinkerSettings* setting
             printf(" | %u | %s%s |\n", row->rounds, linker_output_texts[row->outputs], verdicts[verdict]);
             *over += verdict == LINKER_OVER || wrong ? 1u : 0u;
             *open += verdict == LINKER_OPEN && !wrong ? 1u : 0u;
-            sums[0] += log(head.median);
-            sums[1] += log(again.median);
+            sums[0] += log(head.middle);
+            sums[1] += log(again.middle);
             count += 1u;
             free(row);
         }
@@ -1671,8 +1693,9 @@ static bool linker_print_edits(const char* results, const LinkerSettings* settin
             const bool timed = r->times[0][sample] > 0.0;
             for (uint32_t arm = 0u; timed && arm < BUSTER_LINKER_ARMS; arm += 1u)
             {
-                times[arm][count] = r->times[arm][sample];
-                ratios[arm][count] = r->times[arm][sample] / r->times[0][sample];
+                const double main = log(r->times[0][sample]);
+                times[arm][count] = log(r->times[arm][sample]);
+                ratios[arm][count] = times[arm][count] - (arm == 1u ? 0.5 * (main + log(r->times[2][sample])) : main);
             }
             count += timed ? 1u : 0u;
         }
@@ -1683,7 +1706,7 @@ static bool linker_print_edits(const char* results, const LinkerSettings* settin
             const bool same_path = r->patched[0] == r->patched[1];
             // Few daemons stand for each arm, so a loss has to be more than what main has against itself.
             const bool slower = head.lower > BUSTER_LINKER_LIMIT && head.lower > again.upper;
-            printf("| %s | %s | %.3f | %.3f |", edit->title, linker_edited[input], linker_interval(times[0], count).median, linker_interval(times[1], count).median);
+            printf("| %s | %s | %.3f | %.3f |", edit->title, linker_edited[input], linker_interval(times[0], count).middle, linker_interval(times[1], count).middle);
             linker_print_interval(head);
             linker_print_interval(again);
             printf(" patched in %u and %u of %u holds%s%s%s |\n", r->patched[0], r->patched[1], r->holds, same_path ? "" : ", **another path**", slower ? ", **slower**" : "",
@@ -1715,7 +1738,7 @@ static int linker_print(const char* results, const LinkerSettings* settings)
         uint32_t open = 0u;
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         printf("`buster-ld`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --linker`, `%s`). A round has both builds at four places of their code, and main's a second time. Its ratio is that "
-               "of the geometric means. Each cell is the median of the rounds with its 95%% interval.\n\n",
+               "of the geometric means, and the head's is to both of main's. Each cell is the mean of the rounds without their lowest and highest fifth, with its 95%% interval.\n\n",
                settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name", settings->identity);
         linker_print_mode(results, settings, 0u, &over, &open);
         linker_print_mode(results, settings, 1u, &over, &open);
@@ -1863,12 +1886,13 @@ static bool linker_test_sets(const char* work, const LinkerSettings* settings, s
         LinkerRow* row = linker_row(work, settings, 0u, 0u);
         const LinkerInterval head = linker_ratio(row, 1u);
         const LinkerInterval again = linker_ratio(row, 2u);
-        const bool near = fabs(head.median - 1.0 - (double)cases[i].test.head / 1070.0) < 0.004 && fabs(again.median - 1.0 - (double)cases[i].test.again / 1070.0) < 0.004;
+        const double expected = ((double)cases[i].test.head - 0.5 * (double)cases[i].test.again) / 1070.0;
+        const bool near = fabs(head.middle - 1.0 - expected) < 0.004 && fabs(again.middle - 1.0 - (double)cases[i].test.again / 1070.0) < 0.004;
         // One hold alone doesn't complete a row.
         ok = ok && row->rounds == (cases[i].whole ? cases[i].test.rounds : 0u) && !row->complete && (!cases[i].whole || (near && linker_verdict(row) == cases[i].verdict));
         if (!ok)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: --linker, %s: %u rounds, %.4f [%.4f, %.4f], main again %.4f\n", cases[i].what, row->rounds, head.median, head.lower, head.upper, again.median);
+            fprintf(stderr, "wf_bench --self-test FAIL: --linker, %s: %u rounds, %.4f [%.4f, %.4f], main again %.4f\n", cases[i].what, row->rounds, head.middle, head.lower, head.upper, again.middle);
         }
         free(row);
     }
@@ -1916,6 +1940,12 @@ static int wfb_self_test_linker(void)
     ordered = ordered && linker_test_next(work, &settings, "hello_pie-default-2") && linker_test_samples(work, &settings, (LinkerCell){ .attempt = 2u }, open);
     ordered = ordered && linker_test_next(work, &settings, "hello_pie-default-3") && linker_test_samples(work, &settings, (LinkerCell){ .attempt = 3u }, (LinkerTest){ .rounds = 1900u });
     ordered = ordered && linker_test_next(work, &settings, "");
+    // A row that nothing decides ends after the last hold.
+    for (uint32_t attempt = 3u; ordered && attempt < BUSTER_LINKER_TRIES; attempt += 1u)
+    {
+        ordered = linker_test_samples(work, &settings, (LinkerCell){ .attempt = attempt }, open) &&
+                  linker_test_next(work, &settings, attempt + 1u < BUSTER_LINKER_TRIES ? wfb_text("hello_pie-default-%u", attempt + 1u) : "");
+    }
     // What is linked: another object or another word of a link line is another identity.
     settings.only = "hello_pie";
     bool bound = ordered && wfs_shell("cd '%s' && mkdir hello && echo 'aa  ./hello.o' > hello/complete && printf -- '-o\\n@OUT@\\nhello/hello.o\\n' > hello_pie.line", work) == 0;
@@ -1948,14 +1978,19 @@ static int wfb_self_test_linker(void)
     CPU_SET(first, &some);
     pinned = pinned && linker_pin(&some) && (sysconf(_SC_NPROCESSORS_ONLN) == 1 || !linker_cpus(&some)) && linker_pin(&before);
     wfb_restore_stderr(saved);
-    // An interval by order statistics: of 0 to 99 the 40th and the 61st value.
-    double values[100];
-    for (uint32_t i = 0u; i < 100u; i += 1u)
+    // The interval, against numpy's numbers: of 0 to 99 thousandths, and of small values of which every eighth is 0.5 too long.
+    static const LinkerInterval known[2] = { { 1.050745592, 1.042681442, 1.058872111 }, { 1.001143320, 1.000969515, 1.001317155 } };
+    bool exact = true;
+    for (uint32_t set = 0u; set < 2u; set += 1u)
     {
-        values[i] = (double)((i * 37u) % 100u);
+        double values[100];
+        for (uint32_t i = 0u; i < 100u; i += 1u)
+        {
+            values[i] = set == 0u ? 0.001 * (double)((i * 37u) % 100u) : 0.002 * (double)((i * 37u) % 50u) / 50.0 + (i % 8u == 0u ? 0.5 : 0.0);
+        }
+        const LinkerInterval interval = linker_interval(values, 100u);
+        exact = exact && fabs(interval.middle - known[set].middle) < 1e-8 && fabs(interval.lower - known[set].lower) < 1e-8 && fabs(interval.upper - known[set].upper) < 1e-8;
     }
-    const LinkerInterval interval = linker_interval(values, 100u);
-    const bool exact = interval.median == 49.5 && interval.lower == 39.0 && interval.upper == 60.0;
     if (!bound || !pinned || !exact)
     {
         fprintf(stderr, "wf_bench --self-test FAIL: --linker: what is linked %d, the CPUs %d, the interval %d\n", (int)bound, (int)pinned, (int)exact);

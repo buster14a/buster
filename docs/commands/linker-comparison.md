@@ -53,7 +53,7 @@ ways, and the command is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
-| One place of the code read up to 3.8% ([#5955](https://github.com/buster14a/buster/issues/5955)) | It links each build at four 16-byte places in the 64-byte line, of its code and of its constants. A round's ratio is that of their geometric means |
+| One place of the code read up to 3.8% ([#5955](https://github.com/buster14a/buster/issues/5955)) | It links each build at four 16-byte places in the 64-byte line, of its code and of its constants. A round's ratio is that of their geometric means, the head's to both of main's runs |
 | An output file of its own favours a build by up to 6% ([#5841](https://github.com/buster14a/buster/issues/5841)) | The files are dealt by the order of the round, which is new each time |
 | Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Every ten rounds run from fresh copies, which trade places in memory. *Main again* is copies of main's executables |
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
@@ -83,7 +83,7 @@ behind them.
 ## Reading the report
 
 - **A row is within 1%** if the upper end of its 95% interval is at most 1.01, and *over* it if the lower end isn't.
-  Any other row is *open*. It gets up to two more holds, and one that is still open then counts against the change.
+  Any other row is *open*. It gets up to six more holds, and one that is still open then counts against the change.
 - **A row whose *main again* isn't level with main is open too,** whatever the head reads: then the machine wasn't quiet
   enough to say anything.
 - **Output** says whether both builds wrote the same file. If they didn't, the programs are run, and a program that then
@@ -92,6 +92,33 @@ behind them.
   hold found no object for it that should be there, or if its lower end is above 1.01 and above what main has against
   itself. The times of patched edits vary by several percent, so a small loss there needs a look at `--time`.
 
+## How exact it is
+
+A row's number is the mean of its rounds without the lowest and the highest fifth, and its 95% interval comes from their
+winsorized variance. [Two equal builds][equal] on all ten inputs say how far that can be trusted:
+
+| | Default lanes | One lane |
+| --- | --- | --- |
+| Half the width of a row's interval | 0.4% to 0.7% | 0.1% to 0.5% |
+| Swing from hold to hold | 0.47% | 0.08% |
+| Error inside one hold | 0.45% | 0.20% |
+
+**Holds can be pooled,** since they swing no more than the rounds inside one explain. So the samples of that comparison
+also tell, drawn anew 400 times for each line, how often a change passes:
+
+| Every row is slower by | A row passes | All 20 rows pass |
+| --- | --- | --- |
+| 0 | Always | Always |
+| 0.5% | In 48% to 100% | In 33% |
+| 1% | In 0% to 88% | Never |
+| 1.5% | In 0% to 15% | Never |
+| 2% | Never | Never |
+
+- **A change that slows one input alone** is sure to be found from 2% on. At 1% it is at the gate's limit, and the noisy
+  rows let it pass more often than not.
+- **The relinks are less exact.** A patched one takes 0.3 ms, and one daemon stands for each build at each place, so
+  their intervals reach up to 15% to either side.
+
 ## Limits
 
 - **One machine and one clang.** The inputs are compiled there, so an update of the 9700X's clang or glibc makes new
@@ -99,4 +126,5 @@ behind them.
 - **No other linkers.** `benchmark-link` and `benchmark-foreign --linkers` compare with those
   ([guide](link-benchmark.md)).
 
+[equal]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-equal-builds-6269-2026-12-24
 [record]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23
