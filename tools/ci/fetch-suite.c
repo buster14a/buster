@@ -20,19 +20,23 @@
 //   - how many unpacked bytes lie between that place and the link's first tar header, and where the link ends;
 //   - a SHA-256 over the link's sorted entries: type, mode, size, contents' SHA-256 or a symbolic link's target, and path.
 //
-// A link is unpacked into a folder beside its place, compared with that SHA-256 and then renamed, so that a stopped or a
-// wrong one never stands as a link. An entry of another type than file, folder or symbolic link is refused, and so is a
+// A link is unpacked into a folder beside its place that this attempt alone has, compared with that SHA-256 and then
+// renamed, so that a stopped or a wrong one never stands as a link, and two attempts don't meet. A file's mode in the
+// SHA-256 is the archive's; the unpacked file has it too, with reading and writing for its owner added. An entry of another type than file, folder or symbolic link is refused, and so is a
 // path outside the link's folder, a path twice, and a symbolic link that points out of the folder.
 //
-// The CPU needs the SHA extensions.
+// The CPU needs the SHA extensions. The archive comes through curl, as fetch-pinned.c's files do: TLS, proxies and
+// certificates are its part.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <immintrin.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -40,6 +44,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -586,6 +592,10 @@ static bool suite_read_lock(const char* path, SuiteLock* lock)
             link->end = number[2];
             link->files = number[3];
             link->bytes = number[4];
+            for (size_t i = 0; result && i < lock->count; i += 1)
+            {
+                result = strcmp(lock->links[i].name, link->name) != 0;
+            }
             lock->count += result ? 1 : 0;
         }
         else
@@ -594,6 +604,10 @@ static bool suite_read_lock(const char* path, SuiteLock* lock)
         }
     }
     result = result && lock->count != 0 && lock->size != 0;
+    for (size_t i = 0; result && i < lock->count; i += 1)
+    {
+        result = lock->links[i].end <= lock->size;
+    }
     if (file != 0)
     {
         fclose(file);
@@ -606,6 +620,7 @@ static bool suite_read_lock(const char* path, SuiteLock* lock)
 }
 
 // The archive's bytes from `at` to `end`: a local file's, or those that curl gets, which starts again where it stopped.
+// `size` is the whole archive's. `refused` is set by an answer that isn't the range asked for, which no retry mends.
 typedef struct SuiteSource SuiteSource;
 struct SuiteSource
 {
@@ -613,9 +628,11 @@ struct SuiteSource
     int file;
     uint64_t at;
     uint64_t end;
+    uint64_t size;
     pid_t curl;
     int pipe;
     uint32_t tries;
+    bool refused;
 };
 
 static void suite_source_stop(SuiteSource* source)
@@ -627,6 +644,62 @@ static void suite_source_stop(SuiteSource* source)
         waitpid(source->curl, 0, 0);
         source->curl = 0;
     }
+}
+
+// Reads one line of curl's headers into `line`, without its end: whether there was a whole one.
+static bool suite_source_line(const SuiteSource* source, char* line, size_t size)
+{
+    size_t length = 0;
+    char byte = 0;
+    bool more = true;
+    while (more)
+    {
+        more = read(source->pipe, &byte, 1) == 1;
+        if (more && byte != '\n' && length + 1 < size)
+        {
+            line[length] = byte;
+            length += 1;
+        }
+        more = more && byte != '\n';
+    }
+    length -= length != 0 && line[length - 1] == '\r' ? 1 : 0;
+    line[length] = 0;
+    return byte == '\n';
+}
+
+// Reads the headers before the body: whether the body is the range asked for, of an archive of the right size. A server that
+// takes no ranges answers 200 with the whole archive, whose first bytes would stand for the link's. Redirections come with
+// headers of their own, before the answer's.
+static bool suite_source_headers(SuiteSource* source)
+{
+    char line[4096];
+    unsigned status = 0;
+    bool ranged = false;
+    bool complete = true;
+    while (complete && (status == 0 || (status >= 300 && status < 400) || status < 200))
+    {
+        status = 0;
+        ranged = false;
+        complete = suite_source_line(source, line, sizeof(line)) && sscanf(line, "HTTP/%*s %u", &status) == 1;
+        while (complete && line[0] != 0)
+        {
+            complete = suite_source_line(source, line, sizeof(line));
+            unsigned long long range[3];
+            if (strncasecmp(line, "content-range:", 14) == 0)
+            {
+                ranged = sscanf(line + 14, " bytes %llu-%llu/%llu", &range[0], &range[1], &range[2]) == 3 && range[0] == source->at && range[1] == source->end - 1 &&
+                         range[2] == source->size;
+            }
+        }
+    }
+    // An error's answer has no body, by curl's -f, and is tried again.
+    if (complete && status < 400 && (status != 206 || !ranged))
+    {
+        suite_error("%s: status %u and not the bytes %llu to %llu of %llu", source->url, status, (unsigned long long)source->at, (unsigned long long)(source->end - 1),
+                    (unsigned long long)source->size);
+        source->refused = true;
+    }
+    return complete && status == 206 && ranged;
 }
 
 static bool suite_source_start(SuiteSource* source)
@@ -641,7 +714,7 @@ static bool suite_source_start(SuiteSource* source)
         if (source->curl == 0)
         {
             dup2(ends[1], STDOUT_FILENO);
-            execlp("curl", "curl", "-sS", "-f", "-L", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-r", range, source->url, (char*)0);
+            execlp("curl", "curl", "-sS", "-f", "-L", "-i", "--suppress-connect-headers", "--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60", "-r", range, source->url, (char*)0);
             _exit(127);
         }
         close(ends[1]);
@@ -651,6 +724,7 @@ static bool suite_source_start(SuiteSource* source)
         {
             close(ends[0]);
         }
+        result = result && suite_source_headers(source);
     }
     return result;
 }
@@ -661,7 +735,7 @@ static size_t suite_source_read(SuiteSource* source, uint8_t* bytes, size_t size
     const uint64_t left = source->end - source->at;
     const size_t wanted = left < size ? (size_t)left : size;
     ssize_t got = 0;
-    while (got <= 0 && wanted != 0 && source->tries < BUSTER_SUITE_TRIES)
+    while (got <= 0 && wanted != 0 && source->tries < BUSTER_SUITE_TRIES && !source->refused)
     {
         if (source->file >= 0)
         {
@@ -728,14 +802,18 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
     char place[PATH_MAX];
     char partial[PATH_MAX];
     struct stat status;
-    snprintf(place, sizeof(place), "%s/%s", destination, link->name);
-    snprintf(partial, sizeof(partial), "%s/.%s.partial", destination, link->name);
     // One byte earlier, for the block's first bits.
-    SuiteSource source = { .url = lock->url, .file = -1, .at = link->begin - 1, .end = link->end < lock->size ? link->end : lock->size };
-    bool result = lstat(place, &status) != 0;
+    SuiteSource source = { .url = lock->url, .file = -1, .at = link->begin - 1, .end = link->end, .size = lock->size };
+    bool result = (size_t)snprintf(place, sizeof(place), "%s/%s", destination, link->name) < sizeof(place) &&
+                  (size_t)snprintf(partial, sizeof(partial), "%s/.%s.XXXXXX", destination, link->name) < sizeof(partial);
     if (!result)
     {
+        suite_error("%.80s...: too long a path", destination);
+    }
+    else if (lstat(place, &status) == 0)
+    {
         suite_error("%s is there already", place);
+        result = false;
     }
     if (result && archive != 0)
     {
@@ -749,7 +827,13 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
     uint8_t* input = malloc(BUSTER_SUITE_INPUT_BYTES);
     uint8_t* output = malloc(BUSTER_SUITE_OUTPUT_BYTES);
     SuiteTar* tar = calloc(1, sizeof(SuiteTar));
-    result = result && input != 0 && output != 0 && tar != 0 && suite_remove_tree(partial) && mkdir(partial, 0755) == 0;
+    // This attempt's own folder, which nothing else writes or removes. One that a killed attempt left stays there.
+    const bool own = result && input != 0 && output != 0 && tar != 0 && mkdtemp(partial) != 0;
+    if (result && !own)
+    {
+        suite_error("%s: %s", partial, strerror(errno));
+    }
+    result = own && chmod(partial, 0755) == 0;
     z_stream stream = { 0 };
     uint8_t before = 0;
     result = result && suite_source_read(&source, &before, 1) == 1 && suite_inflate_begin(&stream, link->bits, before);
@@ -780,7 +864,12 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
         {
             suite_error("%s: %s", link->name, whole ? "its SHA-256 isn't the lock file's" : "can't be unpacked");
         }
-        result = result && rename(partial, place) == 0;
+        // Another attempt's link that has come meanwhile is as right as this one, and stays.
+        if (result && renameat2(AT_FDCWD, partial, AT_FDCWD, place, RENAME_NOREPLACE) != 0)
+        {
+            suite_error("%s: %s", place, errno == EEXIST ? "is there already" : strerror(errno));
+            result = false;
+        }
         if (tar->file >= 0)
         {
             close(tar->file);
@@ -793,7 +882,10 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
     {
         close(source.file);
     }
-    suite_remove_tree(partial);
+    if (own && !result)
+    {
+        suite_remove_tree(partial);
+    }
     free(tar);
     free(output);
     free(input);
@@ -1134,6 +1226,129 @@ static void suite_expect(bool right, const char* what)
     }
 }
 
+// What the self-test's server does with a request for a range.
+typedef enum SuiteServerWay
+{
+    SUITE_SERVER_RIGHT,
+    // Closes the connection in the middle of the first answer.
+    SUITE_SERVER_BREAKS,
+    // Sends the whole file with status 200.
+    SUITE_SERVER_WHOLE,
+    // Says that the file has another size.
+    SUITE_SERVER_OTHER,
+    SUITE_SERVER_WAYS,
+} SuiteServerWay;
+
+static void suite_send(int connection, const uint8_t* bytes, size_t size)
+{
+    ssize_t sent = 1;
+    for (size_t at = 0; at < size && sent > 0; at += (size_t)sent)
+    {
+        sent = write(connection, bytes + at, size - at);
+        sent = sent > 0 ? sent : 0;
+    }
+}
+
+// Answers one request at a time for the file `bytes`, until it is killed.
+_Noreturn static void suite_serve(int listener, SuiteServerWay way, const uint8_t* bytes, size_t size)
+{
+    for (uint32_t served = 0;; served += 1)
+    {
+        const int connection = accept(listener, 0, 0);
+        char request[8192];
+        size_t length = 0;
+        ssize_t got = 1;
+        request[0] = 0;
+        while (connection >= 0 && got > 0 && length + 1 < sizeof(request) && strstr(request, "\r\n\r\n") == 0)
+        {
+            got = read(connection, request + length, sizeof(request) - 1 - length);
+            length += got > 0 ? (size_t)got : 0;
+            request[length] = 0;
+        }
+        const char* range = strcasestr(request, "\r\nrange: bytes=");
+        unsigned long long first = 0;
+        unsigned long long last = 0;
+        if (range != 0 && sscanf(range + 15, "%llu-%llu", &first, &last) == 2 && first <= last && last < size)
+        {
+            const bool whole = way == SUITE_SERVER_WHOLE;
+            const size_t left = whole ? size : (size_t)(last + 1 - first);
+            char headers[512];
+            const int header_length = whole ? snprintf(headers, sizeof(headers), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", size) :
+                                              snprintf(headers, sizeof(headers), "HTTP/1.1 206 Partial Content\r\nContent-Length: %zu\r\nContent-Range: bytes %llu-%llu/%zu\r\nConnection: close\r\n\r\n",
+                                                       left, first, last, size + (way == SUITE_SERVER_OTHER ? 1 : 0));
+            suite_send(connection, (const uint8_t*)headers, (size_t)header_length);
+            suite_send(connection, bytes + (whole ? 0 : first), way == SUITE_SERVER_BREAKS && served == 0 ? left / 2 : left);
+        }
+        if (connection >= 0)
+        {
+            close(connection);
+        }
+    }
+}
+
+// Fetches `link` by HTTP from a server on this machine that behaves in `way`.
+static bool suite_fetch_served(const SuiteLock* lock, const SuiteLink* link, SuiteServerWay way, const uint8_t* bytes, const char* destination)
+{
+    const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t address_size = sizeof(address);
+    bool result = listener >= 0 && bind(listener, (const struct sockaddr*)&address, sizeof(address)) == 0 && listen(listener, 8) == 0 &&
+                  getsockname(listener, (struct sockaddr*)&address, &address_size) == 0;
+    const pid_t server = result ? fork() : -1;
+    if (server == 0)
+    {
+        suite_serve(listener, way, bytes, lock->size);
+    }
+    SuiteLock* served = malloc(sizeof(SuiteLock));
+    result = server > 0 && served != 0;
+    if (result)
+    {
+        *served = *lock;
+        snprintf(served->url, sizeof(served->url), "http://127.0.0.1:%u/bench.tar.gz", (unsigned)ntohs(address.sin_port));
+        result = suite_fetch(served, link, 0, destination);
+    }
+    if (server > 0)
+    {
+        kill(server, SIGKILL);
+        waitpid(server, 0, 0);
+    }
+    if (listener >= 0)
+    {
+        close(listener);
+    }
+    free(served);
+    return result;
+}
+
+// How many hidden entries `directory` has: folders of attempts that didn't end.
+static uint32_t suite_count_hidden(const char* directory)
+{
+    DIR* folder = opendir(directory);
+    uint32_t result = 0;
+    const struct dirent* entry = folder != 0 ? readdir(folder) : 0;
+    while (entry != 0)
+    {
+        result += entry->d_name[0] == '.' && strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0 ? 1 : 0;
+        entry = readdir(folder);
+    }
+    if (folder != 0)
+    {
+        closedir(folder);
+    }
+    return result;
+}
+
+// Whether the lock file `text` is taken.
+static bool suite_test_lock(const char* path, const char* text)
+{
+    SuiteLock* lock = malloc(sizeof(SuiteLock));
+    FILE* file = fopen(path, "w");
+    bool result = lock != 0 && file != 0 && fputs(text, file) >= 0;
+    result = file != 0 && fclose(file) == 0 && result && suite_read_lock(path, lock);
+    free(lock);
+    return result;
+}
+
 static int suite_self_test(void)
 {
     char directory[] = "/tmp/fetch-suite-XXXXXX";
@@ -1222,22 +1437,79 @@ static int suite_self_test(void)
         fflush(stdout);
         suite_expect(!suite_fetch(&lock, &lock.links[0], archive, directory), "a link that is there is left alone");
         // A changed byte in the link's part.
-        char command[3 * PATH_MAX];
-        snprintf(command, sizeof(command), "cp '%s' '%s'", archive, broken);
-        const int file_number = system(command) == 0 ? open(broken, O_RDWR) : -1;
-        uint8_t byte = 0;
-        const off_t at = (off_t)(lock.links[1].end - 100000);
-        const bool changed = file_number >= 0 && pread(file_number, &byte, 1, at) == 1 && (byte ^= 0x10, pwrite(file_number, &byte, 1, at) == 1);
-        close(file_number);
+        uint8_t* whole = malloc(lock.size);
+        file = fopen(archive, "r");
+        bool changed = whole != 0 && file != 0 && fread(whole, 1, lock.size, file) == lock.size;
+        if (file != 0)
+        {
+            fclose(file);
+        }
+        const size_t at = (size_t)(lock.links[1].end - 100000);
+        file = changed ? fopen(broken, "w") : 0;
+        if (file != 0)
+        {
+            whole[at] ^= 0x10;
+            changed = fwrite(whole, 1, lock.size, file) == lock.size;
+            changed = fclose(file) == 0 && changed;
+            whole[at] ^= 0x10;
+        }
         snprintf(path, sizeof(path), "%s/second", directory);
         const bool removed = suite_remove_tree(path);
-        suite_expect(changed && removed && !suite_fetch(&lock, &lock.links[1], broken, directory) && lstat(path, &status) != 0, "a changed byte is refused and leaves no link");
-        snprintf(path, sizeof(path), "%s/.second.partial", directory);
-        suite_expect(lstat(path, &status) != 0, "nothing half unpacked is left");
+        suite_expect(changed && file != 0 && removed && !suite_fetch(&lock, &lock.links[1], broken, directory) && lstat(path, &status) != 0, "a changed byte is refused and leaves no link");
         SuiteLink wrong = lock.links[1];
         wrong.hash[7] = wrong.hash[7] == '0' ? '1' : '0';
         suite_expect(!suite_fetch(&lock, &wrong, archive, directory), "another SHA-256 is refused");
+        suite_expect(suite_count_hidden(directory) == 0, "nothing half unpacked is left");
+        // By HTTP, from a server on this machine.
+        static const char* const ways[SUITE_SERVER_WAYS] = {
+            [SUITE_SERVER_RIGHT] = "a range by HTTP",
+            [SUITE_SERVER_BREAKS] = "a connection that breaks is taken up where it stopped",
+            [SUITE_SERVER_WHOLE] = "a server that takes no ranges is refused",
+            [SUITE_SERVER_OTHER] = "an archive of another size is refused",
+        };
+        setenv("no_proxy", "127.0.0.1", 1);
+        for (uint32_t way = 0; changed && way < SUITE_SERVER_WAYS; way += 1)
+        {
+            const bool fetched = suite_fetch_served(&lock, &lock.links[1], (SuiteServerWay)way, whole, directory);
+            const bool there = lstat(path, &status) == 0;
+            suite_expect(fetched == (way < SUITE_SERVER_WHOLE) && there == fetched && suite_remove_tree(path), ways[way]);
+        }
+        free(whole);
+        // Two attempts at once, beside what a killed one left: one of them makes the link, and the other changes nothing.
+        char left[PATH_MAX];
+        snprintf(left, sizeof(left), "%s/.second.killed", directory);
+        const bool made = mkdir(left, 0755) == 0;
+        fflush(stdout);
+        pid_t attempts[2];
+        uint32_t succeeded = 0;
+        for (uint32_t i = 0; i < 2; i += 1)
+        {
+            attempts[i] = fork();
+            if (attempts[i] == 0)
+            {
+                _exit(suite_fetch(&lock, &lock.links[1], archive, directory) ? 0 : 1);
+            }
+        }
+        for (uint32_t i = 0; i < 2; i += 1)
+        {
+            int ended = 1;
+            succeeded += attempts[i] > 0 && waitpid(attempts[i], &ended, 0) == attempts[i] && ended == 0 ? 1 : 0;
+        }
+        snprintf(path, sizeof(path), "%s/%s", directory, long_path + 6);
+        suite_expect(succeeded == 1 && stat(path, &status) == 0 && status.st_size == (18u << 20) + 13, "one of two attempts at once makes the link");
+        suite_expect(made && lstat(left, &status) == 0 && suite_count_hidden(directory) == 1, "an attempt removes its own folder and no other's");
+        rmdir(left);
+        char* deep = malloc(PATH_MAX + 1);
+        memset(deep, 'd', PATH_MAX);
+        deep[PATH_MAX] = 0;
+        suite_expect(!suite_fetch(&lock, &lock.links[0], archive, deep), "too long a path is refused");
+        free(deep);
     }
+#define BUSTER_SUITE_TEST_HASH "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define BUSTER_SUITE_TEST_LINK(name, end) "link " name " 10 0 0 " end " 1 1 " BUSTER_SUITE_TEST_HASH "\n"
+    suite_expect(suite_test_lock(broken, "archive https://fixture.invalid/a 100\n" BUSTER_SUITE_TEST_LINK("a", "50") BUSTER_SUITE_TEST_LINK("b", "100")), "a lock file");
+    suite_expect(!suite_test_lock(broken, "archive https://fixture.invalid/a 100\n" BUSTER_SUITE_TEST_LINK("a", "50") BUSTER_SUITE_TEST_LINK("a", "100")), "a link twice is refused");
+    suite_expect(!suite_test_lock(broken, "archive https://fixture.invalid/a 100\n" BUSTER_SUITE_TEST_LINK("a", "101")), "a link past the archive's end is refused");
     // Entries that a link must not have.
     static const struct
     {
