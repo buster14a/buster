@@ -717,3 +717,30 @@ const char** tq_deep_levels(const char** out)
     *out++ = ***b == 0 && ****e == 0 ? "reads" : "wrong";
     return out;
 }
+
+// What `*` of a pointer to void designates keeps its qualifiers, and `&` gives the pointer's type back (#6157). Only
+// `void *` itself points to void: a `void **` loses one level, and a `char *` and a pointer to a function are others.
+extern void* vq_p;
+extern const void* vq_c;
+extern volatile void* vq_v;
+extern const volatile void* vq_cv;
+extern void** vq_pp;
+extern void*** vq_ppp;
+extern void* vq_a[3];
+extern void* const* vq_pc;
+extern const void** vq_cpp;
+extern char* vq_s;
+extern int (*vq_f)(int);
+#define VQ_KIND(e) _Generic((e), void*: 1, const void*: 2, volatile void*: 3, const volatile void*: 4, void**: 5, void***: 6, const void**: 7, char*: 8, int (*)(int): 9, void* const*: 10, default: 0)
+_Static_assert(VQ_KIND(&*vq_p) == 1 && VQ_KIND(&vq_p[1]) == 1 && VQ_KIND(&1 [vq_p]) == 1, "void *");
+_Static_assert(VQ_KIND(&*vq_c) == 2 && VQ_KIND(&vq_c[1]) == 2, "const void *");
+_Static_assert(VQ_KIND(&*vq_v) == 3 && VQ_KIND(&vq_v[1]) == 3, "volatile void *");
+_Static_assert(VQ_KIND(&*vq_cv) == 4 && VQ_KIND(&vq_cv[1]) == 4, "const volatile void *");
+_Static_assert(VQ_KIND(*vq_pp) == 1 && VQ_KIND(&*vq_pp) == 5 && VQ_KIND(&vq_pp[1]) == 5 && VQ_KIND(&**vq_pp) == 1, "void **");
+_Static_assert(VQ_KIND(*vq_ppp) == 5 && VQ_KIND(&*vq_ppp) == 6 && VQ_KIND(&***vq_ppp) == 1, "void ***");
+_Static_assert(VQ_KIND(vq_a[1]) == 1 && VQ_KIND(&*vq_a) == 5 && VQ_KIND(&*vq_a[1]) == 1, "an array of void *");
+_Static_assert(VQ_KIND(*vq_pc) == 1 && VQ_KIND(&*vq_pc) == 10 && VQ_KIND(&**vq_pc) == 1, "void *const *");
+_Static_assert(VQ_KIND(*vq_cpp) == 2 && VQ_KIND(&*vq_cpp) == 7 && VQ_KIND(&**vq_cpp) == 2, "const void **");
+_Static_assert(VQ_KIND(&*vq_s) == 8 && VQ_KIND(&vq_s[1]) == 8, "char *");
+_Static_assert(VQ_KIND(&*vq_f) == 9 && VQ_KIND(*vq_f) == 9, "a pointer to a function");
+_Static_assert(sizeof(*vq_p) == 1 && sizeof(vq_c[2]) == 1 && sizeof(*vq_pp) == 8, "GNU C's size of void");

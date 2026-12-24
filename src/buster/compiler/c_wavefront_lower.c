@@ -16330,7 +16330,9 @@ static void wf_expr_apply_deref(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io)
     const WfTyEx ex = *ex_io;
     // `*f` is the function f points to, which keeps the pointer's type word and extras here.
     const bool function = wf_ty_is_fnptr(t) && (t & 3u) == 3u;
-    *ty_io = function ? t : wf_ty_deref_ext(eng, t);
+    // The word of a `void *` doesn't say what it points to, and wf_ty_deref gives `char`; `&` makes a `void *` of `void`
+    // again (#6157).
+    *ty_io = function ? t : (wf_ty_is_void_pointer(t) ? wf_ty_void() : wf_ty_deref_ext(eng, t));
     if (function)
     {
         *ex_io = (WfTyEx)(ex | BUSTER_WF_TYEX_FUNC_DESIGNATOR);
