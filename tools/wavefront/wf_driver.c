@@ -729,7 +729,7 @@ static bool wf_test_literal_relocs(void)
 // looks at some relocations before it makes an index of them.
 static bool wf_test_replaced_values(void)
 {
-    static const char* const elements[21][3] = {
+    static const char* const elements[24][3] = {
         { "struct P", "{ &x, &y, .a = &y }", NULL },
         { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }", NULL },
         { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }", NULL },
@@ -751,10 +751,13 @@ static bool wf_test_replaced_values(void)
         { "struct P", "[%1$u * 2 ... %1$u * 2 + 1].a = &x", "[%1$u * 2 ... %1$u * 2 + 1] = { .b = &y }" },
         { "int*", "[%2$u] = &x", NULL },
         { "int*", "[%1$u] = &x", "[%1$u] = 0" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].z = 1", "[%1$u * 2 ... %1$u * 2 + 1].u = { .a = 2 }" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].u.d = 1", "[%1$u * 2 ... %1$u * 2 + 1].u = { .a = 2 }" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].w[0 ... 1].d = 1", "[%1$u * 2 ... %1$u * 2 + 1].w[0 ... 1] = { .a = 2 }" },
     };
     const uint32_t count = 2000u;
     bool ok = true;
-    for (uint32_t c = 0u; c < 21u && ok; c += 1u)
+    for (uint32_t c = 0u; c < 24u && ok; c += 1u)
     {
         WfCensus census;
         memset(&census, 0, sizeof(census));
@@ -766,7 +769,7 @@ static bool wf_test_replaced_values(void)
             uint64_t pos = 0u;
             ok = wf_test_medium_emit(dst, cap, &pos, "int x, y;\nstruct P { int* a; int* b; };\nstruct Q { union { struct { struct P i, j; }; struct P r[2]; }; };\n"
                                                      "struct R { int* p[4]; };\nstruct U { int k; union { struct { int a, b; }; struct { struct { int c; } q; int d; }; }; };\n"
-                                                     "%s v[] = {\n", elements[c][0]);
+                                                     "struct V { struct U u; int z; struct U w[2]; };\n%s v[] = {\n", elements[c][0]);
             for (uint32_t i = 0u; ok && i < (elements[c][2] != NULL ? 2u : 1u) * count; i += 1u)
             {
                 // %1$u is the element from the first on, %2$u from the last on.
