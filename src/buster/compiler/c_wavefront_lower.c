@@ -20882,6 +20882,22 @@ static inline bool wf_float_val_signbit(WfFloatVal v, uint32_t kind)
     return result;
 }
 
+// The NaN of a folded operation on x and y, as clang has it (#6266): a NaN operand, the first one if both are, or the
+// positive quiet NaN without a payload of an invalid operation, where x86's own is negative. gcc's differs in one case, a
+// product or quotient of operands with different signs (-0.0 / 0.0), whose NaN is negative.
+//
+// r is the host's own result. This stays inline: clang 23 with -enable-ipra stops with "Access past stack top!" where a
+// caller holds x87 values over a call that returns one.
+static inline __attribute__((always_inline)) long double wf_float_fold_nan(long double r, long double x, long double y)
+{
+    long double result = r;
+    if (BUSTER_UNLIKELY(r != r))
+    {
+        result = x != x ? x : (y != y ? y : __builtin_nanl(""));
+    }
+    return result;
+}
+
 // One rounded real operation of a constant complex expression's kind.
 static inline long double wf_float_kind_op(uint8_t op, long double x, long double y, uint32_t kind)
 {
@@ -20948,7 +20964,15 @@ static inline long double wf_float_kind_op(uint8_t op, long double x, long doubl
         }
         r = (long double)d;
     }
-    return r;
+    return wf_float_fold_nan(r, x, y);
+}
+
+// a * b + c * d in long double, each operation folded; for a * b - c * d, `minus` is set.
+static inline __attribute__((always_inline)) long double wf_float_ld_sum(bool minus, long double a, long double b, long double c, long double d)
+{
+    const long double ab = wf_float_fold_nan(a * b, a, b);
+    const long double cd = wf_float_fold_nan(c * d, c, d);
+    return wf_float_fold_nan(minus ? ab - cd : ab + cd, ab, cd);
 }
 
 // A binary operator of a constant expression with a complex operand (#5562): + and - by parts (a real operand
@@ -21001,21 +21025,25 @@ static WfFloatVal wf_float_val_cx_binop_cold(uint8_t op, WfFloatVal a, WfFloatVa
             }
             else
             {
-                const long double den = kb.fv * kb.fv + kb.im * kb.im;
-                result.fv = wf_float_round_kind(ka.fv * kb.fv / den, kind);
-                result.im = wf_float_round_kind(-ka.fv * kb.im / den, kind);
+                const long double den = wf_float_ld_sum(false, kb.fv, kb.fv, kb.im, kb.im);
+                const long double re = wf_float_fold_nan(ka.fv * kb.fv, ka.fv, kb.fv);
+                const long double im = wf_float_fold_nan(-ka.fv * kb.im, -ka.fv, kb.im);
+                result.fv = wf_float_round_kind(wf_float_fold_nan(re / den, re, den), kind);
+                result.im = wf_float_round_kind(wf_float_fold_nan(im / den, im, den), kind);
             }
         }
         else if (op == WF_TOK_STAR)
         {
-            result.fv = wf_float_round_kind(ka.fv * kb.fv - ka.im * kb.im, kind);
-            result.im = wf_float_round_kind(ka.fv * kb.im + ka.im * kb.fv, kind);
+            result.fv = wf_float_round_kind(wf_float_ld_sum(true, ka.fv, kb.fv, ka.im, kb.im), kind);
+            result.im = wf_float_round_kind(wf_float_ld_sum(false, ka.fv, kb.im, ka.im, kb.fv), kind);
         }
         else
         {
-            const long double den = kb.fv * kb.fv + kb.im * kb.im;
-            result.fv = wf_float_round_kind((ka.fv * kb.fv + ka.im * kb.im) / den, kind);
-            result.im = wf_float_round_kind((ka.im * kb.fv - ka.fv * kb.im) / den, kind);
+            const long double den = wf_float_ld_sum(false, kb.fv, kb.fv, kb.im, kb.im);
+            const long double re = wf_float_ld_sum(false, ka.fv, kb.fv, ka.im, kb.im);
+            const long double im = wf_float_ld_sum(true, ka.im, kb.fv, ka.fv, kb.im);
+            result.fv = wf_float_round_kind(wf_float_fold_nan(re / den, re, den), kind);
+            result.im = wf_float_round_kind(wf_float_fold_nan(im / den, im, den), kind);
         }
     }
     return result;
@@ -21073,6 +21101,11 @@ static WfFloatVal wf_float_val_binop_q(uint8_t op, __float128 x, __float128 y)
         else if (op == WF_TOK_SLASH)
         {
             qr = x / y;
+        }
+        if (qr != qr)
+        {
+            // As wf_float_fold_nan.
+            qr = x != x ? x : (y != y ? y : (__float128)__builtin_nanl(""));
         }
         result = wf_float_val_int(0, 0u);
         result.cls = WF_FVAL_Q;
@@ -21177,7 +21210,7 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             }
             result.iv = 0;
             result.cls = kind;
-            result.fv = (long double)fr;
+            result.fv = wf_float_fold_nan((long double)fr, x, y);
         }
         else if (kind == WF_FVAL_F64)
         {
@@ -21202,7 +21235,7 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             }
             result.iv = 0;
             result.cls = kind;
-            result.fv = (long double)dr;
+            result.fv = wf_float_fold_nan((long double)dr, x, y);
         }
         else
         {
@@ -21225,7 +21258,7 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             }
             result.iv = 0;
             result.cls = kind;
-            result.fv = lr;
+            result.fv = wf_float_fold_nan(lr, x, y);
         }
     }
     return result;

@@ -132,6 +132,11 @@ Part of [the wavefront guide](wavefront.md).
   `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
   helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
   on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+- `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
+  `long double`, `__float128` and complex constants, bit for bit. `wf_float_fold_nan` gives an invalid operation
+  (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
+  one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
+  at `-O0` and `-O2` too. Code that runs keeps the instruction's NaN.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
   `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
