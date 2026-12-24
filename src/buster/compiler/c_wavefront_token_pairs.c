@@ -311,8 +311,136 @@ static void wf_tile_tok_text_cold(const WfEngine* eng, uint32_t p, uint8_t* dst,
     dst[n < cap ? n : cap] = 0u;
 }
 
-// The line of the unit's own text that holds the tile's token p, or of the nearest punctuator before it; 0 when none of
-// the 64 tokens before p is in that text (a header's, or a macro's body). A punctuator's data is its place in the text.
+// The byte after the line splice at `at` (a backslash, any blanks and a newline), or `at` where there is none.
+BUSTER_WF_COLD
+static const uint8_t* wf_after_splice_cold(const uint8_t* at)
+{
+    const uint8_t* result = at;
+    if (*at == '\\')
+    {
+        const uint8_t* end = at + 1u;
+        while (*end == ' ' || *end == '\t' || *end == '\v' || *end == '\f' || *end == '\r')
+        {
+            end += 1u;
+        }
+        result = *end == '\n' ? end + 1u : at;
+    }
+    return result;
+}
+
+// Where the next preprocessing token at or after `at` begins: past blanks, comments and line splices.
+BUSTER_WF_COLD
+static const uint8_t* wf_skip_blank_cold(const uint8_t* at)
+{
+    bool blank = true;
+    while (blank)
+    {
+        const uint8_t* const spliced = wf_after_splice_cold(at);
+        if (spliced != at)
+        {
+            at = spliced;
+        }
+        else if (*at == ' ' || (*at >= '\t' && *at <= '\r'))
+        {
+            at += 1u;
+        }
+        else if (at[0] == '/' && at[1] == '/')
+        {
+            while (*at != 0u && *at != '\n')
+            {
+                const uint8_t* const next = wf_after_splice_cold(at);
+                at = next != at ? next : at + 1u;
+            }
+        }
+        else if (at[0] == '/' && at[1] == '*')
+        {
+            at += 2u;
+            bool open = true;
+            while (open && *at != 0u)
+            {
+                if (*at == '*')
+                {
+                    const uint8_t* slash = at + 1u;
+                    while (wf_after_splice_cold(slash) != slash)
+                    {
+                        slash = wf_after_splice_cold(slash);
+                    }
+                    open = *slash != '/';
+                    at = open ? at + 1u : slash + 1u;
+                }
+                else
+                {
+                    at += 1u;
+                }
+            }
+        }
+        else
+        {
+            blank = false;
+        }
+    }
+    return at;
+}
+
+static inline bool wf_is_name_byte(uint8_t c)
+{
+    return c == '_' || c == '$' || c >= 128u || (c >= '0' && c <= '9') || ((c | 32u) >= 'a' && (c | 32u) <= 'z');
+}
+
+// The length of the source's text at `at` that is the tile's token i, or 0 when it is something else. A constant matches
+// any constant of its sort: the tile keeps its value, not its spelling.
+BUSTER_WF_COLD
+static uint32_t wf_source_tok_len_cold(const WfEngine* eng, const uint8_t* at, uint32_t i)
+{
+    uint32_t n = 0u;
+    const uint8_t k = eng->tile->kind[i];
+    if (k == WF_TOK_INT || k == WF_TOK_INT64 || k == WF_TOK_FLOAT)
+    {
+        if ((at[0] >= '0' && at[0] <= '9') || (at[0] == '.' && at[1] >= '0' && at[1] <= '9'))
+        {
+            n = 1u;
+            while (wf_is_name_byte(at[n]) || at[n] == '.' || at[n] == '\'' ||
+                   ((at[n] == '+' || at[n] == '-') && ((at[n - 1u] | 32u) == 'e' || (at[n - 1u] | 32u) == 'p')))
+            {
+                n += 1u;
+            }
+        }
+    }
+    else if (k == WF_TOK_STR || k == WF_TOK_CHAR)
+    {
+        uint32_t open = 0u;
+        while (open < 2u && (at[open] == 'u' || at[open] == 'U' || at[open] == 'L' || at[open] == '8'))
+        {
+            open += 1u;
+        }
+        const uint8_t quote = at[open];
+        if (quote == (k == WF_TOK_STR ? '"' : '\''))
+        {
+            uint32_t end = open + 1u;
+            while (at[end] != 0u && at[end] != '\n' && at[end] != quote)
+            {
+                end += at[end] == '\\' && at[end + 1u] != 0u ? 2u : 1u;
+            }
+            n = at[end] == quote ? end + 1u : 0u;
+        }
+    }
+    else
+    {
+        uint8_t spelling[257];
+        wf_tile_tok_text_cold(eng, i, spelling, 256u);
+        const uint32_t len = (uint32_t)strlen((const char*)spelling);
+        if (len != 0u && strncmp((const char*)at, (const char*)spelling, len) == 0 &&
+            !(wf_is_name_byte(spelling[0]) && wf_is_name_byte(at[len])))
+        {
+            n = len;
+        }
+    }
+    return n;
+}
+
+// The line of the unit's own text that holds the tile's token p (at the end of the unit, the token before it), or 0 when
+// it is not known. Only a punctuator's data is its place in the text, so this reads the source on from the nearest one
+// before p, or from the unit's start, and gives up where the text is not the tokens: a macro, a header or a directive.
 BUSTER_WF_COLD
 static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
 {
@@ -321,24 +449,43 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     const uint32_t start = eng->unit_text_start;
     const uint32_t low = p < 64u ? 0u : p - 64u;
+    uint32_t first = 0u;
+    uint32_t off = start;
+    const uint8_t* found = NULL;
     bool searching = true;
-    for (uint32_t q = p + 1u; searching && q > low; q -= 1u)
+    for (uint32_t q = p; searching && q > low; q -= 1u)
     {
         const uint8_t k = tile->kind[q - 1u];
-        const uint32_t off = tile->data[q - 1u];
-        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && off >= start && off < eng->src_arena_cap &&
-            eng->src[off] == (uint8_t)punct[k - WF_TOK_LPAREN])
+        const uint32_t d = tile->data[q - 1u];
+        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && d >= start && d < eng->src_arena_cap &&
+            eng->src[d] == (uint8_t)punct[k - WF_TOK_LPAREN])
         {
             searching = false;
-            const uint8_t* const text = eng->src + start;
-            const uint32_t len = off - start;
-            if (memchr(text, 0, len) == NULL)
+            first = q;
+            off = d;
+            found = eng->src + d;
+        }
+    }
+    if (!searching || low == 0u)
+    {
+        const uint8_t* at = eng->src + off + (searching ? 0u : 1u);
+        const uint32_t end = tile->kind[p] == WF_TOK_EOF ? p : p + 1u;
+        bool same = true;
+        for (uint32_t i = first; same && i < end; i += 1u)
+        {
+            at = wf_skip_blank_cold(at);
+            const uint32_t n = wf_source_tok_len_cold(eng, at, i);
+            same = n != 0u;
+            found = at;
+            at += n;
+        }
+        const uint8_t* const text = eng->src + start;
+        if (same && found != NULL && memchr(text, 0, (size_t)(found - text)) == NULL)
+        {
+            result = 1u;
+            for (const uint8_t* c = text; c < found; c += 1u)
             {
-                result = 1u;
-                for (uint32_t i = 0u; i < len; i += 1u)
-                {
-                    result += text[i] == '\n' ? 1u : 0u;
-                }
+                result += *c == '\n' ? 1u : 0u;
             }
         }
     }

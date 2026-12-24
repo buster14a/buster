@@ -356,7 +356,8 @@ The lowerer has many readers, and one that met a token it did not expect used to
 `int a[2] = { 1 2 };`, `int float x;` and `if (a;)` compiled, and so did valid code that a reader could not read, with a
 part missing. Counting the arms that step (the C3 census) can't finish, because each new reader can add one. Three checks
 hold whichever reader it is. Each fails the compile with a message such as `line 3: unexpected '1' after '0'`: the line
-is the unit's own, and is left out where the token comes from a header or a macro's body.
+is the unit's own, that of the wrong token, and is left out where a header, a macro or a directive comes between it and
+the punctuator before it (#6190).
 
 - **Pairs** (`c_wavefront_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before any
   reader does. There it refuses two neighbours that no C program holds (a constant after a constant, a `;` after a `*`,
