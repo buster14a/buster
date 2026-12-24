@@ -183,7 +183,8 @@ build/wf_calls self-test
 - **A failure shrinks** as `wf_gen`'s do. Read the reasons below the shrunk program: a mistake in one place shifts what comes after it.
 
 `self-test` puts faulty compilers in `cc`'s place, clang with a change: a convention that caller and callee share (each pairing with
-another compiler finds it, the one with itself doesn't), narrow arguments that nobody extends, a wrong result, a crash and refusals. **The `calls`
+another compiler finds it, the one with itself doesn't), narrow arguments that nobody extends, a wrong result, a crash and refusals. It also checks that a case whose
+result is left out, repeated or unexpected stops the run. **The `calls`
 gate** (`wf_gates --only calls`) runs it, then 1,500 cases of `base` and 600 each of `v3` and `v4`, on every pull request.
 
 Not covered: `_Float16`, which buster doesn't have, types whose `typedef` changes an alignment, and the hidden result's address in `rax`, which

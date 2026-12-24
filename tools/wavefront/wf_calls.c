@@ -1459,6 +1459,67 @@ static bool calls_foreign(CallsConfig config)
 #endif
 }
 
+// Reads the rows that CALLER's cases with CALLEE's functions printed, TEXT, and says in WHY what is wrong with them. Each case that fits has
+// one row. It is `missing` just where one of the sides refuses the case's unit, and else `ok` or `wrong`: a case without a result must
+// never pass for a right one.
+static bool calls_read_rows(const CallsUnit* u, uint32_t caller, uint32_t callee, char* text, char why[160])
+{
+    const uint32_t bit = BUSTER_CALLS_PAIR(caller, callee);
+    bool seen[BUSTER_CALLS_UNIT] = { false };
+    bool end = false;
+    char* save = NULL;
+    why[0] = '\0';
+    for (char* line = strtok_r(text, "\n", &save); line != NULL && why[0] == '\0'; line = strtok_r(NULL, "\n", &save))
+    {
+        uint32_t id = 0u;
+        char word[8] = "";
+        int at = 0;
+        const bool row = sscanf(line, "%u\t%7[a-z]\t%n", &id, word, &at) == 2 && at > 0 && id < u->count && u->verdicts[id].fits;
+        const bool missing = strcmp(word, "missing") == 0;
+        const bool wrong = strcmp(word, "wrong") == 0;
+        if (end || (!row && strcmp(line, "end") != 0) || (row && !missing && !wrong && strcmp(word, "ok") != 0))
+        {
+            snprintf(why, 160u, "the unexpected line '%.100s'", line);
+        }
+        else if (!row)
+        {
+            end = true;
+        }
+        else if (seen[id])
+        {
+            snprintf(why, 160u, "a second row for case %u of the unit", id);
+        }
+        else
+        {
+            CallsVerdict* const v = &u->verdicts[id];
+            const bool refused = (v->refused[0] >> caller & 1u) != 0u || (v->refused[1] >> callee & 1u) != 0u;
+            seen[id] = true;
+            v->ran |= missing ? 0u : bit;
+            if (missing != refused)
+            {
+                snprintf(why, 160u, "case %u of the unit %s", id, refused ? "ran, and one side refuses it" : "has no caller or no callee, and no side refuses it");
+            }
+            else if (wrong)
+            {
+                v->wrong |= bit;
+                calls_say(v, "    %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), line + at);
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < u->count && why[0] == '\0'; i += 1u)
+    {
+        if (u->verdicts[i].fits && !seen[i])
+        {
+            snprintf(why, 160u, "no row for case %u of the unit", i);
+        }
+    }
+    if (why[0] == '\0' && !end)
+    {
+        snprintf(why, 160u, "no last line");
+    }
+    return why[0] == '\0';
+}
+
 // Links one caller with one callee and runs the cases that both sides compiled.
 static bool calls_run_pair(const CallsUnit* u, uint32_t caller, uint32_t callee)
 {
@@ -1475,29 +1536,14 @@ static bool calls_run_pair(const CallsUnit* u, uint32_t caller, uint32_t callee)
     (void)unlink(exe);
     bool ok = calls_exec(link, out, log) == 0 && calls_exec(foreign ? run : run + 3, out, log) == 0;
     char* const text = ok ? calls_read(out) : NULL;
-    char* save = NULL;
-    const uint32_t bit = BUSTER_CALLS_PAIR(caller, callee);
-    bool end = false;
-    for (char* line = text != NULL ? strtok_r(text, "\n", &save) : NULL; line != NULL; line = strtok_r(NULL, "\n", &save))
+    char why[160] = "it can't be linked, or doesn't end with 0";
+    ok = text != NULL && calls_read_rows(u, caller, callee, text, why);
+    if (!ok)
     {
-        uint32_t id = 0u;
-        char word[8];
-        int at = 0;
-        if (sscanf(line, "%u\t%7[a-z]\t%n", &id, word, &at) == 2 && at > 0 && id < u->count)
-        {
-            CallsVerdict* const v = &u->verdicts[id];
-            const bool missing = strcmp(word, "missing") == 0;
-            v->ran |= missing ? 0u : bit;
-            if (!missing && strcmp(word, "ok") != 0)
-            {
-                v->wrong |= bit;
-                calls_say(v, "    %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), line + at);
-            }
-        }
-        end = strcmp(line, "end") == 0;
+        fprintf(stderr, "wf_calls: the program of %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), why);
     }
     free(text);
-    return ok && end;
+    return ok;
 }
 
 // Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
@@ -2373,6 +2419,49 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
     return ok;
 }
 
+// What a program prints for four cases, the third refused by the callee's side and the last too large, and whether that may count.
+static bool calls_check_rows(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        bool accepted;
+    } rows[] = {
+        { "complete", "0\tok\t\n1\twrong\twhy\n2\tmissing\tmissing callee\nend\n", true },
+        { "a row left out", "0\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "the refused case's row left out", "0\tok\t\n1\tok\t\nend\n", false },
+        { "a row twice", "0\tok\t\n0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "missing, and nobody refuses it", "0\tmissing\tmissing callee\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "refused, and it ran", "0\tok\t\n1\tok\t\n2\tok\t\nend\n", false },
+        { "a row for the case that is too large", "0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\n3\tok\t\nend\n", false },
+        { "an unknown word", "0\tfine\t\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "no last line", "0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\n", false },
+        { "nothing", "", false },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < BUSTER_CALLS_COUNT(rows); i += 1u)
+    {
+        CallsVerdict verdicts[4] = { { .fits = true }, { .fits = true }, { .fits = true, .refused = { 0u, 1u << 2u } }, { 0 } };
+        const CallsUnit unit = {
+            .config = CALLS_BASE,
+            .count = 4u,
+            .verdicts = verdicts,
+        };
+        char text[256], why[160];
+        snprintf(text, sizeof(text), "%s", rows[i].text);
+        const bool accepted = calls_read_rows(&unit, 0u, 2u, text, why);
+        const bool right = accepted == rows[i].accepted && (!accepted || (verdicts[0].wrong == 0u && verdicts[1].wrong == BUSTER_CALLS_PAIR(0u, 2u) && verdicts[2].ran == 0u));
+        if (!right)
+        {
+            printf("  a program's rows, %s: FAIL\n", rows[i].name);
+        }
+        ok = ok && right;
+    }
+    printf("  rows left out, repeated or unexpected are no results: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 // A token must give its tape back, and a tape its case, whatever its choices were.
 static bool calls_check_tokens(void)
 {
@@ -2402,6 +2491,7 @@ static bool calls_check_tokens(void)
 static bool calls_self_test(const CallsCfg* cfg)
 {
     bool ok = calls_check_tokens();
+    ok = calls_check_rows() && ok;
     (void)fflush(NULL);
     for (uint32_t i = 0u; i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
     {
