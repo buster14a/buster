@@ -317,8 +317,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
   ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
-  ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --only tsan,csmith,equiv --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan,csmith --arch vector --inputs /tmp/wf-inputs
   ```
   The default (`all`) runs the thirteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
