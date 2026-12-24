@@ -193,6 +193,10 @@ Part of [the wavefront guide](wavefront.md).
 - `comma_inside.c`: commas and colons in braces and brackets end no association of a `_Generic` and no argument.
   `wf_find_outside` skips every kind of group, and what splits by the depths of the tile, which count parentheses and
   braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
+- `init_again.c` ([#6323](https://github.com/buster14a/buster/issues/6323)): declarations and compound literals that a
+  `goto` runs again in their block, whose values read the object's last value. Where a value names something and a `goto`
+  behind the list goes back over it (`wf_list_again_cold`), the list makes its object in another place and copies it.
+  Otherwise the zeros of the parts without a value came first.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,

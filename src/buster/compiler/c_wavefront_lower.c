@@ -13449,6 +13449,66 @@ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz
     }
 }
 
+// Whether the initializer list with the tokens P to LIST_END, in a function's body that ends at BODY_END, can run again in its block and may then
+// read what its object has from the last time (C17 6.2.4p6, #6323): a value of it names something, and behind it a `goto` goes back to one of
+// the COUNT labels IDS, which stand before it, or to an address. For a body with more than 64K tokens behind it the second answer is yes.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_list_again_cold(const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t list_end, uint32_t body_end, const uint32_t* ids, uint32_t count)
+{
+    const bool names = count != 0u && wf_has_kind(kinds, p, list_end, WF_TOK_IDENT);
+    bool back = body_end > p && body_end - p > 65536u;
+    for (uint32_t i = p; i < body_end && names && !back; i += 64u)
+    {
+        const __m512i k = _mm512_maskz_loadu_epi8(_bzhi_u64(UINT64_MAX, body_end - i < 64u ? body_end - i : 64u), kinds + i);
+        for (uint64_t m = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_GOTO)); m != 0u && !back; m &= m - 1u)
+        {
+            const uint32_t to = i + (uint32_t)_tzcnt_u64(m) + 1u;
+            const __m512i id = _mm512_set1_epi32((int)datas[to]);
+            back = kinds[to] == WF_TOK_STAR;
+            for (uint32_t l = 0u; l < count && !back; l += 16u)
+            {
+                const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, count - l < 16u ? count - l : 16u);
+                back = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, ids + l), id) != 0u;
+            }
+        }
+    }
+    return names && back;
+}
+
+// Where the initializer list between the tokens P and END makes its object of SIZE bytes and type TY: at SLOT, the object's place, or beside it if
+// the list may read it (wf_list_again_cold). wf_init_made_cold then copies it.
+BUSTER_WF_PRESERVE_COLD_OZ
+static int32_t wf_init_place_cold(WfEngine* eng, int32_t slot, uint32_t size, uint32_t ty, uint32_t p, uint32_t end)
+{
+    int32_t result = slot;
+    if (BUSTER_UNLIKELY(eng->goto_label_count != 0u))
+    {
+        uint32_t ids[BUSTER_WF_MAX_GOTO_LABELS];
+        uint32_t count = 0u;
+        for (uint32_t i = 0u; i < eng->goto_label_count; i += 1u)
+        {
+            ids[count] = eng->goto_labels[i].ident_id;
+            count += (eng->goto_labels[i].label_id & BUSTER_WF_GOTO_LABEL_PLACED) != 0u ? 1u : 0u;
+        }
+        if (wf_list_again_cold(eng->tile->kind, eng->tile->data, p, end, eng->fn_body_end, ids, count))
+        {
+            eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+            (void)wf_frame_sub(eng, (size + 15u) & ~15u);
+            wf_local_align_slot(eng, wf_type_align(eng, ty));
+            result = eng->fn_next_slot;
+        }
+    }
+    return result;
+}
+
+static inline void wf_init_made_cold(WfEngine* eng, int32_t slot, int32_t made, uint32_t ty)
+{
+    if (BUSTER_UNLIKELY(made != slot))
+    {
+        wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, WF_REG_RBP, made, wf_type_byte_size(eng, ty));
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cnext, uint32_t end, uint32_t* out_p)
 {
@@ -13498,8 +13558,10 @@ static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cne
     if (!eng->failed)
     {
         // Caller wf_expr_lparen_rare_cold already saved save_mask (outer_live | vstk volatile regs, including rdi/rcx/rax).
-        wf_emit_zero_slot_cold(eng, slot, alloc_sz > 0u ? alloc_sz : 8u, 0u);
-        wf_init_local_mem_cold(eng, slot, cty, &p, end);
+        const int32_t made = wf_init_place_cold(eng, slot, alloc_sz, cty, p, end);
+        wf_emit_zero_slot_cold(eng, made, alloc_sz > 0u ? alloc_sz : 8u, 0u);
+        wf_init_local_mem_cold(eng, made, cty, &p, end);
+        wf_init_made_cold(eng, slot, made, cty);
     }
     *out_p = p;
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
@@ -29508,8 +29570,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         if (!eng->failed)
                         {
                             // Statement boundaries (and wf_eval_stmt_expr_cold's save_mask) guarantee rdi/rcx/rax are dead here.
-                            wf_emit_zero_slot_cold(eng, slot_off, slot_sz, 0u);
-                            wf_init_local_mem_cold(eng, slot_off, var_ty, &p, stmt_semi);
+                            const int32_t made = wf_init_place_cold(eng, slot_off, slot_sz, var_ty, p, stmt_semi);
+                            wf_emit_zero_slot_cold(eng, made, slot_sz, 0u);
+                            wf_init_local_mem_cold(eng, made, var_ty, &p, stmt_semi);
+                            wf_init_made_cold(eng, slot_off, made, var_ty);
                         }
                         else
                         {
