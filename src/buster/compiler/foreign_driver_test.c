@@ -9351,9 +9351,13 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
     {
         const char* name;
         const char* script;
-        // The PT_LOADs' flags, in address order.
+        // The PT_LOADs' flags, in address order, and their physical addresses where they aren't the virtual ones.
         uint32_t flags[2];
+        uint64_t physical[2];
         uint32_t loads;
+        // The segments that hold the output section `own`, or 0 to leave them; and a section in the file that none loads.
+        uint32_t own_segments;
+        const char* unloaded;
     };
     static const PhdrsCase cases[] = {
         {
@@ -9377,6 +9381,47 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
                       "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401000; .keep : { LONG(1) } :data own : AT(0x900000) { *(own) } :data .bss : { *(.bss) } }\n",
             .flags = { PF_R | PF_X, PF_R | PF_W },
             .loads = 2,
+            .own_segments = 1,
+        },
+        {
+            // The physical address is the first section's of the segment, whatever a later one's AT says.
+            .name = "script_phdrs_physical",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }\n"
+                      "SECTIONS { . = 0x400000; .text : AT(0x100000) { *(.text) } :text . = 0x401000; .keep : AT(0x800000) { LONG(1) } :data own : AT(0x700000) { *(own) } :data .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .physical = { 0x100000, 0x800000 },
+            .loads = 2,
+            .own_segments = 1,
+        },
+        {
+            // A section in a PT_LOAD and a PT_NOTE, at an address inside a page, and one that inherits both.
+            .name = "script_phdrs_note",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); note PT_NOTE FLAGS(4); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401024; .keep : { LONG(9) } :data "
+                      ".n : { LONG(4) LONG(4) LONG(1) LONG(0x554e47) LONG(7) } :data :note own : { *(own) } .bss : { *(.bss) } :data }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+            .own_segments = 2,
+        },
+        {
+            // A section in two PT_LOADs.
+            .name = "script_phdrs_shared",
+            .script = "PHDRS { one PT_LOAD FLAGS(7); two PT_LOAD FLAGS(7); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :one own : { *(own) } :one :two .last : { LONG(9) } :two .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_W | PF_X, PF_R | PF_W | PF_X },
+            .loads = 2,
+            .own_segments = 2,
+        },
+        {
+            // :NONE keeps a section and the ones that inherit it out of every segment, and the next list ends that.
+            .name = "script_phdrs_none",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401000; .first : { LONG(1) } :NONE .after : { LONG(2) } "
+                      ". = 0x402000; own : { *(own) } :data .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+            .own_segments = 1,
+            .unloaded = ".after",
         },
     };
     static const char* const flags[3] = { "-O1", "-ffreestanding", "-fno-pic" };
@@ -9397,17 +9442,47 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
             char* arguments[] = { (char*)"-static", (char*)"-T", script, object };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
             const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+            const Elf64_Shdr* own = executable_test_section(&image, "own");
+            const Elf64_Shdr* unloaded = test->unloaded != 0 ? executable_test_section(&image, test->unloaded) : 0;
             uint32_t loads = 0;
-            bool same = image.valid;
+            uint32_t owners = 0;
+            bool same = image.valid && own != 0;
+            bool consistent = image.valid && (test->unloaded == 0 || (unloaded != 0 && unloaded->sh_offset + unloaded->sh_size <= bytes.length));
             for (uint32_t p = 0; same && p < image.header->e_phnum; p += 1)
             {
                 const Elf64_Phdr* segment = &image.program_headers[p];
                 if (segment->p_type == PT_LOAD)
                 {
-                    same = loads < test->loads && segment->p_flags == test->flags[loads] && segment->p_filesz <= segment->p_memsz && segment->p_paddr == segment->p_vaddr;
+                    const uint64_t physical = loads < test->loads && test->physical[loads] != 0 ? test->physical[loads] : segment->p_vaddr;
+                    same = loads < test->loads && segment->p_flags == test->flags[loads] && segment->p_paddr == physical;
                     loads += 1;
                 }
+                owners += own->sh_addr >= segment->p_vaddr && own->sh_addr + own->sh_size <= segment->p_vaddr + segment->p_memsz;
+                // What the loader needs of a segment: its offset and address are the same in their page, no more bytes in
+                // the file than in memory, and each section's bytes where the segment puts its address.
+                consistent = consistent && segment->p_filesz <= segment->p_memsz && segment->p_offset + segment->p_filesz <= bytes.length &&
+                             (segment->p_align < 2 || segment->p_offset % segment->p_align == segment->p_vaddr % segment->p_align);
+                for (uint32_t i = 1; i < image.header->e_shnum; i += 1)
+                {
+                    const Elf64_Shdr* section = &image.section_headers[i];
+                    const bool within = (section->sh_flags & SHF_ALLOC) != 0 && section->sh_type != SHT_NOBITS && section->sh_addr >= segment->p_vaddr &&
+                                        section->sh_addr + section->sh_size <= segment->p_vaddr + segment->p_memsz;
+                    consistent = consistent && (!within || (section != unloaded && section->sh_offset - segment->p_offset == section->sh_addr - segment->p_vaddr &&
+                                                            section->sh_offset + section->sh_size <= segment->p_offset + segment->p_filesz));
+                }
             }
+            for (uint32_t i = 1; image.valid && i < image.header->e_shnum; i += 1)
+            {
+                for (uint32_t j = 1; j < i; j += 1)
+                {
+                    const Elf64_Shdr* left = &image.section_headers[i];
+                    const Elf64_Shdr* right = &image.section_headers[j];
+                    consistent = consistent && ((left->sh_flags & right->sh_flags & SHF_ALLOC) == 0 || left->sh_addr >= right->sh_addr + right->sh_size ||
+                                                right->sh_addr >= left->sh_addr + left->sh_size);
+                }
+            }
+            foreign_test_expect(tally, consistent, "a script's segments map their sections' bytes, no two at one address", test->name);
+            foreign_test_expect(tally, test->own_segments == 0 || owners == test->own_segments, "a script's section is in every segment of its list", test->name);
             foreign_test_expect(tally, same && loads == test->loads, "a script's sections are in the segments of the last list before them", test->name);
         }
     }

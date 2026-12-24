@@ -16589,6 +16589,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     }
     // A section without a :phdr list takes the last one before it, as GNU ld and lld place it, also where the layout drops
     // the empty section that has the list. One before every list takes the first, and none takes a PT_INTERP (GNU ld's).
+    // In a list, NONE stands for no segment: the section is in the file alone.
     const LinkerScriptSection* listed = NULL;
     for (uint32_t i = 0; listed == NULL && i < layout->section_count; i += 1)
     {
@@ -16605,6 +16606,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             continue;
         }
         bool has_load = false;
+        bool unloaded = false;
         if (listed != NULL)
         {
             for (uint32_t p = 0; result && p < listed->phdr_count; p += 1)
@@ -16617,7 +16619,11 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                     seg = segment_name.length == name.length && (name.length == 0 || memcmp(segment_name.pointer, name.pointer, name.length) == 0) ? s
                                                                                                                                                  : UINT32_MAX;
                 }
-                if (seg == UINT32_MAX)
+                if (seg == UINT32_MAX && linker_script_name_is(name, "NONE"))
+                {
+                    unloaded = true;
+                }
+                else if (seg == UINT32_MAX)
                 {
                     executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
                     result = false;
@@ -16640,7 +16646,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 }
             }
         }
-        if (result && !has_load)
+        if (result && !has_load && !unloaded)
         {
             // The preceding load segment by address, gap or not, as GNU ld assigns unassigned sections to the
             // segment their address continues (the flags need not match: .init.text joins the RW data segment),
@@ -16848,7 +16854,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     for (uint32_t i = 0; result && i < layout->section_count; i += 1)
     {
         ExecutableScriptOutSection* section = &layout->sections[i];
-        if (!section->alloc && executable_script_section_emitted(section))
+        if (masks[i] == 0 && executable_script_section_emitted(section))
         {
             uint64_t offset = cursor;
             result = executable_script_align_up(offset, section->align, &offset);

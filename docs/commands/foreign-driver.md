@@ -123,8 +123,9 @@ requirements. [Command index](README.md).
   flags (#5054).
   With `PHDRS`, an output section without a `:phdr` list is in the segments of
   the last list before it, or of the first one where none comes before, as GNU
-  ld and lld place it, also where the section that has the list is empty and
-  dropped.
+  ld places it, also where the section that has the list is empty and dropped
+  (lld takes the first `PT_LOAD` where no list comes before). `:NONE` keeps a
+  section, and those that take its list, in the file but in no segment.
   A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
   `--eh-frame-hdr` builds it, wherever it has an `.eh_frame` output section
   with records (#5201): 4-aligned in the section the script names, right after
