@@ -288,6 +288,30 @@ call, at about 80 places in 14 files, some of them in hot loops. No value links 
    It can't check more, since a `k8` doesn't say how many lanes it was made for.
 5. **B2's checker follows `k7`,** by the mask that the IR's `vec.mask` names, and not by what K-Match made of it.
 
+**What each pass does with the two rows,** and the test that shows it:
+
+| Pass | The pair | Test |
+| --- | --- | --- |
+| B1's finish, `wf_opt_ssa_finalize` | Copied: each block's rows in their order | `inlined_scatter` |
+| The inliner | Copied with its block, or left out with it if an argument says that the block doesn't run. What it makes anew for the scatter stands between the two | `inlined_scatter` has all three |
+| Homes to SSA, `wf_opt_homes_to_ssa`, only for T1, T3 and tests | Copied in order, with other operands | The `_rebuilt` twins, 132 functions |
+| K-LiveDCE | Both live, or in a block that can't run neither | The functions with the pair around row 64, and `scatter_in_dead_block` |
+| K-Match | One operation each, in order. Constants, addresses and copies between them stay there or go into an address | All functions with a scatter |
+| K-RA | Reloads may come between the two, and nothing that writes `k7` | The forms with slots, and those with more values than registers |
+| Text and dump | Two rows like any others | `vector_operations` |
+| T1, T3 | They only look, and take no loop with such a row: T1 gives up at one, and T3's lists have them | `scan_effects`, for T3 |
+| `--dump-enc`, `wf_opt_finalize.c` | Refuses the function, as any with a mask | `wf_opt_b2_test --self-test` |
+
+**Lanes may overlap:** two at one index, or in part, where the scale is smaller than the element.
+
+- **A scatter writes them from the lowest lane to the highest.** A byte that several lanes write gets the highest one's. The processor
+  promises that order for lanes that overlap, in part too, and none for the others (Intel's manual, `VPSCATTERDD`). One thread can't see
+  the difference.
+- **A gather** reads its lanes in any order.
+- **A scalar access to the same bytes** comes wholly before or behind all lanes of a row, as the rows stand: stores and scatters are
+  barriers for loads, and B2 takes none past them. For another thread the lanes are separate accesses, and none is atomic.
+- **A lane that isn't there** has no place in the order.
+
 A gather is one row, and in B2 the same with a result. **It can't zero lanes itself:** `{z}` on a gather is an invalid instruction. So
 K-Emit clears the result first. The result must not be the index's register, or that would clear the index.
 

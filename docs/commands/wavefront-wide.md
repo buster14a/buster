@@ -128,6 +128,8 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
 
 - **With two lanes** only the lower half of the vector with the 32-bit elements counts. The upper half of an index or of what is stored isn't
   read, and that of a result is 0.
+- **Lanes may overlap,** at one index or in part. A scatter writes them from the lowest to the highest
+  ([the contract](../wavefront-vectors.md#gathers-and-scatters)).
 - **A scatter is two rows,** since a row has room for three operands. [The design](../wavefront-vectors.md#gathers-and-scatters) has their
   rules, which every pass that touches one has to keep: both in one block, nothing between them but constants, addresses and copies, and
   both copied, moved or deleted together. The IR's verifier refuses a pair that breaks the first two, and a mask of another type. It can't
@@ -148,15 +150,16 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
 
 ## Tests of all these
 
-- **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and
-  compares with plain C that works lane by lane, and every order of a comparison with the processor. `wf_opt_ir_mem_test.c` does so with
-  4,000 accesses of each form that has a mask: in a room of one page with nothing around it, with indexes that lead anywhere, empty masks and
-  undefined bits. Text and dump must come back, and 485 malformed rows are refused, every wrong pair of a scatter's rows and every wrong
-  combination of types among them, as is every wrong place and number of a constant's pieces.
-- **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2
-  and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations. In the same way
-  `inlined_scatter` inlines a gather and a scatter whose address is made between its two rows. `scan_effects` asks T3 about loops with an
-  access under a mask.
+- **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and compares with
+  plain C that works lane by lane, and every order of a comparison with the processor. `wf_opt_ir_mem_test.c` does so with 4,000 accesses of
+  each form that has a mask: in a room of one page with nothing around it, with indexes that lead anywhere, empty masks and undefined bits. In
+  3,600 scatters two lanes are for one place, and in 3,700 two overlap in part. Text and dump must come back, and 485 malformed rows are
+  refused, every wrong pair of a scatter's rows and every wrong combination of types among them, as is every wrong place and number of a
+  constant's pieces.
+- **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2 and 4
+  pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations. In the same way
+  `inlined_scatter` inlines a gather and a scatter whose address is made between its two rows, and leaves them out where an argument says so.
+  `scan_effects` asks T3 about loops with an access under a mask.
 - **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
   agree.
 - **`wf_opt_b2_test --exec`** has `tools/wavefront/wf_opt_b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
@@ -167,11 +170,12 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
   `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
   once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
   whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
-- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,160 functions with accesses under a mask, compress and expand: each access with 24 forms of
-  address, and all with operands in the same places as above. Unused lanes have indexes that lead nowhere, and 48 functions work at the first and the last
-  byte of a page beside missing ones, there and at `NULL` with empty masks. Others have more of all values than registers; a scatter's rows at
-  rows 61 to 66 of a function, since the passes take 64 at a time, with operands that nothing else uses, in registers or in slots; and
-  accesses between a call that returns an aggregate and its store. 120 random ones mix them with scalar loads and stores of the same bytes.
+- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,161 functions with accesses under a mask, compress and expand: each access with 24 forms of
+  address, and all with operands in the same places as above. Unused lanes have indexes that lead nowhere, and 48 functions work at the first
+  and the last byte of a page beside missing ones, there and at `NULL` with empty masks. Others have more of all values than registers; a
+  scatter's rows at rows 61 to 66 of a function, since the passes take 64 at a time, with operands that nothing else uses, in registers or in
+  slots; and accesses between a call that returns an aggregate and its store. 120 random ones mix them with scalar loads and stores of the
+  same bytes.
 - **GNU `as`** gets the code of all functions with wide values or masks back from `objdump`, for each target with exactly its features
   (`wf_opt_b2_native_as.c`): 223,000 different instructions. It has to refuse a `vpcompressb` among those for `x86-64-v4` and a load under a
   mask among those for `x86-64-v3`.

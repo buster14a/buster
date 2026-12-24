@@ -2122,21 +2122,22 @@ static bool b1_run_inlined_constants(void)
     return ok;
 }
 
-// How many scatters of FN have something between their two rows.
-static uint32_t b1_scatters_apart(const WfOptFunc* fn)
+// How many rows of FN are operation OP, or if NEXT isn't WF_IR_OP_INVALID, have another one than that behind them.
+static uint32_t b1_count_rows(const WfOptFunc* fn, uint8_t op, uint8_t next)
 {
-    uint32_t apart = 0u;
+    uint32_t count = 0u;
     for (uint32_t i = 0u; i + 1u < fn->inst_count; i += 1u)
     {
-        apart += fn->insts[i].op == WF_IR_OP_VEC_MASK && fn->insts[i + 1u].op != WF_IR_OP_VEC_SCATTER ? 1u : 0u;
+        count += fn->insts[i].op == op && (next == WF_IR_OP_INVALID || fn->insts[i + 1u].op != next) ? 1u : 0u;
     }
-    return apart;
+    return count;
 }
 
 // Suite 1i: a gather and a scatter in a body that is inlined (#6125), as b1_run_inlined_constants has its constants. The body makes the
 // address to scatter to between the scatter's two rows, from one that is a global's at the first call and a place in the frame at the
 // second, which the inliner makes anew in the block that uses it. Both copies need the pair whole and nothing else between its rows. The
-// unit without the change says 8: it moves two words a call.
+// third call's argument says that their block doesn't run, so that both rows stay behind. The unit without the change says 8: it moves two
+// words at each of the first two calls.
 static bool b1_run_inlined_scatter(void)
 {
     static const char* const src =
@@ -2146,14 +2147,17 @@ static bool b1_run_inlined_scatter(void)
         "unsigned long long out[10] __attribute__((aligned(16)));\n"
         "W index[4];\n"
         "int mark;\n"
-        "AI void move(W* from, W* to, int lanes)\n"
+        "AI void move(W* from, W* to, int lanes, int go)\n"
         "{\n"
         "    index[0] = (W){ 101, 102 };\n"
         "    if (mark) mark = 1;\n"
-        "    int m = (signed char)lanes;\n"
-        "    W picked = *from;\n"
-        "    mark = m;\n"
-        "    to[1] = picked;\n"
+        "    if (go)\n"
+        "    {\n"
+        "        int m = (signed char)lanes;\n"
+        "        W picked = *from;\n"
+        "        mark = m;\n"
+        "        to[1] = picked;\n"
+        "    }\n"
         "}\n"
         "AI void after(void) {}\n"
         "int main(void)\n"
@@ -2161,8 +2165,9 @@ static bool b1_run_inlined_scatter(void)
         "    static const unsigned long long want[2][8] = { { 0, 11, 12, 13, 14, 0, 16, 17 }, { 10, 0, 0, 0, 0, 15, 0, 0 } };\n"
         "    unsigned long long local[12] __attribute__((aligned(16))) = { 0 };\n"
         "    int wrong = 0;\n"
-        "    move((W*)table, (W*)out, 0x6F);\n"
-        "    move((W*)table, (W*)(local + 2), 0x90);\n"
+        "    move((W*)table, (W*)out, 0x6F, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x90, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x7F, 0);\n"
         "    after();\n"
         "    for (int i = 0; i < 8; i += 1) wrong += (out[i + 2] != want[0][i]) + (local[i + 4] != want[1][i]);\n"
         "    return wrong;\n"
@@ -2196,8 +2201,11 @@ static bool b1_run_inlined_scatter(void)
             b1_widen = NULL;
             const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
             // Without a call left in it, `main` has taken the bodies.
-            const uint32_t apart = v.ok ? b1_scatters_apart(&mod.funcs[body]) : 0u;
-            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u && apart == (control == 0u ? 1u : 0u))
+            const uint32_t pairs = control == 0u ? 2u : 0u;
+            const uint32_t apart = v.ok ? b1_count_rows(&mod.funcs[body], WF_IR_OP_VEC_MASK, WF_IR_OP_VEC_SCATTER) : 0u;
+            const uint32_t masks = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_MASK, WF_IR_OP_INVALID) : 0u;
+            const uint32_t scatters = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_SCATTER, WF_IR_OP_INVALID) : 0u;
+            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u && apart == pairs / 2u && masks == pairs && scatters == pairs)
             {
                 WfOptInterpResult r;
                 ok = b1_run_interp_main(&mod, "inlined_scatter", &r) && r.exit_code == exits[control];
@@ -2209,7 +2217,8 @@ static bool b1_run_inlined_scatter(void)
             }
             else
             {
-                fprintf(stderr, "FAIL [inlined_scatter]: %s\n", v.ok ? "a body stays a call, or no address is made between a scatter's rows" : v.msg);
+                fprintf(stderr, "FAIL [inlined_scatter]: %s: %u and %u rows for %u scatters\n", v.ok ? "a body stays a call, no address is made between a scatter's rows, or one is in main that doesn't run" : v.msg, masks,
+                        scatters, pairs);
                 ok = false;
             }
         }
@@ -2217,7 +2226,7 @@ static bool b1_run_inlined_scatter(void)
         b1_arch = WF_OPT_ARCH_X86_64;
         if (ok)
         {
-            printf("[inlined_scatter] PASS (a gather and a scatter whose address is made between its two rows do what they should in both places that take them, in the IR and as B2's machine operations)\n");
+            printf("[inlined_scatter] PASS (a gather and a scatter whose address is made between its two rows do what they should in both places that take them, in the IR and as B2's machine operations, and neither row is where their block doesn't run)\n");
         }
         wf_opt_ir_arena_destroy(&scratch);
         wf_opt_ssa_destroy(&ssa);

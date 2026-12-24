@@ -648,6 +648,24 @@ static void b2x_gen_mem_rows(B2xGen* g)
     g->isa = NULL;
 }
 
+// A gather and a scatter in a block that nothing goes to: neither of the scatter's rows may run or keep what only they use.
+static void b2x_gen_mem_dead(B2xGen* g)
+{
+    const B2xAccess gather = b2x_access(WF_VEC_GATHERDD, 2u);
+    const B2xAccess scatter = b2x_access(WF_VEC_SCATTERDD, 2u);
+    g->isa = gather.isa;
+    b2x_wide_open(g, B2X_FEW, "scatter_in_dead_block", "ptr, i64, i64", "void");
+    b2x_mem_mask(g, 52u, 1u, gather.lanes);
+    b2x_mem_index(g, &gather, 55u, 1u, 3u, 52u, false);
+    b2x_put(g, "  br bb2\nbb1:\n");
+    b2x_put_access(g, &gather, 60u, 0u, 55u, 0u, 52u, 2u);
+    b2x_put_access(g, &scatter, 0u, 0u, 55u, 60u, 52u, 1u);
+    b2x_put(g, "  br bb2\nbb2:\n");
+    b2x_wide_store(g, 55u, 0u);
+    b2x_put(g, "  ret\n}\n");
+    g->isa = NULL;
+}
+
 // Accesses to a variable between a call that returns an aggregate and the store of that there. The result must not land in the variable before
 // a load or a gather has read it, nor before a store or a scatter that it writes over. The callee returns other bytes than the variable has.
 static void b2x_gen_mem_landing(B2xGen* g)
@@ -942,6 +960,7 @@ static void b2x_gen_mem(B2xGen* g)
     b2x_gen_mem_ends(g);
     b2x_gen_mem_crowded(g);
     b2x_gen_mem_rows(g);
+    b2x_gen_mem_dead(g);
     b2x_gen_mem_landing(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_MEM; n += g->beside_step > 1u ? g->beside_step : 1u)
     {

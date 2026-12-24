@@ -131,6 +131,35 @@ static uint8_t wf_test_access(const WfTestAccess* f, uint32_t scale, WfInterpVec
     return err;
 }
 
+// Counts X in WHOLE if two of its lanes are for one place, and in PART if two have only some bytes in common. F is a scatter.
+static void wf_test_count_overlaps(const WfTestAccess* f, uint32_t scale, const WfInterpVecAccess* x, uint32_t* whole, uint32_t* part)
+{
+    const char* const letters = strchr(f->name, '.') + 1;
+    const uint32_t bytes = wf_test_letter_bytes(letters[0]);
+    const uint64_t lane = wf_test_letter_bytes(letters[1]);
+    uint64_t places[16];
+    uint32_t count = 0u;
+    bool same = false;
+    bool some = false;
+    for (uint32_t i = 0u; i < f->lanes; i += 1u)
+    {
+        int64_t index = 0;
+        int32_t half = 0;
+        memcpy(&half, x->index[0] + i * bytes, sizeof(half));
+        memcpy(&index, x->index[0] + i * bytes, bytes);
+        places[count] = (uint64_t)(bytes == 4u ? half : index) << scale;
+        for (uint32_t k = 0u; k < count && (x->mask[0] >> i & 1u) != 0u; k += 1u)
+        {
+            const uint64_t apart = places[count] - places[k];
+            same = same || apart == 0u;
+            some = some || (apart != 0u && (apart < lane || 0u - apart < lane));
+        }
+        count += (uint32_t)(x->mask[0] >> i & 1u);
+    }
+    *whole += same ? 1u : 0u;
+    *part += some ? 1u : 0u;
+}
+
 // One access of form F, made up by SEED: lanes all over the room, close together, across its end, on a page that isn't there and anywhere;
 // masks of every density, empty ones too; and undefined bits, also where they must not matter. *SCALE is the immediate.
 static void wf_test_make_access(const WfTestAccess* f, uint64_t* seed, uint64_t base, uint32_t* scale, WfInterpVecAccess* x)
@@ -198,6 +227,7 @@ static bool wf_test_random_accesses(uint32_t* checked)
     char err[256] = "no memory";
     uint64_t seed = UINT64_C(0x8EBC6AF09C88C6E3);
     uint32_t faults[2] = { 0u, 0u }; // lanes on a page that isn't there: active, and not
+    uint32_t overlaps[2] = { 0u, 0u }; // scatters with two lanes for one place, and with two that have only some bytes in common
     memset(&res, 0, sizeof(res));
     const bool opened = room != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20);
     bool ok = opened && wf_opt_parse_ir(text, strlen(text), &mod, err, sizeof(err));
@@ -236,6 +266,10 @@ static bool wf_test_random_accesses(uint32_t* checked)
             wf_interp_vec_access(&st, wf_ir_vec_pack(wf_test_operation(f->name), scale), &got);
             faults[0] += error == WF_INTERP_ERR_OOB || error == WF_INTERP_ERR_NULL_DEREF ? 1u : 0u;
             faults[1] += nowhere && error == 0u ? 1u : 0u;
+            if (f->name[0] == 's' && f->index != 0u && error == 0u)
+            {
+                wf_test_count_overlaps(f, scale, &want, &overlaps[0], &overlaps[1]);
+            }
             const bool same = memcmp(o->data, room->bytes, WF_TEST_ROOM) == 0 && memcmp(o->sh, room->shadow, WF_TEST_ROOM) == 0;
             const bool loaded = error != 0u || (f->name[0] != 'l' && f->name[0] != 'g') || memcmp(got.data, want.data, sizeof(got.data)) == 0;
             if (res.ok != (error == 0u) || res.err != error || !same || !loaded)
@@ -253,9 +287,10 @@ static bool wf_test_random_accesses(uint32_t* checked)
     {
         fprintf(stderr, "FAIL [vector]: accesses: %s\n", err);
     }
-    if (ok && (faults[0] < 1000u || faults[1] < 1000u))
+    if (ok && (faults[0] < 1000u || faults[1] < 1000u || overlaps[0] < 1000u || overlaps[1] < 1000u))
     {
-        fprintf(stderr, "FAIL [vector]: only %u accesses fault, and %u don't since no lane is active\n", faults[0], faults[1]);
+        fprintf(stderr, "FAIL [vector]: only %u accesses fault, %u don't since no lane is active, and %u and %u scatters have lanes for one place and for a part of it\n", faults[0], faults[1],
+                overlaps[0], overlaps[1]);
         ok = false;
     }
     if (opened)
