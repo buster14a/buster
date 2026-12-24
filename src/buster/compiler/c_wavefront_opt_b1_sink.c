@@ -5009,8 +5009,9 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
         uint8_t bound = 0u;
         if (BUSTER_UNLIKELY(p < body_end && kinds[p] == WF_TOK_KW_ASM))
         {
-            const bool object = !(ds->is_typedef || ds->is_extern || ds->is_static || d.is_fn_proto || d.is_vla || wf_ty_is_fn_type(d.wf_ty));
-            bound = object && fc->bound_count < sizeof(fc->bound_arg) ? wf_sink_read_register_cold(fc, &p, body_end) : 0u;
+            // An integer or pointer with automatic storage: nothing else goes to the kernel in a register.
+            const bool word = !(ds->is_typedef || ds->is_extern || ds->is_static || d.is_fn_proto || d.is_vla || wf_ty_is_fn_type(d.wf_ty)) && wf_asm_type_class(d.wf_ty) <= 3u;
+            bound = word && fc->bound_count < sizeof(fc->bound_arg) ? wf_sink_read_register_cold(fc, &p, body_end) : 0u;
             if (bound == 0u)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local with an assembler name");
