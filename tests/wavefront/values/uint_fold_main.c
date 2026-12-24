@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints every function and object of uint_fold.c; the values suite builds this with clang.
 #include <stdio.h>
-extern const long uf_long[45];
+extern const long uf_long[48];
 extern const unsigned long uf_ulong;
 extern const long long uf_llong;
 extern const unsigned uf_uint;
@@ -16,7 +16,7 @@ int uf_case_uint(unsigned);
 int uf_case_int(int);
 int main(void)
 {
-    for (unsigned i = 0; i < 45; i += 1)
+    for (unsigned i = 0; i < 48; i += 1)
     {
         printf("long %u %ld\n", i, uf_long[i]);
     }

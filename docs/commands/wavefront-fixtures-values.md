@@ -132,6 +132,12 @@ Part of [the wavefront guide](wavefront.md).
   `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
   helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
   on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+- `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
+  `long double`, `__float128` and complex constants, bit for bit. `wf_float_fold_nan` gives an invalid operation
+  (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
+  one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
+  at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
+  aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
   `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
@@ -144,7 +150,7 @@ Part of [the wavefront guide](wavefront.md).
   unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
   4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
   r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
-  (`wf_const_neg_i64_cold`). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
+  (`wf_const_neg_i64_cold`), and so does the least `long` (#6216). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
 - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
   a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
   lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part

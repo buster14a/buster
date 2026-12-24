@@ -2982,9 +2982,10 @@ static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_
     if (input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
     {
         const ForeignArchive* archive = &foreign->archives[input->item];
-        if (object->member < archive->member_count)
+        // object->member counts from 1; 0 is an object that isn't a member.
+        if (object->member != 0 && object->member <= archive->member_count)
         {
-            const String8 member = archive->members[object->member].name;
+            const String8 member = archive->members[object->member - 1].name;
             fprintf(out, "(%.*s)", (int)member.length, member.pointer);
         }
     }
@@ -3059,7 +3060,8 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
         }
         fprintf(out, "%-16s 0x%016llx %8llx\n", name.pointer != 0 ? name.pointer : "", (unsigned long long)section->sh_addr,
                 (unsigned long long)section->sh_size);
-        if (capture != 0 && capture->atom_addresses != 0)
+        // A section that isn't loaded has address 0 and holds no input's atom (#6017).
+        if ((section->sh_flags & SHF_ALLOC) != 0 && capture != 0 && capture->atom_addresses != 0)
         {
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
@@ -3072,7 +3074,9 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 }
                 const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
                 const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
-                if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
+                // .tbss takes no addresses of its own, so its range is also the next sections': a TLS atom is a TLS section's alone.
+                const bool tls_differs = ((link->atoms.flags[atom] ^ section->sh_flags) & SHF_TLS) != 0;
+                if (tls_differs || address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
                     continue;
                 }

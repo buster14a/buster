@@ -3,7 +3,7 @@
 // Integer constant expressions keep C's types (#5495): an unsigned int result wraps to 32 bits and zero-extends,
 // unsigned / % >> and comparisons are unsigned, the usual arithmetic conversions choose the operation's type (long
 // holds every unsigned int), a shift takes its left operand's type, and a cast converts to its type, 64-bit ones
-// included. Each sits in static initializers, case labels, enumerators and array sizes, where clang's values are the
+// included, and the least long is its own negation (#6216). Each sits in static initializers, case labels, enumerators and array sizes, where clang's values are the
 // oracle; uint_fold_main.c prints them. A case value outside int32_t matches a long switch.
 #include <stddef.h>
 
@@ -58,6 +58,9 @@ const long uf_long[] = {
     0xffffffffu % 10,
     ~0UL >> 63,
     ~0L >> 63,
+    -9223372036854775808LL,
+    -0x8000000000000000L,
+    -(-9223372036854775807L - 1),
     0,
 };
 const unsigned long uf_ulong = 97u - 98;
