@@ -4241,6 +4241,12 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count)
 {
     uint32_t result;
+#if BUSTER_WF_OPT
+    if (BUSTER_UNLIKELY((elem_ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID) && eng->opt != NULL)
+    {
+        eng->opt->void_arrays = true;
+    }
+#endif
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
     if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
     {

@@ -6,11 +6,13 @@
 unsigned al_sizes(void);
 int al_globals(void);
 unsigned al_locals(void);
+long al_named_types(long);
 
 int main(void)
 {
     printf("sizes %u\n", al_sizes());
     printf("globals %d\n", al_globals());
     printf("locals %u\n", al_locals());
+    printf("named types %ld\n", al_named_types(3L << 40));
     return 0;
 }
