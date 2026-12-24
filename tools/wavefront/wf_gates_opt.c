@@ -798,12 +798,14 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
 }
 
 // The direct calls in OBJ, as objdump reads its instructions: "CALLER CALLEE" a line. A call that has a relocation names its callee there.
-static WfFxLines wf_opt_inline_calls(const char* obj)
+static WfFxLines wf_opt_inline_calls(const WfGateCfg* cfg, const char* obj, const char* log)
 {
     WfFxLines calls = { 0 };
-    char cmd[PATH_MAX + 64], line[1024], caller[256] = "", callee[256];
-    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
-    FILE* const fp = popen(cmd, "r");
+    char out[PATH_MAX], line[1024], caller[256] = "", callee[256];
+    snprintf(out, sizeof(out), "%s/opt_inline_sizes.dis", cfg->tmp_dir);
+    char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
+    FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
+    calls.ok = fp != NULL;
     bool is_call = false; // the last instruction was one
     while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
     {
@@ -829,7 +831,11 @@ static WfFxLines wf_opt_inline_calls(const char* obj)
             wf_fx_add(&calls, "%s %s", caller, callee);
         }
     }
-    calls.ok = fp != NULL && pclose(fp) == 0 && calls.count != 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    calls.ok = calls.ok && calls.count != 0u;
     return calls;
 }
 
@@ -891,7 +897,7 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
         // Sorted, the ones of each kind follow each other in the same order.
         WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
-        WfFxLines called = wf_opt_inline_calls(obj);
+        WfFxLines called = wf_opt_inline_calls(cfg, obj, log);
         uint32_t first[KINDS] = { 0 };
         uint32_t count[KINDS] = { 0 };
         for (uint32_t i = lines.count; i > 0u; i -= 1u)
