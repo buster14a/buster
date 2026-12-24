@@ -142,6 +142,9 @@ static int alignments(long* out, int n, const unsigned char* bytes)
     char filler = 1;
     plain_again second = 6;
     const roomy* const q = &roomy_object;
+    const int one = 1;
+    extern tight same[2];
+    extern roomy other;
     PUT(sizeof(struct packet));
     PUT(__builtin_offsetof(struct packet, value));
     PUT(__builtin_offsetof(struct packet, more));
@@ -155,6 +158,11 @@ static int alignments(long* out, int n, const unsigned char* bytes)
     PUT((ulong)&local % 64 + (ulong)&second % 64 + (ulong)&roomy_object % 64 + (ulong)&apart_object % 64);
     PUT(_Alignof(tight) * 1000 + _Alignof(half) * 100 + _Alignof(lowered));
     PUT(_Alignof(plain_again));
+    // What the promotions and `?:` leave as it is stays the variant that it was, and two variants give the plain type.
+    PUT(_Alignof(__typeof__(+same[0])) * 1000 + _Alignof(__typeof__(same[0] + same[1])) * 100 + _Alignof(__typeof__(one ? same[0] : same[1])) * 10 +
+        _Alignof(__typeof__(-other)));
+    PUT(_Alignof(__typeof__(one ? same[0] : other)) * 1000 + _Alignof(__typeof__(same[0] + other)) * 100 + _Alignof(__typeof__(same[0] + 1)) * 10 +
+        _Alignof(__typeof__(same[0] + 1L)));
     PUT(__alignof__(*q));
     PUT(__alignof__(p->value));
     PUT(local + second + filler);

@@ -453,8 +453,7 @@ static bool wf_fs_member(WfEngine* eng, const uint8_t* kinds, const uint32_t* da
             type = tag != 0u ? wf_type_make(BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT), 0u) :
                                wf_type_make(word, eng->ident_ty_extra[id] & BUSTER_WF_TYPE_CODE_MASK);
             ok = (tag != 0u ? sid != 0u : wf_bind_sym_kind(bind) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(bind) && !wf_ty_is_fn_type(word) && word != BUSTER_WF_TY_AUTO_MARK) &&
-                 before == 1u << tag && (stars | before | tag) == name - 1u &&
-                 ((type.code & BUSTER_WF_TYPE_ROW) == 0u || (stars == 0u && wf_type_kind(eng, type) == WF_ROW_ENUM));
+                 before == 1u << tag && (stars | before | tag) == name - 1u;
             for (uint32_t left = stars; ok && left != 0u; left &= left - 1u)
             {
                 ok = !wf_type_pointer_is_cold(type);
