@@ -144,10 +144,11 @@ build/wf_gen self-test
 
 `self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
 exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
-expressions. It runs only when named. **The nightly snapshot's run** names it on the 9700X, after the
-wavefront block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them; pull requests and the merge
-queue don't run it. The list holds for gcc 15 and later. Earlier ones zero the rest of a union, which C leaves unspecified, so with them
-the case 1451 is taken for wrong and the gate fails. Not covered: `__int128`, `long double` and
+expressions. It runs only when named. **The merge queue** names it beside
+`csmith` in the `t1` item, so a fix of a listed failure removes its lines from `known.tsv` in the same pull request, or its candidate
+fails. Pull requests don't run it: run it before queueing. **The nightly snapshot's run** names it on the 9700X, after the wavefront
+block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them. The list was checked with gcc 13, 15 and 16. gcc before 15 zeroes the
+rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: `__int128`, `long double` and
 vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
 
 ## Fixture suites (#5992)

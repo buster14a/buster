@@ -4349,7 +4349,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_tsan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_audit[] = {
@@ -4537,8 +4537,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build --arch vector", "the MemorySanitizer item running no MSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith --arch vector", "the ThreadSanitizer item running no TSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,gen --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "wf_gen's programs run by no item" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },

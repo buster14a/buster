@@ -1151,7 +1151,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->tile->alt_data = eng->tile->buf1_data;
         }
 
-        eng->data_cap = 16u << 20;
+        eng->data_cap = BUSTER_WF_DATA_CAP;
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, BUSTER_WF_HUGE_PAGE);
         eng->raw_bytes_cap = 4096u;
         eng->raw_bytes = (WfRawBytes*)wf_slab_alloc(is_unity ? s : ds, (uint64_t)eng->raw_bytes_cap * sizeof(WfRawBytes), 64u);
@@ -1534,6 +1534,11 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
         eng->init_notes = NULL;
+    }
+    if (eng->data_reloc_index != NULL)
+    {
+        (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
+        eng->data_reloc_index = NULL;
     }
     if (eng->ginit != NULL)
     {
@@ -2235,6 +2240,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;
@@ -7223,6 +7230,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;

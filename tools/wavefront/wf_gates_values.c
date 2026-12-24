@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
+// is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
 // stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
 // shapes with clang's ordinary numeric-literal diagnostic.
@@ -230,6 +232,7 @@ struct WfVlUnit
 // init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -484,6 +487,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
     { "elvis_wide", false },
@@ -515,6 +519,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "index_first", true },
     { "init_addr", true },
     { "init_arith", true },
+    { "init_outer", true },
     { "init_string", true },
     { "init_walk", true },
     { "kr_call", true },

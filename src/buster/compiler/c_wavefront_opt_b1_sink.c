@@ -4003,16 +4003,17 @@ static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, ui
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t top, uint32_t off, uint32_t size)
 {
-    for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < eng->init_note_count; i += 1u)
+    uint32_t own[32];
+    uint32_t own_count = 0u;
+    for (uint32_t k = 0u; k <= top && own_count < 32u; k += 1u)
     {
-        WfInitNote* const note = &eng->init_notes->at[i];
-        bool inside = (uint32_t)note->base - off < size;
-        for (uint32_t k = 0u; k <= top && inside; k += 1u)
+        if (lv[k].off == off)
         {
-            inside = (int32_t)lv[k].off != note->base || lv[k].sid != note->sid;
+            own[own_count] = lv[k].sid;
+            own_count += 1u;
         }
-        note->fi = inside ? 0u : note->fi;
     }
+    wf_init_note_drop_cold(eng, eng->init_note_from, (int32_t)off, size, own, own_count);
     eng->init_whole_lo = eng->init_whole_hi == 0u || off < eng->init_whole_lo ? off : eng->init_whole_lo;
     eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
 }

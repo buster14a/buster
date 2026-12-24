@@ -300,6 +300,54 @@ struct ForeignFileIdentity
     uint64_t inode;
 };
 
+// When a file's bytes were last written and when anything about it last changed (st_mtim and st_ctim), in nanoseconds
+// since 1970. A rewrite in place can set the first back, as `touch -r` does, but not the second. `young` is for a file that
+// was read: it had changed so soon before, or since, that another change can have left the same times (foreign_file_times).
+// Those of a young file never show that it is still what was read.
+typedef struct ForeignFileTimes ForeignFileTimes;
+struct ForeignFileTimes
+{
+    int64_t modified;
+    int64_t changed;
+    bool young;
+};
+
+// What a link found where it looked for something else than an input's bytes (#6107): no file, or something that isn't a
+// regular file, so that a search went on; a file whose presence alone counts; or a file or a directory that it read.
+typedef enum ForeignAnswer
+{
+    FOREIGN_ANSWER_NOTHING,
+    FOREIGN_ANSWER_OTHER,
+    FOREIGN_ANSWER_FILE,
+    FOREIGN_ANSWER_READ,
+} ForeignAnswer;
+
+// One such place: an option's file, a place that a search tried before the one that had the file, a thin archive's
+// member, a file of GNU ld's DT_NEEDED search. buster-ld's daemon (buster_ld_daemon.c) gives a kept output again only
+// while each answers as it did, and what was read has the same identity, size and times (0 where nothing was).
+typedef struct ForeignAsked ForeignAsked;
+struct ForeignAsked
+{
+    const ForeignAsked* previous;
+    // NUL-terminated, in the arena of the list's owner.
+    const char* path;
+    ForeignFileIdentity identity;
+    uint64_t size;
+    ForeignFileTimes times;
+    ForeignAnswer answer;
+};
+
+typedef struct ForeignAskedList ForeignAskedList;
+struct ForeignAskedList
+{
+    const ForeignAsked* last;
+    uint32_t count;
+    // foreign_tick before the first look.
+    int64_t begun;
+    // Whether one is missing, for want of memory or as foreign_ask_pattern says: the daemon doesn't keep such a link.
+    bool lost;
+};
+
 // An input in link order, a script's inputs in place of the script: its path (NUL-terminated), its bytes (the file,
 // mapped privately: an executable patches sections where they are), what it is, and its flags. `item` is its
 // archive's, library's or object's index among them; `position` is its place in the order (see "Positions").
@@ -313,8 +361,7 @@ struct ForeignInput
     // The identity of the file mapped (from the open's fstat, so a later rename over the path changes nothing), or 0
     // and 0 for bytes given in memory.
     ForeignFileIdentity identity;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
+    ForeignFileTimes times;
     // Whether `bytes` are the caller's, or borrowed from a daemon file cache, which foreign_release leaves alone.
     bool given;
     bool borrowed;
@@ -835,6 +882,9 @@ struct ForeignLane
     uint32_t order_any[2];
     uint32_t order_every[2];
     bool order_valid;
+    // For buster-ld's daemon alone (Foreign.cache): where the lane looked beside the inputs (foreign_ask), in its arena.
+    bool asks;
+    ForeignAskedList asked;
 };
 
 // The state every lane shares. foreign_run fills it from a command, on a group of `lanes` lanes.
@@ -938,7 +988,7 @@ struct Foreign
 };
 
 #if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
-static String8 daemon_cache_map(void* cache, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec);
+static String8 daemon_cache_map(void* cache, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times);
 #endif
 
 // link-foreign's rounds' kinds (#905): the resolution's (foreign_lane_main), the conversion's (foreign_link_lane) and the
@@ -1361,11 +1411,80 @@ static void foreign_fail_plugin(ForeignLane* lane, uint64_t position, uint32_t i
     foreign_fail(lane, failure);
 }
 
-// Whether `path` is a regular file.
-static bool foreign_exists(const char* path)
+static ForeignFileIdentity foreign_file_identity(const struct stat* status)
+{
+    return (ForeignFileIdentity){
+        .device = (uint64_t)status->st_dev,
+        .inode = (uint64_t)status->st_ino,
+    };
+}
+
+// The clock that the kernel stamps a change with, as of its last tick, up to 10 ms ago.
+static int64_t foreign_tick(void)
+{
+    struct timespec tick = { 0 };
+    clock_gettime(CLOCK_REALTIME_COARSE, &tick);
+    return (int64_t)tick.tv_sec * 1000000000 + (int64_t)tick.tv_nsec;
+}
+
+// `tick` is foreign_tick from before the status and the read, or INT64_MAX where nothing is read. A change in that tick or
+// later is young; so is one within two seconds of it where the file system keeps whole seconds, or FAT's two, as a time
+// without a fraction shows.
+static ForeignFileTimes foreign_file_times(const struct stat* status, int64_t tick)
+{
+    const int64_t changed = (int64_t)status->st_ctim.tv_sec * 1000000000 + (int64_t)status->st_ctim.tv_nsec;
+    const int64_t step = status->st_ctim.tv_nsec == 0 ? 2000000000 : 1;
+    return (ForeignFileTimes){
+        .modified = (int64_t)status->st_mtim.tv_sec * 1000000000 + (int64_t)status->st_mtim.tv_nsec,
+        .changed = changed,
+        .young = changed + step > tick,
+    };
+}
+
+// What a search sees at a path, from its status, or from null where stat finds nothing.
+static ForeignAnswer foreign_answer(const struct stat* status)
+{
+    return status == 0 ? FOREIGN_ANSWER_NOTHING : S_ISREG(status->st_mode) ? FOREIGN_ANSWER_FILE : FOREIGN_ANSWER_OTHER;
+}
+
+// Adds what the link found at `path` to `list`, in its owner's arena. For a file or directory that it read, `status` is
+// from before the read.
+static void foreign_ask(ForeignAskedList* list, Arena* arena, const char* path, ForeignAnswer answer, const struct stat* status)
+{
+    const uint64_t length = strlen(path);
+    ForeignAsked* asked = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignAsked, 1);
+    char* copy = asked != 0 ? arena_push(arena, length + 1, 1) : 0;
+    if (copy == 0)
+    {
+        list->lost = true;
+    }
+    else
+    {
+        const bool read = answer == FOREIGN_ANSWER_READ;
+        memcpy(copy, path, length + 1);
+        *asked = (ForeignAsked){
+            .previous = list->last,
+            .path = copy,
+            .identity = read ? foreign_file_identity(status) : (ForeignFileIdentity){ 0 },
+            .size = read ? (uint64_t)status->st_size : 0,
+            .times = read ? foreign_file_times(status, list->begun) : (ForeignFileTimes){ 0 },
+            .answer = answer,
+        };
+        list->last = asked;
+        list->count += 1;
+    }
+}
+
+// Whether `path` is a regular file, for a search that goes on where it isn't.
+static bool foreign_exists(ForeignLane* lane, const char* path)
 {
     struct stat status;
-    return stat(path, &status) == 0 && S_ISREG(status.st_mode);
+    const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+    if (answer != FOREIGN_ANSWER_FILE && lane->asks)
+    {
+        foreign_ask(&lane->asked, &lane->arena, path, answer, 0);
+    }
+    return answer == FOREIGN_ANSWER_FILE;
 }
 
 // `directory`/`name` (or `name` alone without a directory) into `path`, NUL-terminated: false if it doesn't fit. A
@@ -1592,7 +1711,7 @@ static String8 foreign_expand_sysroot(const ForeignCommand* command, String8 dir
 }
 
 // Finds input `index`'s file into `path`: false if no place has it.
-static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char* path)
+static bool foreign_find(const Foreign* foreign, const ForeignInput* input, ForeignLane* lane, char* path)
 {
     const ForeignCommand* command = foreign->command;
     const String8 none = { 0 };
@@ -1612,12 +1731,12 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
                                                                       foreign->script_directories[d - command->directory_count];
             if (exact)
             {
-                result = foreign_join(path, directory, "", file, "") && foreign_exists(path);
+                result = foreign_join(path, directory, "", file, "") && foreign_exists(lane, path);
             }
             else
             {
-                result = dynamic && foreign_join(path, directory, "lib", file, ".so") && foreign_exists(path);
-                result = result || (foreign_join(path, directory, "lib", file, ".a") && foreign_exists(path));
+                result = dynamic && foreign_join(path, directory, "lib", file, ".so") && foreign_exists(lane, path);
+                result = result || (foreign_join(path, directory, "lib", file, ".a") && foreign_exists(lane, path));
             }
         }
     }
@@ -1640,40 +1759,39 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
     {
         // In the script's directory (foreign_script_join), then in the working directory, then in the -L directories,
         // as lld finds it.
-        result = foreign_script_join(path, foreign->inputs[input->parent - 1].path, input->name) && foreign_exists(path);
-        result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(path));
+        result = foreign_script_join(path, foreign->inputs[input->parent - 1].path, input->name) && foreign_exists(lane, path);
+        result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(lane, path));
         for (uint32_t d = 0; !result && d < command->directory_count + foreign->script_directory_count; d += 1)
         {
             const String8 directory = d < command->directory_count ? foreign_expand_sysroot(command, command->directories[d], expanded) :
                                                                       foreign->script_directories[d - command->directory_count];
-            result = foreign_join(path, directory, "", input->name, "") && foreign_exists(path);
+            result = foreign_join(path, directory, "", input->name, "") && foreign_exists(lane, path);
         }
     }
     return result;
 }
 
-// Maps a file privately and writably (a later phase patches sections in place): its bytes and its identity, or empty
-// with *error set. The open doesn't block: a FIFO without a writer would block it before fstat could tell that it
-// isn't a regular file (a check of the path before the open would leave a race with a rename over it).
-static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* identity)
+// Maps a file privately and writably (a later phase patches sections in place): its bytes and its status, or empty with
+// *error set (the status all 0 where the file doesn't open). The open doesn't block: a FIFO without a writer would block
+// it before fstat could tell that it isn't a regular file (a check of the path before the open would leave a race with a
+// rename over it).
+static String8 foreign_map(const char* path, int* error, struct stat* status)
 {
     String8 result = { 0 };
     const int file = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    struct stat status;
     *error = 0;
-    *identity = (ForeignFileIdentity){ 0 };
-    if (file < 0 || fstat(file, &status) != 0)
+    *status = (struct stat){ 0 };
+    if (file < 0 || fstat(file, status) != 0)
     {
         *error = errno;
     }
-    else if (!S_ISREG(status.st_mode))
+    else if (!S_ISREG(status->st_mode))
     {
-        *error = S_ISDIR(status.st_mode) ? EISDIR : EINVAL;
+        *error = S_ISDIR(status->st_mode) ? EISDIR : EINVAL;
     }
-    else if (status.st_size != 0)
+    else if (status->st_size != 0)
     {
-        *identity = (ForeignFileIdentity){ .device = (uint64_t)status.st_dev, .inode = (uint64_t)status.st_ino };
-        void* mapping = mmap(0, (uint64_t)status.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+        void* mapping = mmap(0, (uint64_t)status->st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
         if (mapping == MAP_FAILED)
         {
             *error = errno;
@@ -1681,7 +1799,7 @@ static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* id
         else
         {
             result.pointer = mapping;
-            result.length = (uint64_t)status.st_size;
+            result.length = (uint64_t)status->st_size;
         }
     }
     if (file >= 0)
@@ -1689,6 +1807,80 @@ static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* id
         close(file);
     }
     return result;
+}
+
+// foreign_map for a file that decides the link without being an input: a thin archive's member, or what GNU ld's
+// DT_NEEDED search reads.
+static String8 foreign_map_beside(ForeignLane* lane, const char* path, int* error, ForeignFileIdentity* identity)
+{
+    struct stat status;
+    const String8 result = foreign_map(path, error, &status);
+    *identity = result.length != 0 ? foreign_file_identity(&status) : (ForeignFileIdentity){ 0 };
+    if (lane->asks)
+    {
+        // One that doesn't open may be there all the same, without the right to read it.
+        const bool there = status.st_ino != 0 || stat(path, &status) == 0;
+        foreign_ask(&lane->asked, &lane->arena, path, there ? FOREIGN_ANSWER_READ : FOREIGN_ANSWER_NOTHING, &status);
+    }
+    return result;
+}
+
+// A directory whose names a glob goes by: they change its times.
+static void foreign_ask_directory(ForeignLane* lane, const char* path)
+{
+    struct stat status;
+    const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+    const bool directory = answer == FOREIGN_ANSWER_OTHER && S_ISDIR(status.st_mode);
+    foreign_ask(&lane->asked, &lane->arena, path, directory ? FOREIGN_ANSWER_READ : answer, &status);
+}
+
+// Before a glob: what decides the names that `pattern` matches. One without a wildcard is a place for a file. Otherwise it
+// is the names in the directory before the first part with a wildcard, and, for each part after that one, those in every
+// match of the parts before it: for /a/*/b/*.conf, /a, each /a/X and each /a/X/b.
+static void foreign_ask_pattern(ForeignLane* lane, char* pattern)
+{
+    const uint64_t length = strlen(pattern);
+    const uint64_t wildcard = strcspn(pattern, "*?[\\");
+    if (lane->asks && wildcard == length)
+    {
+        foreign_exists(lane, pattern);
+    }
+    else if (lane->asks)
+    {
+        uint64_t at = wildcard;
+        while (at != 0 && pattern[at] != '/')
+        {
+            at -= 1;
+        }
+        // The first file's path starts with '/', and so do the patterns; a link with another isn't kept.
+        lane->asked.lost = lane->asked.lost || pattern[at] != '/';
+        const uint64_t first = at;
+        while (pattern[at] == '/')
+        {
+            pattern[at] = 0;
+            if (at == first)
+            {
+                foreign_ask_directory(lane, at != 0 ? pattern : "/");
+            }
+            else
+            {
+                glob_t matches = { 0 };
+                const int globbed = glob(pattern, 0, 0, &matches);
+                for (size_t i = 0; globbed == 0 && i < matches.gl_pathc; i += 1)
+                {
+                    foreign_ask_directory(lane, matches.gl_pathv[i]);
+                }
+                lane->asked.lost = lane->asked.lost || (globbed != 0 && globbed != GLOB_NOMATCH);
+                globfree(&matches);
+            }
+            pattern[at] = '/';
+            at += 1;
+            while (at < length && pattern[at] != '/')
+            {
+                at += 1;
+            }
+        }
+    }
 }
 
 // One -b binary input's synthetic object (#5034): a .data holding `content` and the globals
@@ -1848,7 +2040,7 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
         input->path = input->name;
         foreign_open_bytes(foreign, lane, input, position, index);
     }
-    else if (!foreign_find(foreign, input, path))
+    else if (!foreign_find(foreign, input, lane, path))
     {
         // A script before this input may yet add the directory it is found in (#5036: SEARCH_DIR): leave
         // it unopened for the next wave, which follows that script's expansion, rather than failing now.
@@ -1885,18 +2077,17 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
 #if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
             if (foreign->cache != 0)
             {
-                input->bytes = daemon_cache_map(foreign->cache, copy, &error, &input->identity, &input->mtime_sec, &input->mtime_nsec);
+                input->bytes = daemon_cache_map(foreign->cache, copy, &error, &input->identity, &input->times);
                 input->borrowed = input->bytes.length != 0 && error == 0;
             }
             else
+#endif
             {
-                input->bytes = foreign_map(copy, &error, &input->identity);
+                struct stat status;
+                input->bytes = foreign_map(copy, &error, &status);
+                input->identity = input->bytes.length != 0 ? foreign_file_identity(&status) : (ForeignFileIdentity){ 0 };
                 input->borrowed = false;
             }
-#else
-            input->bytes = foreign_map(copy, &error, &input->identity);
-            input->borrowed = false;
-#endif
         }
         if (copy != 0 && error != 0)
         {
@@ -2224,7 +2415,7 @@ static ForeignFailure foreign_import_failure(ImportResult read, uint64_t positio
     return result;
 }
 
-static String8 foreign_thin_member(const ForeignInput* input, const ImportMember* member, String8* mapping, int* error);
+static String8 foreign_thin_member(const ForeignInput* input, const ImportMember* member, ForeignLane* lane, String8* mapping, int* error);
 
 // An archive with members but no index (#4985): mold synthesizes the index by scanning members, where GNU ld
 // refuses the archive ("archive has no index; run ranlib to add one"). The members are walked whole
@@ -2266,7 +2457,7 @@ static __attribute__((noinline)) bool foreign_synthesize_index(ForeignArchive* a
         int error = 0;
         if (archive->thin)
         {
-            bytes = foreign_thin_member(input, member, &mapping, &error);
+            bytes = foreign_thin_member(input, member, lane, &mapping, &error);
         }
         if (error != 0)
         {
@@ -2940,7 +3131,7 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
 // absolute), or for a member of another archive (ImportMember.nested), that member's bytes in the archive the name
 // gives, a regular one: its header at the offset, whole, and its bytes after it. *mapping gets the file's mapping, to
 // unmap, and both stay empty, with *error set, on failure.
-static String8 foreign_thin_member(const ForeignInput* input, const ImportMember* member, String8* mapping, int* error)
+static String8 foreign_thin_member(const ForeignInput* input, const ImportMember* member, ForeignLane* lane, String8* mapping, int* error)
 {
     const String8 none = { 0 };
     char path[BUSTER_FOREIGN_PATH_BYTES];
@@ -2952,7 +3143,7 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
     // A relative member name is as the archive's maker wrote it: from the working directory (Chromium's
     // GN ar, run from its output directory, names members so), else beside the archive as GNU ar's users
     // write them (the name beside the archive it was made in).
-    bool formed = absolute ? foreign_join(path, none, "", member->name, "") : foreign_join(path, none, "", member->name, "") && foreign_exists(path);
+    bool formed = absolute ? foreign_join(path, none, "", member->name, "") : foreign_join(path, none, "", member->name, "") && foreign_exists(lane, path);
     if (!formed)
     {
         formed = foreign_beside(path, input->path, member->name);
@@ -2960,7 +3151,7 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
     if (formed)
     {
         ForeignFileIdentity identity;
-        *mapping = foreign_map(path, error, &identity);
+        *mapping = foreign_map_beside(lane, path, error, &identity);
         *error = *error == 0 && mapping->length == 0 ? EINVAL : *error;
         result = *mapping;
     }
@@ -2987,7 +3178,7 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
 // Archive `archive`'s member `member`: its header read (import_archive_member) into the archive's members, for a
 // lazy archive, and its bytes, a thin archive's mapped (*mapping then holds the mapping). False, with *failure, if
 // either fails.
-static bool foreign_member_bytes(const ForeignArchive* archive, const ForeignInput* input, uint32_t member, String8* bytes, String8* mapping, ForeignFailure* failure)
+static bool foreign_member_bytes(const ForeignArchive* archive, const ForeignInput* input, uint32_t member, ForeignLane* lane, String8* bytes, String8* mapping, ForeignFailure* failure)
 {
     const uint64_t position = foreign_position(archive->input, member + 1);
     ImportResult read = { 0 };
@@ -3003,7 +3194,7 @@ static bool foreign_member_bytes(const ForeignArchive* archive, const ForeignInp
     if (result && archive->thin)
     {
         int error = 0;
-        *bytes = foreign_thin_member(input, &archive->members[member], mapping, &error);
+        *bytes = foreign_thin_member(input, &archive->members[member], lane, mapping, &error);
         result = error == 0;
         *failure = foreign_failure(FOREIGN_ERROR_FILE, position, archive->input, member + 1);
         failure->system_error = error;
@@ -3863,7 +4054,7 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
     bool readable = true;
     if (object->member != 0)
     {
-        readable = foreign_member_bytes(&foreign->archives[input->item], input, object->member - 1, &object->bytes, &object->mapping, &failure);
+        readable = foreign_member_bytes(&foreign->archives[input->item], input, object->member - 1, lane, &object->bytes, &object->mapping, &failure);
     }
     if (object->library != 0)
     {
@@ -6071,7 +6262,7 @@ __attribute__((cold, noinline)) static void foreign_probe_libraries(const Foreig
 // function or an IFUNC, not common, and not in a reserved section but SHN_ABS. The member isn't loaded: its header and
 // symbol table are read here into locals, a symbol at a time, on both paths, since the rule is rare. A member that
 // doesn't read doesn't define it.
-__attribute__((cold, noinline)) static bool foreign_member_defines_data(const Foreign* foreign, const ForeignArchive* archive, uint32_t member, const ForeignEntry* entry)
+__attribute__((cold, noinline)) static bool foreign_member_defines_data(const Foreign* foreign, const ForeignArchive* archive, uint32_t member, const ForeignEntry* entry, ForeignLane* lane)
 {
     const ForeignInput* input = &foreign->inputs[archive->input];
     ImportMember header = archive->members[member];
@@ -6080,7 +6271,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
     String8 mapping = { 0 };
     if (error == 0 && archive->thin)
     {
-        bytes = foreign_thin_member(input, &header, &mapping, &error);
+        bytes = foreign_thin_member(input, &header, lane, &mapping, &error);
     }
     ImportElf elf = { 0 };
     ImportSymbols symbols = { 0 };
@@ -6331,7 +6522,7 @@ __attribute__((cold, noinline)) static void foreign_common_member(const Foreign*
             const bool same = archive->lookup.hash[place] == entry->hash && archive->lookup_lengths[place] == entry->length &&
                               import_same_bytes(archive->lookup_names[place], entry->name, entry->length);
             const bool after = foreign_position(archive->input, member + 1) > entry->common;
-            found = same && after && !foreign_member_loaded(archive, member) && foreign_member_defines_data(foreign, archive, member, entry);
+            found = same && after && !foreign_member_loaded(archive, member) && foreign_member_defines_data(foreign, archive, member, entry, lane);
             if (found)
             {
                 foreign_need(lane, a, member);
@@ -7327,7 +7518,7 @@ struct ForeignSearch
 // glob pattern matches, there and in order, one not starting with '/' beside the including file; a "hwcap" line is
 // skipped; any other line's words, split at blanks, ':' and ',', and each cut at '=', are directories. The includes
 // are read depth first from a stack of files, at most BUSTER_FOREIGN_SEARCH_CONF_DEPTH deep, without recursion.
-static void foreign_search_conf(ForeignSearch* search, const char* path)
+static void foreign_search_conf(ForeignSearch* search, const char* path, ForeignLane* lane)
 {
     ForeignSearchConfFile* stack = search->conf_files;
     uint32_t depth = 0;
@@ -7337,7 +7528,7 @@ static void foreign_search_conf(ForeignSearch* search, const char* path)
         int error = 0;
         ForeignFileIdentity identity;
         memcpy(stack[0].path, path, first + 1);
-        stack[0].bytes = foreign_map(stack[0].path, &error, &identity);
+        stack[0].bytes = foreign_map_beside(lane, stack[0].path, &error, &identity);
         stack[0].line = 0;
         stack[0].globbed = false;
         depth = 1;
@@ -7357,7 +7548,7 @@ static void foreign_search_conf(ForeignSearch* search, const char* path)
                 ForeignFileIdentity identity;
                 ForeignSearchConfFile* above = &stack[depth];
                 memcpy(above->path, next, length + 1);
-                above->bytes = foreign_map(above->path, &error, &identity);
+                above->bytes = foreign_map_beside(lane, above->path, &error, &identity);
                 above->line = 0;
                 above->globbed = false;
                 depth += 1;
@@ -7426,6 +7617,7 @@ static void foreign_search_conf(ForeignSearch* search, const char* path)
                     memcpy(pattern, file->path, prefix);
                     memcpy(pattern + prefix, bytes.pointer + word, after - word);
                     pattern[prefix + (after - word)] = 0;
+                    foreign_ask_pattern(lane, pattern);
                     const int globbed = glob(pattern, appended ? GLOB_APPEND : 0, 0, &file->matches);
                     appended = appended || globbed == 0 || globbed == GLOB_NOMATCH;
                 }
@@ -7463,7 +7655,7 @@ static uint32_t foreign_search_try(Foreign* foreign, ForeignSearch* search, cons
 {
     int error = 0;
     ForeignFileIdentity identity;
-    String8 bytes = foreign_map(path, &error, &identity);
+    String8 bytes = foreign_map_beside(lane, path, &error, &identity);
     ForeignLibrary library = { 0 };
     bool dynamic = bytes.length != 0 && import_library(&library.library, bytes, &foreign->arena).error == IMPORT_ERROR_NONE;
     uint32_t result = UINT32_MAX;
@@ -7666,7 +7858,9 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
             if (found == UINT32_MAX && !search->conf_read)
             {
-                foreign_search_conf(search, "/etc/ld.so.conf");
+                // BUSTER_TEST_LD_SO_CONF is the tests' (tests/foreign/daemon.c), which can't change the system's.
+                const char* const tested = getenv("BUSTER_TEST_LD_SO_CONF");
+                foreign_search_conf(search, tested != 0 ? tested : "/etc/ld.so.conf", lane);
                 search->conf_read = true;
             }
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, origin, name, lane) : found;
@@ -8649,6 +8843,17 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
 // ---------------------------------------------------------------------------------------------------------------------
 // Running
 
+// The lane's arena, and for buster-ld's daemon its list of the places it will look at.
+static void foreign_lane_reserve(const Foreign* foreign, ForeignLane* lane)
+{
+    lane->arena = arena_reserve(BUSTER_FOREIGN_LANE_ARENA_BYTES);
+    lane->asks = foreign->cache != 0;
+    if (lane->asks)
+    {
+        lane->asked = (ForeignAskedList){ .begun = foreign_tick() };
+    }
+}
+
 static void foreign_lane_main(void* argument)
 {
     Foreign* foreign = argument;
@@ -8660,7 +8865,7 @@ static void foreign_lane_main(void* argument)
     // Lane 0's may be reserved already: foreign_open_first's.
     if (lane->arena.base == 0)
     {
-        lane->arena = arena_reserve(BUSTER_FOREIGN_LANE_ARENA_BYTES);
+        foreign_lane_reserve(foreign, lane);
     }
     if (lane->arena.base == 0)
     {
@@ -8858,7 +9063,7 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     ForeignLane* lane = foreign->failure.error == FOREIGN_ERROR_NONE && foreign->lane_states != 0 ? &foreign->lane_states[0] : 0;
     if (lane != 0 && lane->arena.base == 0)
     {
-        lane->arena = arena_reserve(BUSTER_FOREIGN_LANE_ARENA_BYTES);
+        foreign_lane_reserve(foreign, lane);
     }
     // Without its arena, lane 0 fails in foreign_lane_main, which reserves it again.
     bool going = lane != 0 && lane->arena.base != 0 && lane->failed_at == UINT32_MAX;
