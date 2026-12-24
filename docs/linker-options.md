@@ -32,6 +32,7 @@ driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
 | `--orphan-handling=warn`, `--orphan-handling=place`, `--orphan-handling=error` | Recorded for a scripted layout's orphan sections: placed (at `warn`/`place`, without the warning), or refused at `error`. The fixed layout places every section by class. |
 | `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu` | Request metadata already emitted by the writer (bare `--build-id` uses the writer's own hash). Other hash-style modes are not implied. |
 | `--version` | Print the version line and exit with 0, whatever else the line holds (#5033). |
+| `-m elf_x86_64`, `-m elf_i386` | The output's emulation, also joined (`-melf_i386`); the last counts. `elf_i386` is taken only with a `-T` script that lays out the output, which is written as ELF32: without one, or with `INSERT` scripts alone, the link is refused, since the fixed layout is written as ELF64 (#6016). |
 | `-v`, `-V` | Print the version line, `-V` with the supported emulations after it, then link; a line that names no input exits with 0 (#5844). |
 
 GNU ld gives `-R FILE` the `--just-symbols` meaning and only treats a directory

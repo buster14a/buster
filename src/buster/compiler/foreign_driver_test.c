@@ -6255,6 +6255,66 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
         {
+            // -m elf_i386 (#6016): 32-bit code gets an ELF32 file from a script's layout. Without one the link is refused,
+            // where it used to write an ELF64 file, which runs that code in 64-bit mode. An INSERT script is no layout.
+            ForeignTestPath source;
+            ForeignTestPath object;
+            ForeignTestPath errors;
+            ForeignTestPath layout;
+            ForeignTestPath insert;
+            snprintf(source, sizeof(source), "%s/fdriver_i386.s", directory);
+            snprintf(object, sizeof(object), "%s/fdriver_i386.o", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_i386_cc.err", directory);
+            snprintf(layout, sizeof(layout), "%s/fdriver_i386.ld", directory);
+            snprintf(insert, sizeof(insert), "%s/fdriver_i386_insert.ld", directory);
+            static const char code[] = ".text\n.globl _start\n_start:\nmovl $1, %eax\nmovl $42, %ebx\nint $0x80\n";
+            static const char layout_text[] = "SECTIONS { . = 0x08048000; .text : { *(.text) } }\n";
+            static const char insert_text[] = "SECTIONS { .extra : { *(.extra) } } INSERT AFTER .text;\n";
+            char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-m32", (char*)"-c", source, (char*)"-o", object, 0 };
+            const bool ready = foreign_test_write(source, code, sizeof(code) - 1) && foreign_test_write(layout, layout_text, sizeof(layout_text) - 1) &&
+                               foreign_test_write(insert, insert_text, sizeof(insert_text) - 1) && test_run(assemble, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, ready, "write and assemble the 32-bit fixtures", 0);
+            if (ready)
+            {
+                typedef struct I386Case I386Case;
+                struct I386Case
+                {
+                    const char* name;
+                    const char* emulation[2];
+                    const char* kind;
+                };
+                const I386Case cases[] = {
+                    { .name = "i386_static", .emulation = { "-m", "elf_i386" }, .kind = "-static" },
+                    { .name = "i386_joined", .emulation = { "-m", "elf_i386" }, .kind = "-melf_i386" },
+                    { .name = "i386_pie", .emulation = { "-m", "elf_i386" }, .kind = "-pie" },
+                    { .name = "i386_shared", .emulation = { "-m", "elf_i386" }, .kind = "-shared" },
+                    { .name = "i386_insert", .emulation = { "-T", insert }, .kind = "-melf_i386" },
+                };
+                for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+                {
+                    char* arguments[] = { (char*)cases[c].emulation[0], (char*)cases[c].emulation[1], (char*)cases[c].kind, object };
+                    const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, cases[c].name, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "-m elf_i386 is taken only with a linker script"),
+                                        "a 32-bit link without a script's layout is refused by name", cases[c].name);
+                }
+                // The control: the same object with a layout. Its class is read, not run, as a host may not run 32-bit programs.
+                ForeignTestPath executable;
+                snprintf(executable, sizeof(executable), "%s/fdriver_i386_script", directory);
+                char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-static", (char*)"-T", layout,
+                                      object, (char*)"-o", executable, 0 };
+                unlink(executable);
+                const bool linked = test_run(arguments, "/dev/null", errors) == 0;
+                const String8 output = foreign_test_read(arena, executable);
+                Elf32_Ehdr header = { 0 };
+                if (output.length >= sizeof(header))
+                {
+                    memcpy(&header, output.pointer, sizeof(header));
+                }
+                foreign_test_expect(tally, linked && header.e_ident[EI_CLASS] == ELFCLASS32 && header.e_machine == EM_386 && header.e_entry == 0x08048000,
+                                    "a 32-bit link with a script's layout writes an ELF32 file", 0);
+            }
+        }
+        {
             // -dT/--default-script (#5033): INSERT AFTER .note.gnu.build-id places the .note.package section
             // in the output (its bytes present), while INSERT BEFORE refuses by name as unsupported.
             ForeignTestPath default_script;
