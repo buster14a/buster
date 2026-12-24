@@ -246,9 +246,9 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 
 ### Errors, names and references from both drivers (#6089)
 
-`buster-wf-opt` finds most errors in a function's body because `-O0`'s lowering reads the body first, only for its checks.
-[That reading is to go](../wavefront-one-front-end.md). Three suites in `tools/wavefront/wf_gates_errors.c` say what may not go
-with it. They take under 5 s together:
+`buster-wf-cc` and `buster-wf-opt` read a function's body with readers of their own, which share their walks and some checks
+([one front end](../wavefront-one-front-end.md)). Three suites in `tools/wavefront/wf_gates_errors.c` hold them to the same
+errors. They take about 7 s together:
 
 ```sh
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
@@ -258,10 +258,11 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 ```
 
 - **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
-  `diag`, `attributes` and `pragma` suites have `buster-wf-cc` refuse, the `values` suite's `bf_int128` rows, and
-  `tests/wavefront/diag/errors.txt`. The valid units beside them must compile.
+  `diag`, `attributes`, `pragma` and `values` suites have `buster-wf-cc` refuse, and `tests/wavefront/diag/errors.txt`. The valid
+  units beside them must compile. They reach 295 of the 810 places where `buster-wf-cc` raises an error. Of the others, most aren't
+  in bodies or are capacities.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
-  error `buster-wf-opt` would lose without it. Each goes into eight functions (`wf_er_functions`): alone, held back until
+  error `buster-wf-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
   body in each shows that the function is still refused, for the reason that its row gives.
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
@@ -349,8 +350,9 @@ object. These now stop the compile with exit 1, a message and no object:
   `wf_pp_unknown_directive_cold`, after a splice in the name is rewritten). `#warning`, `#ident`, `#sccs`, `#assert`
   and `#unassert` stay ignored; skipped groups are not looked at.
 
-The B1 IR sink re-walks bodies the `-O0` pass has already checked, with its locals bound in the sink, so none of these
-fire there (`wf_checks_on`). Two miscompiles the checks exposed are fixed: a parenthesized object declarator
+B1 raises them too while it reads a body, and what more it checks itself (`wf_b1_invalid`). Then `-O0`'s copy of the reader
+reads that function again and words the error, or finds none and makes the function's code (`wf_opt_codegen_word_error`). Two
+miscompiles the checks exposed are fixed: a parenthesized object declarator
 (`static const char *(azHelp[]) = {...}` in SQLite's `shell.c`) was skipped to its `;` and never laid out, and a member
 named like a typedef after `int`, `signed` or `unsigned` (`typedef int s; struct A { int a; int s; };`) was dropped
 from its struct (`wf_int_spec_before_cold`, asked only once a typedef name follows other specifiers). Objects are
@@ -445,7 +447,7 @@ are read only for the attributes that change the object.
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,818 cells in 21 matrices, and judges each cell for itself. A cell is a
+`wf_sema` therefore crosses forms with places, 22,828 cells in 21 matrices, and judges each cell for itself. A cell is a
 unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
 unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 

@@ -29,6 +29,13 @@ long ba_expect_wide(long, long);
 int ba_expect_long(int);
 int ba_expect_unevaluated(int);
 int ba_expect_plain(int, int);
+int ba_any_scalar(int);
+int ba_any_sixteen(int);
+int ba_any_vector(int);
+int ba_any_fallback(int);
+int ba_any_undefined(int);
+int ba_any_types(int);
+int ba_any_builtins(int);
 
 struct ba_vmember
 {
@@ -114,5 +121,7 @@ int main(void)
            ba_expect_call(6, 7), ba_expect_deep(9, 2));
     printf("expect %d %d %ld %d %d %d\n", ba_expect_nested(8, 3), ba_expect_lvalues(p, &s, c),
            ba_expect_wide(1l << 33, 5), ba_expect_long(6), ba_expect_unevaluated(3), ba_expect_plain(4, 9));
+    printf("any %d %d %d %d\n", ba_any_scalar(5), ba_any_sixteen(4), ba_any_vector(6), ba_any_fallback(7));
+    printf("any %d %d %d\n", ba_any_undefined(8), ba_any_types(9), ba_any_builtins(10));
     return 0;
 }

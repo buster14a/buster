@@ -80,10 +80,8 @@ static uint32_t wf_oc_split(void)
     for (uint32_t i = 0u; i < wf_oc_count;)
     {
         const WfOcUnit* const u = &wf_oc_units[i];
-        // A value fixture is alone: attr_init.c's object has bytes of the unit before it (#6009).
-        const uint32_t most = u->group == WF_OC_VALUES ? 1u : BUSTER_WF_OC_CHUNK;
         uint32_t n = 1u;
-        while (i + n < wf_oc_count && n < most && wf_oc_units[i + n].group == u->group)
+        while (i + n < wf_oc_count && n < BUSTER_WF_OC_CHUNK && wf_oc_units[i + n].group == u->group)
         {
             n += 1u;
         }

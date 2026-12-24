@@ -319,7 +319,7 @@ x is a scalar of any arithmetic or pointer type. A gang-wide result is uniform.
 
 **Whether a program is accepted never depends on `-O`.** The order is always the same:
 
-1. `-O0`'s lowering, which already runs first as the C17 check, learns the words' syntax and the types.
+1. The [reader that both drivers share](wavefront-one-front-end.md) learns the words' syntax and the types.
 2. B1 applies this document's rules, at `-O0` too: `buster-wf-opt` captures every function that holds one of the words.
 3. `_Strict` is checked on what K-Gang makes.
 4. Only then may a loop fall back. Each message names the loop's line and the expression.

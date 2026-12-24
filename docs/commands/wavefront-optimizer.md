@@ -158,9 +158,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
     spilled pointer, 200 random functions with more live values than registers, 60 with more live vectors, and 102 loops
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
-    of boundary values. Every one must match, and B2's checker must accept it. Fourteen kinds of fault are then seeded one
-    at a time, and some input must show each. With the ones below there are about 27,500 functions, and 5,000 of them have
-    [values of 32 and 64 bytes](wavefront-wide.md#arithmetic-6125).
+    of boundary values. Every one must match, and B2's checker must accept it. Seventeen kinds of fault are then seeded one
+    at a time, and some input must show each. With the ones below there are about 30,000 functions, and 7,200 of them have
+    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-both).
   - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
     that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
     ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
@@ -193,18 +193,18 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
       as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Twelve kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Sixteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [four in
-      arithmetic](wavefront-wide.md#arithmetic-6125). So must code that returns a
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eight in operations on vectors
+      and masks](wavefront-wide.md#tests-of-both). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
-    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values or [with
-    constants](wavefront-wide.md#arithmetic-6125), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
+    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
+    constants or with masks](wavefront-wide.md#tests-of-both), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
     118 s, on 4 CPUs).
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
@@ -353,7 +353,7 @@ code. The driver says so only when asked:
 
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
-[values of 32 and 64 bytes](wavefront-wide.md) and arithmetic on them.
+[values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
@@ -368,9 +368,10 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
-**Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
-function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
-where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
+**Each function is read once** ([one front end](../wavefront-one-front-end.md)). B1 checks it while it builds the IR. Where
+it finds an error, `-O0`'s copy of the reader reads the function again and words it. If that copy finds none, it makes the
+function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
+that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and

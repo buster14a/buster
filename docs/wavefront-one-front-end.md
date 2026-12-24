@@ -1,9 +1,9 @@
 # One reader for `-O0` and `buster-wf-opt`
 
 **Status: being built, in [this order](#slices).** The design has `buster-wf-opt` read each function once instead of
-twice, and one piece of code decide what an expression or a statement means, for both paths. The tests and the shared
-walks are done. `buster-wf-opt` still reads each function twice, and that goes next. [The prototype](#the-prototype)
-without the second reading compiles `sqlite3.c` in 14.1% fewer cycles, to the same object.
+twice, and one piece of code decide what an expression or a statement means, for both paths. The tests, the shared walks
+and the single reading are done, which takes 14% off the compile of `sqlite3.c`. The names as of the definition come
+next.
 
 Part of [#5520](https://github.com/buster14a/buster/issues/5520), tracked in
 [#6089](https://github.com/buster14a/buster/issues/6089). Cycles are from the Ryzen 7 9700X. Every figure is marked
@@ -19,57 +19,64 @@ when something names it: an `inline` one, or any `static` one in a unity unit.
 
 ## In brief
 
-- **Today** `buster-wf-opt` lowers each function with `-O0` first, only to find errors. Then B1 reads the same tokens
-  again, with its checks off.
-- **The two walks are one text,** compiled once for `-O0`'s emitter and once for B1's. The text checks what it reads.
-  Once B1's checks are on, the first lowering goes. That saves up to 33 M of the 228 M user cycles that `sqlite3.c`
-  takes, less what the checks cost.
-- **A function sees the names as they were at its definition,** although all bodies are read at the end of the file.
+- **`buster-wf-opt` lowered each function with `-O0` first,** only to find errors. Then B1 read the same tokens again,
+  with its checks off. Now B1 reads each function once and checks it.
+- **`-O0`'s copy of the reader reads a function again only where it has to:** to word an error that B1 found, to compile
+  what B1 can't, and to check what B1 stepped over.
+- **The two walks are one text,** compiled once for `-O0`'s emitter and once for B1's.
+- **A function is to see the names as they were at its definition,** although all bodies are read at the end of the
+  file. That comes next.
 - **Something that the optimizer can't do never hides an error.**
 - **`buster-wf-cc` doesn't change,** but for its errors for incomplete types and, in the last slice, its conversions.
 
 ## Contents
 
-- [What is read twice](#what-is-read-twice), [what belongs where](#what-belongs-where)
+- [What was read twice](#what-was-read-twice), [what belongs where](#what-belongs-where)
 - [One text, two emitters](#one-text-two-emitters), [typed operations](#typed-operations)
 - [Names as of the definition](#names-as-of-the-definition), [errors and refusals](#errors-and-refusals),
   [references](#references-to-held-back-functions), [builtins](#builtins)
-- [Until the types design is built](#until-the-types-design-is-built), [what else uses the first
-  lowering](#what-else-uses-the-first-lowering)
+- [Until the types design is built](#until-the-types-design-is-built), [what else used the first
+  lowering](#what-else-used-the-first-lowering)
 - [What it costs](#what-it-costs), [the prototype](#the-prototype), [slices](#slices), [tests](#tests), [left
   open](#left-open)
 
-## What is read twice
+## What was read twice
 
-`wf_opt_codegen_try` calls `wf_opt_codegen_check`, which lowers the function as `-O0` does and takes everything back
-that it wrote. Then `wf_opt_codegen_fn` has B1 read the same tokens. The walks were two texts with the same structure,
-and are one now, in `src/buster/compiler/`:
+`wf_opt_codegen_try` called `wf_opt_codegen_check`, which lowers a function as `-O0` does and takes everything back that
+it wrote. Then `wf_opt_codegen_fn` had B1 read the same tokens. The walks were two texts with the same structure, and
+are one now, in `src/buster/compiler/`:
 
 | Walk over | `-O0`'s before | B1's before | One text | Lines for both, for `-O0`, for B1 |
 | --- | --- | --- | --- | --- |
 | an expression | `wf_eval_expr`, 481 lines | `wf_sink_walk_expr`, 341 lines | `c_wavefront_walk_expr.c` | 145, 319, 193 |
 | a body | `wf_lower_function_body_impl`, 386 lines | `wf_sink_walk_body`, 257 lines | `c_wavefront_walk_body.c` | 118, 273, 93 |
 
-**One fault went with B1's own text.** Where a token wasn't an operand, it kept the value before. The shared text hands
-the token to the reader of the rare operands, which refuses it, so the function gets `-O0`'s code. That gave `static
-struct S s = (struct S){ { 4, 5 }, 6 };` in a function its right value
-([#6168](https://github.com/buster14a/buster/issues/6168)).
+**One fault went with B1's own text.** Where a token wasn't an operand, it kept the value before, so `static struct S s
+= (struct S){ { 4, 5 }, 6 };` in a function was `{ 4, 0, 0 }`. The shared text hands such a token to the reader of the
+rare operands, which refuses it. B1's search for the end of an initializer is corrected as well, so it compiles this one
+now ([#6168](https://github.com/buster14a/buster/issues/6168)).
 
-**B1 still relies on the first lowering having checked.** The checks in the shared text are off while B1 reads
-(`wf_checks_on`), and its own readers of calls, declarations and other statements lack some. After a declaration, for
-example, they step over a `;` if there is one, and go on if there isn't.
-
-So the first lowering can't just be dropped. Without it, `buster-wf-opt` misses 149 of the 495 errors that
+**B1 relied on the first lowering having checked.** Without it, `buster-wf-opt` missed 149 of the 495 errors that
 `buster-wf-cc` finds in 580 invalid units (measured). Five of them it misses today as well: two names that are declared
 later ([#6172](https://github.com/buster14a/buster/issues/6172)), and two attributes and a pragma that `buster-wf-cc`
-doesn't support. So 144 would be lost. For each of the 149 the call chain in `-O0` shows what brings it back:
+doesn't support. So 144 would have been lost. For each of the 149 the call chain in `-O0` showed what brings it back:
 
 | What brings it back | Errors |
 | --- | ---: |
-| the shared checks, which are off while B1 reads (`wf_checks_on`) | 24 |
+| the shared checks, which were off while B1 read (`wf_checks_on`) | 24 |
 | the shared text, which has the check in it: a missing `;` or operand, `break` and `case`, undeclared names, argument counts, conversions | 96 |
 | a check in B1's own reader for declarations in a body | 25 |
 | not a missing check: a limit of `-O0`'s, or an unknown `asm` | 4 |
+
+**That list wasn't all.** Units for every place where `buster-wf-cc` raises an error, as far as they could be found,
+showed 14 more kinds that B1's own readers lost: a missing comma in a vector's braces, for example, or a cast from an
+8-byte vector to a `double`. A fuzzer that changes tokens in valid files found some 35 more, such as arithmetic on a
+function's name. It also led to four faults that were wrong code for valid C on `main`: the bounds of a `case` range
+weren't converted to the type of the `switch` ([#6295](https://github.com/buster14a/buster/issues/6295)), `struct T;` in
+a function was ignored ([#6299](https://github.com/buster14a/buster/issues/6299)), `_Atomic(long (*)(long))` lost its
+function ([#6317](https://github.com/buster14a/buster/issues/6317)), and a `static` table of labels left out what wasn't
+a label ([#6065](https://github.com/buster14a/buster/issues/6065)). The `errors` suite has a unit for each kind. It
+reaches 295 of those 810 places.
 
 **Two texts also drift.** A fix or a new check has to be made in both, and
 [#5564](https://github.com/buster14a/buster/issues/5564) has 117 more checks to come. Types haven't drifted far: over
@@ -128,10 +135,10 @@ for both, `wf_infer_expr_type_cold`. B1's shortcuts beside it (`wf_b1d_expr_type
 
 **The limits on code size stay.** `.text.wf_hot_be` and `.text.wf_warm_be` can't change, since `wf_cc.o` doesn't.
 `.text.wf_opt_b1` stays within 24 KiB and without `vzeroupper`, as
-[#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.02 KiB with the shared walks, so the checks have
-about 2 KiB of room there, and their messages belong in cold code. Hot lines cost time even when they save instructions: the
-lowerer of [#5822](https://github.com/buster14a/buster/issues/5822) needed 163 hot cache lines where `wf_eval_expr`
-needs 75, and took 3.6% more cycles with 5% fewer instructions.
+[#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.77 KiB with the checks, whose messages are in
+cold code. Hot lines cost time even when they save
+instructions: the lowerer of [#5822](https://github.com/buster14a/buster/issues/5822) needed 163 hot cache lines where
+`wf_eval_expr` needs 75, and took 3.6% more cycles with 5% fewer instructions.
 
 ## Typed operations
 
@@ -235,8 +242,8 @@ file, and #6103 sizes its memory from the stored bodies.
 | a held-back function's own mark | taken before its name is bound, so a recursive one would miss itself | taken after |
 | the log itself | holds 524,288 entries and then drops new ones silently (`wf_opt_bind_log_record`). `raddbg_main.c` needs 43,908 | a full log is an error |
 
-The types design keeps [its own tables by the same marks](c-types-and-constants.md#what-a-late-reading-sees). It adds two
-things to this list: whether an enum is complete, and completions inside a block.
+The types design keeps [its own tables by the same marks](c-types-and-constants.md#what-a-late-reading-sees). It adds
+two things to this list: whether an enum is complete, and completions inside a block.
 
 **Completion isn't a name.** A body can use a struct without naming it, as in `p->a`:
 
@@ -280,14 +287,27 @@ An **error** is the program's fault. A **refusal** is something that B1 or a lat
 
 | What happens | Then |
 | --- | --- |
-| B1 lacks a type, an operation or a statement. That can show before the body, in the return type or a parameter | `-O0`'s copy of the reader reads the function again and makes its code. It finds every error on the way |
-| the same with `--opt-strict` | `-O0`'s copy reads it only for its checks, as `wf_opt_codegen_check` does today. If it finds no error, the refusal is reported |
-| too little room for the IR | not a refusal: B1 starts again with eight times the room, as today |
-| a limit of the shared text, such as the depth of its stacks | an error, with the same number and message in both copies. In B1 they are refusals today |
+| B1 finds an error | it stops. `-O0`'s copy of the reader reads the function again and words the error, so both drivers say the same. If the function goes into callers, those are checked before it, in `buster-wf-cc`'s order |
+| that copy finds none | the function gets its code. So a check of B1's that is too strict never refuses a valid program |
+| B1 finds an error that `-O0`'s reader has no check for (`wf_b1_error`) | it stands even if that copy finds none, in B1's words |
+| B1 steps over tokens: an `asm`, an arm of `_Generic` that isn't chosen, an operand that isn't evaluated | `-O0`'s copy checks the function afterwards |
+| B1 lacks a type, an operation or a statement, or a limit is reached, such as the depth of a stack. That can show before the body, in the return type or a parameter | `-O0`'s copy checks the function (`wf_opt_codegen_check`), and then makes its code, or `--opt-strict` reports the refusal |
+| too little room for the IR | not a refusal: B1 starts again with eight times the room |
 | B2, K-Emit or the encoder refuses | B1's reading has already found the errors. `-O0`'s copy makes the code, or `--opt-strict` reports the refusal |
 
-`-O0`'s copy never refuses what B1 refuses, so nothing after the refused place stays unread. Both copies stop at the
-first error.
+Both copies stop at the first error.
+
+**Making a refused function's code isn't enough to check it.** That expands the calls of `always_inline` functions,
+where an argument such as `++` passes. And a function with only an inline definition gets no code at all. So `-O0`'s
+copy reads what B1 hasn't read to its end twice, for the checks and for the code. `sqlite3.c`, Lua and the RAD
+Debugger have no such function. musl has 602, most of them because of inline assembly.
+
+**A limit of `-O0`'s that something relied on has to be found, too.** `-O0`'s lowering refuses a frame of 2 GiB or more,
+and K-Emit made a negative `sub rsp` for one. It refuses it itself now.
+
+**A refusal isn't free.** The function then has the faults of `-O0`'s code. A check for a scalar passed to a structure
+caught `bind` and `connect`, whose parameter is a transparent union, which `-O0` passes wrong
+([#6261](https://github.com/buster14a/buster/issues/6261)). Only comparing objects shows such a thing.
 
 **clang and gcc say what is valid.** The aim is not to accept exactly what `buster-wf-cc` accepts. But no error that
 either driver reports today may be lost, and the message and its position stay.
@@ -295,9 +315,9 @@ either driver reports today may be lost, and the message and its position stay.
 ## References to held-back functions
 
 `buster-wf-cc` checks a held-back function if the code it makes refers to it. `buster-wf-opt` has to check the same
-ones, also where the optimizer drops the reference. Today it learns them from the symbols that the first lowering leaves
-behind (`wf_opt_codegen_rewind`). The reader records them instead, where it reads the name. Measured on `9dd989d`, with
-a function that has an error inside:
+ones, also where the optimizer drops the reference. B1 records them where it reads the name (`wf_b1_refer`), and where
+`-O0`'s copy reads a function, the symbols that it leaves behind say so (`wf_opt_codegen_rewind`). Measured on
+`9dd989d`, with a function that has an error inside:
 
 | Counts as a reference | Doesn't |
 | --- | --- |
@@ -322,47 +342,38 @@ functions (measured). So it needs a decision of its own.
 
 ## Builtins
 
-B1 has builtins that `-O0` doesn't: `__builtin_memcpy`, `_memmove`, `_memset`, `_constant_p` and `_alloca`. So the
-reader asks the emitter which ones it has. When `-O0`'s copy reads a function only for its checks, B1's builtins count
-as known, and any other unknown one is an error. Today that pass lets every name through that begins with `__builtin_`
-(`wf_only_checking`).
+B1 has builtins that `-O0` doesn't: `__builtin_memcpy`, `_memmove`, `_memset`, `_constant_p` and `_alloca`, and the two
+fences of `__atomic_`. So `-O0`'s copy says nothing of a builtin that it lacks while it only checks
+(`wf_only_checking`). There is one exception: when B1 has just refused the same builtin, neither has it. Then that copy
+names it, as `buster-wf-cc` does (`wf_builtin_is_missing`).
 
 ## Until the types design is built
 
 The shared text covers expressions and statements. Local declarations, type names and initializers stay with B1's own
-readers until O1 and O2 replace them. Two things are missing there (measured):
+readers until O1 and O2 replace them. **The first lowering went before O1 and O2,** by the owner's decision, so those
+readers have checks of their own in the meantime: what may follow a declarator and an initializer, an initializer on
+`extern` or on a variable length array, `static` with a variable length, a nested function, a designator, an undeclared
+name in an array's size, a conversion that isn't allowed, and a jump into the scope of a variable length array. They
+call `-O0`'s check functions where they can, and O1 and O2 delete the calls together with the readers.
 
-- **The shared checks are off.** With them on, B1 refuses one valid file of 1,348 in SQLite, Lua, musl and the RAD
-  Debugger, because it takes `sizeof(struct S[n])` for a constant. The other objects stay the same.
-- **About ten kinds of check** in the reader for declarations: what may follow a declarator and an initializer, an
-  initializer on `extern` or on a variable length array, `static` with a variable length, a nested function, a
-  designator, an incomplete type, an undeclared name in an array's size, a conversion that isn't allowed, and a jump
-  into the scope of a variable length array.
+## What else used the first lowering
 
-**The first lowering goes before O1 and O2,** by the owner's decision. So those readers get the missing checks in the
-meantime. They call `-O0`'s check functions where they can, and O1 and O2 delete the calls together with the readers.
-
-## What else uses the first lowering
-
-| Use | Afterwards |
+| Use | Now |
 | --- | --- |
-| a function's bracket depths and masks (`wf_structure_tile`). B1 computes them only for some of its readers. The shared functions that it calls, such as `offsetof`'s, find the first lowering's | B1 computes them for every function, in its first pass over the tokens (`wf_b1_sink_prescan`) |
-| a prototype that is still stored as tokens. `-O0`'s call step parses it (`wf_materialize_fn_proto_cold`), and B1's doesn't | the call step in the shared text parses it |
-| a function that a body declares first: B1 refuses it if nothing has bound it yet | the reader for declarations binds it |
-| a call that needs an inline-only body ([#6166](https://github.com/buster14a/buster/pull/6166)): `wf_ai_note_needed`, from `-O0`'s call step | the same step in the shared text, in both copies |
-| the order of [#6090](https://github.com/buster14a/buster/issues/6090)'s callees | a scan of the function's tokens, which #6090 has already. It only proposes an order |
-| [SPMD](spmd.md) wants it to learn the words' syntax and types | the shared text learns them. The slice that removes the first lowering corrects the sentence there |
+| a function's bracket depths and masks, which the shared functions that B1 calls look at, such as `offsetof`'s | B1 has them made for each function (`wf_structure_tile`) |
+| a prototype that is still stored as tokens, which `-O0`'s call step parsed (`wf_materialize_fn_proto_cold`) | B1 has it parsed at the first use of the name (`wf_b1_materialize_proto`) |
+| a function that a body declares first, whose name nothing else has bound | B1's reader for declarations binds it |
+| a call that needs an inline-only body ([#6166](https://github.com/buster14a/buster/pull/6166)): `wf_ai_note_needed`, from `-O0`'s call step | B1's call step asks for it |
+| the order of [#6090](https://github.com/buster14a/buster/issues/6090)'s callees | a scan of the function's tokens. It only proposes an order |
 
-**The first three aren't errors, so the lost-error count doesn't show them.** Without the first lowering, B1 reads
-another function's masks, and refuses a `case offsetof(...)` for that. Without the prototypes it refuses 72 functions of
-the RAD Debugger that pass vectors. With masks and prototypes of its own, all 1,348 files give the same objects as today
-(measured).
+**The first three weren't errors, so the lost-error count didn't show them.** Without the first lowering, B1 read
+another function's masks, and refused a `case offsetof(...)` for that. Without the prototypes it refused 72 functions of
+the RAD Debugger that pass vectors.
 
 **The call step decides, never a scan.** Only there is it known what the name means: a function, or a local or a pointer
 that hides one. And since bodies are read at the end of the file, the function's linkage is final, also when its
-definition or an `extern` declaration comes after the caller. Until #6090's inliner is there, B1's copy refuses such a
-call, and `-O0`'s copy makes the function's code. A name that the scan proposes wrongly costs only its place in the
-order.
+definition or an `extern` declaration comes after the caller. A name that the scan proposes wrongly costs only its place
+in the order.
 
 ## What it costs
 
@@ -424,6 +435,10 @@ User and kernel cycles together, in millions, the means of four code placements:
 | the prototype with the names as of the end of the file | 190.9 | -14.3% | 560.8 | -11.1% |
 | the base with a first lowering that makes no code, #6089's second way | 220.1 | -1.2% | | |
 
+**On `main` the single reading saves as much** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-read-6089-2026-12-24),
+eight placements): 13.9% on `sqlite3.c`, 11.1% on `raddbg_main.c`, 12.1% on `lnk.c`, 9.5% on `radbin_main.c` and 8.4% on
+Lua.
+
 It writes the same objects as its base, and none of the 144 errors is lost. The owner chose this design for that on
 2026-12-24, with the faster compiles first. It would have failed on any of these, and they stay its limits:
 
@@ -443,18 +458,18 @@ They are numbered as they were designed, and built in the order of this table. E
 | --- | --- | --- | --- |
 | 1 | The tests below | | done |
 | 3, the walks | One walk over expressions and one over bodies | B1's own texts of `wf_sink_walk_expr` and `wf_sink_walk_body` | done |
-| 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations gets the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, #6090's for a callee, and the loop in `wf_opt_codegen_rewind` that records references | next |
-| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | |
+| 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations has the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, and #6090's for a callee | done |
+| 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | next |
 | part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | |
 | 3, the operations | The typed operations | most of what differs between the two copies of a walk, and B1's own readers of expressions and statements, about 4,000 lines | gets a plan of its own |
 | 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5839](https://github.com/buster14a/buster/issues/5839), [#5853](https://github.com/buster14a/buster/issues/5853) and [#5996](https://github.com/buster14a/buster/issues/5996) | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
 
-- **Why 4, 5 and 6 are one:** while the first lowering runs, it finds every error first. So no test can show whether
-  B1's own checks work, and they would cost up to 1% for nothing.
-- **Why the names wait:** 4, 5 and 6 don't need them. Until then a function sees later names as it does today (#6172).
+- **Why 4, 5 and 6 were one:** while the first lowering ran, it found every error first. So no test could show whether
+  B1's own checks work, and they would have cost up to 1% for nothing.
+- **Why the names waited:** 4, 5 and 6 don't need them. Until then a function sees later names as it did before (#6172).
 
-`wf_opt_codegen_check` stays for the two rare cases above, and `wf_opt_codegen_rewind` for those and for a function that
-is refused in the last step.
+`wf_opt_codegen_check` stays for [what B1 hasn't read to its end](#errors-and-refusals), and `wf_opt_codegen_rewind` for
+that and for a function that is refused in the last step.
 
 **Every slice** passes `wf_gates` in full with `--opt-verify`. `wf_cc.o` stays identical except in the errors for
 incomplete types and in slice 7, which take the 1% gate of [#4961](https://github.com/buster14a/buster/issues/4961).

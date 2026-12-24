@@ -1045,6 +1045,8 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         opt->capture_active = false;
         opt->unit_finished = false;
         opt->emitting_fallback = false;
+        opt->void_arrays = false;
+        opt->b1_lacks = 0u;
         opt->fallback_diag[0] = '\0';
         memset(&opt->stats, 0, sizeof(opt->stats));
     }
@@ -4759,7 +4761,7 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     }
     else if (eng->failed)
     {
-        // -O0's lowering, which goes first and checks the function, found an error in it.
+        // The function has an error.
     }
     else if (strict)
     {

@@ -1322,6 +1322,41 @@ static void wf_fx_align_batch(WfFx* fx)
     }
 }
 
+// Constructors and destructors without a priority and with one at each length's ends (#6009; 65535 is the default, which has no
+// name of its own): each unit has clang's sections, and the same object
+// alone and after dense.c, whose larger object leaves its bytes in the output buffer.
+static void wf_fx_priority_batch(WfFx* fx)
+{
+    static const char* const kinds[2] = { "constructor", "destructor" };
+    static const char* const priorities[12] = { "", "(0)", "(9)", "(10)", "(99)", "(100)", "(999)", "(1000)", "(9999)", "(10000)", "(65534)", "(65535)" };
+    char before[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    snprintf(before, sizeof(before), "%s/tests/wavefront/values/dense.c", fx->repo);
+    wf_fx_out(fx, batch, "prio_batch");
+    bool ok = wf_fx_need(fx, wf_mkdir_p(batch) ? 0 : 1, "making the priority batch's directory");
+    for (uint32_t i = 0u; i < 24u && ok; i += 1u)
+    {
+        char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], after[BUSTER_WF_FX_PATH], text[128], what[64];
+        snprintf(what, sizeof(what), "%s%s", kinds[i / 12u], priorities[i % 12u]);
+        snprintf(text, sizeof(text), "__attribute__((%s)) void prio_fn(void) { }\n", what);
+        wf_fx_out(fx, src, "prio_%u.c", i);
+        wf_fx_out(fx, clang_o, "prio_%u.clang.o", i);
+        wf_fx_out(fx, alone, "prio_%u.o", i);
+        wf_fx_out(fx, after, "prio_batch/prio_%u.o", i);
+        ok = wf_fx_need(fx, wf_write_text(src, text) ? 0 : 1, what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", alone), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-w", "-c", before, src), what);
+        if (ok)
+        {
+            wf_fx_same_view(fx, what, clang_o, alone, WF_FX_SECTIONS, "added sections");
+            if (!wf_files_equal(alone, after))
+            {
+                wf_fx_fail(fx, "%s: another object after dense.c than alone", what);
+            }
+        }
+    }
+}
+
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
 // overrides the weak definitions) prints clang's values; sections.c adds clang's sections (name, type and flags of each
 // .init_array/.fini_array[.N], named section and its .rela).
@@ -1351,6 +1386,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_alias_batch(fx);
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
+    wf_fx_priority_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
@@ -1395,6 +1431,14 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "dup_case", "duplicate case value", "int f(int x) { switch (x) { case 1: case 1: return 1; } return 0; }" },
     { "dup_case_conv", "duplicate case value", "int f(int x) { switch (x) { case -1: case 4294967295u: return 1; } return 0; }" },
     { "dup_case_range", "duplicate case value", "int f(int x) { switch (x) { case 3 ... 5: return 2; case 4: return 3; } return 0; }" },
+    // An empty range has no value, so it duplicates nothing (#6296): not another empty one, and not a value or range inside
+    // its bounds. Nor may it hide a duplicate from the pass over rising cases.
+    { "case_empty_ok", NULL, "int f(int x) { switch (x) { case 5 ... 3: return 1; case 2 ... 1: return 2; case 2 ... 1: return 3; } return 0; }" },
+    { "case_empty_over_ok", NULL, "int f(int x) { switch (x) { case 4: return 1; case 7 ... 8: return 2; case 9 ... 3: return 3; case 1: return 4; } return 0; }" },
+    { "case_empty_unsigned_ok", NULL, "int f(unsigned x) { switch (x) { case -1 ... 0: return 1; case 0: return 2; case -1: return 3; case -2 ... 1: return 4; } return 0; }" },
+    { "case_empty_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case -1 ... 0: return 1; case -1: return 2; case 0: return 3; case 0x8000000000000000UL ... 5: return 4; case 0x8000000000000000UL: return 5; } return 0; }" },
+    { "dup_case_after_empty", "duplicate case value", "int f(int x) { switch (x) { case 10 ... 20: return 1; case 30 ... 5: return 2; case 15: return 3; } return 0; }" },
+    { "dup_case_among_empty", "duplicate case value", "int f(unsigned x) { switch (x) { case 9 ... 2: return 1; case 100000: return 2; case -1 ... 0: return 3; case 100000: return 4; } return 0; }" },
     { "case_ok", NULL, "int f(char x) { switch (x) { case 1: case 257: return 1; } return 0; }" },
     { "case_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; } return -1; }" },
     { "dup_case_wide", "duplicate case value", "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; case 0x8000000000000001UL: return 10; } return -1; }" },

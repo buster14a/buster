@@ -7,9 +7,9 @@
 // function leaves a reason and nothing else: only the last step writes to the object, and one that fails there, at a full
 // section, has what it wrote taken back (wf_opt_codegen_append).
 //
-// B1 reads a function that is known to be valid C. The lowerer checks the constraints (#5564), and its checks are off in the
-// walk that builds the IR, where a function's locals are not in the engine's bindings. So -O0's lowering goes first: an
-// error it finds is the unit's, with the same message, and what it wrote is taken back before the function is optimized.
+// B1 reads each function once, and checks it while it builds the IR (#6089). -O0's copy of the reader reads one again where B1 found
+// an error, to word it as buster-wf-cc does or to find none (wf_opt_codegen_word_error), where B1 stepped over tokens, and where
+// --opt-strict refuses the function. What it wrote is taken back (wf_opt_codegen_check).
 //
 // The IR module numbers symbols on its own. One that the engine knows resolves to its entry in the object's symbol table;
 // strings, static locals and compound literals, which B1 keeps in the module, are placed in .rodata, .data or .bss when a
@@ -60,6 +60,8 @@ struct WfOptCodegen
     uint32_t refused;
     const char* why;
     char msg[128];
+    uint8_t* own_kind;      // the tile's own tokens, which the checks of a stored parameter list use
+    uint32_t* own_data;
     bool ready;
 };
 
@@ -106,6 +108,8 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         cg->referred_cap = eng->ident_count + 1u;
         cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->arena, cg->referred_cap, 64u);
         ok = cg->homes != NULL && cg->placing != NULL && cg->homed != NULL && cg->referred != NULL;
+        cg->mc.referred = cg->referred;
+        cg->mc.referred_cap = cg->referred_cap;
     }
     if (ok)
     {
@@ -279,6 +283,7 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
         eng->opt->checking = true;
         wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
         eng->opt->checking = false;
+        eng->opt->b1_lacks = 0u;
     }
     if (!eng->failed)
     {
@@ -302,31 +307,6 @@ static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfO
         wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
     }
     return left;
-}
-
-// What the check of a callee needs that goes into its callers (wf_inl_prepare).
-typedef struct WfOptCheck WfOptCheck;
-struct WfOptCheck
-{
-    WfOptCodegen* cg;
-    WfEngine* eng;
-    uint8_t* own_kind;
-    uint32_t* own_data;
-};
-
-// Checks function FI before it is lowered for its callers. Its check comes once: not again for its own code, nor because a
-// caller's -O0 code refers to it.
-static void wf_opt_codegen_check_callee(void* data, uint32_t fi)
-{
-    const WfOptCheck* const c = (const WfOptCheck*)data;
-    const WfOptFnDesc* const fn = &c->eng->opt->store.fns[fi];
-    wf_opt_codegen_check(c->cg, c->eng, fn, c->own_kind, c->own_data);
-    c->eng->tile->kind = c->own_kind;
-    c->eng->tile->data = c->own_data;
-    if (fn->name_id < c->cg->referred_cap)
-    {
-        c->cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -660,6 +640,109 @@ static void wf_opt_codegen_verify_b2(WfOptCodegen* cg, WfEngine* eng, WfOptFnDes
     }
 }
 
+// What the reading of functions needs (wf_inl_prepare calls it, too).
+typedef struct WfOptReader WfOptReader;
+struct WfOptReader
+{
+    WfOptCodegen* cg;
+    WfEngine* eng;
+    uint8_t* own_kind;
+    uint32_t* own_data;
+};
+
+// B1 found an error in function FNS[AT], which goes into its caller FNS[AT - 1] and so on. -O0's copy of the reader reads it again and words
+// it, so that both drivers say the same. An error in a caller comes first, as in buster-wf-cc, which reads callers before
+// callees. If that copy finds none, the function is refused like one that B1 can't do.
+BUSTER_WF_COLD
+static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at)
+{
+    WfOptCodegen* const cg = c->cg;
+    WfEngine* const eng = c->eng;
+    const WfOptFnDesc* const store = eng->opt->store.fns;
+    const uint8_t who = eng->b1_error;
+    const char* const reason = eng->fail_reason;
+    const bool in_text = reason == eng->fail_text;
+    char text[sizeof(eng->fail_text)];
+    memcpy(text, eng->fail_text, sizeof(text));
+    eng->failed = false;
+    for (uint32_t k = 0u; k <= at && !eng->failed; k += 1u)
+    {
+        if (k < at || who != WF_B1_ERROR_STANDS)
+        {
+            wf_opt_codegen_check(cg, eng, &store[fns[k]], c->own_kind, c->own_data);
+        }
+    }
+    if (!eng->failed && who != WF_B1_ERROR_ASKS)
+    {
+        memcpy(eng->fail_text, text, sizeof(text));
+        wf_fail_cold(eng, in_text ? eng->fail_text : reason);
+    }
+    else if (!eng->failed)
+    {
+        snprintf(cg->msg, sizeof(cg->msg), "B1 alone finds an error: %.90s", in_text ? text : reason);
+        cg->mc.last_refusal = cg->msg;
+    }
+}
+
+// Reads function FNS[AT] of the store, whose callers are the ones before it, into rows that are the next in the module. This is the
+// one reading of its tokens, except where B1 can't lower it or has stepped over some.
+static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
+{
+    const WfOptReader* const c = (const WfOptReader*)data;
+    WfOptCodegen* const cg = c->cg;
+    WfEngine* const eng = c->eng;
+    WfB1ModuleCtx* const mc = &cg->mc;
+    const uint32_t fi = fns[at];
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    // B1 writes parameters into the tile, which may still be a body in the store.
+    eng->tile->kind = c->own_kind;
+    eng->tile->data = c->own_data;
+    const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    const uint32_t funcs = cg->mod.func_count;
+    if (mc->inl.fns != NULL && mc->inl.fns[fi].state == WF_INL_OPEN)
+    {
+        wf_inl_lower(mc, fi);
+    }
+    else
+    {
+        // B1 reserves room by the token, and few functions need more than that.
+        const bool ok = wf_b1_sink_lower_fn(mc, fi);
+        if (!ok && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
+        {
+            wf_b1_drop_rows(mc);
+            mc->roomy = true;
+            (void)wf_b1_sink_lower_fn(mc, fi);
+            mc->roomy = false;
+        }
+    }
+    const bool built = !eng->failed && cg->mod.func_count == funcs + 1u;
+    if (BUSTER_UNLIKELY(!built))
+    {
+        // The initializer of a static local leaves the symbols that it names. A name with one would pass for declared.
+        wf_opt_codegen_rewind(cg, eng, &mark);
+    }
+    bool invalid = eng->failed && mc->last_refused == BUSTER_WF_B1_INVALID;
+    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread || eng->opt->void_arrays)))
+    {
+        // B1 stopped where it can't go on, stepped over tokens, or can't tell. Compiling the function with -O0's copy isn't enough: that expands calls of
+        // always_inline functions, whose arguments it doesn't check, and leaves out a function that has no code but in its callers.
+        wf_opt_codegen_check(cg, eng, fn, c->own_kind, c->own_data);
+        invalid = eng->failed;
+        eng->b1_error = WF_B1_ERROR_STANDS; // that copy has found it, and only the callers are left to ask
+    }
+    if (BUSTER_UNLIKELY(invalid))
+    {
+        wf_opt_codegen_word_error(c, fns, at);
+    }
+    eng->tile->kind = c->own_kind;
+    eng->tile->data = c->own_data;
+    if (built && fn->name_id < cg->referred_cap)
+    {
+        // Not again because a caller's -O0 code refers to it.
+        cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+    }
+}
+
 // Compiles function FI of the capture store into the object. False when the scalar path can't: cg->why says why, and the
 // object is as if it had not been tried.
 static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
@@ -677,16 +760,9 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     uint32_t built = lowered ? cg->mc.inl.fns[fi].func : UINT32_MAX;
     if (!lowered)
     {
-        // B1 reserves room by the token, and few functions need more than that.
-        bool ok = wf_b1_sink_lower_fn(&cg->mc, fi);
-        if (!ok && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
-        {
-            wf_b1_drop_rows(&cg->mc);
-            cg->mc.roomy = true;
-            ok = wf_b1_sink_lower_fn(&cg->mc, fi);
-            cg->mc.roomy = false;
-        }
-        built = ok && cg->mod.func_count == funcs + 1u ? funcs : UINT32_MAX;
+        WfOptReader reader = { cg, eng, cg->own_kind, cg->own_data };
+        wf_opt_codegen_read(&reader, &fi, 0u);
+        built = !eng->failed && cg->mod.func_count == funcs + 1u ? funcs : UINT32_MAX;
     }
     if (built == UINT32_MAX)
     {
@@ -798,20 +874,19 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
     if (ok)
     {
         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
-        const bool inlines = cg->mc.inl.fns != NULL;
-        if (!inlines || cg->mc.inl.fns[fi].state == WF_INL_NEW)
+        cg->own_kind = own_kind;
+        cg->own_data = own_data;
+        if (cg->mc.inl.fns != NULL)
         {
-            wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
-        }
-        // B1 writes parameters into the tile, which may still be a body in the store.
-        eng->tile->kind = own_kind;
-        eng->tile->data = own_data;
-        if (inlines && !eng->failed)
-        {
-            WfOptCheck check = { cg, eng, own_kind, own_data };
-            wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_check_callee, &check);
+            WfOptReader reader = { cg, eng, own_kind, own_data };
+            wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_read, &reader);
         }
         ok = !eng->failed && wf_opt_codegen_fn(cg, eng, fi);
+        if (BUSTER_UNLIKELY(!ok && !eng->failed && eng->opt->cfg.opt_strict))
+        {
+            // -O0's copy has an error for some limits that stop the code generation, such as a frame's size.
+            wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+        }
         *why = eng->failed ? NULL : cg->why;
     }
     return ok;

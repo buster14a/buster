@@ -266,9 +266,10 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
+    { "builtin_args", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
-    { "case_range", 1u, "", 0u },
+    { "case_range", 2u, "", 0u },
     { "complex", 93u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -282,7 +283,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
-    { "init_walk", 47u, "", 0u },
+    { "init_walk", 61u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
@@ -605,9 +606,11 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return *(int*)__builtin_alloca(x) = x; }\n"
           "int k(int x) { return only(x); }\n", "'k'",
           "it calls 'only', which has only an inline definition" },
-        // -O0's code has the right value, which wf_sema checks. The optimizer doesn't support this initializer (#6168).
-        { "int fine(int x) { return x + 1; }\nstruct T { int a[2], b; };\nstruct T* n(void) { static struct T s = (struct T){ { 4, 5 }, 6 }; return &s; }\n", "'n'",
-          "unsupported atom token in B1 sink" },
+        // Valid, though the optimizer's front end takes the constant for a mistake. -O0's copy of the reader has the last word.
+        { "int fine(int x) { return x + 1; }\nint m(void) { return _Generic((_Complex float){ 0 }, _Complex float: 1.0fi, default: 2) != 0; }\n", "'m'",
+          "B1 alone finds an error: an imaginary constant is not" },
+        { "int fine(int x) { return x + 1; }\nstruct S { char a[2147450000]; };\nvoid take(struct S);\nvoid l(struct S* p) { take(*p); }\n", "'l'",
+          "a frame of 2^31 bytes or more" },
         { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
           "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };

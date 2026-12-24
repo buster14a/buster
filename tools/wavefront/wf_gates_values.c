@@ -225,11 +225,11 @@ struct WfVlUnit
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 // builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
-// disturbing the first one's value (#5862).
+// disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
@@ -292,7 +292,8 @@ struct WfVlUnit
 // concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
 // literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
 // file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
-// included.
+// included. Arrays of _Bool and of an enumeration take literals their own way, and bare literals of another type are
+// refused (#5977).
 // string_value.c completes arrays of unknown size from a string literal in the later declarators of a list and through
 // typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 // is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
@@ -536,6 +537,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_string", false },
     { "macro_nest", true },
     { "memb_sat", false },
+    { "nan_fold", true },
     { "narrow_cast", true },
     { "nested_regs", true },
     { "numeric_literals", true },
@@ -1107,6 +1109,60 @@ static const WfVlRow wf_vl_paren_str[] = {
     { "void f(void) { static float a[3] = (\"ab\"); }", NULL, false },
     { "void f(void) { static _Thread_local char a[3] = (L\"ab\"); }", NULL, false },
     { "void f(void) { (void)(float[]){(\"ab\")}; }", NULL, false },
+    // Bare literals (#5977).
+    { "int a[4] = \"ab\";", NULL, false },
+    { "float a[3] = \"ab\";", NULL, false },
+    { "double a[] = \"ab\";", NULL, false },
+    { "double a[2] = \"ab\";", NULL, false },
+    { "_Bool a[3] = \"ab\";", NULL, false },
+    { "char a[] = L\"ab\";", NULL, false },
+    { "int a[] = u\"ab\";", NULL, false },
+    { "int a[] = U\"ab\";", NULL, false },
+    { "unsigned a[] = L\"ab\";", NULL, false },
+    { "short a[] = u\"ab\";", NULL, false },
+    { "char* a[2] = \"ab\";", NULL, false },
+    { "char a[2][4] = \"ab\";", NULL, false },
+    { "char a[][4] = \"ab\";", NULL, false },
+    { "_Atomic char a[3] = \"ab\";", NULL, false },
+    { "typedef float T[]; T a = \"ab\";", NULL, false },
+    { "struct S { int x; }; struct S a[] = \"ab\";", NULL, false },
+    { "_Thread_local float a[3] = \"ab\";", NULL, false },
+    { "int a[2][4] = {\"ab\"};", NULL, false },
+    { "int a[2][4] = {[1] = \"ab\"};", NULL, false },
+    { "char a[] = {L\"ab\"};", NULL, false },
+    { "float a[3] = {\"ab\"};", NULL, false },
+    { "struct { int s[4]; } a = {\"ab\"};", NULL, false },
+    { "struct { long s[4]; } a = {\"ab\"};", NULL, false },
+    { "struct { long s[4]; } a = {(\"ab\")};", NULL, false },
+    { "struct { float f[3]; } a = {{\"ab\"}};", NULL, false },
+    { "struct { char s[4]; } a = {.s = L\"ab\"};", NULL, false },
+    { "struct { int k; int s[]; } a = {1, \"ab\"};", NULL, false },
+    { "int* p = (int[4]){\"ab\"};", NULL, false },
+    { "int n = sizeof((char[]){L\"ab\"});", NULL, false },
+    { "void f(void) { float a[3] = \"ab\"; }", NULL, false },
+    { "void f(void) { char a[] = L\"ab\"; }", NULL, false },
+    { "void f(void) { int a[] = \"ab\"; }", NULL, false },
+    { "void f(void) { long a[2] = \"ab\"; }", NULL, false },
+    { "void f(void) { double a[] = \"ab\"; }", NULL, false },
+    { "void f(void) { _Atomic char a[4] = \"ab\"; }", NULL, false },
+    { "void f(void) { static _Atomic signed char a[] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { _Bool a[3] = \"ab\"; }", NULL, false },
+    { "void f(void) { char a[][4] = \"ab\"; }", NULL, false },
+    { "void f(void) { typedef float T[]; T a = \"ab\"; }", NULL, false },
+    { "void f(void) { static int a[4] = \"ab\"; }", NULL, false },
+    { "void f(void) { static char a[] = L\"ab\"; }", NULL, false },
+    { "void f(void) { static struct { int s[4]; } a = {\"ab\"}; }", NULL, false },
+    { "void f(void) { int a[4] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { float a[] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { char a[4] = {(L\"ab\")}; }", NULL, false },
+    { "void f(void) { int a[2][4] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } a = {\"ab\"}; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } a = {(\"ab\")}; }", NULL, false },
+    { "void f(void) { struct { long s[4]; } a = {.s = \"ab\"}; }", NULL, false },
+    { "void f(void) { struct { char s[4]; } a = {{L\"ab\"}}; }", NULL, false },
+    { "void f(void) { (void)(float[]){\"ab\"}; }", NULL, false },
+    { "void f(void) { (void)(char[4]){L\"ab\"}; }", NULL, false },
+    { "void f(void) { for (int a[4] = \"ab\"; a[0];) a[0] = 0; }", NULL, false },
 };
 
 static const WfVlRow wf_vl_builtins[] = {
@@ -1447,6 +1503,12 @@ static const WfVlRow wf_vl_address[] = {
     { "int* q = &arr[1] + (long)&arr[0];", NULL, false },
     { "short s = (long)arr;", NULL, false },
     { "int* r = -arr;", NULL, false },
+    { "int fn(void); int (*fp)(void) = fn; int (*q)(void) = *fp;", NULL, false },
+    { "int fn(void); int (*fp)(void) = fn; int (*q)(void) = &*fp;", NULL, false },
+    { "int fn(void); int (*fp[1])(void) = {fn}; int (*q)(void) = **fp;", NULL, false },
+    { "int fn(void); int f(void) { int (*fp)(void) = fn; static int (*q)(void) = *fp; return q(); }", NULL, false },
+    { "int fn(void); int (*q)(void) = *(int (**)(void))fn;", NULL, false },
+    { "int fn(void); int (*q)(void) = fn[0];", NULL, false },
     { "int f(void) { static long d = (char*)&arr[1] - (char*)&brr[1]; return (int)d; }", NULL, false },
     { "int x = (int)(long)&\"XY\"[1];", NULL, false },
     { "const char* p = &(\"XY\"[0] + 1);", NULL, false },
@@ -1862,10 +1924,49 @@ static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
 
+// Layout limits (#5311): an array dimension or an object of 2^31 bytes or more, locals that need a larger frame, and more than eight
+// dimensions in a row. The low 32 bits of 4294967300 are 4, and those of three times 1500000000 a small size.
+static const WfVlRow wf_vl_size_limits[] = {
+    { "int f(void) { char a[2147483648]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967296]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967300]; a[0] = 1; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { static char a[4294967300]; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { typedef char T[4294967300]; return sizeof(T); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return sizeof(char[4294967300]); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return ((char[4294967300]){ 1 })[0]; }", "array dimension reaches 2^31", false },
+    { "int f(char* p) { return (*(char (*)[4294967300])p)[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { struct { char a[4294967300]; }* p = 0; return sizeof *p; }", "array dimension reaches 2^31", false },
+    { "int f(void) { int a[1073741825]; return sizeof a; }", "type or object size reaches 2^31 bytes", false },
+    { "int f(void) { return sizeof(char[65536][65536]); }", "type or object size reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1073741824], b[1073741824]; g(a); g(b); return a[0] + b[0]; }", "local frame reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1500000000], b[1500000000], c[1500000000]; g(a); g(b); g(c); return a[0]; }", "local frame reaches 2^31 bytes", false },
+    { "int f(void) { static char a[2147483000], b[2147483000], c[2147483000]; return a[0] + b[1] + c[2]; }", ".bss or .tbss passes 2^32 - 16 bytes", false },
+    { "void g(char*); int f(void) { char a[2147400000]; g(a); return a[0]; }", NULL, true },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][3]); }", "more than eight array dimensions in a row", false },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][3]); }", NULL, true },
+};
+
+// What clang takes in a function and the engine doesn't.
+static const WfVlRow wf_vl_in_function[] = {
+    { "int f(int i) { switch (i) { case \"abc\"[\"\\1\"[0]]: return 1; } return 0; }", "a string literal inside the subscript of a string literal", false },
+    { "int f(void) { enum { A = 0xffffffffffffffffUL, B }; return 1; }", "enumerator value is outside the 64-bit range", false },
+    { "int f(void) { enum { A = -1, B = 0xffffffffffffffffUL }; return A; }", "enumeration mixes negative and above-LONG_MAX enumerator values", false },
+    { "int f(void) { extern void t(void) __attribute__((constructor(-1))); t(); return 1; }", "a constructor or destructor attribute's priority is negative", false },
+};
+
+// GNU C's `field: value`, which clang takes in every mode.
+static const WfVlRow wf_vl_old_designator[] = {
+    { "int f(void) { struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { static struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { return ((struct S){ a: 1 }).a; }", NULL, false },
+    { "struct S s = { a: 1 };", NULL, false },
+    { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
-    // A string literal in parentheses that doesn't fit the array's element type: outside braces, and in braces where its
-    // address doesn't fit the element (#5892).
-    { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "wavefront compile failed" },
+    // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
+    // and in braces where its address doesn't fit the element.
+    { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
     // Unknown ordinary __builtin_* names (#5565) instead of an undefined call. Supported builtins stay accepted (builtins.c,
     // prefetch.c), and so do extra/unknown_builtin_ok.c's.
     { "unknown_builtin", BUSTER_WF_VL_ROWS(wf_vl_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
@@ -1962,6 +2063,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
+    { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
+    { "old designator", BUSTER_WF_VL_ROWS(wf_vl_old_designator), .clang = WF_VL_CLANG_ACCEPTS,
+      .pattern = "use of GNU old-style field designator extension is not allowed in strict mode", .prefix = "struct S { int a; };\n", .standard = "-std=c17", .defines = "f:T" },
+    { "size limits", BUSTER_WF_VL_ROWS(wf_vl_size_limits), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T" },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
     // mode these drivers accept, and the engine must refuse them instead of silently dropping the function (#5584). K&R

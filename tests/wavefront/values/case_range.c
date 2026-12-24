@@ -106,6 +106,64 @@ int cr_ulong(unsigned long v)
     return r;
 }
 
+// Each bound is converted to the type of the switch before the range is made of them (C17 6.8.4.2p5, #6295).
+int cr_converted(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 0 ... 0x8000000000000001: r = 1; break;
+    case 0xfffffffe ... 0xffffffff: r = 2; break;
+    case 0x100000005 ... 0x200000007: r = 3; break;
+    case -8 ... 0xfffffffa: r = 4; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_converted_long(unsigned long v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 5 ... 7: r = 1; break;
+    case 0x7ffffffffffffffe ... -2: r = 2; break;
+    case -1: r = 3; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+// An empty range never selects its body, and the populated cases beside it still do (#6296).
+int cr_empty(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 10 ... 20: r = 1; break;
+    case 30 ... 5: r = 2; break;
+    case 2 ... 1: r = 3; break;
+    case 22: r = 4; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_empty_unsigned(unsigned long v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case -1 ... 0: r = 1; break;
+    case 0: r = 2; break;
+    case 0x8000000000000000UL ... 5: r = 3; break;
+    case 0x8000000000000000UL ... 0x8000000000000001UL: r = 4; break;
+    case -1: r = 5; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
 int cr_uchar(unsigned char v)
 {
     int r = 0;
