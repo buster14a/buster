@@ -899,11 +899,13 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         "  %2:i64 = call.ind %0(%1)\n"
         "  ret %2\n"
         "}\n"
-        "fn @f_helper(i64) -> i64 [auto] {\n"
+        "fn @f_syscall(i64) -> i64 [auto] {\n"
         "bb0:\n"
         "  %0:i64 = param 0\n"
-        "  %1:i64 = call.helper @ext(%0)\n"
-        "  ret %1\n"
+        "  %1:i64 = syscall (%0, %0)\n"
+        "  %2:i64 = x86.nul fs0\n"
+        "  %3:i64 = syscall (%2, %1, %0, %2, %1, %0, %2)\n"
+        "  ret %3\n"
         "}\n"
         "fn @f_asm() -> void [auto] {\n"
         "bb0:\n"
@@ -1113,11 +1115,31 @@ static bool test_verifier_negative_suite(void)
         "extern fn @ext() -> void\n"
         "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  call @ext()\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
-    // 5. Fake leaf with call.helper
-    ok = wf_test_expect_verify_err("fake_leaf_helper",
-        "extern fn @__divti3(i64) -> i64\n"
+    // 5. Fake leaf with a system call, and calls that no kernel takes
+    ok = wf_test_expect_verify_err("fake_leaf_syscall",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
-        "bb0:\n  %0:i64 = param 0\n  %1:i64 = call.helper @__divti3(%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    ok = wf_test_expect_verify_err("syscall_no_number",
+        "fn @f() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = syscall ()\n  ret %0\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_seven_arguments",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0, %0, %0, %0, %0, %0, %0, %0)\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_variadic",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0) variadic\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_argument",
+        "fn @f(i64, i32) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = param 1\n  %2:i64 = syscall (%0, %1)\n  ret %2\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_result",
+        "fn @f(i64) -> i32 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_no_operand",
+        "fn @f() -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = x86.nul bswap\n  ret %0\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_thread_pointer_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fs0 %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     // 6. x86-64 instructions on a type or in an operation that hasn't them
     ok = wf_test_expect_verify_err("x86_narrow",
         "fn @f(i16) -> i16 [acyclic, leaf, loop_count=0] {\n"
@@ -3982,6 +4004,12 @@ static bool test_wide_instructions(bool sha)
           0u },
         { "wide_undefined_mask", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vmovdqu8 %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
         { "wide_undefined_address", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %1, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
+        // System calls (#6094): an argument without a value, one that has it, and calls that the interpreter doesn't make.
+        { "wide_syscall_undefined", "  %20:i64 = iconst 56\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8",
+          WF_INTERP_ERR_UNDEF_USE },
+        { "wide_syscall_defined", "  %20:i64 = iconst 48\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8", 0u },
+        { "wide_syscall_getpid", "  %20:i64 = iconst 39\n  %21:i64 = syscall (%20)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
+        { "wide_syscall_futex_wait", "  %20:i64 = iconst 202\n  %21:i64 = iconst 0\n  %22:i64 = syscall (%20, %14, %21, %21, %21, %14, %21)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
         { "rounds_undefined_constant", "  %20:i64 = iconst 39\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", WF_INTERP_ERR_UNDEF_USE },
         { "rounds_unread_half", "  %20:i64 = iconst 40\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", 0u },
     };

@@ -1384,6 +1384,8 @@ static void wf_ke_bzhi(WfEmit* e, uint8_t width, uint8_t dst, uint8_t src, uint8
     wf_ke_raw(e, 0xC4u | (first << 8) | (second << 16) | (UINT64_C(0xF5) << 24) | (modrm << 32), 5u);
 }
 
+static void wf_ke_thread_pointer(WfEmit* e, uint8_t dst);
+
 // An instruction that C has no operator for.
 static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
 {
@@ -1422,6 +1424,10 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
             break;
         }
         case WF_X86_KEEP:
+            break;
+        case WF_X86_FS0:
+            e->raw_regs |= UINT32_C(1) << m.dst_reg;
+            wf_ke_thread_pointer(e, m.dst_reg);
             break;
         case WF_X86_CPUID:
         case WF_X86_XGETBV:
@@ -2903,7 +2909,15 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
                 wf_ke_move(e, BUSTER_WF_B2_GPR_R11, m.src0_reg, 8u);
                 e->callee = BUSTER_WF_B2_GPR_R11;
             }
-            wf_ke_call_op(e, m);
+            if ((m.cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
+            {
+                // Its operands are in their registers, and K-RA has the result in rax. The kernel keeps the vector registers whole.
+                wf_ke_raw(e, 0x050Fu, 2u);
+            }
+            else
+            {
+                wf_ke_call_op(e, m);
+            }
             break;
         case WF_MOP2_RET:
             wf_ke_return(e, m);

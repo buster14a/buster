@@ -1263,6 +1263,46 @@ static bool wf_b2i_descriptors(const WfOptFunc* fn, uint32_t row, const WfOptCon
     return at != 0u;
 }
 
+// The arguments that the operations before a call have, in their registers together.
+static void wf_b2i_land_args(WfB2iMachine* m)
+{
+    for (uint32_t r = 0u; r < BUSTER_WF_B2I_ARG_REGS; r += 1u)
+    {
+        if (((m->arg_reg_set >> r) & 1u) != 0u && r >= BUSTER_WF_B2_XMM_BASE && r < BUSTER_WF_B2_XMM_BASE + 8u)
+        {
+            wf_b2i_set_whole(m, (uint8_t)r, &m->arg_wide[r - BUSTER_WF_B2_XMM_BASE]);
+        }
+        else if (((m->arg_reg_set >> r) & 1u) != 0u)
+        {
+            wf_b2i_set(m, (uint8_t)r, m->arg_reg[r]);
+        }
+    }
+    m->arg_reg_set = 0u;
+}
+
+// The instruction syscall (syscall(2)): the number in rax, arguments in rdi, rsi, rdx, r10, r8 and r9, the result in rax. Only rcx and r11
+// change, but nothing may rely on that yet. How many arguments the call has is the IR's to say.
+static void wf_b2i_syscall_op(WfB2iMachine* m, uint32_t row)
+{
+    static const uint8_t regs[BUSTER_WF_IR_SYSCALL_ARGS] = { BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+                                                             BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
+    const uint32_t count = wf_ir_aux_hi(wf_b2i_fn(m)->aux[row].imm_u64);
+    uint64_t words[BUSTER_WF_IR_SYSCALL_ARGS] = { 0u };
+    wf_b2i_land_args(m);
+    for (uint32_t k = 0u; k < count && k < BUSTER_WF_IR_SYSCALL_ARGS && m->st.res->ok; k += 1u)
+    {
+        const WfB2iVal x = wf_b2i_reg(m, regs[k], 8u);
+        words[k] = (uint64_t)x.v;
+        if (x.undef != 0u)
+        {
+            wf_interp_refuse_undef(&m->st, "a system call's argument");
+        }
+    }
+    const uint64_t result = m->st.res->ok ? wf_interp_syscall(&m->st, words, count) : 0u;
+    wf_b2i_clobber(m);
+    m->reg[BUSTER_WF_B2_GPR_RAX] = wf_b2i_const(result);
+}
+
 static void wf_b2i_call_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 {
     const WfOptModule* const mod = m->st.mod;
@@ -1278,18 +1318,7 @@ static void wf_b2i_call_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row
     // The target is read where the call stands; the arguments then land in their registers together.
     const WfB2iVal target = pm->op == WF_MOP2_CALL_IND ? wf_b2i_reg_or_slot(m, pm, 8u)
                                                        : wf_b2i_const(wf_b2i_symbol_address(m, (uint32_t)pm->imm32));
-    for (uint32_t r = 0u; r < BUSTER_WF_B2I_ARG_REGS; r += 1u)
-    {
-        if (((m->arg_reg_set >> r) & 1u) != 0u && r >= BUSTER_WF_B2_XMM_BASE && r < BUSTER_WF_B2_XMM_BASE + 8u)
-        {
-            wf_b2i_set_whole(m, (uint8_t)r, &m->arg_wide[r - BUSTER_WF_B2_XMM_BASE]);
-        }
-        else if (((m->arg_reg_set >> r) & 1u) != 0u)
-        {
-            wf_b2i_set(m, (uint8_t)r, m->arg_reg[r]);
-        }
-    }
-    m->arg_reg_set = 0u;
+    wf_b2i_land_args(m);
     fr->result_how = pm->cc_scale & (BUSTER_WF_B2_RESULT_X87 | BUSTER_WF_B2_RESULT_PAIR);
     fr->result_reg = pm->dst_reg;
     const uint64_t tag = (uint64_t)target.v & BUSTER_WF_INTERP_TAG_MASK;
@@ -2849,7 +2878,7 @@ static void wf_b2i_move_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 
 static void wf_b2i_x86_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
-    const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, pm->dst_reg == BUSTER_WF_B2_REG_NONE ? 8u : pm->width);
+    const WfB2iVal a = pm->src0_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src0_reg, pm->dst_reg == BUSTER_WF_B2_REG_NONE ? 8u : pm->width) : wf_b2i_const(0u);
     const WfB2iVal b = pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src1_reg, pm->width) : wf_b2i_const(0u);
     if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
     {
@@ -3107,7 +3136,16 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_ATOMIC_CAS:
         case WF_MOP2_FENCE: wf_b2i_atomic_op(m, pm, row); break;
         case WF_MOP2_CALL_REL:
-        case WF_MOP2_CALL_IND: wf_b2i_call_op(m, pm, row); break;
+        case WF_MOP2_CALL_IND:
+            if ((pm->cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
+            {
+                wf_b2i_syscall_op(m, row);
+            }
+            else
+            {
+                wf_b2i_call_op(m, pm, row);
+            }
+            break;
         case WF_MOP2_VA_START:
         case WF_MOP2_VA_ARG:
         case WF_MOP2_VA_COPY:

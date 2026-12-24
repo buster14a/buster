@@ -93,7 +93,7 @@ static const uint8_t wf_b2_soa_op_props[128] __attribute__((aligned(64))) = {
 #undef BUSTER_WF_IR_OP
 };
 
-_Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_CALL_HELPER == WF_IR_OP_CALL + 2,
+_Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_SYSCALL == WF_IR_OP_CALL + 2,
                "WF_IR_OP_CALL* opcodes must be contiguous for AVX-512 range classify");
 
 // Operand-presence bitmask per IR opcode for branchless cmov operand extraction:
@@ -251,7 +251,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                 todo |= (add & ~live & has_uses_m);
                 live |= add;
             }
-            else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+            else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
             {
                 uint64_t add = 0u;
                 if (op == WF_IR_OP_CALL_IND && sf_op0[i] < ni)
@@ -407,7 +407,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                                 b_gen[p1] |= (vb & ~b_kill[p1]);
                             }
                         }
-                        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+                        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
                         {
                             uint64_t bits = 0u;
                             if (op == WF_IR_OP_CALL_IND && sf_op0[i] < ni)
@@ -876,7 +876,7 @@ static BUSTER_B2_COLD void wf_b2_soa_dce_drain_wl(const WfOptSoAFunc* sf, const 
                 }
             }
         }
-        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
         {
             if (op == WF_IR_OP_CALL_IND)
             {
@@ -2103,6 +2103,20 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
     return cur_m;
 }
 
+// A system call: its number and arguments in the kernel's registers, one parallel copy, then the instruction.
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_syscall(const WfOptSoAFunc* sf, const WfOptFunc* fn, WfOptMop* cur_m, uint32_t i, uint32_t vd)
+{
+    const uint32_t ni = sf->val_count;
+    const uint32_t* const args = fn->call_args + wf_ir_aux_lo(sf->imm_u64[i]);
+    const uint32_t count = wf_ir_aux_hi(sf->imm_u64[i]);
+    cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CALL_REL, 8u, BUSTER_WF_B2_CALL_KERNEL, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, vd, ni, ni, ni, 0, 0u);
+    for (uint32_t k = count; k > 0u; k -= 1u)
+    {
+        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_ARG_MOV, 8u, wf_b2_kernel_gpr_args[k - 1u], 0u, i, ni, args[k - 1u], ni, ni, 0, 0u);
+    }
+    return cur_m;
+}
+
 // Whether value V is a constant with a bit for each of the lowest LANES lanes: an active mask that leaves none out.
 static inline bool wf_b2_soa_is_every_lane(const WfOptSoAFunc* sf, uint32_t v, uint32_t lanes)
 {
@@ -2387,11 +2401,11 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         {
             mop = WF_MOP2_INLINE_ASM;
         }
-        else if (op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS)
+        else if ((op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS) || op == WF_IR_OP_X86_NUL)
         {
             ma = wf_ir_aux_lo(sf->imm_u64[i]);
             mop = wf_ir_vec_what(ma) > WF_X86_LAST_BIN && wf_ir_vec_what(ma) <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
-            s0 = sf->op0[i];
+            s0 = op != WF_IR_OP_X86_NUL ? sf->op0[i] : ni;
             s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
         }
         else if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
@@ -3885,9 +3899,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                                             w, vd);
                                 mw = match_bits[w_idx];
                                 break;
+                            case WF_IR_OP_SYSCALL:
+                                cur_m = wf_b2_soa_match_syscall(sf, fn, cur_m, i, vd);
+                                break;
                             case WF_IR_OP_CALL:
                             case WF_IR_OP_CALL_IND:
-                            case WF_IR_OP_CALL_HELPER:
                                 cur_m = __builtin_expect(wf_b2_soa_call_is_plain(sf, ctx, i), 1)
                                             ? wf_b2_soa_match_call(sf, fn, cur_m, i, op, w, vd)
                                             : wf_b2_soa_match_call_abi(sf, ctx, live_bar_bits, folded, match_bits, cur_m, &frame_off, b, i, op, w, vd);

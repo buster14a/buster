@@ -279,6 +279,12 @@ static const uint8_t wf_b2_sysv_gpr_args[6] = {
     BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9,
 };
 
+// Where the instruction syscall has the call's number and its arguments.
+static const uint8_t wf_b2_kernel_gpr_args[BUSTER_WF_IR_SYSCALL_ARGS] = {
+    BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+    BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9,
+};
+
 // Fixed operand count (0..3) in op0/op1/op2 for standard IR opcodes (PHI, CALL*, ALLOCA handled explicitly)
 static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
 {

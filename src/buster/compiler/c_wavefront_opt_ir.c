@@ -3014,7 +3014,7 @@ static BUSTER_WF_COLD void wf_opt_ssa_note_special_cold(WfOptSsaBuilder* b, uint
     if (((uint32_t)(op - WF_IR_OP_CALL) <= 3u) || ((flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) != 0u))
     {
         b->call_site_count += 1u;
-        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
         {
             const uint32_t off = wf_ir_aux_lo(imm_u64);
             const uint32_t ac = wf_ir_aux_hi(imm_u64);
@@ -6791,7 +6791,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_scan_inst_reads(const WfOptFunc* sr
             }
         }
     }
-    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND && ins->op0 >= src_ni && ins->op0 < nvals)
         {
@@ -6829,7 +6829,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_remap_inst(WfOptFunc* dst, uint32_t
 {
     WfOptInst* const ins = &dst->insts[di];
     const uint8_t op = ins->op;
-    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND)
         {

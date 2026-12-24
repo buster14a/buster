@@ -855,6 +855,10 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                     in = wf_fin_put(f, insns[imm], w, dst, s0);
                     in->vvvv = imm == WF_X86_BZHI ? s1 : in->vvvv;
                 }
+                else if (imm == WF_X86_FS0)
+                {
+                    wf_fin_put_call(f, f->helper_sym + WF_FIN_X86);
+                }
                 else if (imm != WF_X86_KEEP)
                 {
                     const WfOptPhysMop at = { .op = pm->op };
@@ -872,6 +876,11 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 (void)wf_fin_put(f, WF_ENC_MFENCE, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
                 break;
             case WF_MOP2_CALL_REL:
+                if ((pm->cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
+                {
+                    wf_fin_put_call(f, f->helper_sym + WF_FIN_X86);
+                    break;
+                }
                 if (imm >= f->mod->sym_count)
                 {
                     wf_fin_fail(f, "a call has no symbol", pm->op);

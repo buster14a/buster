@@ -230,7 +230,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VINSERT_LANE, "vinsert", 2u, WF_IR_RT_VEC, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_NONE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(CALL, "call", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(CALL_IND, "call.ind", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
-    BUSTER_WF_IR_OP(CALL_HELPER, "call.helper", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
+    BUSTER_WF_IR_OP(SYSCALL, "syscall", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(INLINE_ASM, "inline_asm", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VA_START, "va_start", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VA_ARG, "va_arg", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
@@ -249,9 +249,10 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_SAME_OP0), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_CMP, "vec.cmp", 3u, WF_IR_RT_MASK, BUSTER_WF_IR_OT3(WF_IR_OT_VEC, WF_IR_OT_SAME_OP0, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
+    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_PURE)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..88 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..89 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -260,8 +261,8 @@ enum WfOptIrOp
     WF_IR_OP_COUNT,
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
-                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_COUNT == 89,
-               "the binary IR's opcode numbering is append-only; keep the 89 row values (#5679)");
+                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_X86_NUL == 89 && WF_IR_OP_COUNT == 90,
+               "the binary IR's opcode numbering is append-only; keep the 90 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -290,7 +291,8 @@ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_
     X(PREFETCHT2, "prefetcht2") \
     X(PREFETCHT1, "prefetcht1") \
     X(PREFETCHT0, "prefetcht0") \
-    X(KEEP, "keep") /* no instruction: a statement whose template is empty has op0, and may use the memory it leads to */
+    X(KEEP, "keep") /* no instruction: a statement whose template is empty has op0, and may use the memory it leads to */ \
+    X(FS0, "fs0") /* the 8 bytes at %fs:0, where a thread has its own pointer */
 
 enum WfOptX86
 {
@@ -301,6 +303,7 @@ enum WfOptX86
     WF_X86_LAST_UN = WF_X86_BSWAP,
     WF_X86_LAST_BIN = WF_X86_BZHI,
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
+    WF_X86_LAST_SYS = WF_X86_KEEP,       // and to this x86.sys has them. The rest are x86.nul's, which have no operand
 };
 
 // The operations of vec.un, vec.bin, vec.cmp and vec.ter (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
@@ -625,6 +628,10 @@ _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 by
 // The high half of imm_u64 of AGG_LOAD and AGG_STORE, whose low half is the size, and of MEMCPY: this if the bytes are written and
 // read 16 at a time, as a vector's are and those of what holds one, else 0. It is about speed alone (wf_b2_copy_piece).
 #define BUSTER_WF_IR_PIECE 16u
+
+// SYSCALL is the instruction of that name. Its call_args are the call's number and then up to six arguments, all i64, and its value is what
+// the kernel leaves in rax. The kernel may read and write any memory.
+#define BUSTER_WF_IR_SYSCALL_ARGS 7u
 
 // WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
 // x86-64 wants the number of vector registers used in al.
@@ -1253,6 +1260,7 @@ enum WfOptTraceKind
     WF_TRACE_ATOMIC_CAS = 6,
     WF_TRACE_FENCE = 7,
     WF_TRACE_EXTERN_CALL = 8,
+    WF_TRACE_SYSCALL = 9,
 };
 
 typedef struct WfOptTraceEvent WfOptTraceEvent;
