@@ -1175,18 +1175,6 @@
 #5564	C4	expr	(char *)0	accepted	address	assigned
 #5564	C4	expr	sizeof(int) - 4	accepted	address	assigned
 #5564	C4	when	int h(), then h(int)	accepted	before
-#6024	C4	expr	so.u	2	promoted
-#6024	C4	expr	(so.u)	2	promoted
-#6024	C4	expr	__extension__ so.u	2	promoted
-#6024	C4	expr	_Generic(0, int: so.u)	2	promoted
-#6024	C4	expr	(0, so.u)	2	promoted
-#6024	C4	expr	(so.u = 1)	2	promoted
-#6024	C4	expr	(so.u += 1)	2	promoted
-#6024	C4	expr	++so.u	2	promoted
-#6024	C4	expr	(c ? so.u : so.u)	2	type	promoted
-#6024	C4	expr	(c ? so.u : so.u)	29	typeof	auto
-#6024	C4	expr	+so.u	2	type	promoted
-#6024	C4	expr	+so.u	29	typeof	auto
 #6063	C4	expr	ax	4	alignof
 #6063	C4	expr	(ax)	4	alignof
 #6063	C4	expr	_Generic(0, int: ax)	4	alignof

@@ -16554,6 +16554,7 @@ typedef struct
     uint32_t rhs_e;
     uint32_t lhs_ty;
     WfTyEx lhs_ex;
+    uint32_t lhs_field; // the left operand's bit-field, as `field` in wf_infer_expr_type_cold
     uint8_t lhs_npc;
     uint8_t lhs_done;
     uint8_t bin_op;
@@ -16855,6 +16856,17 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
     return last_s;
 }
 
+// The integer promotion of a bit-field's value (C17 6.3.1.1p2), for the typer, which has the declared type of an expression
+// that is or keeps one and FIELD beside it (#6302). A field of more than 32 bits keeps the declared type, as clang has it.
+static inline void wf_expr_promote_field(uint32_t field, uint32_t* ty_io, WfTyEx* ex_io)
+{
+    if (field != 0u && wf_ty_bf_width(field) <= 32u)
+    {
+        *ty_io = wf_ty_promote_bitfield(field);
+        *ex_io = 0u;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes, WfTyEx* out_ex)
 {
@@ -17016,6 +17028,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
     uint32_t cur_s = fs;
     uint32_t cur_e = fe;
     uint32_t str_bytes = 0u;
+    // The type word of the bit-field that the expression is, or keeps after `,`, `=`, `+=` and `++x`, or 0.
+    uint32_t field = 0u;
     static const WfTypePfx value_pfx = {
         .ops = { BUSTER_WF_TYPE_VALUE },
         .count = 1u,
@@ -17033,6 +17047,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
     {
         // Phase A: descend into [cur_s, cur_e)
         str_bytes = 0u;
+        field = 0u;
         while (cur_s < cur_e)
         {
             if (kinds[cur_s] == WF_TOK_KW_EXTENSION)
@@ -17746,6 +17761,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     fstk[top].lhs_ty = ty;
                     fstk[top].lhs_ex = ex;
                     fstk[top].lhs_npc = npc;
+                    fstk[top].lhs_field = field;
                     fstk[top].lhs_done = 1u;
                     cur_s = fstk[top].rhs_s;
                     cur_e = fstk[top].rhs_e;
@@ -17763,6 +17779,9 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 npc = 0u;
                 wf_expr_decay_value(eng, &lty, &lex);
                 wf_expr_decay_value(eng, &rty, &rex);
+                wf_expr_promote_field(fstk[top].lhs_field, &lty, &lex);
+                wf_expr_promote_field(field, &rty, &rex);
+                field = 0u;
                 if (bop == WF_TOK_QUESTION)
                 {
                     const bool lp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
@@ -17875,6 +17894,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             if (BUSTER_UNLIKELY(fstk[top].scoped))
             {
                 wf_type_scope_close_cold(eng, &fstk[top]);
+                field = 0u; // a statement expression's value keeps no width
             }
             while (q < pe && !index_first)
             {
@@ -17894,6 +17914,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         const uint32_t sid = (st_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                         uint32_t fi = 0u;
                         const WfVal mv = wf_member_lookup_fi(eng, sid, datas[q + 1u], &fi);
+                        field = wf_ty_is_bitfield(wf_val_type(mv)) ? wf_val_type(mv) : 0u;
                         ty = wf_ty_strip_bitfield(wf_val_type(mv));
                         const WfTyEx fex = (fi != 0u && fi <= eng->struct_field_count)
                                                 ? wf_tyex_of(eng, eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_EX_SHIFT)
@@ -17906,6 +17927,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     str_bytes = 0u;
                     npc = 0u;
+                    field = 0u;
                     uint32_t b2 = 1u;
                     q += 1u;
                     const uint32_t idx_s = q;
@@ -17944,6 +17966,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     str_bytes = 0u;
                     npc = 0u;
+                    field = 0u;
                     wf_expr_apply_deref(eng, &ty, &ex);
                     q += 1u;
                 }
@@ -17951,6 +17974,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     str_bytes = 0u;
                     npc = 0u;
+                    field = 0u;
                     uint32_t p2 = 1u;
                     q += 1u;
                     while (q < pe && p2 > 0u)
@@ -17975,6 +17999,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     str_bytes = 0u;
                     npc = 0u;
+                    field = 0u;
                     wf_expr_strip_top(&ex);
                     q += 1u;
                 }
@@ -17996,6 +18021,12 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             for (int pi = (int)fstk[top].pfx.count - 1; pi >= 0; pi -= 1)
             {
                 const uint8_t op = fstk[top].pfx.ops[pi];
+                if (op == BUSTER_WF_TYPE_PROMOTE)
+                {
+                    wf_expr_promote_field(field, &ty, &ex);
+                }
+                // `++x` and the value conversion of a `,` keep the width.
+                field = op == BUSTER_WF_TYPE_STEP || op == BUSTER_WF_TYPE_VALUE ? field : 0u;
                 if (op == BUSTER_WF_TYPE_DEREF)
                 {
                     str_bytes = 0u;

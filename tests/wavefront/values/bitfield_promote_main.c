@@ -5,6 +5,8 @@
 #include <stdio.h>
 
 void bp_values(long* longs, double* doubles);
+int bp_types(long* out);
+int bp_auto_types(long* out);
 
 int main(void)
 {
@@ -18,6 +20,17 @@ int main(void)
     for (int i = 0; i < 12; i += 1)
     {
         printf("d %d %a\n", i, doubles[i]);
+    }
+    long types[512];
+    const int count = bp_types(types);
+    for (int i = 0; i < count; i += 1)
+    {
+        printf("t %d %ld\n", i, types[i]);
+    }
+    const int auto_count = bp_auto_types(types);
+    for (int i = 0; i < auto_count; i += 1)
+    {
+        printf("a %d %ld\n", i, types[i]);
     }
     return 0;
 }
