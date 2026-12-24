@@ -2659,7 +2659,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
             const uint64_t is_id_start = (uint64_t)(is_a | is_u);
             const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
-            if (BUSTER_UNLIKELY(nlen == 0u))
+            if (BUSTER_UNLIKELY((is_id_start & 1u) == 0u)) // no name, or one that is no identifier (#6340)
             {
                 streak_alive = false;
                 break;

@@ -82,7 +82,7 @@ enum WfB2iForm
     WF_B2I_FORM_COUNT = 12,
 };
 #define BUSTER_WF_B2I_WIDTHS 8u // 0, 1, 2, 4, 8, 16, 32 and 64 bytes
-#define BUSTER_WF_B2I_KINDS 128u // the conditions, or the instructions of X86 or VEC
+#define BUSTER_WF_B2I_KINDS 256u // the conditions, or the instructions of X86 or VEC
 
 typedef struct WfB2iShapes WfB2iShapes;
 struct WfB2iShapes
@@ -236,7 +236,7 @@ static const char* const wf_b2i_op_names[WF_MOP2_OP_COUNT] = {
     BUSTER_WF_B2I_NAME(VLOAD_PAGE),   BUSTER_WF_B2I_NAME(VBROADCAST),   BUSTER_WF_B2I_NAME(VEXTRACT),
     BUSTER_WF_B2I_NAME(VINSERT),      BUSTER_WF_B2I_NAME(LOAD),         BUSTER_WF_B2I_NAME(STORE),
     BUSTER_WF_B2I_NAME(STORE_MI),     BUSTER_WF_B2I_NAME(MEMCPY),       BUSTER_WF_B2I_NAME(MEMMOVE),
-    BUSTER_WF_B2I_NAME(MEMSET),       BUSTER_WF_B2I_NAME(HOME_MOV),     BUSTER_WF_B2I_NAME(AGG_STORE),
+    BUSTER_WF_B2I_NAME(MEMSET),       BUSTER_WF_B2I_NAME(HOME_MOV),     BUSTER_WF_B2I_NAME(MASK_IN),
     BUSTER_WF_B2I_NAME(ATOMIC_LOAD),  BUSTER_WF_B2I_NAME(ATOMIC_STORE), BUSTER_WF_B2I_NAME(ATOMIC_RMW),
     BUSTER_WF_B2I_NAME(ATOMIC_CAS),   BUSTER_WF_B2I_NAME(FENCE),        BUSTER_WF_B2I_NAME(CALL_REL),
     BUSTER_WF_B2I_NAME(CALL_IND),     BUSTER_WF_B2I_NAME(INLINE_ASM),   BUSTER_WF_B2I_NAME(VA_START),
@@ -269,7 +269,8 @@ static uint32_t wf_b2i_form(const WfOptPhysMop* pm)
 {
     const bool src1_is_base = (pm->op >= WF_MOP2_ADD_RR && pm->op <= WF_MOP2_XOR_RM) || pm->op == WF_MOP2_CMP_RM ||
                               pm->op == WF_MOP2_UCOMIS_RM || (pm->op >= WF_MOP2_FADD_RR && pm->op <= WF_MOP2_FDIV_RM);
-    const uint8_t index = src1_is_base ? pm->idx_reg : pm->src1_reg;
+    const bool no_index = pm->op == WF_MOP2_VEC && wf_ir_vec_shapes[wf_ir_vec_what((uint32_t)pm->imm32)] != WF_VEC_SHAPE_LOAD; // a vector of them is one more operand
+    const uint8_t index = src1_is_base ? pm->idx_reg : no_index ? (uint8_t)BUSTER_WF_B2_REG_NONE : pm->src1_reg;
     uint32_t form = WF_B2I_FORM_REG;
     if ((pm->flags & BUSTER_WF_PMOP_F_FOLDED_SPILL) != 0u)
     {
@@ -2867,11 +2868,101 @@ static void wf_b2i_reg_bytes(WfB2iMachine* m, uint8_t r, uint32_t bytes, uint8_t
     memcpy(undef, w.undef, bytes);
 }
 
+// Register R = W's low BYTES, and what an instruction with a result of that size leaves above them.
+static void wf_b2i_set_vector(WfB2iMachine* m, uint8_t r, const WfB2iWide* w, uint32_t bytes)
+{
+    if (bytes > 16u)
+    {
+        wf_b2i_set_whole(m, r, w);
+    }
+    else
+    {
+        wf_b2i_set_low(m, r, wf_b2i_narrow(w), bytes);
+    }
+}
+
 // The flags of the test of masks A and B, for mask.any and mask.all: ZF says that they have no bit in common, CF that A has all of B's.
 static void wf_b2i_mask_flags(WfB2iMachine* m, WfB2iVal a, WfB2iVal b)
 {
     m->flags = (uint8_t)(((a.v & b.v) == 0u ? WF_B2I_ZF : 0) | ((~a.v & b.v) == 0u ? WF_B2I_CF : 0));
     m->flags_undef = b.undef != 0u || (a.undef & b.v) != 0u ? WF_B2I_ALL_FLAGS : 0u;
+}
+
+// k7 = a mask: the constant in disp and imm32, one in its spill slot, or the register src1. The bits above its size become 0.
+static void wf_b2i_mask_in(WfB2iMachine* m, const WfOptPhysMop* pm)
+{
+    const bool constant = (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+    const bool slot = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    const WfB2iVal bits = constant ? wf_b2i_low(wf_b2i_const(wf_ir_aux_pack((uint32_t)pm->disp, (uint32_t)pm->imm32)), pm->width)
+                          : slot   ? wf_b2i_load(m, wf_b2i_slot_place(m, pm->disp, pm->width), pm->width)
+                                   : wf_b2i_reg(m, pm->src1_reg, pm->width);
+    wf_b2i_set(m, BUSTER_WF_B2_KMASK_IN, bits);
+}
+
+// A load, store, gather or scatter. The last two have their mask in k7, and leave none there.
+static void wf_b2i_vec_access(WfB2iMachine* m, const WfOptPhysMop* pm, uint8_t shape)
+{
+    const uint32_t word = (uint32_t)pm->imm32;
+    const bool loads = shape == WF_VEC_SHAPE_LOAD || shape == WF_VEC_SHAPE_GATHER;
+    const bool indexed = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER;
+    const uint8_t mask = indexed ? (uint8_t)BUSTER_WF_B2_KMASK_IN : pm->idx_reg;
+    WfInterpVecAccess x;
+    memset(&x, 0, sizeof(x));
+    x.mask[0] = UINT64_MAX;
+    x.index_bytes = indexed ? pm->cc_scale : 0u;
+    x.data_bytes = pm->width;
+    if (x.index_bytes > 64u || x.data_bytes > 64u)
+    {
+        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "a vector of more than 64 bytes");
+    }
+    else if (shape == WF_VEC_SHAPE_GATHER && pm->dst_reg == pm->src1_reg)
+    {
+        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "a gather into its index's register, which it clears first");
+    }
+    else
+    {
+        if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
+        {
+            const WfB2iMem at = wf_b2i_frame_place(m, pm->disp);
+            x.at[0] = at.addr;
+            x.at[1] = at.in_spill ? UINT64_MAX : 0u;
+        }
+        else
+        {
+            const WfB2iVal sum = wf_b2i_sum(m, pm, pm->src0_reg, shape == WF_VEC_SHAPE_LOAD ? pm->src1_reg : (uint8_t)BUSTER_WF_B2_REG_NONE, 8u);
+            x.at[0] = (uint64_t)sum.v;
+            x.at[1] = (uint64_t)sum.undef;
+        }
+        if (mask != BUSTER_WF_B2_REG_NONE)
+        {
+            const WfB2iVal lanes = wf_b2i_reg(m, mask, 8u);
+            x.mask[0] = (uint64_t)lanes.v;
+            x.mask[1] = (uint64_t)lanes.undef;
+        }
+        if (indexed)
+        {
+            wf_b2i_reg_bytes(m, pm->src1_reg, x.index_bytes, x.index[0], x.index[1]);
+        }
+        if (!loads)
+        {
+            wf_b2i_reg_bytes(m, indexed ? pm->idx_reg : pm->src1_reg, x.data_bytes, x.data[0], x.data[1]);
+        }
+        if (m->st.res->ok)
+        {
+            wf_interp_vec_access(&m->st, word, &x);
+        }
+        if (loads)
+        {
+            WfB2iWide w = wf_b2i_widen(wf_b2i_undef(), 0u);
+            memcpy(w.v, x.data[0], pm->width);
+            memcpy(w.undef, x.data[1], pm->width);
+            wf_b2i_set_vector(m, pm->dst_reg, &w, pm->width);
+        }
+        if (indexed)
+        {
+            wf_b2i_set(m, BUSTER_WF_B2_KMASK_IN, wf_b2i_const(0u));
+        }
+    }
 }
 
 static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
@@ -2887,6 +2978,10 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "a vector of more than 64 bytes");
     }
+    else if (wf_ir_vec_is_memory(what))
+    {
+        wf_b2i_vec_access(m, pm, shape);
+    }
     else if (shape == WF_VEC_SHAPE_KTEST)
     {
         const WfB2iVal every = wf_b2i_const((__uint128_t)wf_b2i_mask(from));
@@ -2897,7 +2992,8 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
         wf_b2i_reg_bytes(m, pm->src0_reg, from, in[0], in[1]);
         if (two)
         {
-            wf_b2i_reg_bytes(m, pm->src1_reg, from, in[2], in[3]);
+            const uint32_t lanes = shape == WF_VEC_SHAPE_PACK ? from / wf_ir_vec_lanes[what] : 0u;
+            wf_b2i_reg_bytes(m, pm->src1_reg, shape != WF_VEC_SHAPE_PACK ? from : lanes < 8u ? 1u : lanes / 8u, in[2], in[3]);
         }
         if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND)
         {
@@ -2914,14 +3010,7 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
         WfB2iWide w = wf_b2i_widen(wf_b2i_undef(), 0u);
         memcpy(w.v, out[0], pm->width);
         memcpy(w.undef, out[1], pm->width);
-        if (pm->width > 16u)
-        {
-            wf_b2i_set_whole(m, pm->dst_reg, &w);
-        }
-        else
-        {
-            wf_b2i_set_low(m, pm->dst_reg, wf_b2i_narrow(&w), pm->width);
-        }
+        wf_b2i_set_vector(m, pm->dst_reg, &w, pm->width);
     }
 }
 
@@ -3121,9 +3210,9 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_INLINE_ASM:
             break; // the empty template
         case WF_MOP2_VEC: wf_b2i_vec_op(m, pm); break;
-        // K-RA turns the first into moves. No B1 unit makes the others, and an aggregate is moved by copies.
+        case WF_MOP2_MASK_IN: wf_b2i_mask_in(m, pm); break;
+        // K-RA turns the first into moves. No B1 unit makes the others.
         case WF_MOP2_HOME_MOV:
-        case WF_MOP2_AGG_STORE:
         case WF_MOP2_VLOAD_PAGE:
         case WF_MOP2_VBROADCAST:
         case WF_MOP2_VEXTRACT:
