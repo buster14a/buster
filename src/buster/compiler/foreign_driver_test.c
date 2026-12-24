@@ -9375,6 +9375,73 @@ static void foreign_driver_test_map_members(ForeignTestTally* tally, const char*
     }
 }
 
+// -Map lists an input only under an output section that holds it (#6017). A section that isn't loaded has address 0,
+// and .tbss takes no addresses of its own: by address alone they repeated other sections' inputs. A long name makes
+// .strtab and the debug strings reach past the loaded sections' addresses.
+static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
+{
+    enum
+    {
+        NAME_LENGTH = 16000
+    };
+    static char name[NAME_LENGTH + 1];
+    static char text[2 * NAME_LENGTH + 512];
+    memset(name, 'n', NAME_LENGTH);
+    snprintf(text, sizeof(text), "__thread int fdriver_map_tls[64];\n"
+                                 "__attribute__((used, section(\".init_array\"))) static void* fdriver_map_slot = 0;\n"
+                                 "int %s = 42;\nint main(void) { return %s; }\n", name, name);
+    ForeignTestPath source;
+    ForeignTestPath object;
+    ForeignTestPath map_path;
+    snprintf(source, sizeof(source), "%s/fdriver_map_sections.c", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_map_sections.o", directory);
+    snprintf(map_path, sizeof(map_path), "%s/fdriver_map_sections.map", directory);
+    static const char* const flags[2] = { "-g", "-fPIE" };
+    if (foreign_driver_test_compile_c(tally, "compile map section fixture", source, object, text, flags, 2))
+    {
+        char* arguments[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, start_object, object, (char*)"-Map", map_path };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "map_sections", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 map = foreign_test_read(arena, map_path);
+        if (bytes.pointer != 0 && map.pointer != 0)
+        {
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* section = 0;
+            uint32_t loaded = 0;
+            uint32_t unloaded = 0;
+            uint32_t misplaced = 0;
+            for (const char* line = map.pointer; line != 0 && *line != 0;)
+            {
+                const char* end = strchr(line, '\n');
+                const size_t length = end != 0 ? (size_t)(end - line) : strlen(line);
+                if (line[0] == '.')
+                {
+                    char section_name[128];
+                    snprintf(section_name, sizeof(section_name), "%.*s", (int)strcspn(line, " \n"), line);
+                    section = executable_test_section(&image, section_name);
+                }
+                else if (line[0] == ' ' && section != 0)
+                {
+                    const bool tbss_input = memmem(line, length, "(.tbss", 6) != 0;
+                    const bool tbss_section = (section->sh_flags & SHF_TLS) != 0 && section->sh_type == SHT_NOBITS;
+                    loaded += (section->sh_flags & SHF_ALLOC) != 0;
+                    unloaded += (section->sh_flags & SHF_ALLOC) == 0;
+                    misplaced += tbss_input != tbss_section;
+                }
+                else
+                {
+                    section = 0;
+                }
+                line = end != 0 ? end + 1 : 0;
+            }
+            foreign_test_expect(tally, executable_test_section(&image, ".debug_str") != 0 && executable_test_section(&image, ".strtab") != 0 &&
+                                             executable_test_section(&image, ".tbss") != 0 && executable_test_section(&image, ".init_array") != 0,
+                                "the map section fixture has its sections", map_path);
+            foreign_test_expect(tally, loaded != 0 && unloaded == 0, "the map lists no input under an unloaded section", map.pointer);
+            foreign_test_expect(tally, misplaced == 0, "the map lists .tbss inputs under .tbss alone", map.pointer);
+        }
+    }
+}
+
 // Issue fixtures from ordinary compiled C: canonical PLT entries (#5553, #5555), .symver aliases in a versioned shared
 // library (#5554), the large code model's sdata8 FDEs and GOT64 slots (#5581), and gnu2 TLS descriptors' module base
 // (#5579).
@@ -9401,6 +9468,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     {
         foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_map_members(tally, directory, arena, start_object);
+        foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
     }
     arena_pop_to(arena, saved);
 }
