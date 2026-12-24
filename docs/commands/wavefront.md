@@ -63,7 +63,7 @@ fixture or a function does into its own comment.
 
 | Tool | Source | Purpose |
 | --- | --- | --- |
-| `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
+| `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*`, `__sync_*`, `__atomic_*` and `__c11_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c`, `wf_opt_cli.c`, `wf_opt_record.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--census-skip-tsv`, `--census-skip-expect`, `--record`, `--dump-mops`, `--replay-mops` ([the optimizer guide](wavefront-optimizer.md#the-encoder-corpus-5525)), `--dump-baked-predefs` |
 | `buster-wf-cxx`, `wf_cxx_check` | `tools/wavefront/wf_cxx.c`, `wf_cxx_print.c`, `wf_cxx_check.c` | The C++ driver, which reads text and declarations so far, and its checks against clang (#6135, [guide](cxx.md)) |

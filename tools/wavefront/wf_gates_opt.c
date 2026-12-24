@@ -604,6 +604,9 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return *(int*)__builtin_alloca(x) = x; }\n"
           "int k(int x) { return only(x); }\n", "'k'",
           "it calls 'only', which has only an inline definition" },
+        // -O0's code has the right value, which wf_sema checks. The optimizer doesn't support this initializer (#6168).
+        { "int fine(int x) { return x + 1; }\nstruct T { int a[2], b; };\nstruct T* n(void) { static struct T s = (struct T){ { 4, 5 }, 6 }; return &s; }\n", "'n'",
+          "unsupported atom token in B1 sink" },
         { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
           "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };
