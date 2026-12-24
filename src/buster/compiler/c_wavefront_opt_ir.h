@@ -984,6 +984,7 @@ struct WfOptIrArena
     uint8_t* base;
     size_t used;
     size_t high_water;
+    size_t dirty_top; // lowest offset ever carved from the top of this arena (cap when none)
     size_t cap;
     uint32_t generation;
     bool owned;
