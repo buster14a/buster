@@ -17,6 +17,7 @@ int atoi();
 int out_named(const char*, const char*) __asm__("strverscmp");
 int out_has_plain(int);
 __attribute__((visibility("hidden"))) int out_has_hidden(int);
+__attribute__((visibility("protected"))) int out_has_protected(int);
 inline int out_has_inline(int x)
 {
     return x + 40;
@@ -87,12 +88,13 @@ static void functions(Emit emit)
     const Size at = (Size)free;
     const char* const second = (const char*)free + 2;
     emit("bytes", (second - (const char*)at) + (*(const char*)free == *(const char*)at) * 4 + (((const unsigned char*)free)[2] == *(const unsigned char*)second) * 8);
-    int (*f[3])(int);
+    int (*f[4])(int);
     f[0] = out_has_plain;
     f[1] = out_has_hidden;
     f[2] = out_has_inline;
+    f[3] = out_has_protected;
     long sum = 0;
-    for (int i = 0; i < 3; i += 1)
+    for (int i = 0; i < 4; i += 1)
     {
         sum = sum * 100 + f[i](i);
     }

@@ -2057,9 +2057,8 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
 // clang takes them. A PIE's code can't hold the distance to a shared library's function (GNU ld refuses it), nor to a weak
 // symbol that nothing defines, whose address is 0. Every address is lowered to `lea sym(%rip), reg`, since the unit may
 // define the symbol later. Here, with all definitions known, those `lea`s become `mov sym@GOTPCREL(%rip), reg`, which is
-// as long and which a linker turns back into `lea` for a symbol that the executable has. Only a call names such a symbol
-// otherwise (BUSTER_WF_IR_SYM_ADDRESS_FIRST in the optimizer), and an operand in optimized code when nothing but a later
-// function's own declaration says that it is weak: that one stays. A function of hidden or protected visibility is in the
+// as long and which a linker turns back into `lea` for a symbol that the executable has. Only calls name such a symbol
+// otherwise (BUSTER_WF_IR_SYM_ADDRESS_FIRST in the optimizer). A function of hidden or protected visibility is in the
 // executable, so it keeps its `lea`. So does an object that isn't weak, since the linker puts a copy of a library's there.
 BUSTER_WF_COLD
 static void wf_outside_addresses_cold(WfEngine* eng)

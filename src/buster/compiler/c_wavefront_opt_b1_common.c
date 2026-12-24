@@ -1287,10 +1287,10 @@ static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
     return result;
 }
 
-// Whether an attribute or a pragma makes the identifier's symbol weak.
-static bool wf_b1_ident_is_weak(const WfEngine* eng, uint32_t ident_id)
+// Whether an attribute or a pragma makes the identifier's symbol weak, or a function's body that isn't read yet may.
+static bool wf_b1_ident_may_be_weak(const WfEngine* eng, uint32_t ident_id)
 {
-    bool weak = (eng->ident_ty_extra[ident_id] & BUSTER_WF_IDENT_WEAK_BIT) != 0u;
+    bool weak = (eng->ident_ty_extra[ident_id] & BUSTER_WF_IDENT_WEAK_BIT) != 0u || eng->opt->store.weak_in_body;
     for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
     {
         weak = eng->pragma_weak_ids[i] == ident_id;
@@ -1309,7 +1309,7 @@ static void wf_b1_mark_address_first(WfB1ModuleCtx* mc, uint32_t sym)
 static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
 {
     mc->ident_to_sym[ident_id] = sym + 1u;
-    if (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN && wf_b1_ident_is_weak(mc->eng, ident_id))
+    if (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN && wf_b1_ident_may_be_weak(mc->eng, ident_id))
     {
         wf_b1_mark_address_first(mc, sym);
     }

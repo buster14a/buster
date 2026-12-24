@@ -18,6 +18,11 @@ __attribute__((visibility("hidden"))) int out_has_hidden(int x)
     return x + 20;
 }
 
+__attribute__((visibility("protected"))) int out_has_protected(int x)
+{
+    return x + 60;
+}
+
 int out_has_inline(int x)
 {
     return x + 40;

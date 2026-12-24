@@ -38,6 +38,16 @@ static int alias_get(void)
     return own_alias;
 }
 
+#ifdef FALLBACK
+extern _Thread_local int other_block; // with WEAK, weak only by a declaration in a body below, which is read after this one
+#else
+OUTSIDE int other_block;
+#endif
+static int block_get(void)
+{
+    return other_block;
+}
+
 // One function for each access, so that each is selected by itself.
 #define ACCESS(T, name, value)                                                                    \
     static T name##_get(void) { return name; }                                                    \
@@ -330,6 +340,10 @@ static long more_locals(void)
 static long declarations(int k)
 {
     extern _Thread_local int block_only;
+#ifdef FALLBACK
+    OUTSIDE int other_block; // -O0's lowering takes a function with such an attribute
+#endif
+    other_block += k;
     block_only += k;
     own_alias += k;
     own_later -= k;
@@ -369,7 +383,7 @@ void thread_local_run(Emit emit, int k)
     emit("locals", locals(k));
     emit("locals", locals(k + 1) + more_locals() + more_locals());
     own_alias += 1;
-    emit("declarations", declarations(k) + declarations(1) + alias_get());
+    emit("declarations", declarations(k) + declarations(1) + alias_get() + block_get());
 #define LAST(T, name, value) emit(#name, (long)name);
     SCALARS(own, LAST)
     SCALARS(hidden, LAST)
