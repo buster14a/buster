@@ -62,6 +62,9 @@ Part of [the wavefront guide](wavefront.md).
   puts the bytes before the run, or behind it, on a `PROT_NONE` page instead, through a typedef with alignment 1. The unit also
   has unsized arrays of such records and of packed ones, which got an element too many where the last field's type reached past
   the record. At every tile target.
+- `bitfield_cond.c` ([#6260](https://github.com/buster14a/buster/issues/6260)): a bit-field of each width, 1 to 64 bits, as
+  the condition of `if`, `while`, `for` and `do`, with no bit set, each bit alone and every bit. The fields begin a unit, end
+  one, or lie at bit 3 of a packed struct. At every tile target.
 - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
   qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
   `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and

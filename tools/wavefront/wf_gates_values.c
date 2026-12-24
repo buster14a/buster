@@ -123,6 +123,8 @@ struct WfVlUnit
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
 // bitfield_neighbours.c does the same with the member before a run of bit-fields, or behind it, on a page without access:
 // no access may leave the run (#6255). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -463,6 +465,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "baseline_isa", true },
     { "bitfield_bounds", true },
     { "bitfield_neighbours", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
