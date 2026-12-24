@@ -4246,6 +4246,25 @@ static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
     }
 }
 
+// What a call of function-like macro m must have between its parentheses (#6198), in a byte: 0x7f for nothing, below it the
+// number of commas outside inner parentheses, and with 0x80 the least number of them, for a variadic macro. Numbers past 127
+// count as 127.
+#define BUSTER_WF_PP_ARITY_NONE 0x7fu
+#define BUSTER_WF_PP_ARITY_LEAST 0x80u
+static inline uint32_t wf_pp_mac_arity(const WfMacro* m)
+{
+    const bool variadic = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u;
+    const uint32_t fixed = (uint32_t)m->param_count - (variadic && m->param_count != 0u ? 1u : 0u);
+    const uint32_t commas = fixed != 0u ? fixed - 1u : 0u;
+    const uint32_t least = BUSTER_WF_PP_ARITY_LEAST | (commas < 127u ? commas : 127u);
+    const uint32_t exact = fixed == 0u ? BUSTER_WF_PP_ARITY_NONE : commas;
+    return variadic || commas >= 127u ? least : exact;
+}
+
+// WfMacFast.tok_data of a tag 4 or 5: the macro's arity above the place of its tokens, which is below pp_tok_cap's limit.
+#define BUSTER_WF_PP_FAST_ARITY_SHIFT 24u
+#define BUSTER_WF_PP_FAST_PLACE_MASK ((1u << BUSTER_WF_PP_FAST_ARITY_SHIFT) - 1u)
+
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_raw(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
     const uint32_t id = m->ident_id;
@@ -4261,7 +4280,7 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_raw(WfEngi
     }
     else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
     {
-        mf64 = 4u;
+        mf64 = 4u | ((uint64_t)wf_pp_mac_arity(m) << (32u + BUSTER_WF_PP_FAST_ARITY_SHIFT));
     }
     memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
     if (BUSTER_LIKELY(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL))

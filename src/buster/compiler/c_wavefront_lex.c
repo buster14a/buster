@@ -137,9 +137,14 @@ static const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
     ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
     ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
     ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+    ['$'] = 1, // a letter in names, as in clang and gcc (#6198)
 };
 
-
+// The two bytes of names that are neither letters nor digits.
+static inline __attribute__((always_inline)) __mmask64 wf_name_mark_mask(__m512i v)
+{
+    return _kor_mask64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')), _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$')));
+}
 
 // The bytes that may stand before an escaped newline: a backslash, and the blanks clang and gcc accept behind it (#5980).
 static const uint8_t wf_nl_tail_lut[256] = {
@@ -1557,9 +1562,7 @@ static const uint8_t wf_spl_cls[256] = {
     ['p'] = BUSTER_WF_SPL_WORD | BUSTER_WF_SPL_EXP,
     ['q' ... 'z'] = BUSTER_WF_SPL_WORD,
     [0x80 ... 0xff] = BUSTER_WF_SPL_WORD,
-#if BUSTER_WF_CXX
-    ['$'] = BUSTER_WF_SPL_WORD, // a digit separator (cxx_source.c)
-#endif
+    ['$'] = BUSTER_WF_SPL_WORD, // in a name (#6198), or a C++ digit separator (cxx_source.c)
     [' '] = BUSTER_WF_SPL_BLANK,
     ['\t'] = BUSTER_WF_SPL_BLANK,
     ['\v'] = BUSTER_WF_SPL_BLANK,
@@ -3484,13 +3487,12 @@ static uint64_t wf_scan_ident_end(const uint8_t* src, uint64_t p, uint64_t limit
     const __m512i v26 = _mm512_set1_epi8(26);
     const __m512i v0 = _mm512_set1_epi8('0');
     const __m512i v10 = _mm512_set1_epi8(10);
-    const __m512i vu = _mm512_set1_epi8('_');
     while (p < limit)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + p));
         const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, v20), va), v26);
         const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, v0), v10);
-        const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, vu);
+        const __mmask64 is_u = wf_name_mark_mask(v);
         const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
         if (BUSTER_LIKELY(stop != 0u))
         {
@@ -4001,7 +4003,7 @@ static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n
     return r;
 }
 
-// The end of the identifier or number characters ([A-Za-z0-9_]) starting at i, or n.
+// The end of the identifier or number characters ([A-Za-z0-9_$]) starting at i, or n.
 static inline uint32_t wf_if_ident_end(const uint8_t* s, uint32_t i, uint32_t n)
 {
     uint32_t r = n;
@@ -4010,7 +4012,7 @@ static inline uint32_t wf_if_ident_end(const uint8_t* s, uint32_t i, uint32_t n)
         const __m512i v = _mm512_loadu_si512((const void*)(s + i));
         const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
         const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-        const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+        const __mmask64 is_u = wf_name_mark_mask(v);
         const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
         if (stop != 0u)
         {
@@ -5136,7 +5138,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                     _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
                                     _mm512_set1_epi8(26));
                                 const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-                                const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+                                const __mmask64 is_u = wf_name_mark_mask(v);
                                 const uint64_t is_id_start = (uint64_t)(is_a | is_u);
                                 const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
                                 const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
@@ -7332,20 +7334,26 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             {
                 const uint64_t m_eq = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v_char_eq);
                 const uint64_t m_dup = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v);
-                const uint64_t m_sh_eq = m_dup & (m_eq >> 1) & (uint64_t)_kor_mask64(
+                uint64_t m_sh_eq = m_dup & (m_eq >> 1) & (uint64_t)_kor_mask64(
                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')), _mm512_cmpeq_epi8_mask(v, v_char_gt));
-                m_all &= ~(m_sh_eq | (m_sh_eq << 1));
-                if ((m_all & (m_all << 1)) != 0u)
+                uint64_t rem_m = m_all;
+                m_all &= ~(m_sh_eq | (m_sh_eq << 1) | (m_sh_eq << 2));
+                // Pairs that overlap: the longest token from the left (C17 6.4p4). `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=`
+                // (#6198), where the first `<` of the second pair starts no `<<=`.
+                if (((m_all & (m_all << 1)) | (m_sh_eq & (rem_m << 1))) != 0u)
                 {
-                    uint64_t keep = 0;
-                    uint64_t rem_m = m_all;
+                    uint64_t pairs = 0;
+                    uint64_t triples = 0;
                     while (rem_m != 0)
                     {
-                        const uint32_t bit = (uint32_t)__builtin_ctzll(rem_m);
-                        keep |= UINT64_C(1) << bit;
-                        rem_m &= ~(UINT64_C(3) << bit);
+                        const uint64_t bit = _blsi_u64(rem_m);
+                        const uint64_t triple = bit & m_sh_eq;
+                        triples |= triple;
+                        pairs |= bit ^ triple;
+                        rem_m &= ~(bit | (bit << 1) | (triple << 2));
                     }
-                    m_all = keep;
+                    m_all = pairs;
+                    m_sh_eq = triples;
                 }
                 cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
                 starts &= ~(m_all << 1);

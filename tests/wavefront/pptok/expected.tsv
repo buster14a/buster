@@ -8,69 +8,78 @@
 'a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 'a'	live,live-argument,live-body,live-list	97
 'a'	live-twice	194
+'a'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\''	str,str-nested,str-body	"'\\''"
 '\\''	str-variadic	"'\\'', z"
 '\\''	str-neighbours	"( '\\'' )"
 '\\''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\''	live,live-argument,live-body,live-list	39
 '\\''	live-twice	78
+'\\''	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\"'	str,str-nested,str-body	"'\\"'"
 '\\"'	str-variadic	"'\\"', z"
 '\\"'	str-neighbours	"( '\\"' )"
 '\\"'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\"'	live,live-argument,live-body,live-list	34
 '\\"'	live-twice	68
+'\\"'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\377'	str,str-nested,str-body	"'\\377'"
 '\\377'	str-variadic	"'\\377', z"
 '\\377'	str-neighbours	"( '\\377' )"
 '\\377'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\377'	live,live-argument,live-body,live-list	-1
 '\\377'	live-twice	-2
+'\\377'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\200'	str,str-nested,str-body	"'\\200'"
 '\\200'	str-variadic	"'\\200', z"
 '\\200'	str-neighbours	"( '\\200' )"
 '\\200'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\200'	live,live-argument,live-body,live-list	-128
 '\\200'	live-twice	-256
+'\\200'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 'ab'	str,str-nested,str-body	"'ab'"
 'ab'	str-variadic	"'ab', z"
 'ab'	str-neighbours	"( 'ab' )"
 'ab'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 'ab'	live,live-argument,live-body,live-list	24930
 'ab'	live-twice	49860
+'ab'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 'abcde'	str,str-nested,str-body	"'abcde'"
 'abcde'	str-variadic	"'abcde', z"
 'abcde'	str-neighbours	"( 'abcde' )"
 'abcde'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 'abcde'	live,live-argument,live-body,live-list	1650680933
 'abcde'	live-twice	-993605430
+'abcde'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\q'	str,str-nested,str-body	"'\\q'"
 '\\q'	str-variadic	"'\\q', z"
 '\\q'	str-neighbours	"( '\\q' )"
 '\\q'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\q'	live,live-argument,live-body,live-list	113
 '\\q'	live-twice	226
+'\\q'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\8'	str,str-nested,str-body	"'\\8'"
 '\\8'	str-variadic	"'\\8', z"
 '\\8'	str-neighbours	"( '\\8' )"
 '\\8'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\8'	live,live-argument,live-body,live-list	56
 '\\8'	live-twice	112
+'\\8'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 ''	str,str-nested,str-body	"''"
 ''	str-variadic	"'', z"
 ''	str-neighbours	"( '' )"
 ''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '''a'	str,str-nested,str-body	"'''a'"
 '''a'	str-variadic	"'''a', z"
 '''a'	str-neighbours	"( '''a' )"
 '''a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'''a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'''a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\x'	str,str-nested,str-body	"'\\x'"
 '\\x'	str-variadic	"'\\x', z"
 '\\x'	str-neighbours	"( '\\x' )"
 '\\x'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'\\x'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\\x'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\xfff'	str,str-nested,str-body	"'\\xfff'"
 '\\xfff'	str-variadic	"'\\xfff', z"
 '\\xfff'	str-neighbours	"( '\\xfff' )"
@@ -78,6 +87,7 @@
 '\\xfff'	live,live-argument,live-body,live-list	refused || -1
 '\\xfff'	live-twice	refused || -2
 '\\xfff'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+'\\xfff'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\xffffffffffffffffff'	str,str-nested,str-body	"'\\xffffffffffffffffff'"
 '\\xffffffffffffffffff'	str-variadic	"'\\xffffffffffffffffff', z"
 '\\xffffffffffffffffff'	str-neighbours	"( '\\xffffffffffffffffff' )"
@@ -85,27 +95,29 @@
 '\\xffffffffffffffffff'	live,live-argument,live-body,live-list	refused || -1
 '\\xffffffffffffffffff'	live-twice	refused || -2
 '\\xffffffffffffffffff'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+'\\xffffffffffffffffff'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\400'	str,str-nested,str-body	"'\\400'"
 '\\400'	str-variadic	"'\\400', z"
 '\\400'	str-neighbours	"( '\\400' )"
 '\\400'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 '\\400'	live,live-argument,live-body,live-twice,live-list	refused || 0
 '\\400'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+'\\400'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\u12'	str,str-nested,str-body	"'\\u12'"
 '\\u12'	str-variadic	"'\\u12', z"
 '\\u12'	str-neighbours	"( '\\u12' )"
 '\\u12'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'\\u12'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\\u12'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\ud800'	str,str-nested,str-body	"'\\ud800'"
 '\\ud800'	str-variadic	"'\\ud800', z"
 '\\ud800'	str-neighbours	"( '\\ud800' )"
 '\\ud800'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'\\ud800'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\\ud800'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\u0041'	str,str-nested,str-body	"'\\u0041'"
 '\\u0041'	str-variadic	"'\\u0041', z"
 '\\u0041'	str-neighbours	"( '\\u0041' )"
 '\\u0041'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'\\u0041'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\\u0041'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\U00110000'	str,str-nested,str-body	"'\\U00110000'"
 '\\U00110000'	str-variadic	"'\\U00110000', z"
 '\\U00110000'	str-neighbours	"( '\\U00110000' )"
@@ -113,6 +125,7 @@
 '\\U00110000'	live,live-argument,live-body,live-list	refused || -191856512
 '\\U00110000'	live-twice	refused || -383713024
 '\\U00110000'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+'\\U00110000'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\xc3\xa9'	str,str-nested,str-body	"'\xc3\xa9'"
 '\xc3\xa9'	str-variadic	"'\xc3\xa9', z"
 '\xc3\xa9'	str-neighbours	"( '\xc3\xa9' )"
@@ -120,23 +133,26 @@
 '\xc3\xa9'	live,live-argument,live-body,live-list	refused || 50089
 '\xc3\xa9'	live-twice	refused || 100178
 '\xc3\xa9'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+'\xc3\xa9'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 L'a'	str,str-nested,str-body	"L'a'"
 L'a'	str-variadic	"L'a', z"
 L'a'	str-neighbours	"( L'a' )"
 L'a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 L'a'	live,live-argument,live-body,live-list	97
 L'a'	live-twice	194
+L'a'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 L'\\n'	str,str-nested,str-body	"L'\\n'"
 L'\\n'	str-variadic	"L'\\n', z"
 L'\\n'	str-neighbours	"( L'\\n' )"
 L'\\n'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 L'\\n'	live,live-argument,live-body,live-list	10
 L'\\n'	live-twice	20
+L'\\n'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 L''	str,str-nested,str-body	"L''"
 L''	str-variadic	"L'', z"
 L''	str-neighbours	"( L'' )"
 L''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-L''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+L''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 L'ab'	str,str-nested,str-body	"L'ab'"
 L'ab'	str-variadic	"L'ab', z"
 L'ab'	str-neighbours	"( L'ab' )"
@@ -144,11 +160,12 @@ L'ab'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-
 L'ab'	live,live-argument,live-body,live-list	refused || 98
 L'ab'	live-twice	refused || 196
 L'ab'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+L'ab'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 L'\\ud800'	str,str-nested,str-body	"L'\\ud800'"
 L'\\ud800'	str-variadic	"L'\\ud800', z"
 L'\\ud800'	str-neighbours	"( L'\\ud800' )"
 L'\\ud800'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-L'\\ud800'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+L'\\ud800'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 L'\\xfffffffff'	str,str-nested,str-body	"L'\\xfffffffff'"
 L'\\xfffffffff'	str-variadic	"L'\\xfffffffff', z"
 L'\\xfffffffff'	str-neighbours	"( L'\\xfffffffff' )"
@@ -156,17 +173,19 @@ L'\\xfffffffff'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-func
 L'\\xfffffffff'	live,live-argument,live-body,live-list	refused || -1
 L'\\xfffffffff'	live-twice	refused || -2
 L'\\xfffffffff'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+L'\\xfffffffff'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 u'a'	str,str-nested,str-body	"u'a'"
 u'a'	str-variadic	"u'a', z"
 u'a'	str-neighbours	"( u'a' )"
 u'a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 u'a'	live,live-argument,live-body,live-list	97
 u'a'	live-twice	194
+u'a'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 u''	str,str-nested,str-body	"u''"
 u''	str-variadic	"u'', z"
 u''	str-neighbours	"( u'' )"
 u''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u'ab'	str,str-nested,str-body	"u'ab'"
 u'ab'	str-variadic	"u'ab', z"
 u'ab'	str-neighbours	"( u'ab' )"
@@ -174,11 +193,12 @@ u'ab'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-
 u'ab'	live,live-argument,live-body,live-list	refused || 98
 u'ab'	live-twice	refused || 196
 u'ab'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+u'ab'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 u'\\x'	str,str-nested,str-body	"u'\\x'"
 u'\\x'	str-variadic	"u'\\x', z"
 u'\\x'	str-neighbours	"( u'\\x' )"
 u'\\x'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u'\\x'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u'\\x'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u'\xf0\x9f\x98\x80'	str,str-nested,str-body	"u'\xf0\x9f\x98\x80'"
 u'\xf0\x9f\x98\x80'	str-variadic	"u'\xf0\x9f\x98\x80', z"
 u'\xf0\x9f\x98\x80'	str-neighbours	"( u'\xf0\x9f\x98\x80' )"
@@ -186,11 +206,12 @@ u'\xf0\x9f\x98\x80'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-
 u'\xf0\x9f\x98\x80'	live,live-argument,live-body,live-list	refused || 56832
 u'\xf0\x9f\x98\x80'	live-twice	refused || 113664
 u'\xf0\x9f\x98\x80'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+u'\xf0\x9f\x98\x80'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 U''	str,str-nested,str-body	"U''"
 U''	str-variadic	"U'', z"
 U''	str-neighbours	"( U'' )"
 U''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-U''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+U''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 U'ab'	str,str-nested,str-body	"U'ab'"
 U'ab'	str-variadic	"U'ab', z"
 U'ab'	str-neighbours	"( U'ab' )"
@@ -198,168 +219,173 @@ U'ab'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-
 U'ab'	live,live-argument,live-body,live-list	refused || 98
 U'ab'	live-twice	refused || 196
 U'ab'	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+U'ab'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 u8''	str,str-nested,str-body	"u8''"
 u8''	str-variadic	"u8'', z"
 u8''	str-neighbours	"( u8'' )"
 u8''	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u8''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u8''	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u8'a'	str,str-nested,str-body	"u8'a'"
 u8'a'	str-variadic	"u8'a', z"
 u8'a'	str-neighbours	"( u8'a' )"
 u8'a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u8'a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u8'a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u8'\\n'	str,str-nested,str-body	"u8'\\n'"
 u8'\\n'	str-variadic	"u8'\\n', z"
 u8'\\n'	str-neighbours	"( u8'\\n' )"
 u8'\\n'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u8'\\n'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u8'\\n'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\\\x0a'	str,str-nested,str-body	"''"
 '\\\x0a'	str-variadic	"'', z"
 '\\\x0a'	str-neighbours	"( '' )"
 '\\\x0a'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-'\\\x0a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\\\x0a'	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 'a\\\x0ab'	str,str-nested,str-body	"'ab'"
 'a\\\x0ab'	str-variadic	"'ab', z"
 'a\\\x0ab'	str-neighbours	"( 'ab' )"
 'a\\\x0ab'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 'a\\\x0ab'	live,live-argument,live-body,live-list	24930
 'a\\\x0ab'	live-twice	49860
+'a\\\x0ab'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 '\\x\\\x0a4'	str,str-nested,str-body	"'\\x4'"
 '\\x\\\x0a4'	str-variadic	"'\\x4', z"
 '\\x\\\x0a4'	str-neighbours	"( '\\x4' )"
 '\\x\\\x0a4'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\\x\\\x0a4'	live,live-argument,live-body,live-list	4
 '\\x\\\x0a4'	live-twice	8
+'\\x\\\x0a4'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 1	str,str-nested,str-body	"1"
 1	str-variadic	"1, z"
 1	str-neighbours	"( 1 )"
 1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live,live-argument,live-body,live-list,live-function,live-static,live-case,if,if-argument,if-body	1
 1	live-twice	2
+1	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0b101	str,str-nested,str-body	"0b101"
 0b101	str-variadic	"0b101, z"
 0b101	str-neighbours	"( 0b101 )"
 0b101	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 0b101	live,live-argument,live-body,live-list	5
 0b101	live-twice	10
+0b101	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0x1p+3f	str,str-nested,str-body	"0x1p+3f"
 0x1p+3f	str-variadic	"0x1p+3f, z"
 0x1p+3f	str-neighbours	"( 0x1p+3f )"
 0x1p+3f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static	1
 0x1p+3f	live,live-argument,live-body,live-list	8
 0x1p+3f	live-twice	16
-0x1p+3f	live-case,if,if-argument,if-body	refused
+0x1p+3f	live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 5e-3	str,str-nested,str-body	"5e-3"
 5e-3	str-variadic	"5e-3, z"
 5e-3	str-neighbours	"( 5e-3 )"
 5e-3	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static	1
 5e-3	live,live-argument,live-body,live-twice,live-list	0
-5e-3	live-case,if,if-argument,if-body	refused
+5e-3	live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.0L	str,str-nested,str-body	"1.0L"
 1.0L	str-variadic	"1.0L, z"
 1.0L	str-neighbours	"( 1.0L )"
 1.0L	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live,live-argument,live-body,live-list,live-function,live-static	1
 1.0L	live-twice	2
-1.0L	live-case,if,if-argument,if-body	refused
+1.0L	live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 08	str,str-nested,str-body	"08"
 08	str-variadic	"08, z"
 08	str-neighbours	"( 08 )"
 08	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-08	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+08	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x	str,str-nested,str-body	"0x"
 0x	str-variadic	"0x, z"
 0x	str-neighbours	"( 0x )"
 0x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0b	str,str-nested,str-body	"0b"
 0b	str-variadic	"0b, z"
 0b	str-neighbours	"( 0b )"
 0b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0b2	str,str-nested,str-body	"0b2"
 0b2	str-variadic	"0b2, z"
 0b2	str-neighbours	"( 0b2 )"
 0b2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0b2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0b2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0xg	str,str-nested,str-body	"0xg"
 0xg	str-variadic	"0xg, z"
 0xg	str-neighbours	"( 0xg )"
 0xg	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0xg	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0xg	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e	str,str-nested,str-body	"1e"
 1e	str-variadic	"1e, z"
 1e	str-neighbours	"( 1e )"
 1e	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e+	str,str-nested,str-body	"1e+"
 1e+	str-variadic	"1e+, z"
 1e+	str-neighbours	"( 1e+ )"
 1e+	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e+	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e+	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1.0	str,str-nested,str-body	"0x1.0"
 0x1.0	str-variadic	"0x1.0, z"
 0x1.0	str-neighbours	"( 0x1.0 )"
 0x1.0	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1.0	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1.0	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1p	str,str-nested,str-body	"0x1p"
 0x1p	str-variadic	"0x1p, z"
 0x1p	str-neighbours	"( 0x1p )"
 0x1p	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1p	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1p	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.2.3	str,str-nested,str-body	"1.2.3"
 1.2.3	str-variadic	"1.2.3, z"
 1.2.3	str-neighbours	"( 1.2.3 )"
 1.2.3	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1.2.3	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1.2.3	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1..2	str,str-nested,str-body	"1..2"
 1..2	str-variadic	"1..2, z"
 1..2	str-neighbours	"( 1..2 )"
 1..2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1..2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1..2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 .5.5	str,str-nested,str-body	".5.5"
 .5.5	str-variadic	".5.5, z"
 .5.5	str-neighbours	"( .5.5 )"
 .5.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-.5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+.5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1__2	str,str-nested,str-body	"1__2"
 1__2	str-variadic	"1__2, z"
 1__2	str-neighbours	"( 1__2 )"
 1__2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1__2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1__2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 12abc	str,str-nested,str-body	"12abc"
 12abc	str-variadic	"12abc, z"
 12abc	str-neighbours	"( 12abc )"
 12abc	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-12abc	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+12abc	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1ull2	str,str-nested,str-body	"1ull2"
 1ull2	str-variadic	"1ull2, z"
 1ull2	str-neighbours	"( 1ull2 )"
 1ull2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1ull2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1ull2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1uu	str,str-nested,str-body	"1uu"
 1uu	str-variadic	"1uu, z"
 1uu	str-neighbours	"( 1uu )"
 1uu	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1uu	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1uu	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1lul	str,str-nested,str-body	"1lul"
 1lul	str-variadic	"1lul, z"
 1lul	str-neighbours	"( 1lul )"
 1lul	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1lul	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1lul	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.f.f	str,str-nested,str-body	"1.f.f"
 1.f.f	str-variadic	"1.f.f, z"
 1.f.f	str-neighbours	"( 1.f.f )"
 1.f.f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1.f.f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1.f.f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.0qq	str,str-nested,str-body	"1.0qq"
 1.0qq	str-variadic	"1.0qq, z"
 1.0qq	str-neighbours	"( 1.0qq )"
 1.0qq	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1.0qq	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1.0qq	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+1	str,str-nested,str-body	"0x1e+1"
 0x1e+1	str-variadic	"0x1e+1, z"
 0x1e+1	str-neighbours	"( 0x1e+1 )"
 0x1e+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 99999999999999999999999	str,str-nested,str-body	"99999999999999999999999"
 99999999999999999999999	str-variadic	"99999999999999999999999, z"
 99999999999999999999999	str-neighbours	"( 99999999999999999999999 )"
@@ -367,6 +393,7 @@ u8'\\n'	live,live-argument,live-body,live-twice,live-list,live-function,live-sta
 99999999999999999999999	live,live-argument,live-body,live-list	refused || 200376420520689663
 99999999999999999999999	live-twice	refused || 400752841041379326
 99999999999999999999999	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+99999999999999999999999	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0xffffffffffffffffff	str,str-nested,str-body	"0xffffffffffffffffff"
 0xffffffffffffffffff	str-variadic	"0xffffffffffffffffff, z"
 0xffffffffffffffffff	str-neighbours	"( 0xffffffffffffffffff )"
@@ -374,388 +401,817 @@ u8'\\n'	live,live-argument,live-body,live-twice,live-list,live-function,live-sta
 0xffffffffffffffffff	live,live-argument,live-body,live-list	refused || -1
 0xffffffffffffffffff	live-twice	refused || -2
 0xffffffffffffffffff	live-function,live-static,live-case,if,if-argument,if-body	refused || 1
+0xffffffffffffffffff	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 1\\\x0a2	str,str-nested,str-body	"12"
 1\\\x0a2	str-variadic	"12, z"
 1\\\x0a2	str-neighbours	"( 12 )"
 1\\\x0a2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 1\\\x0a2	live,live-argument,live-body,live-list	12
 1\\\x0a2	live-twice	24
+1\\\x0a2	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0xE+1	str,str-nested,str-body	"0xE+1"
 0xE+1	str-variadic	"0xE+1, z"
 0xE+1	str-neighbours	"( 0xE+1 )"
 0xE+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0xE+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0xE+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0X1E-1	str,str-nested,str-body	"0X1E-1"
 0X1E-1	str-variadic	"0X1E-1, z"
 0X1E-1	str-neighbours	"( 0X1E-1 )"
 0X1E-1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0X1E-1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0X1E-1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+	str,str-nested,str-body	"0x1e+"
 0x1e+	str-variadic	"0x1e+, z"
 0x1e+	str-neighbours	"( 0x1e+ )"
 0x1e+	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+x	str,str-nested,str-body	"0x1e+x"
 0x1e+x	str-variadic	"0x1e+x, z"
 0x1e+x	str-neighbours	"( 0x1e+x )"
 0x1e+x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+0x2	str,str-nested,str-body	"0x1e+0x2"
 0x1e+0x2	str-variadic	"0x1e+0x2, z"
 0x1e+0x2	str-neighbours	"( 0x1e+0x2 )"
 0x1e+0x2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+0x2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+0x2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+1.5	str,str-nested,str-body	"0x1e+1.5"
 0x1e+1.5	str-variadic	"0x1e+1.5, z"
 0x1e+1.5	str-neighbours	"( 0x1e+1.5 )"
 0x1e+1.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+1.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+1.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+.5	str,str-nested,str-body	"0x1e+.5"
 0x1e+.5	str-variadic	"0x1e+.5, z"
 0x1e+.5	str-neighbours	"( 0x1e+.5 )"
 0x1e+.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+x.5	str,str-nested,str-body	"0x1e+x.5"
 0x1e+x.5	str-variadic	"0x1e+x.5, z"
 0x1e+x.5	str-neighbours	"( 0x1e+x.5 )"
 0x1e+x.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+x.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+x.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+e+1	str,str-nested,str-body	"0x1e+e+1"
 0x1e+e+1	str-variadic	"0x1e+e+1, z"
 0x1e+e+1	str-neighbours	"( 0x1e+e+1 )"
 0x1e+e+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+1+1	str,str-nested,str-body	"0x1e+1+1"
 0x1e+1+1	str-variadic	"0x1e+1+1, z"
 0x1e+1+1	str-neighbours	"( 0x1e+1+1 )"
 0x1e+1+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+1+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+1+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e++1	str,str-nested,str-body	"0x1e++1"
 0x1e++1	str-variadic	"0x1e++1, z"
 0x1e++1	str-neighbours	"( 0x1e++1 )"
 0x1e++1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e++1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e++1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e--1	str,str-nested,str-body	"0x1e--1"
 0x1e--1	str-variadic	"0x1e--1, z"
 0x1e--1	str-neighbours	"( 0x1e--1 )"
 0x1e--1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e--1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e--1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e+=1	str,str-nested,str-body	"0x1e+=1"
 0x1e+=1	str-variadic	"0x1e+=1, z"
 0x1e+=1	str-neighbours	"( 0x1e+=1 )"
 0x1e+=1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e+=1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e+=1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e->x	str,str-nested,str-body	"0x1e->x"
 0x1e->x	str-variadic	"0x1e->x, z"
 0x1e->x	str-neighbours	"( 0x1e->x )"
 0x1e->x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e->x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e->x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1e +1	str,str-nested,str-body	"0x1e +1"
 0x1e +1	str-variadic	"0x1e +1, z"
 0x1e +1	str-neighbours	"( 0x1e +1 )"
 0x1e +1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 0x1e +1	live,live-argument,live-body,live-list	31
 0x1e +1	live-twice	62
+0x1e +1	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0x1e/**/+1	str,str-nested,str-body	"0x1e +1"
 0x1e/**/+1	str-variadic	"0x1e +1, z"
 0x1e/**/+1	str-neighbours	"( 0x1e +1 )"
 0x1e/**/+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 0x1e/**/+1	live,live-argument,live-body,live-list	31
 0x1e/**/+1	live-twice	62
+0x1e/**/+1	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0x1e\\\x0a+1	str,str-nested,str-body	"0x1e+1"
 0x1e\\\x0a+1	str-variadic	"0x1e+1, z"
 0x1e\\\x0a+1	str-neighbours	"( 0x1e+1 )"
 0x1e\\\x0a+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1e\\\x0a+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1e\\\x0a+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1f+1	str,str-nested,str-body	"0x1f+1"
 0x1f+1	str-variadic	"0x1f+1, z"
 0x1f+1	str-neighbours	"( 0x1f+1 )"
 0x1f+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 0x1f+1	live,live-argument,live-body,live-list	32
 0x1f+1	live-twice	64
+0x1f+1	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 0x1ep+1	str,str-nested,str-body	"0x1ep+1"
 0x1ep+1	str-variadic	"0x1ep+1, z"
 0x1ep+1	str-neighbours	"( 0x1ep+1 )"
 0x1ep+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static	1
 0x1ep+1	live,live-argument,live-body,live-list	60
 0x1ep+1	live-twice	120
-0x1ep+1	live-case,if,if-argument,if-body	refused
+0x1ep+1	live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0x1p+1p+1	str,str-nested,str-body	"0x1p+1p+1"
 0x1p+1p+1	str-variadic	"0x1p+1p+1, z"
 0x1p+1p+1	str-neighbours	"( 0x1p+1p+1 )"
 0x1p+1p+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0x1p+1p+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0x1p+1p+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 0b1e+1	str,str-nested,str-body	"0b1e+1"
 0b1e+1	str-variadic	"0b1e+1, z"
 0b1e+1	str-neighbours	"( 0b1e+1 )"
 0b1e+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-0b1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+0b1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e+x	str,str-nested,str-body	"1e+x"
 1e+x	str-variadic	"1e+x, z"
 1e+x	str-neighbours	"( 1e+x )"
 1e+x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e-5x	str,str-nested,str-body	"1e-5x"
 1e-5x	str-variadic	"1e-5x, z"
 1e-5x	str-neighbours	"( 1e-5x )"
 1e-5x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e-5x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e-5x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e+5e+5	str,str-nested,str-body	"1e+5e+5"
 1e+5e+5	str-variadic	"1e+5e+5, z"
 1e+5e+5	str-neighbours	"( 1e+5e+5 )"
 1e+5e+5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e+5e+5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e+5e+5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1e+5.5	str,str-nested,str-body	"1e+5.5"
 1e+5.5	str-variadic	"1e+5.5, z"
 1e+5.5	str-neighbours	"( 1e+5.5 )"
 1e+5.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1e+5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1e+5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1p+1	str,str-nested,str-body	"1p+1"
 1p+1	str-variadic	"1p+1, z"
 1p+1	str-neighbours	"( 1p+1 )"
 1p+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1p+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1p+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1ue+1	str,str-nested,str-body	"1ue+1"
 1ue+1	str-variadic	"1ue+1, z"
 1ue+1	str-neighbours	"( 1ue+1 )"
 1ue+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1ue+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1ue+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.5e+x	str,str-nested,str-body	"1.5e+x"
 1.5e+x	str-variadic	"1.5e+x, z"
 1.5e+x	str-neighbours	"( 1.5e+x )"
 1.5e+x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1.5e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1.5e+x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 .5e-x	str,str-nested,str-body	".5e-x"
 .5e-x	str-variadic	".5e-x, z"
 .5e-x	str-neighbours	"( .5e-x )"
 .5e-x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-.5e-x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+.5e-x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 1.5e++2	str,str-nested,str-body	"1.5e++2"
 1.5e++2	str-variadic	"1.5e++2, z"
 1.5e++2	str-neighbours	"( 1.5e++2 )"
 1.5e++2	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-1.5e++2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+1.5e++2	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 a1e+1	str,str-nested,str-body	"a1e+1"
 a1e+1	str-variadic	"a1e+1, z"
 a1e+1	str-neighbours	"( a1e+1 )"
 a1e+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,if,if-argument,if-body	1
-a1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case	refused
+a1e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 e+1	str,str-nested,str-body	"e+1"
 e+1	str-variadic	"e+1, z"
 e+1	str-neighbours	"( e+1 )"
 e+1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,if,if-argument,if-body	1
-e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case	refused
+e+1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
 ""	str,str-nested,str-body	""""
 ""	str-variadic	""", z"
 ""	str-neighbours	"( "" )"
 ""	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 ""	live,live-argument,live-body	refused || 0
-""	live-twice,live-list,live-case,if,if-argument,if-body	refused
+""	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 ""	live-function,live-static	refused || 1
 "a\\"b"	str,str-nested,str-body	""a\\"b""
 "a\\"b"	str-variadic	""a\\"b", z"
 "a\\"b"	str-neighbours	"( "a\\"b" )"
 "a\\"b"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "a\\"b"	live,live-argument,live-body	refused || 0
-"a\\"b"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"a\\"b"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "a\\"b"	live-function,live-static	refused || 1
 "\\\\"	str,str-nested,str-body	""\\\\""
 "\\\\"	str-variadic	""\\\\", z"
 "\\\\"	str-neighbours	"( "\\\\" )"
 "\\\\"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\\\\"	live,live-argument,live-body	refused || 0
-"\\\\"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\\\\"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\\\"	live-function,live-static	refused || 1
 "\\q"	str,str-nested,str-body	""\\q""
 "\\q"	str-variadic	""\\q", z"
 "\\q"	str-neighbours	"( "\\q" )"
 "\\q"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\\q"	live,live-argument,live-body	refused || 0
-"\\q"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\\q"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\q"	live-function,live-static	refused || 1
 "\\x"	str,str-nested,str-body	""\\x""
 "\\x"	str-variadic	""\\x", z"
 "\\x"	str-neighbours	"( "\\x" )"
 "\\x"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\xfff"	str,str-nested,str-body	""\\xfff""
 "\\xfff"	str-variadic	""\\xfff", z"
 "\\xfff"	str-neighbours	"( "\\xfff" )"
 "\\xfff"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\\xfff"	live,live-argument,live-body	refused || 0
-"\\xfff"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\\xfff"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\xfff"	live-function,live-static	refused || 1
 "\\400"	str,str-nested,str-body	""\\400""
 "\\400"	str-variadic	""\\400", z"
 "\\400"	str-neighbours	"( "\\400" )"
 "\\400"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\\400"	live,live-argument,live-body	refused || 0
-"\\400"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\\400"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\400"	live-function,live-static	refused || 1
 "\\u12"	str,str-nested,str-body	""\\u12""
 "\\u12"	str-variadic	""\\u12", z"
 "\\u12"	str-neighbours	"( "\\u12" )"
 "\\u12"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-"\\u12"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+"\\u12"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\ud800"	str,str-nested,str-body	""\\ud800""
 "\\ud800"	str-variadic	""\\ud800", z"
 "\\ud800"	str-neighbours	"( "\\ud800" )"
 "\\ud800"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-"\\ud800"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+"\\ud800"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\u0041"	str,str-nested,str-body	""\\u0041""
 "\\u0041"	str-variadic	""\\u0041", z"
 "\\u0041"	str-neighbours	"( "\\u0041" )"
 "\\u0041"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-"\\u0041"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+"\\u0041"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\U00110000"	str,str-nested,str-body	""\\U00110000""
 "\\U00110000"	str-variadic	""\\U00110000", z"
 "\\U00110000"	str-neighbours	"( "\\U00110000" )"
 "\\U00110000"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\\U00110000"	live,live-argument,live-body	refused || 0
-"\\U00110000"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\\U00110000"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\\U00110000"	live-function,live-static	refused || 1
 "\xc3\xa9"	str,str-nested,str-body	""\xc3\xa9""
 "\xc3\xa9"	str-variadic	""\xc3\xa9", z"
 "\xc3\xa9"	str-neighbours	"( "\xc3\xa9" )"
 "\xc3\xa9"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "\xc3\xa9"	live,live-argument,live-body	refused || 0
-"\xc3\xa9"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"\xc3\xa9"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "\xc3\xa9"	live-function,live-static	refused || 1
 u"\\x"	str,str-nested,str-body	"u"\\x""
 u"\\x"	str-variadic	"u"\\x", z"
 u"\\x"	str-neighbours	"( u"\\x" )"
 u"\\x"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-u"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+u"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 L"\\x"	str,str-nested,str-body	"L"\\x""
 L"\\x"	str-variadic	"L"\\x", z"
 L"\\x"	str-neighbours	"( L"\\x" )"
 L"\\x"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-L"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+L"\\x"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 U"\\ud800"	str,str-nested,str-body	"U"\\ud800""
 U"\\ud800"	str-variadic	"U"\\ud800", z"
 U"\\ud800"	str-neighbours	"( U"\\ud800" )"
 U"\\ud800"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-U"\\ud800"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+U"\\ud800"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u8"\\xfff"	str,str-nested,str-body	"u8"\\xfff""
 u8"\\xfff"	str-variadic	"u8"\\xfff", z"
 u8"\\xfff"	str-neighbours	"( u8"\\xfff" )"
 u8"\\xfff"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 u8"\\xfff"	live,live-argument,live-body	refused || 0
-u8"\\xfff"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+u8"\\xfff"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 u8"\\xfff"	live-function,live-static	refused || 1
 L"a" u"b"	str,str-nested,str-body	"L"a" u"b""
 L"a" u"b"	str-variadic	"L"a" u"b", z"
 L"a" u"b"	str-neighbours	"( L"a" u"b" )"
 L"a" u"b"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-L"a" u"b"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+L"a" u"b"	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "a\\\x0ab"	str,str-nested,str-body	""ab""
 "a\\\x0ab"	str-variadic	""ab", z"
 "a\\\x0ab"	str-neighbours	"( "ab" )"
 "a\\\x0ab"	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 "a\\\x0ab"	live,live-argument,live-body	refused || 0
-"a\\\x0ab"	live-twice,live-list,live-case,if,if-argument,if-body	refused
+"a\\\x0ab"	live-twice,live-list,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 "a\\\x0ab"	live-function,live-static	refused || 1
 #	str,str-nested,str-body	"#"
 #	str-variadic	"#, z"
 #	str-neighbours	"( # )"
 #	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,skipped,skipped-define,skipped-elif,pragma	1
-#	unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+#	unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 ##	str,str-nested	"##"
 ##	str-variadic	"##, z"
-##	str-body,drop-body,drop-if-body,unused-object,unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+##	str-body,drop-body,drop-if-body,unused-object,unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 ##	str-neighbours	"( ## )"
 ##	drop,drop-nested,drop-neighbours,drop-rescan,drop-function,drop-if,skipped,skipped-define,skipped-elif,pragma	1
 %:	str,str-nested,str-body	"%:"
 %:	str-variadic	"%:, z"
 %:	str-neighbours	"( %: )"
 %:	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,skipped,skipped-define,skipped-elif,pragma	1
-%:	unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+%:	unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 ...	str,str-nested,str-body	"..."
 ...	str-variadic	"..., z"
 ...	str-neighbours	"( ... )"
 ...	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-...	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+...	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 + +	str,str-nested,str-body	"+ +"
 + +	str-variadic	"+ +, z"
 + +	str-neighbours	"( + + )"
-+ +	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-+ +	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
++ +	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
++ +	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 a . b	str,str-nested,str-body	"a . b"
 a . b	str-variadic	"a . b, z"
 a . b	str-neighbours	"( a . b )"
 a . b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-a . b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+a . b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 $	str,str-nested,str-body	"$"
 $	str-variadic	"$, z"
 $	str-neighbours	"( $ )"
-$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,if,if-argument,if-body	1
-$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case	refused
+$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
 @	str,str-nested,str-body	"@"
 @	str-variadic	"@, z"
 @	str-neighbours	"( @ )"
 @	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-@	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+@	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 `	str,str-nested,str-body	"`"
 `	str-variadic	"`, z"
 `	str-neighbours	"( ` )"
 `	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-`	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+`	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 a@b	str,str-nested,str-body	"a@b"
 a@b	str-variadic	"a@b, z"
 a@b	str-neighbours	"( a@b )"
 a@b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-a@b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+a@b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \xc3\xa9	str,str-nested,str-body	"\xc3\xa9"
 \xc3\xa9	str-variadic	"\xc3\xa9, z"
 \xc3\xa9	str-neighbours	"( \xc3\xa9 )"
-\xc3\xa9	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,if,if-argument,if-body	1
-\xc3\xa9	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case	refused
+\xc3\xa9	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+\xc3\xa9	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
 \x01	str,str-nested,str-body	"\x01"
 \x01	str-variadic	"\x01, z"
 \x01	str-neighbours	"( \x01 )"
 \x01	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x01	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x01	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \x08	str,str-nested,str-body	"\x08"
 \x08	str-variadic	"\x08, z"
 \x08	str-neighbours	"( \x08 )"
 \x08	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x08	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x08	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \x0e	str,str-nested,str-body	"\x0e"
 \x0e	str-variadic	"\x0e, z"
 \x0e	str-neighbours	"( \x0e )"
 \x0e	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x0e	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x0e	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \x1a	str,str-nested,str-body	"\x1a"
 \x1a	str-variadic	"\x1a, z"
 \x1a	str-neighbours	"( \x1a )"
 \x1a	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x1a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x1a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \x1f	str,str-nested,str-body	"\x1f"
 \x1f	str-variadic	"\x1f, z"
 \x1f	str-neighbours	"( \x1f )"
 \x1f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x1f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x1f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \x7f	str,str-nested,str-body	"\x7f"
 \x7f	str-variadic	"\x7f, z"
 \x7f	str-neighbours	"( \x7f )"
 \x7f	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-\x7f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\x7f	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 a\x7fz	str,str-nested,str-body	"a\x7fz"
 a\x7fz	str-variadic	"a\x7fz, z"
 a\x7fz	str-neighbours	"( a\x7fz )"
 a\x7fz	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-a\x7fz	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+a\x7fz	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 '\x7f'	str,str-nested,str-body	"'\x7f'"
 '\x7f'	str-variadic	"'\x7f', z"
 '\x7f'	str-neighbours	"( '\x7f' )"
 '\x7f'	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-function,live-static,live-case,if,if-argument,if-body	1
 '\x7f'	live,live-argument,live-body,live-list	127
 '\x7f'	live-twice	254
-\\u12	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+'\x7f'	live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
+\\u12	str,str-nested,str-variadic,str-body,str-neighbours,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
 \\u12	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
 \\u00e9	str,str-nested,str-body	"\xc3\xa9"
 \\u00e9	str-variadic	"\xc3\xa9, z"
 \\u00e9	str-neighbours	"( \xc3\xa9 )"
-\\u00e9	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,if,if-argument,if-body	1
-\\u00e9	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case	refused
-\\ud800x	str,str-nested,str-variadic,str-body,str-neighbours,drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,if,if-argument,if-body	refused
+\\u00e9	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+\\u00e9	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+\\ud800x	str,str-nested,str-variadic,str-body,str-neighbours,drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a.5fx	str,str-nested,str-body	"a.5fx"
+a.5fx	str-variadic	"a.5fx, z"
+a.5fx	str-neighbours	"( a.5fx )"
+a.5fx	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a.5fx	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a .5fx	str,str-nested,str-body	"a .5fx"
+a .5fx	str-variadic	"a .5fx, z"
+a .5fx	str-neighbours	"( a .5fx )"
+a .5fx	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a .5fx	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a.5	str,str-nested,str-body	"a.5"
+a.5	str-variadic	"a.5, z"
+a.5	str-neighbours	"( a.5 )"
+a.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a.5.5	str,str-nested,str-body	"a.5.5"
+a.5.5	str-variadic	"a.5.5, z"
+a.5.5	str-neighbours	"( a.5.5 )"
+a.5.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a.5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+(.5fx)	str,str-nested,str-body	"(.5fx)"
+(.5fx)	str-variadic	"(.5fx), z"
+(.5fx)	str-neighbours	"( (.5fx) )"
+(.5fx)	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+(.5fx)	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
++0x1g	str,str-nested,str-body	"+0x1g"
++0x1g	str-variadic	"+0x1g, z"
++0x1g	str-neighbours	"( +0x1g )"
++0x1g	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
++0x1g	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
++ 0x1g	str,str-nested,str-body	"+ 0x1g"
++ 0x1g	str-variadic	"+ 0x1g, z"
++ 0x1g	str-neighbours	"( + 0x1g )"
++ 0x1g	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
++ 0x1g	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a+1.0qq	str,str-nested,str-body	"a+1.0qq"
+a+1.0qq	str-variadic	"a+1.0qq, z"
+a+1.0qq	str-neighbours	"( a+1.0qq )"
+a+1.0qq	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a+1.0qq	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+...5	str,str-nested,str-body	"...5"
+...5	str-variadic	"...5, z"
+...5	str-neighbours	"( ...5 )"
+...5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-range,live-range-body	1
+...5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,name,name-body,if,if-argument,if-body	refused
+a...5	str,str-nested,str-body	"a...5"
+a...5	str-variadic	"a...5, z"
+a...5	str-neighbours	"( a...5 )"
+a...5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a...5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+1...5	str,str-nested,str-body	"1...5"
+1...5	str-variadic	"1...5, z"
+1...5	str-neighbours	"( 1...5 )"
+1...5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+1...5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+1 ...5	str,str-nested,str-body	"1 ...5"
+1 ...5	str-variadic	"1 ...5, z"
+1 ...5	str-neighbours	"( 1 ...5 )"
+1 ...5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-case	1
+1 ...5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+....5	str,str-nested,str-body	"....5"
+....5	str-variadic	"....5, z"
+....5	str-neighbours	"( ....5 )"
+....5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+....5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+.....5	str,str-nested,str-body	".....5"
+.....5	str-variadic	".....5, z"
+.....5	str-neighbours	"( .....5 )"
+.....5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+.....5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+......5	str,str-nested,str-body	"......5"
+......5	str-variadic	"......5, z"
+......5	str-neighbours	"( ......5 )"
+......5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+......5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+...5.5	str,str-nested,str-body	"...5.5"
+...5.5	str-variadic	"...5.5, z"
+...5.5	str-neighbours	"( ...5.5 )"
+...5.5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+...5.5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+..5	str,str-nested,str-body	"..5"
+..5	str-variadic	"..5, z"
+..5	str-neighbours	"( ..5 )"
+..5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+..5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a..5	str,str-nested,str-body	"a..5"
+a..5	str-variadic	"a..5, z"
+a..5	str-neighbours	"( a..5 )"
+a..5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a..5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+... 5	str,str-nested,str-body	"... 5"
+... 5	str-variadic	"... 5, z"
+... 5	str-neighbours	"( ... 5 )"
+... 5	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-range,live-range-body	1
+... 5	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,name,name-body,if,if-argument,if-body	refused
+...a	str,str-nested,str-body	"...a"
+...a	str-variadic	"...a, z"
+...a	str-neighbours	"( ...a )"
+...a	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+...a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<:	str,str-nested,str-body	"<:"
+<:	str-variadic	"<:, z"
+<:	str-neighbours	"( <: )"
+<:	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<:	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<:<:	str,str-nested,str-body	"<:<:"
+<:<:	str-variadic	"<:<:, z"
+<:<:	str-neighbours	"( <:<: )"
+<:<:	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<:<:	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<: <:	str,str-nested,str-body	"<: <:"
+<: <:	str-variadic	"<: <:, z"
+<: <:	str-neighbours	"( <: <: )"
+<: <:	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<: <:	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<%x	str,str-nested,str-body	"<%x"
+<%x	str-variadic	"<%x, z"
+<%x	str-neighbours	"( <%x )"
+<%x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<%x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<% x	str,str-nested,str-body	"<% x"
+<% x	str-variadic	"<% x, z"
+<% x	str-neighbours	"( <% x )"
+<% x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<% x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+x%>	str,str-nested,str-body	"x%>"
+x%>	str-variadic	"x%>, z"
+x%>	str-neighbours	"( x%> )"
+x%>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+x%>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+x %>	str,str-nested,str-body	"x %>"
+x %>	str-variadic	"x %>, z"
+x %>	str-neighbours	"( x %> )"
+x %>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+x %>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<::>	str,str-nested,str-body	"<::>"
+<::>	str-variadic	"<::>, z"
+<::>	str-neighbours	"( <::> )"
+<::>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<::>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<: :>	str,str-nested,str-body	"<: :>"
+<: :>	str-variadic	"<: :>, z"
+<: :>	str-neighbours	"( <: :> )"
+<: :>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<: :>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a<:1:>	str,str-nested,str-body	"a<:1:>"
+a<:1:>	str-variadic	"a<:1:>, z"
+a<:1:>	str-neighbours	"( a<:1:> )"
+a<:1:>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a<:1:>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a <: 1 :>	str,str-nested,str-body	"a <: 1 :>"
+a <: 1 :>	str-variadic	"a <: 1 :>, z"
+a <: 1 :>	str-neighbours	"( a <: 1 :> )"
+a <: 1 :>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a <: 1 :>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<%%>	str,str-nested,str-body	"<%%>"
+<%%>	str-variadic	"<%%>, z"
+<%%>	str-neighbours	"( <%%> )"
+<%%>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<%%>	live,live-argument,live-body,live-list	0
+<%%>	live-twice,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<% %>	str,str-nested,str-body	"<% %>"
+<% %>	str-variadic	"<% %>, z"
+<% %>	str-neighbours	"( <% %> )"
+<% %>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<% %>	live,live-argument,live-body,live-list	0
+<% %>	live-twice,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+:>:>	str,str-nested,str-body	":>:>"
+:>:>	str-variadic	":>:>, z"
+:>:>	str-neighbours	"( :>:> )"
+:>:>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+:>:>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+%>%>	str,str-nested,str-body	"%>%>"
+%>%>	str-variadic	"%>%>, z"
+%>%>	str-neighbours	"( %>%> )"
+%>%>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+%>%>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+%:%:	str,str-nested	"%:%:"
+%:%:	str-variadic	"%:%:, z"
+%:%:	str-body,drop-body,drop-if-body,unused-object,unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+%:%:	str-neighbours	"( %:%: )"
+%:%:	drop,drop-nested,drop-neighbours,drop-rescan,drop-function,drop-if,skipped,skipped-define,skipped-elif,pragma	1
+%:x	str,str-nested,str-body	"%:x"
+%:x	str-variadic	"%:x, z"
+%:x	str-neighbours	"( %:x )"
+%:x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+%:x	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body	refused
+%:x	if,if-argument,if-body	refused || 1
+x%:	str,str-nested,str-body	"x%:"
+x%:	str-variadic	"x%:, z"
+x%:	str-neighbours	"( x%: )"
+x%:	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,skipped,skipped-define,skipped-elif,pragma	1
+x%:	unused-function,live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<=	str,str-nested,str-body	"<<="
+<<=	str-variadic	"<<=, z"
+<<=	str-neighbours	"( <<= )"
+<<=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
+<<=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+>>=	str,str-nested,str-body	">>="
+>>=	str-variadic	">>=, z"
+>>=	str-neighbours	"( >>= )"
+>>=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
+>>=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<==	str,str-nested,str-body	"<<=="
+<<==	str-variadic	"<<==, z"
+<<==	str-neighbours	"( <<== )"
+<<==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+>>==	str,str-nested,str-body	">>=="
+>>==	str-variadic	">>==, z"
+>>==	str-neighbours	"( >>== )"
+>>==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+>>==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<<=	str,str-nested,str-body	"<<<="
+<<<=	str-variadic	"<<<=, z"
+<<<=	str-neighbours	"( <<<= )"
+<<<=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<<=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+>>>=	str,str-nested,str-body	">>>="
+>>>=	str-variadic	">>>=, z"
+>>>=	str-neighbours	"( >>>= )"
+>>>=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+>>>=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<<	str,str-nested,str-body	"<<<"
+<<<	str-variadic	"<<<, z"
+<<<	str-neighbours	"( <<< )"
+<<<	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<<	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<<<=	str,str-nested,str-body	"<<<<="
+<<<<=	str-variadic	"<<<<=, z"
+<<<<=	str-neighbours	"( <<<<= )"
+<<<<=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<<<=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<<<==	str,str-nested,str-body	"<<<<=="
+<<<<==	str-variadic	"<<<<==, z"
+<<<<==	str-neighbours	"( <<<<== )"
+<<<<==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<<<==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+>>>>=	str,str-nested,str-body	">>>>="
+>>>>=	str-variadic	">>>>=, z"
+>>>>=	str-neighbours	"( >>>>= )"
+>>>>=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+>>>>=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<<==	str,str-nested,str-body	"<<<=="
+<<<==	str-variadic	"<<<==, z"
+<<<==	str-neighbours	"( <<<== )"
+<<<==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<<==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<=<<=	str,str-nested,str-body	"<<=<<="
+<<=<<=	str-variadic	"<<=<<=, z"
+<<=<<=	str-neighbours	"( <<=<<= )"
+<<=<<=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<<=<<=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<==	str,str-nested,str-body	"<=="
+<==	str-variadic	"<==, z"
+<==	str-neighbours	"( <== )"
+<==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+===	str,str-nested,str-body	"==="
+===	str-variadic	"===, z"
+===	str-neighbours	"( === )"
+===	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+===	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+!==	str,str-nested,str-body	"!=="
+!==	str-variadic	"!==, z"
+!==	str-neighbours	"( !== )"
+!==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+!==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
++++	str,str-nested,str-body	"+++"
++++	str-variadic	"+++, z"
++++	str-neighbours	"( +++ )"
++++	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
++++	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+++=	str,str-nested,str-body	"++="
+++=	str-variadic	"++=, z"
+++=	str-neighbours	"( ++= )"
+++=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+++=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
++==	str,str-nested,str-body	"+=="
++==	str-variadic	"+==, z"
++==	str-neighbours	"( +== )"
++==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
++==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+--->	str,str-nested,str-body	"--->"
+--->	str-variadic	"--->, z"
+--->	str-neighbours	"( ---> )"
+--->	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+--->	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+->>	str,str-nested,str-body	"->>"
+->>	str-variadic	"->>, z"
+->>	str-neighbours	"( ->> )"
+->>	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+->>	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+->>=	str,str-nested,str-body	"->>="
+->>=	str-variadic	"->>=, z"
+->>=	str-neighbours	"( ->>= )"
+->>=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+->>=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+->=	str,str-nested,str-body	"->="
+->=	str-variadic	"->=, z"
+->=	str-neighbours	"( ->= )"
+->=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+->=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+&&=	str,str-nested,str-body	"&&="
+&&=	str-variadic	"&&=, z"
+&&=	str-neighbours	"( &&= )"
+&&=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+&&=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+&&&	str,str-nested,str-body	"&&&"
+&&&	str-variadic	"&&&, z"
+&&&	str-neighbours	"( &&& )"
+&&&	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+&&&	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+||=	str,str-nested,str-body	"||="
+||=	str-variadic	"||=, z"
+||=	str-neighbours	"( ||= )"
+||=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+||=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+^==	str,str-nested,str-body	"^=="
+^==	str-variadic	"^==, z"
+^==	str-neighbours	"( ^== )"
+^==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+^==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+*==	str,str-nested,str-body	"*=="
+*==	str-variadic	"*==, z"
+*==	str-neighbours	"( *== )"
+*==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+*==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+/==	str,str-nested,str-body	"/=="
+/==	str-variadic	"/==, z"
+/==	str-neighbours	"( /== )"
+/==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+/==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+%==	str,str-nested,str-body	"%=="
+%==	str-variadic	"%==, z"
+%==	str-neighbours	"( %== )"
+%==	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+%==	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<<	str,str-nested,str-body	"<<"
+<<	str-variadic	"<<, z"
+<<	str-neighbours	"( << )"
+<<	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
+<<	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<= =	str,str-nested,str-body	"<= ="
+<= =	str-variadic	"<= =, z"
+<= =	str-neighbours	"( <= = )"
+<= =	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<= =	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+<< =	str,str-nested,str-body	"<< ="
+<< =	str-variadic	"<< =, z"
+<< =	str-neighbours	"( << = )"
+<< =	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+<< =	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
++ +=	str,str-nested,str-body	"+ +="
++ +=	str-variadic	"+ +=, z"
++ +=	str-neighbours	"( + += )"
++ +=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
++ +=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+/=	str,str-nested,str-body	"/="
+/=	str-variadic	"/=, z"
+/=	str-neighbours	"( /= )"
+/=	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
+/=	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+- -	str,str-nested,str-body	"- -"
+- -	str-variadic	"- -, z"
+- -	str-neighbours	"( - - )"
+- -	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,live-operator,live-operator-body	1
+- -	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+a$b	str,str-nested,str-body	"a$b"
+a$b	str-variadic	"a$b, z"
+a$b	str-neighbours	"( a$b )"
+a$b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+a$b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+a$	str,str-nested,str-body	"a$"
+a$	str-variadic	"a$, z"
+a$	str-neighbours	"( a$ )"
+a$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+a$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+$a	str,str-nested,str-body	"$a"
+$a	str-variadic	"$a, z"
+$a	str-neighbours	"( $a )"
+$a	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+$a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+$$	str,str-nested,str-body	"$$"
+$$	str-variadic	"$$, z"
+$$	str-neighbours	"( $$ )"
+$$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+$$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+$1	str,str-nested,str-body	"$1"
+$1	str-variadic	"$1, z"
+$1	str-neighbours	"( $1 )"
+$1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+$1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+a$1	str,str-nested,str-body	"a$1"
+a$1	str-variadic	"a$1, z"
+a$1	str-neighbours	"( a$1 )"
+a$1	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+a$1	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+a $b	str,str-nested,str-body	"a $b"
+a $b	str-variadic	"a $b, z"
+a $b	str-neighbours	"( a $b )"
+a $b	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+a $b	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+L$a	str,str-nested,str-body	"L$a"
+L$a	str-variadic	"L$a, z"
+L$a	str-neighbours	"( L$a )"
+L$a	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+L$a	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+u8$	str,str-nested,str-body	"u8$"
+u8$	str-variadic	"u8$, z"
+u8$	str-neighbours	"( u8$ )"
+u8$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+u8$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused
+1$	str,str-nested,str-body	"1$"
+1$	str-variadic	"1$, z"
+1$	str-neighbours	"( 1$ )"
+1$	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
+1$	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body,name,name-body,if,if-argument,if-body	refused
+x$_y$z	str,str-nested,str-body	"x$_y$z"
+x$_y$z	str-variadic	"x$_y$z, z"
+x$_y$z	str-neighbours	"( x$_y$z )"
+x$_y$z	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma,name,name-body,if,if-argument,if-body	1
+x$_y$z	live,live-argument,live-body,live-twice,live-list,live-function,live-static,live-case,live-operator,live-operator-body,live-range,live-range-body	refused

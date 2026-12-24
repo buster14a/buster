@@ -2655,7 +2655,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
                 _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
                 _mm512_set1_epi8(26));
             const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-            const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+            const __mmask64 is_u = wf_name_mark_mask(v);
             const uint64_t is_id_start = (uint64_t)(is_a | is_u);
             const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
@@ -4243,7 +4243,13 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     else if (k == WF_TOK_DOT && i + 1u < count && kinds[i + 1u] == WF_TOK_INT &&
              datas[i] + 1u == datas[i + 1u])
     {
-        is_fl = true;
+        // Each three dots from the left are an ellipsis (#6198): `A...5` has none left for a `.5`.
+        uint32_t dots = 1u;
+        while (dots <= datas[i] && src[datas[i] - dots] == '.')
+        {
+            dots += 1u;
+        }
+        is_fl = dots % 3u != 0u;
     }
     if (!is_fl)
     {
@@ -4387,8 +4393,13 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         if (BUSTER_UNLIKELY(imaginary || !valid))
         {
-            kinds[first] = WF_TOK_PP_NUMBER;
-            datas[first] = wf_intern_one(eng, spelling, flen, NULL);
+            // Neither a name nor a WF_TOK_PP_NUMBER has a place, so `#` parts them with a blank. The one pair of them that can
+            // touch is a name and a number that starts with a dot (`a.5fx`, #6198): that number keeps its place as a
+            // WF_TOK_SPELL until wf_spell_number_cold.
+            const uint64_t before = wf_spl_skip_back(src, off0, eng->cur_src_start);
+            const bool touches = spelling[0] == '.' && before > eng->cur_src_start && wf_ident_char_lut[src[before - 1u]] != 0u;
+            kinds[first] = touches ? WF_TOK_SPELL : WF_TOK_PP_NUMBER;
+            datas[first] = touches ? off0 : wf_intern_one(eng, spelling, flen, NULL);
             lens[first] = (uint8_t)(flen < 255u ? flen : 255u);
             for (uint32_t j = first + 1u; j <= last; j += 1u)
             {

@@ -300,6 +300,24 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   includes again, for the recorded place across files, the stray refusal rows and batches of the `values` suite, and
   `wf_pptok`'s `#`, `##` and `%:` rows.
 
+## Names, long operators, blanks and argument counts (#6198)
+
+- **`$`** is a letter in a name, as in clang and gcc, wherever one is read: `wf_ident_char_lut` has it, and the readers that
+  classify 64 bytes at once take it from `wf_name_mark_mask`.
+- **Operators** are cut from the left, the longest first (C17 6.4p4). In the lexer's vectors two pairs that overlap take a rare
+  path, which knows `<<=` and `>>=`: `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=`. Dots are joined later: `...5` is an ellipsis
+  and a 5, since every three dots from the left are one (`wf_fixup_float_at_cold`).
+- **The blanks that `#` writes** come from the places of the two tokens (`wf_pp_space_flag_at`). A digraph is a byte longer than
+  the bracket it stands for. Names and invalid numbers have no place, and the one pair of them that can touch is a name and a
+  number that starts with a dot (`a.5fx`): that number stays a `WF_TOK_SPELL` at its place until `wf_restore_spelled_ints`.
+- **A macro call** needs as many arguments as its macro has parameters (6.10.3p4). The general expander
+  (`wf_pp_expand_stream_run`) refuses any other count. The faster ones leave such a call to it, also those that skip the call of a
+  macro without uses of its parameters: `wf_pp_skip_call_fast` counts the commas in the vectors that find the `)`, and
+  `wf_pp_mac_arity` packs what a macro takes in a byte of its `WfMacFast`. A variadic macro may leave out its last argument. Where
+  `, ##__VA_ARGS__` took the comma away, clang accepts one argument less and gcc doesn't; this engine refuses it.
+- **Fixtures:** `values/dollar_names.c` and `values/operand_blanks.c` at every tile target from 16 to 80, the `values` suite's
+  `macro arguments` rows, and `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
+
 ## Preprocessing tokens by macro place (#5895)
 
 A constant has to be valid only if it survives macro expansion or stands in a `#if` (C17 5.1.1.2 phases 4 and 7).
@@ -323,11 +341,11 @@ after expansion refuses it.
   paths pay a test of one byte for each `0xHH` constant; the others already leave a number with a letter to the slow parser.
   `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole).
 
-`wf_pptok` checks the rule as a matrix, 139 spellings in 30 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 223 spellings in 36 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
-- **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
-  on four CPUs: 4,170 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+- **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
+  seconds on four CPUs: 8,028 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.

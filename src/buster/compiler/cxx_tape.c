@@ -84,13 +84,20 @@ static bool cxx_begin_tape(WfEngine* eng, bool small)
     return ok;
 }
 
-// The kind and datum of the constant that the engine keeps as its spelling at src[*io_data]: a character, or an integer
-// that starts with 0.
+static uint8_t cxx_spelled_number(WfEngine* eng, uint32_t* io_data);
+
+// The kind and datum of the constant that the engine keeps as its spelling at src[*io_data]: a character, an integer that
+// starts with 0, or a number that starts with a dot behind a name (wf_fixup_float_at_cold).
 static uint8_t cxx_spelled_constant(WfEngine* eng, uint32_t* io_data)
 {
     const uint8_t* const p = eng->src + *io_data;
     uint8_t kind = CXX_TOK_CHAR_SPELLED;
-    if (p[0] >= '0' && p[0] <= '9')
+    if (p[0] == '.')
+    {
+        *io_data = wf_spell_number_cold(eng, *io_data, &kind);
+        kind = cxx_spelled_number(eng, io_data);
+    }
+    else if (p[0] >= '0' && p[0] <= '9')
     {
         *io_data = (uint32_t)wf_pp_spell_lit_value_cold(eng, *io_data);
         kind = CXX_TOK_INT;

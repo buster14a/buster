@@ -6,12 +6,20 @@
 #5564	5e-3	live-case	1
 #5564	1.0L	live-case	1
 #5564	0x1ep+1	live-case	1
+#5564	...	live-operator,live-operator-body	1
+#5564	1 ...5	live-function,live-static	1
+#5564	....5	live-range,live-range-body	1
+#5564	...5.5	live-range,live-range-body	1
+#5564	a<:1:>	name,name-body	1
+#5564	a <: 1 :>	name,name-body	1
+#5564	++=	live-operator,live-operator-body	1
+#5564	&&&	live-operator,live-operator-body	1
 // #5915: universal character names and UTF-8 in identifiers.
-#5915	\xc3\xa9	if,if-argument,if-body	refused
+#5915	\xc3\xa9	name,name-body,if,if-argument,if-body	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
 #5915	\\u00e9	str-variadic	"\\u00e9, z"
 #5915	\\u00e9	str-neighbours	"( \\u00e9 )"
-#5915	\\u00e9	if,if-argument,if-body	refused
+#5915	\\u00e9	name,name-body,if,if-argument,if-body	refused
 #5915	\\ud800x	str,str-nested,str-body	"\\ud800x"
 #5915	\\ud800x	str-variadic	"\\ud800x, z"
 #5915	\\ud800x	str-neighbours	"( \\ud800x )"
@@ -45,6 +53,74 @@
 #5916	...	if,if-argument,if-body	1
 #5916	+ +	if,if-argument,if-body	1
 #5916	a . b	if,if-argument,if-body	1
+#5916	a.5fx	if,if-argument	1
+#5916	a .5fx	if,if-argument	1
+#5916	a.5	if,if-argument,if-body	1
+#5916	a.5.5	if,if-argument	1
+#5916	...5	if,if-argument,if-body	1
+#5916	a...5	if,if-argument,if-body	1
+#5916	1 ...5	if,if-argument,if-body	1
+#5916	....5	if,if-argument,if-body	1
+#5916	.....5	if,if-argument,if-body	1
+#5916	......5	if,if-argument,if-body	1
+#5916	...5.5	if,if-argument,if-body	1
+#5916	..5	if,if-argument,if-body	1
+#5916	a..5	if,if-argument,if-body	1
+#5916	... 5	if,if-argument,if-body	1
+#5916	...a	if,if-argument,if-body	1
+#5916	<:	if,if-argument,if-body	1
+#5916	<:<:	if,if-argument,if-body	1
+#5916	<: <:	if,if-argument,if-body	1
+#5916	<%x	if,if-argument,if-body	1
+#5916	<% x	if,if-argument,if-body	1
+#5916	x%>	if,if-argument,if-body	1
+#5916	x %>	if,if-argument,if-body	1
+#5916	<::>	if,if-argument,if-body	1
+#5916	<: :>	if,if-argument,if-body	1
+#5916	a<:1:>	if,if-argument,if-body	1
+#5916	a <: 1 :>	if,if-argument,if-body	1
+#5916	<%%>	if,if-argument,if-body	1
+#5916	<% %>	if,if-argument,if-body	1
+#5916	:>:>	if,if-argument,if-body	1
+#5916	%>%>	if,if-argument,if-body	1
+#5916	%:%:	if,if-argument,if-body	1
+#5916	x%:	if,if-argument	1
+#5916	<<=	if,if-argument,if-body	1
+#5916	>>=	if,if-argument,if-body	1
+#5916	<<==	if,if-argument,if-body	1
+#5916	>>==	if,if-argument,if-body	1
+#5916	<<<=	if,if-argument,if-body	1
+#5916	>>>=	if,if-argument,if-body	1
+#5916	<<<	if,if-argument,if-body	1
+#5916	<<<<=	if,if-argument,if-body	1
+#5916	<<<<==	if,if-argument,if-body	1
+#5916	>>>>=	if,if-argument,if-body	1
+#5916	<<<==	if,if-argument,if-body	1
+#5916	<<=<<=	if,if-argument,if-body	1
+#5916	<==	if,if-argument,if-body	1
+#5916	===	if,if-argument,if-body	1
+#5916	!==	if,if-argument,if-body	1
+#5916	+++	if,if-argument,if-body	1
+#5916	++=	if,if-argument,if-body	1
+#5916	+==	if,if-argument,if-body	1
+#5916	--->	if,if-argument,if-body	1
+#5916	->>	if,if-argument,if-body	1
+#5916	->>=	if,if-argument,if-body	1
+#5916	->=	if,if-argument,if-body	1
+#5916	&&=	if,if-argument,if-body	1
+#5916	&&&	if,if-argument,if-body	1
+#5916	||=	if,if-argument,if-body	1
+#5916	^==	if,if-argument,if-body	1
+#5916	*==	if,if-argument,if-body	1
+#5916	/==	if,if-argument,if-body	1
+#5916	%==	if,if-argument,if-body	1
+#5916	<<	if,if-argument,if-body	1
+#5916	<= =	if,if-argument,if-body	1
+#5916	<< =	if,if-argument,if-body	1
+#5916	+ +=	if,if-argument,if-body	1
+#5916	/=	if,if-argument,if-body	1
+#5916	- -	if,if-argument,if-body	1
+#5916	a $b	if,if-argument,if-body	1
 // #5917: a malformed escape in a string literal.
 #5917	"\\x"	live,live-argument,live-body	0
 #5917	"\\x"	live-function,live-static	1
@@ -69,3 +145,9 @@
 #5921	##	drop-body,drop-if-body,unused-object,unused-function	1
 #5921	%:	str-body	"#"
 #5921	%:	unused-function	1
+#5921	%:%:	str-body	""
+#5921	%:%:	drop-body,drop-if-body,unused-object,unused-function	1
+#5921	x%:	unused-function	1
+// #6388: an empty initializer for a scalar in a static aggregate.
+#6388	<%%>	live-list	refused
+#6388	<% %>	live-list	refused

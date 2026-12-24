@@ -162,6 +162,11 @@ Part of [the wavefront guide](wavefront.md).
 - `pp_number.c` ([#5913](https://github.com/buster14a/buster/issues/5913)): numbers that go on behind an exponent's sign
   (`0x1e+1`), spelled by `#`, pasted, dropped and skipped, beside what only looks like one, and valid `0xHH` constants in the
   runs that are read together, at every tile target from 16 to 80. The suite's numeric rows refuse the ones that survive.
+- `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
+  and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
+- `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
+  that start with a dot, dots, and operators longer than any token, with case ranges and operators without blanks as code, at
+  every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
   comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
