@@ -245,6 +245,18 @@ NOINLINE static U64 through(String8 string)
     return string.b + (U64)string.a;
 }
 
+// Vectors in memory, read and written 16 bytes at a time: a copy in halves on the way would make each of these loads wait. The
+// first copy is of a type that is aligned to one byte, so its alignment doesn't show that it is a vector.
+typedef long Wide __attribute__((vector_size(32)));
+typedef long Loose __attribute__((vector_size(32), aligned(1)));
+static inline __attribute__((always_inline)) Wide loose(const Loose* p) { return *p; }
+static inline __attribute__((always_inline)) Wide both(Wide a, Wide b) { return a ^ (b + a); }
+
+NOINLINE static void whole(Loose* to, const Loose* from)
+{
+    *to = both(loose(from), loose(from + 1));
+}
+
 static void strings(void)
 {
     static const unsigned char text[] = "structures that go straight to where they are needed";
@@ -257,6 +269,9 @@ static void strings(void)
     }
     show("strings", sum, s.b);
     show("through", through((String8){ 40, 50 }), through(s) - (U64)s.a);
+    long lanes[13] = { 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9 };
+    whole((Loose*)((char*)lanes + 1), (const Loose*)((char*)lanes + 3));
+    show("whole", mix(1, lanes, sizeof(lanes)), 0);
     printf("\n");
 }
 
