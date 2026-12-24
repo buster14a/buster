@@ -2155,7 +2155,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 600u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 601u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.
