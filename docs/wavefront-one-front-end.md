@@ -210,11 +210,17 @@ because of a later definition ([#6172](https://github.com/buster14a/buster/issue
 
 **An undo log keeps what later declarations change.** Before a declaration at file scope changes what a stored function
 names, the old meaning goes into the log (`WfOptNameLog`). Each function has a mark: how long the log was when the
-function was stored. `wf_opt_names_at` moves the tables to a mark by exchanging them with the entries on the way, back
-or forth. A callee that goes into its caller is read with the names of its own definition, and so is an
-`always_inline` body that `-O0`'s copy expands.
+function was stored. `wf_opt_names_for` gives the tables the names of a function by exchanging them with the entries
+behind its mark, back or forth. A callee that goes into its caller is read with the names of its own definition, and so
+is an `always_inline` body that `-O0`'s copy expands.
 
-**Few declarations make an entry:** 47 in `sqlite3.c` with its 2,628 functions, 1 in all of Lua, and 8 to 12 in each of
+**A callee can be far from its caller.** If the tables passed every entry in between, a file with many changes and many
+such calls would take time with its square. So if there are more entries than an eighth of the function's tokens, only
+the ones of the names in its tokens are exchanged, and afterwards back again. The entries of a name are in a chain. That
+costs what the function is long, however far away it is. A struct's body or a prototype that is parsed late inside of it
+brings its own names. The `names` suite counts the exchanges for 128 and for 512 functions.
+
+**Few declarations make an entry:** 13 in `sqlite3.c` with its 2,628 functions, 1 in all of Lua, and 6 to 9 in each of
 the RAD Debugger's programs (measured). There is none for
 
 - a declaration that repeats what a name means. Most later ones are definitions of functions that had a prototype;
@@ -229,7 +235,7 @@ the RAD Debugger's programs (measured). There is none for
 | qualifiers: the low 13 bits of `ident_ty_extra` | yes. `weak` and visibility, the upper bits, are the end of the file's |
 | a prototype that isn't parsed yet: `fn_proto_idx` | yes |
 | a signature | a later declaration used to change it in place. If only one of the two is a prototype, the later one gets a signature of its own (`wf_opt_keeps_sig`) |
-| a struct or union that gets its body | an entry of its own, with all of `WfStructInfo` |
+| a struct or union that gets its body | no. It notes how many functions were stored before (`struct_from`) |
 
 The types design keeps [its own tables by the same marks](c-types-and-constants.md#what-a-late-reading-sees). It adds
 two things to this list: whether an enum is complete, and completions inside a block.
@@ -243,18 +249,18 @@ int f(void) { return p->a; }   // refused: S is incomplete here
 struct S { int a; };
 ```
 
-So a struct that gets its body has an entry too, and an earlier function sees it without one. When the tables pass such
-an entry, its members leave the member cache. What needs the members or the size of an incomplete type is an error now,
-also if the type never gets a body: a member, a copy, pointer arithmetic, `sizeof *p`. `buster-wf-cc` accepts these
-until [#5564](https://github.com/buster14a/buster/issues/5564)'s next step.
+So a struct notes how many functions come before its body, and it is incomplete for those (`wf_opt_struct_is_late`). The
+tables and the cache of members always have the body, and every check asks. What needs the members or the size of an
+incomplete type is an error now, also if the type never gets a body: a member, a copy, pointer arithmetic, `sizeof *p`.
+`buster-wf-cc` accepts these until [#5564](https://github.com/buster14a/buster/issues/5564)'s next step.
 
 **What is parsed late** takes the names of the place where something needs it: struct bodies and prototypes that are
 stored as tokens. In `struct B* next;` the tag `B` may get its body later. If no `B` is declared at that place, the
 later one is meant (`wf_opt_later_tag_cold`).
 
 **The check:** a build that compares what each identifier of each body means when the body is stored and when it is
-read. None of 2,541,585 differs, over SQLite, Lua, c-testsuite, the fixtures and the RAD Debugger. Without the log
-399 did. The `names` suite has 54 programs, and `orderfuzz.py` in [the prototype's
+read. None of 2,571,630 differs, over SQLite, Lua, c-testsuite, the fixtures and the RAD Debugger. Without the log
+399 did. The `names` suite has 91 programs, and `orderfuzz.py` in [the prototype's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-reader-prototype-6089-2026-12-24)
 shuffles declarations.
 
