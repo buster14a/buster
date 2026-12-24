@@ -95,6 +95,10 @@ where it is called, and one count of arguments.
 - **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
 - **Arguments are converted** to the row's parameter types as if by assignment. `__builtin_expect` takes and gives a `long`. In
   B1 a comparison in it stays one, for the branch that tests it.
+- **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
+  name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
+  ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-wf-opt` alone).
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant

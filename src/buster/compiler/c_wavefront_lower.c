@@ -7572,6 +7572,40 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
+// Whether a and b are vectors of one type, whose lanes a shuffle can take.
+static inline bool wf_shuffle_takes(WfEngine* eng, uint32_t a, uint32_t b)
+{
+    return wf_ty_is_vector(eng, a) && wf_ty_is_vector(eng, b) && wf_vec_elem_ty(eng, a) == wf_vec_elem_ty(eng, b) &&
+           wf_type_byte_size(eng, a) == wf_type_byte_size(eng, b);
+}
+
+// Refuses lane V of a shuffle of vectors of type VTY if neither has it. -1 is a lane that may have any value.
+BUSTER_WF_PRESERVE_COLD
+static void wf_shuffle_check_lane_cold(WfEngine* eng, int64_t v, uint32_t vty)
+{
+    const uint32_t lane = wf_type_byte_size(eng, wf_vec_elem_ty(eng, vty));
+    if ((v < -1 || (lane != 0u && v >= (int64_t)(2u * wf_type_byte_size(eng, vty) / lane))) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a lane of __builtin_shufflevector is beyond both vectors");
+    }
+}
+
+// Whether TY is a vector of the size of a builtin's vector parameter, of TYPE. A vector of other lanes is the same bytes.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_builtin_is_vector_cold(WfEngine* eng, uint8_t type, uint32_t ty)
+{
+    return wf_ty_is_vector(eng, ty) && wf_type_byte_size(eng, ty) == wf_type_byte_size(eng, wf_builtin_type_cold(eng, type, NULL));
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_builtin_check_vector_cold(WfEngine* eng, uint8_t type, uint32_t ty)
+{
+    if (!wf_builtin_is_vector_cold(eng, type, ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a builtin's argument is no vector of its parameter's size");
+    }
+}
+
 // Vector arithmetic lanes wider than 64 bits (__int128, long double and __float128) are not supported.
 static inline bool wf_vec_elem_is_wide(WfEngine* eng, uint32_t ety)
 {
@@ -16964,7 +16998,6 @@ static bool wf_expr_is_cast_close(WfEngine* eng, uint32_t cur_s, uint32_t rparen
 #define BUSTER_WF_TYPE_IMAG    7u
 #define BUSTER_WF_TYPE_STEP    8u // `++` and `--`
 #define BUSTER_WF_TYPE_VALUE   9u // the lvalue, array and function conversions
-#define BUSTER_WF_TYPE_BUILTIN 10u // a builtin's result that its first argument's type makes: `cast_voidptr` is the WfBuiltinType, `ty` the lanes
 #define BUSTER_WF_TYPE_FRAMES  64u
 
 typedef struct
@@ -16991,8 +17024,13 @@ typedef struct
     bool scoped; // a statement expression's: its declarations go when its value's type is known
     uint32_t undo_mark;
     uint32_t tag_mark;
+    const WfBuiltinSig* sig; // a builtin's call: argument ARG of ARGS is typed next, and [rhs_s, rhs_e) are the ones behind it
+    uint32_t arg;
+    uint32_t args;
     WfTypePfx pfx;
 } WfTypeFrame;
+
+#define BUSTER_WF_TYPE_ARGS WF_TOK_LPAREN // the `bin_op` of a builtin's call
 
 static inline void wf_type_pfx_add(WfEngine* eng, WfTypePfx* pfx, uint8_t op)
 {
@@ -17075,7 +17113,7 @@ static inline bool wf_builtin_takes_object(uint8_t k)
            (k >= WF_TOK_KW_ATOMIC_ADD_FETCH && k <= WF_TOK_KW_ATOMIC_FETCH_XOR);
 }
 
-// The type of the builtin call [p, end) whose keyword is at p.
+// The type of the builtin call [p, end) whose keyword is at p, for one with any number of arguments.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t end, WfTyEx* out_ex)
 {
@@ -17092,9 +17130,7 @@ static uint32_t wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t 
     }
     else
     {
-        const WfBuiltinSig* const sig = wf_keyword_builtin(kinds[p]);
-        wf_builtin_check_count_cold(eng, sig, wf_count_args_cold(kinds, p + 2u, end - 1u));
-        ty = wf_builtin_type_cold(eng, sig->result, out_ex);
+        ty = wf_builtin_type_cold(eng, wf_keyword_builtin(kinds[p])->result, out_ex);
     }
     return ty;
 }
@@ -17117,24 +17153,80 @@ static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes
     return ty;
 }
 
-// The type that the call of a builtin has whose first argument has type TY: ROW's result, SHUFFLE or COMPLEX, and LANES lanes.
+// The type of the call of a builtin with N arguments whose first has type TY, with its extras in EX_IO.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static uint32_t wf_builtin_made_type_cold(WfEngine* eng, uint8_t result, uint32_t ty, uint32_t lanes)
+static uint32_t wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t ty, WfTyEx* ex_io, uint32_t n)
 {
-    uint32_t made = 0u;
-    if (result == WF_BT_SHUFFLE)
+    if (sig->result == WF_BT_SHUFFLE)
     {
-        made = wf_shuffle_type_cold(eng, ty, lanes);
+        // A shuffle's lanes are its operands'.
+        ty = wf_shuffle_type_cold(eng, ty, n - 2u);
+        *ex_io &= BUSTER_WF_TYEX_BASE;
     }
-    else if ((ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT && !wf_ty_is_float128(ty))
+    else if (sig->result == WF_BT_COMPLEX)
     {
-        made = wf_make_complex_type_cold(eng, ty);
+        const bool real = (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT;
+        if (real && !wf_ty_is_float128(ty))
+        {
+            ty = wf_make_complex_type_cold(eng, ty);
+        }
+        else if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
+        }
+        *ex_io = 0u;
     }
-    else if (wf_checks_on(eng))
+    else if (sig->result != WF_BT_SAME)
+    {
+        ty = wf_builtin_type_cold(eng, sig->result, ex_io);
+    }
+    return ty;
+}
+
+// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has type TY, and
+// the call's first one FIRST.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, uint32_t ty, uint32_t first)
+{
+    const uint8_t param = sig->params[k < 4u ? k : 3u];
+    if (wf_builtin_type_is_vector(param))
+    {
+        wf_builtin_check_vector_cold(eng, param, ty);
+    }
+    else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && wf_ty_is_vector(eng, ty))
+    {
+        wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+    }
+    else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && !wf_ty_is_complex(eng, ty))
+    {
+        (void)wf_cast_invalid_cold(eng, ty, wf_builtin_type_cold(eng, param, NULL));
+    }
+    else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first, ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
+    }
+    else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
     }
-    return made != 0u ? made : wf_ty_scalar(2u, false);
+}
+
+// Checks the constant arguments [p, end) of a builtin's call, whose first argument has type FIRST.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_builtin_check_constants_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t p, uint32_t end, uint32_t first)
+{
+    while (p < end && !eng->failed)
+    {
+        const uint32_t e = wf_find_comma(eng->tile->kind, p, end);
+        uint32_t next = p;
+        const int64_t v = wf_eval_const_expr_cold(eng, p, e, &next);
+        wf_expect(eng, next == e, next);
+        if (sig->result == WF_BT_SHUFFLE)
+        {
+            wf_shuffle_check_lane_cold(eng, v, first);
+        }
+        p = e + 1u;
+    }
 }
 
 // Binds what the declaration [p, end) of a statement expression's block declares, for its last statement's type.
@@ -17280,6 +17372,25 @@ static inline void wf_expr_promote_field(uint32_t field, uint32_t* ty_io, WfTyEx
         *ty_io = wf_ty_promote_bitfield(field);
         *ex_io = 0u;
     }
+}
+
+// The row of the builtin that the call at token P is one of, or NULL: also for one whose type or arguments the typer doesn't take from
+// its row.
+static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_t p)
+{
+    const uint8_t k = eng->tile->kind[p];
+    const uint32_t id = eng->tile->data[p];
+    const WfBuiltinSig* sig = NULL;
+    if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL)
+    {
+        sig = wf_keyword_builtin(k)->least != 0u ? wf_keyword_builtin(k) : NULL;
+    }
+    else if (k == WF_TOK_IDENT && BUSTER_UNLIKELY(eng->binds[id] == 0u))
+    {
+        const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, id);
+        sig = row != NULL && row->sig.result != WF_BT_NONE ? &row->sig : NULL;
+    }
+    return sig;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -17856,8 +17967,33 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             uint32_t post_start;
             const uint8_t prim = kinds[cur_s];
             const bool prim_call = cur_s + 1u < cur_e && kinds[cur_s + 1u] == WF_TOK_LPAREN;
-            const WfNamedBuiltinRow* named = NULL;
-            if (prim == WF_TOK_LPAREN && cur_s + 1u < cur_e && kinds[cur_s + 1u] == WF_TOK_LBRACE)
+            const WfBuiltinSig* const sig = prim_call ? wf_builtin_sig_at(eng, cur_s) : NULL;
+            if (BUSTER_UNLIKELY(sig != NULL))
+            {
+                // A builtin's arguments first, each checked for its parameter; the frame ends with the call's type.
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                const uint32_t args = wf_count_args_cold(kinds, cur_s + 2u, close - 1u);
+                wf_builtin_check_count_cold(eng, sig, args);
+                if (args != 0u && args >= sig->least && wf_type_frame_room_cold(eng, fsp + 1u))
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    fstk[fsp].bin_op = BUSTER_WF_TYPE_ARGS;
+                    fstk[fsp].scoped = false;
+                    fstk[fsp].sig = sig;
+                    fstk[fsp].arg = 0u;
+                    fstk[fsp].args = args;
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fstk[fsp].rhs_s = cur_e + 1u;
+                    fstk[fsp].rhs_e = close - 1u;
+                    fsp += 1u;
+                    continue;
+                }
+                post_start = close;
+                npc = 0u;
+                ty = sig->result < WF_BT_SAME ? wf_builtin_type_cold(eng, sig->result, &ex) : wf_ty_scalar(2u, false);
+            }
+            else if (prim == WF_TOK_LPAREN && cur_s + 1u < cur_e && kinds[cur_s + 1u] == WF_TOK_LBRACE)
             {
                 // `({ ... last; })` has its last statement's value, typed with the block's declarations bound.
                 const uint32_t close = wf_group_end(kinds, cur_s, cur_e);
@@ -18020,33 +18156,6 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     pfx.count = 0u;
                 }
             }
-            else if (BUSTER_UNLIKELY(prim == WF_TOK_IDENT && prim_call && eng->binds[datas[cur_s]] == 0u && (named = wf_named_builtin_find_cold(eng, datas[cur_s])) != NULL && named->sig.result != WF_BT_NONE))
-            {
-                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
-                const uint32_t args = wf_count_args_cold(kinds, cur_s + 2u, close - 1u);
-                wf_builtin_check_count_cold(eng, &named->sig, args);
-                if (named->sig.result >= WF_BT_SAME && args >= named->sig.least)
-                {
-                    // The first argument's type first.
-                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
-                    WfTypePfx made_pfx = value_pfx;
-                    if (named->sig.result != WF_BT_SAME)
-                    {
-                        made_pfx.ops[0] = BUSTER_WF_TYPE_BUILTIN;
-                        made_pfx.ops[1] = BUSTER_WF_TYPE_VALUE;
-                        made_pfx.cast_voidptr[0] = named->sig.result;
-                        made_pfx.ty[0] = args - 2u;
-                        made_pfx.count = 2u;
-                    }
-                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
-                    cur_s += 2u;
-                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &made_pfx);
-                    continue;
-                }
-                post_start = close;
-                npc = 0u;
-                ty = named->sig.result < WF_BT_SAME ? wf_builtin_type_cold(eng, named->sig.result, &ex) : ty;
-            }
             else if (kinds[cur_s] == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[cur_s];
@@ -18196,6 +18305,38 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 }
                 str_bytes = 0u;
                 break;
+            }
+            if (fstk[top].bin_op == BUSTER_WF_TYPE_ARGS)
+            {
+                WfTypeFrame* const call = &fstk[top];
+                wf_expr_decay_value(eng, &ty, &ex);
+                ty = wf_ty_strip_bitfield(ty);
+                if (call->arg == 0u)
+                {
+                    call->lhs_ty = ty;
+                    call->lhs_ex = ex;
+                }
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, ty, call->lhs_ty);
+                call->arg += 1u;
+                if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
+                {
+                    wf_builtin_check_constants_cold(eng, call->sig, call->rhs_s, call->rhs_e, call->lhs_ty);
+                    call->arg = call->args;
+                }
+                if (call->arg < call->args && !eng->failed)
+                {
+                    cur_s = call->rhs_s;
+                    cur_e = wf_find_comma(kinds, cur_s, call->rhs_e);
+                    call->rhs_s = cur_e + 1u;
+                    break;
+                }
+                ex = call->lhs_ex;
+                ty = wf_builtin_call_type_cold(eng, call->sig, call->lhs_ty, &ex, call->args);
+                fsp = top;
+                str_bytes = 0u;
+                npc = 0u;
+                field = 0u;
+                continue;
             }
             if (fstk[top].bin_op != 0u)
             {
@@ -18515,11 +18656,6 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     str_bytes = 0u;
                     npc = 0u;
                     wf_expr_decay_value(eng, &ty, &ex);
-                }
-                else if (op == BUSTER_WF_TYPE_BUILTIN)
-                {
-                    ty = wf_builtin_made_type_cold(eng, fstk[top].pfx.cast_voidptr[pi], wf_ty_strip_bitfield(ty), fstk[top].pfx.ty[pi]);
-                    ex = (WfTyEx)(ex & BUSTER_WF_TYEX_BASE); // a shuffle's lanes are its operands'
                 }
                 else if (op == BUSTER_WF_TYPE_NOT)
                 {

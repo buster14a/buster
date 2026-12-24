@@ -1137,9 +1137,7 @@ static WfB1Val wf_b1_vec_shufflevector(WfB1FnCtx* fc, WfB1Val a, WfB1Val b, cons
 {
     WfB1Val res = wf_b1_v_none();
     const uint32_t wty = wf_ty_strip_bitfield(a.wf_ty);
-    const uint32_t other = wf_ty_strip_bitfield(b.wf_ty);
-    if (!wf_ty_is_vector(fc->eng, wty) || !wf_ty_is_vector(fc->eng, other) || wf_vec_elem_ty(fc->eng, wty) != wf_vec_elem_ty(fc->eng, other) ||
-        wf_type_byte_size(fc->eng, wty) != wf_type_byte_size(fc->eng, other))
+    if (!wf_shuffle_takes(fc->eng, wty, wf_ty_strip_bitfield(b.wf_ty)))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle of no two vectors of one type");
     }

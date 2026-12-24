@@ -7447,8 +7447,7 @@ static WfVal wf_emit_shufflevector_cold(WfEngine* eng, const uint32_t* as, const
     const int32_t bslot = wf_vec_eval_arg_slot_cold(eng, as[1], ae[1], outer_live, &tys[1]);
     const uint32_t lanes = wf_count_args_cold(kinds, lane_s, rparen);
     WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
-    if (!wf_ty_is_vector(eng, tys[0]) || !wf_ty_is_vector(eng, tys[1]) || wf_vec_elem_ty(eng, tys[0]) != wf_vec_elem_ty(eng, tys[1]) ||
-        wf_type_byte_size(eng, tys[0]) != wf_type_byte_size(eng, tys[1]))
+    if (!wf_shuffle_takes(eng, tys[0], tys[1]))
     {
         wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
     }
@@ -7467,10 +7466,7 @@ static WfVal wf_emit_shufflevector_cold(WfEngine* eng, const uint32_t* as, const
             uint32_t next = p;
             const int64_t from = wf_eval_const_expr_cold(eng, p, end, &next);
             wf_expect(eng, next == end, next);
-            if (from < -1 || from >= (int64_t)(2u * each))
-            {
-                wf_fail_cold(eng, "a lane of __builtin_shufflevector is beyond both vectors");
-            }
+            wf_shuffle_check_lane_cold(eng, from, tys[0]);
             const bool second = from >= (int64_t)each;
             const int32_t at = (second ? bslot : aslot) + (int32_t)((uint32_t)(from - (second ? (int64_t)each : 0)) * esz);
             const int32_t to = rslot + (int32_t)(k * esz);
@@ -7499,10 +7495,7 @@ static int32_t wf_eval_builtin_vec_arg_cold(WfEngine* eng, uint8_t type, uint32_
 {
     uint32_t ty = 0u;
     const int32_t slot = wf_vec_eval_arg_slot_cold(eng, as, ae, outer_live, &ty);
-    if (!wf_ty_is_vector(eng, ty) || wf_type_byte_size(eng, ty) != wf_type_byte_size(eng, wf_builtin_type_cold(eng, type, NULL)))
-    {
-        wf_fail_cold(eng, "a builtin's argument is no vector of its parameter's size");
-    }
+    wf_builtin_check_vector_cold(eng, type, ty);
     return slot;
 }
 
@@ -7633,7 +7626,9 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_TRAP: BUSTER_WF_CODE(0x0Fu, 0x0Bu); break;
         case WF_BUILTIN_PREFETCH:
         {
-            for (uint32_t k = 0u; k < nargs; k += 1u)
+            // -O0 makes no prefetch. The first argument is converted to its parameter's type, which reads a volatile pointer.
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
+            for (uint32_t k = 1u; k < nargs; k += 1u)
             {
                 (void)wf_lower_expr_slice_ex(eng, as[k], ae[k], dst_reg, outer_live);
             }

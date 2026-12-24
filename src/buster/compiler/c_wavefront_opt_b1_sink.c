@@ -539,8 +539,8 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return wf_ty_strip_bitfield(ty);
 }
 
-// The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. One
-// that is a function's leaves *P_IO, and OUT is the function to call. The ones that name an instruction ask for it, whatever the target has.
+// The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. The
+// ones that name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* row, uint32_t* p_io, WfB1Val* out)
 {
@@ -550,7 +550,6 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     const uint32_t limit = sink->body_limit;
     const WfNamedBuiltin which = (WfNamedBuiltin)(row - wf_named_builtins);
     const uint8_t* const params = row->sig.params;
-    const bool function = which == WF_BUILTIN_MEMCPY || which == WF_BUILTIN_MEMMOVE || which == WF_BUILTIN_MEMSET;
     WfB1Val args[4] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
     int32_t picks[64];
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
@@ -559,7 +558,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
     uint32_t p = *p_io;
-    bool more = !function;
+    bool more = true;
     WfB1LiveFrame* const saved_head = sink->live_head;
     WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
     sink->live_head = &lf_args;
@@ -601,13 +600,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
     sink->live_depth -= 1u;
     sink->live_head = saved_head;
-    if (!function)
-    {
-        const uint32_t end = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-        fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != end;
-        *p_io = end;
-        wf_builtin_check_count_cold(eng, &row->sig, n);
-    }
+    const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+    *p_io = behind;
+    wf_builtin_check_count_cold(eng, &row->sig, n);
 
     // The words among the arguments, as their parameters' types. wf_b1_vec_builtin converts one that goes with vectors.
     uint32_t words[4] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
@@ -617,7 +613,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         const uint32_t arg_ty = wf_ty_strip_bitfield(args[k].wf_ty);
         if (wf_builtin_type_is_vector(params[k]))
         {
-            if (!wf_ty_is_vector(eng, arg_ty) || wf_type_byte_size(eng, arg_ty) != wf_type_byte_size(eng, wf_builtin_type_cold(eng, params[k], NULL)))
+            if (!wf_builtin_is_vector_cold(eng, params[k], arg_ty))
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin's argument that is no vector of its size");
             }
@@ -633,12 +629,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     uint32_t what = 0u; // for wf_b1_vec_builtin
     uint32_t insn = 0u;
     *out = wf_b1_make_imm_i(0, wf_ty_void());
-    if (function)
-    {
-        const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, row->name, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_PTR);
-        *out = wf_b1_v_make_fn_sym(sym, 0u, rty, 0u);
-    }
-    else if (wf_b1_ok(fc) && !eng->failed)
+    if (wf_b1_ok(fc) && !eng->failed)
     {
         // A switch over every builtin of the table, so that a new one needs a decision here, too (#6341).
         switch (which)
@@ -664,7 +655,17 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_CONSTANT_P: *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false)); break;
             case WF_BUILTIN_MEMCPY:
             case WF_BUILTIN_MEMMOVE:
-            case WF_BUILTIN_MEMSET: break;
+            case WF_BUILTIN_MEMSET:
+            {
+                // The library's function, with the arguments as its parameters' types.
+                for (uint32_t k = 0u; k < 3u; k += 1u)
+                {
+                    args[k] = wf_b1_make_rval(words[k], wf_builtin_type_cold(eng, params[k], NULL), 0u);
+                }
+                const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, row->name, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_PTR);
+                *out = wf_b1_emit_call(fc, wf_b1_v_make_fn_sym(sym, 0u, rty, 0u), args, 3u);
+            }
+            break;
             case WF_BUILTIN_ALLOCA:
             {
                 const uint32_t none = BUSTER_WF_IR_VAL_NONE;
