@@ -466,6 +466,7 @@ static const SemaRow sema_expr_rows[] = {
     BUSTER_SEMA_FORM("vp"),
     BUSTER_SEMA_FORM("*vp"),
     BUSTER_SEMA_FORM("&*vp"),
+    BUSTER_SEMA_FORM("&vp[1]"),
     BUSTER_SEMA_FORM("vp + 1"),
     BUSTER_SEMA_FORM("pl"),
     BUSTER_SEMA_FORM("*pl"),

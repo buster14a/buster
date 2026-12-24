@@ -110,9 +110,10 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
 
 - **Rounding** is to nearest, ties to even, once for each operation and to that operation's format. Nothing is kept more
   precisely in between, and subnormal values stay as they are.
-- **NaNs** are as clang and gcc fold them. An invalid operation gives the positive quiet NaN without a payload, where
-  today it is x86's negative one ([#6266](https://github.com/buster14a/buster/issues/6266)). A NaN operand is passed on
-  and made quiet, the first one if both are NaNs.
+- **NaNs** are as clang and gcc fold them. An invalid operation gives the positive quiet NaN without a payload, not x86's
+  negative one ([#6266](https://github.com/buster14a/buster/issues/6266), which `nan_fold.c` tests). A NaN operand is
+  passed on and made quiet, the first one if both are NaNs. In one case only clang is followed: gcc gives an invalid
+  product or quotient of operands with different signs, such as `-0.0 / 0.0`, a negative NaN.
 - **Nothing outside counts:** not the caller's floating-point environment, and not the locale.
 - **`wf_real_store`** writes the target's bytes, the lowest first: 4, 8, 10 with six zeros behind them, or 16.
 
@@ -120,8 +121,8 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
 folded at all under `FENV_ACCESS` (F.8.4) is the lowering's question.
 
 An x86-64 Linux host has all four formats, so there a function can use the type's own operation where that keeps these
-rules. The values there stay what they are, but for two faults: the NaN's sign, and `float` literals that are rounded
-twice ([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
+rules. The values there stay what they are, but for one fault: `float` literals that are rounded twice
+([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
 integer code. Whoever needs these functions first builds them, with their tests:
 
 - decimal and hexadecimal ties, signed zeros, infinities and NaNs, and both sides of the least normal and of the least
@@ -442,7 +443,7 @@ The other properties:
   `sizeof(++s.x)` are fine, though both keep the width for promotion.
 - **Round trips.** `*&e` has e's type, qualifiers and category. `&*p` has the type of p's *value*, so an own `const` or
   `_Atomic` is gone. `*fp` is the function, and `&*fp` is `fp`'s value. Tests cover each level up to one past each
-  limit, `void *` (whose `*` gives `char` today, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
+  limit, `void *` (whose `*` still gives a `char` in the code generator, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
   records, enums, `_Bool`, `__int128`, `long double` and atomics.
 
 ### Limits

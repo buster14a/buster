@@ -12,6 +12,8 @@ int cr_ulong(unsigned long);
 int cr_uchar(unsigned char);
 int cr_converted(int);
 int cr_converted_long(unsigned long);
+int cr_empty(int);
+int cr_empty_unsigned(unsigned long);
 int cr_schar(signed char);
 int cr_large(int);
 int cr_nested(int, int);
@@ -62,6 +64,14 @@ int main(void)
     for (unsigned i = 0; i < sizeof wlv / sizeof wlv[0]; i += 1)
     {
         printf("converted long %lu %d\n", wlv[i], cr_converted_long(wlv[i]));
+    }
+    const int ev[] = { 0, 1, 2, 4, 5, 9, 10, 15, 20, 21, 22, 30, 31 };
+    static const unsigned long elv[] = { 0UL, 1UL, 5UL, 6UL, 0x7fffffffffffffffUL, 0x8000000000000000UL, 0x8000000000000001UL,
+                                         0x8000000000000002UL, 0xffffffffffffffffUL };
+    probes_int("empty", cr_empty, ev, sizeof ev / sizeof ev[0]);
+    for (unsigned i = 0; i < sizeof elv / sizeof elv[0]; i += 1)
+    {
+        printf("empty unsigned %lu %d\n", elv[i], cr_empty_unsigned(elv[i]));
     }
     const int chv[] = { 249, 250, 253, 254, 255 };
     for (unsigned i = 0; i < sizeof chv / sizeof chv[0]; i += 1)
