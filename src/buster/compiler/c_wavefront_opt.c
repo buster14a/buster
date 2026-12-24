@@ -4896,11 +4896,15 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 }
             }
 
-            // Pass 3: Fixpoint worklist over referenced deferred static/inline functions (reverse walk for unity units).
+            // Pass 3: Fixpoint worklist over referenced deferred static/inline functions (reverse walk for unity units). Those that only
+            // -O0's code refers to are checked once a walk finds nothing to compile. Until then the optimizer's code may still refer to them:
+            // a function is read for its callers before its own code, which may be -O0's for the check, is there.
             bool progress = true;
+            bool rest = false;
             eng->emitting_deferred = true;
-            while (progress && !eng->failed)
+            while ((progress || !rest) && !eng->failed)
             {
+                rest = !progress;
                 progress = false;
                 for (uint32_t it = 0u; it < s->fn_count && !eng->failed; it += 1u)
                 {
@@ -4922,7 +4926,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                         wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
                     }
 #if BUSTER_WF_OPT_CODEGEN
-                    else if (sid == 0u && wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data))
+                    else if (rest && sid == 0u && wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data))
                     {
                         progress = true;
                     }
