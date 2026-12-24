@@ -70,6 +70,9 @@ They are constants, because the engine is built for one target, so no path gets 
 | `WCHAR_T` | the type of `L'x'` | `int` | `unsigned int` | `unsigned short` |
 | `LONG_DOUBLE` | the format of `long double` | `WF_REAL_F80` | `WF_REAL_F128` | `WF_REAL_F64` |
 
+**A format is not a type.** On Windows x64 `double` and `long double` have one format. They stay two types all the same,
+and `long double` has the higher rank. So no rule asks for a format to match or to rank types.
+
 **The host decides how a floating value is held.** clang has no `__float128` when it builds for Arm, macOS or MSVC's
 ABI, and `long double` has other formats there. So only `c_wavefront_number.c` is to use these two types. Constants are
 `WfReal`s from C1 on, and the lexer's literals follow with the first other host:
@@ -103,9 +106,27 @@ WfRealOrder wf_real_compare(WfRealFormat format, WfReal a, WfReal b);  // less, 
 void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an object has it, x87's padding 0
 ```
 
-On an x86-64 Linux host each function is the type's own operation. So no value changes there, but for the `float`
-literals that are rounded twice today ([#6263](https://github.com/buster14a/buster/issues/6263)). Other hosts have to
-get the same bits, from integer code where they don't have the format. Whoever needs these functions first builds them.
+**Each function gives one result for one input, on every host:**
+
+- **Rounding** is to nearest, ties to even, once for each operation and to that operation's format. Nothing is kept more
+  precisely in between, and subnormal values stay as they are.
+- **NaNs** are as clang and gcc fold them. An invalid operation gives the positive quiet NaN without a payload, where
+  today it is x86's negative one ([#6266](https://github.com/buster14a/buster/issues/6266)). A NaN operand is passed on
+  and made quiet, the first one if both are NaNs.
+- **Nothing outside counts:** not the caller's floating-point environment, and not the locale.
+- **`wf_real_store`** writes the target's bytes, the lowest first: 4, 8, 10 with six zeros behind them, or 16.
+
+**They are for translation time alone,** where the default modes are in effect (F.8.2). Whether evaluated code may be
+folded at all under `FENV_ACCESS` (F.8.4) is the lowering's question.
+
+An x86-64 Linux host has all four formats, so there a function can use the type's own operation where that keeps these
+rules. The values there stay what they are, but for two faults: the NaN's sign, and `float` literals that are rounded
+twice ([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
+integer code. Whoever needs these functions first builds them, with their tests:
+
+- decimal and hexadecimal ties, signed zeros, infinities and NaNs, and both sides of the least normal and of the least
+  subnormal value, in each format;
+- the integer code against the type's own operation, bit for bit, where a host has both.
 
 ## Contract 1: types
 
@@ -161,9 +182,9 @@ A type is **in place** when all of these hold:
 
 The code then has the 12 bits that it has today: four for `const`, four for `volatile`, three for `restrict`, and one
 for types that share a word. That bit is set for `long long`, which has `long`'s word, and for `signed char`, which has
-plain `char`'s. Which types share one is the target's choice: with a `long` of 4 bytes the bit is set for `long`, which
-has `int`'s word, and with an unsigned plain `char` for `unsigned char`. **Any other type has a row.** Every container
-uses this one test, so each type has one spelling.
+plain `char`'s. Which types share one is the target's choice. On Windows x64 the bit is set for `long`, which has
+`int`'s word, and for `long double`, which has `double`'s. Where plain `char` is unsigned, it is set for
+`unsigned char`. **Any other type has a row.** Every container uses this one test, so each type has one spelling.
 
 **Rows are for**
 
@@ -296,7 +317,7 @@ The typer, the evaluator, the lowering and buster-wf-opt call these. For a type 
 | Value | 6.3.2.1p2-4 | drops `_Atomic` too; [#6159](https://github.com/buster14a/buster/issues/6159) keeps it |
 | Parameter | 6.7.6.3p7, p8, p15 | an array or function becomes a pointer; own qualifiers go, `_Atomic` stays |
 | Promote | 6.3.1.1p2 | a bit-field narrower than `int` becomes `int`, also an unsigned one |
-| Arithmetic | 6.3.1.8 | the larger real type, complex if either is ([#6165](https://github.com/buster14a/buster/issues/6165)). For integers by rank *and* size: `unsigned int` with `long` is `long`, but `unsigned long` where both have 4 bytes |
+| Arithmetic | 6.3.1.8 | the larger real type, complex if either is ([#6165](https://github.com/buster14a/buster/issues/6165)). By rank, never by format. Integers by rank and size: `unsigned int` with `long` is `long`, but `unsigned long` where both have 4 bytes |
 | `?:` | 6.5.15p3-6 | null pointer constants; `void *`; qualifiers of both targets; the composite of compatible targets |
 | Same, compatible, composite | 6.2.7, 6.7.2.2p4, 6.7.3p10, 6.7.6 | see below |
 | Step | 6.5.6 | GNU C: 1 for `void` and functions, 0 for an empty struct ([#6177](https://github.com/buster14a/buster/issues/6177)); none for an incomplete type |
@@ -754,12 +775,12 @@ column adds holds.
 
 | Slice | Does | Deletes | Closes | And |
 | --- | --- | --- | --- | --- |
-| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule | the `_Generic` half of #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass |
+| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule | the `_Generic` half of #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | #5976, the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
 | **T5** | Types past the word, 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | the clamp in `wf_ty_ptr` | the rest of #6077; #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
-| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*`, the arithmetic of `#if` | #6216, #6226 | operator × type × type agrees with clang, and so does the record's table of forms, as a unit test with its inputs in `tests/` |
+| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*`, the arithmetic of `#if` | #6216, #6226, #6266 | operator × type × type agrees with clang, and so does the record's table of forms, as a unit test with its inputs in `tests/` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6112, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; #6152; #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6024; #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
