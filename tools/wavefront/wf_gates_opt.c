@@ -2582,9 +2582,9 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         char cmd[PATH_MAX * 6];
         step = "T1 metagen";
         snprintf(cmd, sizeof(cmd),
-                 "mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
+                 "rm -rf '%s/mg_opt' && mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
                  "cp '%s' '%s/mg_opt/build/metagen' && (cd '%s/mg_opt/build' && ./metagen > /dev/null 2>&1) && diff -rq '%s/mg_c0/src' '%s/mg_opt/src'",
-                 cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
+                 cfg->tmp_dir, cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
         char* sh[] = { "bash", "-c", cmd, NULL };
         ok = wf_run_proc(sh, cfg->tmp_dir, "/dev/null", log, log, env, 1u, 60u) == 0;
     }
