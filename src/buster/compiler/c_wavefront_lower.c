@@ -13024,16 +13024,12 @@ static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t
     return result;
 }
 
-// The argument [as, ae) of a builtin into REG, for its parameter's TYPE, a WfBuiltinType that is a scalar's.
+// The argument [as, ae) of a builtin into REG, as its parameter's TYPE, a WfBuiltinType that is a scalar's (#5996).
 BUSTER_WF_PRESERVE_COLD
 static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live)
 {
-    WfVal v = wf_lower_expr_slice_ex(eng, as, ae, reg, outer_live);
-    if (type == WF_BT_DOUBLE && !wf_ty_is_f64(wf_val_type(v)))
-    {
-        v = wf_emit_cast_cold(eng, v, wf_ty_float(true), reg);
-    }
-    wf_emit_load_lval(eng, v, reg);
+    const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, reg, outer_live);
+    wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, wf_builtin_type_cold(eng, type, NULL), reg), reg);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -13175,7 +13171,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                     if (kw == WF_TOK_KW_BUILTIN_EXPECT)
                                     {
                                         const uint32_t long_ty = wf_ty_scalar(3u, false);
-                                        result = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
+                                        result = wf_emit_cast_cold(eng, wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live), long_ty, dst_reg);
                                         if (BUSTER_UNLIKELY(comma < end_p && wf_arg_needs_eval_cold(eng, comma + 1u, end_p)))
                                         {
                                             // The second argument is evaluated in dst_reg and may call, so the first one's value waits

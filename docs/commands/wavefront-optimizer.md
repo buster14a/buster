@@ -471,8 +471,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
   clang's linker with `-no-pie` and `-pie`.
-- One of the value fixtures is for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what it tests wrong:
-  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
+- The value fixture `x86_builtins.c` (#5994) runs its operations with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
 - A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a

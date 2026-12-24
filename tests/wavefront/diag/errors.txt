@@ -159,6 +159,9 @@ complex_of_pointers|__builtin_complex takes two real floating arguments of the s
 complex_of_one|too few arguments to function call||_Complex double f(void) { return __builtin_complex(1.0); }
 complex_remainder|invalid operands to a binary operator with a complex operand||_Complex double f(_Complex double z) { return z % z; }
 signbit_without_parentheses|floating point classification requires an argument||int f(void) { __builtin_signbit; return 0; }
+popcount_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return __builtin_popcount(s); }
+clz_of_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return __builtin_clz(v); }
+bswap_of_void|a void expression cannot be used as a value||void g(void); unsigned f(void) { return __builtin_bswap32(g()); }
 popcount_of_two|too many arguments to function call||int f(int a) { return __builtin_popcount(a, a); }
 popcount_of_none|too few arguments to function call||int f(int a) { return a + __builtin_popcount(); }
 ctz_of_two|too many arguments to function call||int f(int a) { return __builtin_ctz(a, a); }

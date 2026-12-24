@@ -1730,9 +1730,17 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         {
             if (k == WF_TOK_KW_BUILTIN_EXPECT)
             {
-                // The expected value is an argument like any other: a volatile object in it is read.
+                // Both arguments are converted to long. The expected value is one like any other: a volatile object in it is read.
                 const uint32_t long_ty = wf_ty_scalar(3u, false);
                 out = args[0];
+                if (wf_b1_v_kind(out) == WF_B1_V_SSA_I1)
+                {
+                    out.wf_ty = long_ty; // a comparison, which a branch tests without making a value of it
+                }
+                else
+                {
+                    out = wf_b1_make_rval(wf_b1_materialize_as(fc, out, long_ty), long_ty, 0u);
+                }
                 (void)wf_b1_materialize_as(fc, args[1], long_ty);
             }
             else if (k == WF_TOK_KW_BUILTIN_VA_START || k == WF_TOK_KW_BUILTIN_VA_END || k == WF_TOK_KW_BUILTIN_VA_COPY)

@@ -93,11 +93,13 @@ keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type
 where it is called, and one count of arguments.
 
 - **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
+- **Arguments are converted** to the row's parameter types as if by assignment. `__builtin_expect` takes and gives a `long`. In
+  B1 a comparison in it stays one, for the branch that tests it.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
   ([#6123](https://github.com/buster14a/buster/issues/6123)).
-- **Refused:** too many or too few arguments, a vector of another size, two different vectors in a
+- **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
 
 ## GNU `__auto_type` (#5576)

@@ -380,7 +380,7 @@ enum WfB1ValKind
     WF_B1_V_BF_SYM = 8,   // bitfield at global symbol (`u` lo32 = sym_id, hi32 = disp; off/w in `wf_ty`)
     WF_B1_V_BF_VAR = 9,   // bitfield at stack-homed local var (`u` lo32 = var_id, hi32 = disp; off/w in `wf_ty`)
     WF_B1_V_FN_SYM = 10,  // function symbol (`u` lo32 = mod sym_id, hi32 = ident_id for WfFnSig lookup)
-    WF_B1_V_SSA_I1 = 11,  // lazy i1 boolean comparison result (materializes zext i32 only when used as int rvalue!)
+    WF_B1_V_SSA_I1 = 11,  // lazy i1 boolean comparison result (materializes zext to its int, or long, only when used as a value)
     WF_B1_V_IMM_F80 = 12, // f64_pool index in `u` for an exact long double immediate
 };
 
@@ -450,6 +450,12 @@ static inline WfB1Val wf_b1_v_with_disp(WfB1Val v, int32_t disp)
 static inline WfB1Val wf_b1_make_cmp_i1(uint32_t i1_id)
 {
     return wf_b1_v_make_addr(WF_B1_V_SSA_I1, i1_id, 0, wf_ty_scalar(2u, false), 0u, 0u);
+}
+
+// The IR type of the comparison V as a value: i32, or i64 for one that is __builtin_expect's, a long.
+static inline uint8_t wf_b1_i1_value_ty(WfB1Val v)
+{
+    return (uint8_t)(WF_IR_TY_I8 + (v.wf_ty & 3u));
 }
 
 typedef struct WfB1LocUndo WfB1LocUndo;
@@ -3390,7 +3396,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
     }
     else if (vk == WF_B1_V_SSA_I1)
     {
-        out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_v_id(v));
+        out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, wf_b1_i1_value_ty(v), wf_b1_v_id(v));
     }
     return out;
 }
@@ -3504,7 +3510,7 @@ static uint32_t wf_b1_materialize_rval_other(WfB1FnCtx* fc, WfB1Val v)
                 {
                     out = dc;
                     ssa->draft_count = dc + 1u;
-                    ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_ZEXT, WF_IR_TY_I32, 0u, vid,
+                    ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_ZEXT, wf_b1_i1_value_ty(v), 0u, vid,
                                                        BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
                     ssa->draft_aux[dc] = (WfOptInstAux){ 0u, 0u, 0u };
                 }
