@@ -171,11 +171,53 @@ struct BpWidths
         out[n++] = BP_TYPE(t.m++ + 0);                                                                                         \
         out[n++] = BP_TYPE(_Generic(0, default: t.m) + 0);                                                                     \
         __typeof__(-t.m) v = -1;                                                                                               \
-        __auto_type a = c ? t.m : t.m;                                                                                         \
-        a = -1;                                                                                                                \
-        out[n++] = (v < 0) * 2 + (a < 0);                                                                                      \
+        out[n++] = v < 0;                                                                                                      \
         out[n++] = (long)v;                                                                                                    \
     } while (0)
+
+// buster-wf-opt doesn't lower `__auto_type`, so these are in a function of their own, which takes -O0's code.
+#define BP_AUTO(m)                                                                                                             \
+    do                                                                                                                         \
+    {                                                                                                                          \
+        __auto_type a = c ? t.m : t.m;                                                                                         \
+        __auto_type b = +t.m;                                                                                                  \
+        __auto_type d = (0, t.m);                                                                                              \
+        a = -1;                                                                                                                \
+        out[n++] = BP_TYPE(a);                                                                                                 \
+        out[n++] = BP_TYPE(b);                                                                                                 \
+        out[n++] = BP_TYPE(d);                                                                                                 \
+        out[n++] = a < 0;                                                                                                      \
+    } while (0)
+
+#define BP_EVERY_FIELD(M)                                                                                                      \
+    M(u5);                                                                                                                     \
+    M(s5);                                                                                                                     \
+    M(u31);                                                                                                                    \
+    M(s31);                                                                                                                    \
+    M(u32);                                                                                                                    \
+    M(s32);                                                                                                                    \
+    M(ul20);                                                                                                                   \
+    M(sl20);                                                                                                                   \
+    M(ul32);                                                                                                                   \
+    M(sl32);                                                                                                                   \
+    M(ul33);                                                                                                                   \
+    M(sl33);                                                                                                                   \
+    M(ull63);                                                                                                                  \
+    M(sll63);                                                                                                                  \
+    M(ul64);                                                                                                                   \
+    M(sl64);                                                                                                                   \
+    M(uc3);                                                                                                                    \
+    M(ss9);                                                                                                                    \
+    M(b1)
+
+int bp_auto_types(long* out)
+{
+    struct BpWidths t = { 0 };
+    int c = 1;
+    int n = 0;
+    BP_EVERY_FIELD(BP_AUTO);
+    return n;
+}
 
 int bp_types(long* out)
 {
@@ -183,25 +225,7 @@ int bp_types(long* out)
     struct BpWidths* p = &t;
     int c = 1;
     int n = 0;
-    BP_FIELD(u5);
-    BP_FIELD(s5);
-    BP_FIELD(u31);
-    BP_FIELD(s31);
-    BP_FIELD(u32);
-    BP_FIELD(s32);
-    BP_FIELD(ul20);
-    BP_FIELD(sl20);
-    BP_FIELD(ul32);
-    BP_FIELD(sl32);
-    BP_FIELD(ul33);
-    BP_FIELD(sl33);
-    BP_FIELD(ull63);
-    BP_FIELD(sll63);
-    BP_FIELD(ul64);
-    BP_FIELD(sl64);
-    BP_FIELD(uc3);
-    BP_FIELD(ss9);
-    BP_FIELD(b1);
+    BP_EVERY_FIELD(BP_FIELD);
 
     out[n++] = BP_TYPE(+p->ul20);
     out[n++] = BP_TYPE(p->in[1].u7 + 0);
