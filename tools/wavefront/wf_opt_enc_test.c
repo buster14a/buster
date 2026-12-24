@@ -914,26 +914,38 @@ static bool enc_no_longer_than_evex(const EncTools* tools, const EncStream* s, c
     return ok;
 }
 
-// The bytes of IN, which TEXT holds, at the front of OUT. The fields that relocations fill in are blank.
-static void enc_insn_bytes(const WfObj* o, const WfObjInsn* in, const uint8_t* text, uint8_t out[BUSTER_WF_ENC_INSN_BYTES])
+// Whether a relocation fills in a 32-bit displacement, as every one of an instruction with a mask register does.
+static bool enc_is_disp32(const char* type)
+{
+    return strcmp(type, "R_X86_64_PC32") == 0 || strcmp(type, "R_X86_64_TPOFF32") == 0;
+}
+
+// Puts the bytes of IN, which TEXT holds, at the front of OUT, with the displacements that relocations fill in blank. Returns
+// false for a longer instruction, another kind of relocation, or one whose field isn't all in the instruction.
+static bool enc_insn_bytes(const WfObj* o, const WfObjInsn* in, const uint8_t* text, uint8_t out[BUSTER_WF_ENC_INSN_BYTES])
 {
     const WfObjRel* const rels = (const WfObjRel*)o->rels.data + in->rel_first;
+    bool ok = in->size <= BUSTER_WF_ENC_INSN_BYTES;
     memset(out, 0, BUSTER_WF_ENC_INSN_BYTES);
-    memcpy(out, text + in->addr, in->size < BUSTER_WF_ENC_INSN_BYTES ? in->size : BUSTER_WF_ENC_INSN_BYTES);
-    for (uint32_t r = 0u; r < in->rel_count; r += 1u)
+    memcpy(out, text + in->addr, ok ? in->size : 0u);
+    for (uint32_t r = 0u; r < in->rel_count && ok; r += 1u)
     {
         const uint64_t at = rels[r].offset - in->addr;
-        memset(out + at, 0, at + 4u <= BUSTER_WF_ENC_INSN_BYTES ? 4u : 0u);
+        ok = enc_is_disp32(rels[r].type) && at < in->size && in->size - at >= 4u;
+        if (ok)
+        {
+            memset(out + at, 0, 4u);
+        }
     }
+    return ok;
 }
 
 static bool enc_same_bytes(const WfObj* ours, const WfObjInsn* a, const uint8_t* text, const WfObj* llvm, const WfObjInsn* b)
 {
     uint8_t mine[BUSTER_WF_ENC_INSN_BYTES];
     uint8_t theirs[BUSTER_WF_ENC_INSN_BYTES];
-    enc_insn_bytes(ours, a, text, mine);
-    enc_insn_bytes(llvm, b, llvm->file + llvm->sections[llvm->text_section].sh_offset, theirs);
-    return a->size == b->size && memcmp(mine, theirs, sizeof(mine)) == 0;
+    const bool read = enc_insn_bytes(ours, a, text, mine) && enc_insn_bytes(llvm, b, llvm->file + llvm->sections[llvm->text_section].sh_offset, theirs);
+    return read && a->size == b->size && memcmp(mine, theirs, sizeof(mine)) == 0;
 }
 
 // The bits of a VEX or EVEX prefix that add to a register's number, as byte * 8 + bit. Returns how many.
@@ -951,8 +963,9 @@ static uint32_t enc_extension_bits(const uint8_t* prefix, uint32_t bits[6])
     return count;
 }
 
-// Whether every instruction that names a mask register has LLVM's very bytes; each has one encoding. The judge reads LLVM's
-// listing, which shows register 17 as %k1 where a comparison's result goes, and Intel's processors refuse that instruction.
+// Whether every instruction that names a mask register has LLVM's very bytes. x86 may have several encodings of one, but the
+// encoder means to choose LLVM's. The judge reads LLVM's listing, which shows register 17 as %k1 where a comparison's result
+// goes, and Intel's processors refuse that instruction.
 // As a control, each instruction with one bent bit of its prefix must be refused, a different bit for each one after another.
 // TEXT is our machine code, which is as it was afterwards.
 static bool enc_masks_same(const WfObj* ours, uint8_t* text, const WfObj* llvm, const char* name, bool quiet)
