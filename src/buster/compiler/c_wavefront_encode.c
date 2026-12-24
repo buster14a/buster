@@ -1587,6 +1587,9 @@ static bool wf_data_reloc_index_ready_cold(WfEngine* eng)
     const uint32_t count = eng->data_reloc_count;
     const uint32_t from = eng->data_reloc_from;
     bool ready = eng->data_reloc_looks >= BUSTER_WF_DATA_RELOC_LOOKS && count > from && count - from > 16u;
+#if BUSTER_WF_ENABLE_TRACE
+    ready = ready && !(eng->census != NULL && eng->census->data_reloc_scan);
+#endif
     if (ready && eng->data_reloc_index == NULL)
     {
         void* const m = mmap(NULL, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1620,6 +1623,12 @@ static bool wf_data_reloc_index_ready_cold(WfEngine* eng)
             wf_data_reloc_index_drop(eng);
         }
     }
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL))
+    {
+        eng->census->data_reloc_indexed += ready ? 1u : 0u;
+    }
+#endif
     return ready;
 }
 

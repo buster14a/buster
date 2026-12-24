@@ -801,6 +801,118 @@ static bool wf_test_replaced_values(void)
     }
     return ok;
 }
+
+// The arrays of wf_test_reloc_index's unit KIND, all of 512 pointers: in .data, but for t in .tdata in the first two kinds.
+// Between two units without t in .tdata, nothing but the start of the second takes the first one's relocations back.
+static bool wf_test_reloc_index_text(char* dst, uint64_t cap, uint64_t* pos, uint32_t kind)
+{
+    // First every element by the first text, then every one by the second; %1$u is the element, from the last on in the second.
+    static const char* const arrays[4][3] = {
+        { "int* v[] = {", "_Thread_local int* t[] = {", "int* w[] = {" },
+        { "_Thread_local int* t[] = {", "int* v[] = {", "int* w[] = {" },
+        { "int* v[] = {", "int* t[] = {", "int* w[] = {" },
+        { "int* t[] = {", "int* v[] = {", "int* w[] = {" },
+    };
+    bool ok = wf_test_medium_emit(dst, cap, pos, "int x[512], y[512];\n");
+    for (uint32_t a = 0u; a < 3u; a += 1u)
+    {
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "%s\n", arrays[kind][a]);
+        for (uint32_t i = 0u; ok && i < 512u; i += 1u)
+        {
+            ok = wf_test_medium_emit(dst, cap, pos, "[%u] = &x[%u],\n", kind % 2u == 0u ? i : i * 5u % 512u, i);
+        }
+        for (uint32_t i = 512u; ok && i > 0u; i -= 1u)
+        {
+            // Every third loses its address, so that the last relocation takes that one's place.
+            ok = i % 3u == 0u ? wf_test_medium_emit(dst, cap, pos, "[%u] = 0,\n", i - 1u) :
+                                wf_test_medium_emit(dst, cap, pos, "[%u] = &y[%u],\n", i - 1u, (i + a + kind) % 512u);
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "};\n");
+    }
+    return ok;
+}
+
+// #6254: a unit's addresses are the ones that C gives them, whether data_reloc_index finds the ones to replace or a look at
+// each does, also when the units before it left entries in the index, and with .data's and .tdata's relocations in turn.
+static bool wf_test_reloc_index(void)
+{
+    static const uint8_t kinds[10] = { 0u, 0u, 1u, 1u, 0u, 1u, 0u, 2u, 3u, 3u };
+    static const bool scans[10] = { true, false, false, true, false, false, true, false, false, true };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 10u && ok; u += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        census.data_reloc_scan = scans[u];
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        uint64_t pos = 0u;
+        ok = wf_test_reloc_index_text((char*)eng.src_arena, BUSTER_WF_VFS_ARENA_BASE - 8192u, &pos, kinds[u]);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<reloc_index>", pos);
+        ok = ok && wf_compile_memory(&eng, false) && (census.data_reloc_indexed != 0u) == !scans[u];
+        // Element e of array a has &y[(e + 1 + a + kind) % 512], or 0 when e + 1 is a multiple of 3, which leaves 342.
+        uint32_t wrong = 0u;
+        for (uint32_t a = 0u; a < 3u && ok; a += 1u)
+        {
+            const uint32_t t = kinds[u] % 2u == 0u ? 1u : 0u; // the place of t
+            const bool tls = a == t && kinds[u] < 2u;
+            const WfObjReloc* const relocs = tls ? eng.init_other.relocs : eng.data_relocs;
+            const uint32_t count = tls ? eng.init_other.reloc_count : eng.data_reloc_count;
+            uint32_t base = UINT32_MAX;
+            const char name = a == t ? 't' : (a == 2u ? 'w' : 'v');
+            uint32_t y = 0u;
+            for (uint32_t s = 1u; s < eng.sym_count; s += 1u)
+            {
+                const uint32_t id = eng.syms[s].name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+                const bool named = (eng.syms[s].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u && id <= eng.ident_count && eng.ident_str_len[id] == 1u;
+                const char c = named ? (char)*wf_ident_ptr(&eng, id) : 0;
+                base = c == name ? eng.syms[s].value : base;
+                y = c == 'y' ? s : y;
+            }
+            uint8_t seen[512] = { 0 };
+            uint32_t found = 0u;
+            for (uint32_t r = 0u; r < count; r += 1u)
+            {
+                const uint32_t at = relocs[r].offset - base;
+                if (at < 4096u)
+                {
+                    const uint32_t e = at / 8u;
+                    const bool right = at % 8u == 0u && seen[e] == 0u && (e + 1u) % 3u != 0u && relocs[r].sym_idx == y &&
+                                       relocs[r].addend == (int32_t)(4u * ((e + 1u + a + kinds[u]) % 512u));
+                    seen[e] = 1u;
+                    found += 1u;
+                    wrong += right ? 0u : 1u;
+                }
+            }
+            wrong += found == 342u ? 0u : 1u;
+        }
+        ok = ok && wrong == 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: reloc index, unit %u: %u wrong, %llu searches by the index (%s)\n", u, wrong,
+                    (unsigned long long)census.data_reloc_indexed, eng.fail_reason != NULL ? eng.fail_reason : "compiled");
+        }
+        eng.census = NULL;
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_reloc_index: PASS (10 units, 6 of them by the index)\n");
+    }
+    return ok;
+}
 #endif
 
 // #6008: compiles count objects whose types differ in qualifiers alone, and one more of the first one's type before the
@@ -2065,7 +2177,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index())
                                             {
                                                 result = 1;
                                                 done = true;
