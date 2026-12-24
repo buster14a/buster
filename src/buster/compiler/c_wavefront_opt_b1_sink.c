@@ -1573,6 +1573,9 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t
     return result;
 }
 
+// Forward declare the live-value freezer.
+static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
 {
@@ -1847,6 +1850,12 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             else if (k >= WF_TOK_KW_ATOMIC_LOAD_N && k <= WF_TOK_KW_ATOMIC_FETCH_XOR)
             {
+                if (k == WF_TOK_KW_ATOMIC_CMPXCHG_N)
+                {
+                    // It ends the block (wf_b1_begin_failed).
+                    const uint32_t level = sink->expr_depth;
+                    wf_sink_freeze_all_live(sink, fc->ssa, level != 0u ? sink->vstk_sb[level - 1u] : 0u, level != 0u ? sink->vstk_vsp[level - 1u] : 0u);
+                }
                 out = wf_b1_emit_atomic_builtin(fc, k, args, nargs);
             }
             else
@@ -1864,10 +1873,9 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     return out;
 }
 
-// Forward declare initializer list lowerer, vector initializer list lowerer, and live-value freezer.
+// Forward declare initializer list lowerer and vector initializer list lowerer.
 static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit);
 static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_io, uint32_t limit);
-static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* d_osp_io, uint32_t* otop_io,

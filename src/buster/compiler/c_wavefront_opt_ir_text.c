@@ -510,6 +510,10 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             case WF_IR_OP_VEC_BIN:
             case WF_IR_OP_VEC_CMP:
             case WF_IR_OP_VEC_TER:
+            case WF_IR_OP_VEC_LOAD:
+            case WF_IR_OP_VEC_STORE:
+            case WF_IR_OP_VEC_GATHER:
+            case WF_IR_OP_VEC_SCATTER:
             {
                 const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64));
                 const uint32_t operands[3] = { inst->op0, inst->op1, inst->op2 };
@@ -991,7 +995,12 @@ struct WfIrLex
     char* err;
     size_t err_cap;
     bool failed;
+    uint32_t* names;     // the module's symbols by the hash of their names, each number plus 1, with 0 for a free place
+    uint32_t name_mask;  // how many places there are, a power of two, less 1
+    uint32_t* values;    // a function's rows by the numbers of their values in the text, all BUSTER_WF_IR_VAL_NONE between two functions
 };
+
+#define BUSTER_WF_IR_TEXT_ROWS 65536u // the most rows of a function, and one more than the highest number of a value
 
 static void wf_ir_lex_err(WfIrLex* lx, const char* msg)
 {
@@ -1288,6 +1297,26 @@ static bool wf_ir_parse_bb_edge(WfIrLex* lx, uint32_t* out_bb, uint32_t* out_ord
     return ok;
 }
 
+// The place of the name P of N bytes in LX's table: where its symbol is, or a free one. Only this makes symbols while a text is read, and the
+// table has more places than the module.
+static uint32_t* wf_ir_name_place(const WfIrLex* lx, const WfOptModule* mod, const char* p, uint32_t n)
+{
+    uint64_t hash = UINT64_C(0xCBF29CE484222325);
+    for (uint32_t k = 0u; k < n; k += 1u)
+    {
+        hash = (hash ^ (uint8_t)p[k]) * UINT64_C(0x100000001B3);
+    }
+    uint32_t at = (uint32_t)(hash ^ (hash >> 32)) & lx->name_mask; // the last letters are in the low bits alone
+    bool found = false;
+    while (lx->names[at] != 0u && !found)
+    {
+        const WfOptSymbol* const s = &mod->syms[lx->names[at] - 1u];
+        found = s->name_len == n && memcmp(mod->str_pool + s->name_off, p, n) == 0;
+        at = found ? at : (at + 1u) & lx->name_mask;
+    }
+    return &lx->names[at];
+}
+
 static uint32_t wf_ir_parse_sym_ref(WfIrLex* lx, WfOptModule* mod)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
@@ -1299,16 +1328,15 @@ static uint32_t wf_ir_parse_sym_ref(WfIrLex* lx, WfOptModule* mod)
         uint32_t n = 0u;
         if (wf_ir_read_word(lx, &p, &n))
         {
-            char tmp[128];
-            if (n < sizeof(tmp))
+            uint32_t* const place = n < 128u ? wf_ir_name_place(lx, mod, p, n) : NULL;
+            if (place != NULL && *place == 0u)
             {
-                memcpy(tmp, p, n);
-                tmp[n] = '\0';
-                sym_id = wf_opt_mod_find_sym(mod, tmp, n);
-                if (sym_id == BUSTER_WF_IR_SYM_NONE)
-                {
-                    sym_id = wf_opt_mod_add_sym(mod, tmp, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_VOID);
-                }
+                sym_id = wf_opt_mod_add_sym_unique(mod, p, n, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_VOID);
+                *place = sym_id != BUSTER_WF_IR_SYM_NONE ? sym_id + 1u : 0u;
+            }
+            else if (place != NULL)
+            {
+                sym_id = *place - 1u;
             }
         }
     }
@@ -1654,7 +1682,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
     bool ok = false;
     const size_t scratch_mark = pscratch->used;
     const uint32_t max_bb = 16384u;
-    const uint32_t max_inst = 65536u;
+    const uint32_t max_inst = BUSTER_WF_IR_TEXT_ROWS;
     const uint32_t max_extra = 32768u;
     WfOptFunc tmp;
     memset(&tmp, 0, sizeof(tmp));
@@ -1666,7 +1694,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
     tmp.param_count = fn->param_count;
     tmp.loop_count = fn->loop_count;
 
-    tmp.blocks = (WfOptBlock*)wf_opt_ir_arena_zalloc(pscratch, (size_t)max_bb * sizeof(WfOptBlock), 64u);
+    tmp.blocks = (WfOptBlock*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_bb * sizeof(WfOptBlock), 64u); // each is cleared at its label
     tmp.insts = (WfOptInst*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_inst * sizeof(WfOptInst), 64u);
     tmp.aux = (WfOptInstAux*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_inst * sizeof(WfOptInstAux), 64u);
     tmp.phi_args = (uint32_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra * sizeof(uint32_t), 64u);
@@ -1676,7 +1704,9 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
     tmp.const_pool = (WfOptConst128*)wf_opt_ir_arena_alloc(pscratch, (size_t)256u * sizeof(WfOptConst128), 64u);
     tmp.home_tys = (uint8_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra, 64u);
     tmp.home_writes = (WfOptHomeWrite*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_extra * sizeof(WfOptHomeWrite), 64u);
-    uint32_t* const val_map = (uint32_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_inst * sizeof(uint32_t), 64u);
+    uint32_t* const numbers = (uint32_t*)wf_opt_ir_arena_alloc(pscratch, (size_t)max_inst * sizeof(uint32_t), 64u); // what val_map has for each row
+    uint32_t* const val_map = lx->values;
+    uint32_t numbered = 0u;
     tmp.block_cap = max_bb;
     tmp.inst_cap = max_inst;
     tmp.phi_arg_cap = max_extra;
@@ -1689,16 +1719,12 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
 
     if (tmp.blocks == NULL || tmp.insts == NULL || tmp.aux == NULL || tmp.phi_args == NULL ||
         tmp.call_args == NULL || tmp.switch_cases == NULL || tmp.ind_targets == NULL ||
-        tmp.const_pool == NULL || tmp.home_tys == NULL || tmp.home_writes == NULL || val_map == NULL)
+        tmp.const_pool == NULL || tmp.home_tys == NULL || tmp.home_writes == NULL || numbers == NULL)
     {
         wf_ir_lex_err(lx, "parser scratch arena exhausted");
     }
     else
     {
-        for (uint32_t i = 0u; i < max_inst; i += 1u)
-        {
-            val_map[i] = BUSTER_WF_IR_VAL_NONE;
-        }
         bool saw_explicit_ord = false;
         bool body_ok = true;
         uint32_t cur_bb = BUSTER_WF_IR_BB_NONE;
@@ -1857,6 +1883,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     break;
                 }
                 val_map[parsed_id] = iid;
+                numbers[numbered] = parsed_id;
+                numbered += 1u;
                 const char* tw = NULL;
                 uint32_t tlen = 0u;
                 if (!wf_ir_read_word(lx, &tw, &tlen))
@@ -2417,6 +2445,10 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 case WF_IR_OP_VEC_BIN:
                 case WF_IR_OP_VEC_CMP:
                 case WF_IR_OP_VEC_TER:
+                case WF_IR_OP_VEC_LOAD:
+                case WF_IR_OP_VEC_STORE:
+                case WF_IR_OP_VEC_GATHER:
+                case WF_IR_OP_VEC_SCATTER:
                 {
                     const char* name = NULL;
                     uint32_t name_len = 0u;
@@ -2880,6 +2912,10 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             }
         }
     }
+    for (uint32_t i = 0u; i < numbered; i += 1u)
+    {
+        val_map[numbers[i]] = BUSTER_WF_IR_VAL_NONE;
+    }
     pscratch->used = scratch_mark;
     return ok;
 }
@@ -2892,9 +2928,17 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
         err_buf[0] = '\0';
     }
     WfOptIrArena pscratch;
-    if (wf_opt_mod_reset(mod) && wf_opt_ir_arena_init(&pscratch, UINT64_C(8) << 20))
+    uint32_t places = 64u;
+    while (places < 2u * mod->sym_cap)
+    {
+        places *= 2u;
+    }
+    if (wf_opt_mod_reset(mod) && wf_opt_ir_arena_init(&pscratch, (UINT64_C(8) << 20) + (places + BUSTER_WF_IR_TEXT_ROWS) * sizeof(uint32_t)))
     {
         WfIrLex lx;
+        lx.names = (uint32_t*)wf_opt_ir_arena_zalloc(&pscratch, places * sizeof(uint32_t), 64u);
+        lx.name_mask = places - 1u;
+        lx.values = (uint32_t*)wf_opt_ir_arena_alloc(&pscratch, BUSTER_WF_IR_TEXT_ROWS * sizeof(uint32_t), 64u);
         lx.s = src;
         lx.len = src_len;
         lx.pos = 0u;
@@ -2903,7 +2947,11 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
         lx.err_cap = err_cap;
         lx.failed = false;
 
-        ok = true;
+        ok = lx.names != NULL && lx.values != NULL;
+        if (ok)
+        {
+            memset(lx.values, 0xFF, BUSTER_WF_IR_TEXT_ROWS * sizeof(uint32_t));
+        }
         while (ok && !lx.failed)
         {
             wf_ir_skip_ws(&lx);

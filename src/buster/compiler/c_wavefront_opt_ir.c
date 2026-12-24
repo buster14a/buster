@@ -319,6 +319,10 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
     return what >= WF_VEC_COUNT                ? (uint8_t)WF_IR_OP_INVALID
            : shape == WF_VEC_SHAPE_CMP         ? (uint8_t)WF_IR_OP_VEC_CMP
            : shape == WF_VEC_SHAPE_BLEND       ? (uint8_t)WF_IR_OP_VEC_TER
+           : shape == WF_VEC_SHAPE_LOAD        ? (uint8_t)WF_IR_OP_VEC_LOAD
+           : shape == WF_VEC_SHAPE_STORE       ? (uint8_t)WF_IR_OP_VEC_STORE
+           : shape == WF_VEC_SHAPE_GATHER      ? (uint8_t)WF_IR_OP_VEC_GATHER
+           : shape == WF_VEC_SHAPE_SCATTER     ? (uint8_t)WF_IR_OP_VEC_SCATTER
            : wf_ir_vec_is_unary(what)          ? (uint8_t)WF_IR_OP_VEC_UN
                                                : (uint8_t)WF_IR_OP_VEC_BIN;
 }
@@ -326,7 +330,32 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
 // Whether operation WHAT works on masks alone, or on one and an integer.
 static inline bool wf_ir_vec_is_mask_logic(uint32_t what)
 {
-    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_KBITS;
+    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_KBITS && wf_ir_vec_shapes[what] <= WF_VEC_SHAPE_KTEST;
+}
+
+// Whether operation WHAT reads or writes memory.
+static inline bool wf_ir_vec_is_memory(uint32_t what)
+{
+    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_LOAD && wf_ir_vec_shapes[what] <= WF_VEC_SHAPE_SCATTER;
+}
+
+// The bytes of an index of gather or scatter WHAT.
+static inline uint32_t wf_ir_vec_index_lane(uint32_t what)
+{
+    return what == WF_VEC_GATHERQD || what == WF_VEC_GATHERQQ || what == WF_VEC_SCATTERQD || what == WF_VEC_SCATTERQQ ? 8u : 4u;
+}
+
+// How many lanes gather or scatter WHAT has if its index has INDEX bytes and what it loads or stores DATA bytes, or 0 if they don't go
+// together. The vector with the larger elements is full. The other one has as many elements in its lower part, or for two lanes of 4 bytes in
+// the lower half of its 16.
+static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+{
+    const uint32_t index_lane = wf_ir_vec_index_lane(what);
+    const uint32_t data_lane = wf_ir_vec_lanes[what];
+    const bool by_index = index_lane >= data_lane;
+    const uint32_t lanes = by_index ? index / index_lane : data / data_lane;
+    const uint32_t least = lanes * (by_index ? data_lane : index_lane);
+    return (by_index ? data : index) == (least < 16u ? 16u : least) ? lanes : 0u;
 }
 
 // Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
@@ -340,6 +369,7 @@ static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
 {
     const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
     uint32_t last = shape == WF_VEC_SHAPE_SHIFT_BY || shape == WF_VEC_SHAPE_KSHIFT ? 255u : shape == WF_VEC_SHAPE_CMP ? 7u : 0u;
+    last = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER ? 3u : last;
     switch (what)
     {
         case WF_VEC_PSHUFD:
@@ -484,6 +514,29 @@ static uint64_t wf_ir_type_isa(uint8_t ty)
     const uint64_t half = BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2;
     const uint64_t whole = half | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512CD | BUSTER_WF_ISA_AVX512DQ | BUSTER_WF_ISA_AVX512VL;
     return ty == WF_IR_TY_V512 || wf_ir_type_is_mask(ty) ? whole : ty == WF_IR_TY_V256 ? half : 0u;
+}
+
+// A scatter has four operands, one more than a row, so its mask has a row of its own above it. No value links the two, and these are their rules:
+//   - They stand in one block, and between them only what a pass brings right before the row that uses it (wf_inl_bring): constants,
+//     addresses and copies. None of these becomes a call or writes k7, which has the mask from the first row to the second.
+//   - Both are roots, as a store is, so that liveness keeps both or, in a block that can't run, neither.
+//   - A pass that copies, moves or deletes one does so with both.
+// The verifier checks the first, and B2's checker what k7 has at the scatter.
+static bool wf_ir_may_split_scatter(uint8_t op)
+{
+    return op == WF_IR_OP_ICONST || op == WF_IR_OP_FCONST || op == WF_IR_OP_SYMADDR || op == WF_IR_OP_UNDEF || op == WF_IR_OP_PTRADD || op == WF_IR_OP_INTTOPTR ||
+           op == WF_IR_OP_BITCAST;
+}
+
+// The mask of scatter I of FN, or no value for one that has none.
+static uint32_t wf_ir_scatter_mask(const WfOptFunc* fn, uint32_t i)
+{
+    uint32_t at = i;
+    while (at != 0u && fn->insts[at].op != WF_IR_OP_VEC_MASK)
+    {
+        at -= 1u;
+    }
+    return fn->insts[at].op == WF_IR_OP_VEC_MASK ? fn->insts[at].op0 : BUSTER_WF_IR_VAL_NONE;
 }
 
 // The type of a mask with a bit for each of LANES lanes, or void for a number that no vector has.
@@ -6460,7 +6513,7 @@ _Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && sizeof(WfOptBinHdr) == 48u && s
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 89 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
                    WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
                "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");
 

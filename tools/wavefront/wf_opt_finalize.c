@@ -872,6 +872,9 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
             case WF_MOP2_VEC:
                 wf_fin_vec(f, pm);
                 break;
+            case WF_MOP2_MASK_IN:
+                wf_fin_fail(f, "a gather's or a scatter's mask", pm->op);
+                break;
             case WF_MOP2_FENCE:
                 (void)wf_fin_put(f, WF_ENC_MFENCE, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
                 break;
