@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 #
-# The flags of the wavefront drivers buster-wf (wf_driver.c), buster-wf-cc (wf_cc.c) and buster-wf-cxx (wf_cxx.c), one list
-# each (#5964). wf_gates, tools/ci/build-benchmarks.c and 9700x.yml's analyze job build with these; the first two's build
-# commands in docs/commands/wavefront.md repeat them, and tools/ci/changes.c's self-test fails when they differ. A
-# benchmark's base is built with its own copy of this file, so a pull request that changes a flag here is measured against
-# the flags it had.
+# The flags of the wavefront drivers buster-wf (wf_driver.c), buster-wf-cc (wf_cc.c), buster-wf-opt (wf_opt_cc.c) and
+# buster-wf-cxx (wf_cxx.c), one list each (#5964, #5965). wf_gates, wf_bench --sweep, same-code, tools/ci/build-benchmarks.c
+# and 9700x.yml's analyze job build with these; the first three's build commands in docs/commands/wavefront.md repeat them,
+# and tools/ci/changes.c's self-test fails when they differ. A benchmark's base is built with its own copy of this file, so
+# a pull request that changes a flag here is measured against the flags it had.
 #
 # DRIVER compile FLAG...  the compile's, beside the host target's (build.sh print-host-flags), which are not listed
 # DRIVER link FLAG...     the link's, which follow the source or object
 #
-# Each is one line, its flags separated by one space. buster-wf-opt keeps its own flags (#5819). The -mllvm options are
-# hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
+# Each is one line, its flags separated by one space. buster-wf-opt drops the four #5819 options and -enable-ipra (#5965).
+# The -mllvm options are hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
 buster-wf compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf link -no-pie -lm
 buster-wf-cc compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+buster-wf-opt compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie
+buster-wf-opt link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 buster-wf-cxx compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf-cxx link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start

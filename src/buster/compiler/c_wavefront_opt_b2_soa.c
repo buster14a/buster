@@ -2480,7 +2480,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, c
     if (op == WF_IR_OP_AGG_LOAD)
     {
         const uint32_t count = wf_ir_aux_lo(sf->imm_u64[i]);
-        *frame_off = (*frame_off + count + 15u) & ~15u;
+        *frame_off = wf_b2_frame_add(*frame_off, count, 16u);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u, BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd,
                                  ni, ni, ni, -(int32_t)*frame_off, 0u);
         cur_m = count != 0u ? wf_b2_soa_push_copy(cur_m, i, ni, ni, -(int32_t)*frame_off, a, count, wf_ir_aux_hi(sf->imm_u64[i])) : cur_m;
@@ -2553,7 +2553,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, c
 // A place for COUNT bytes in the frame, at a multiple of 16; its displacement.
 static int32_t wf_b2_soa_frame_object(uint32_t* frame_off, uint32_t count)
 {
-    *frame_off = (*frame_off + count + 15u) & ~15u;
+    *frame_off = wf_b2_frame_add(*frame_off, count, 16u);
     return -(int32_t)*frame_off;
 }
 
@@ -2651,8 +2651,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
         }
         else
         {
-            const int32_t align = ty == WF_IR_TY_I128 ? 16 : (int32_t)wf_ir_abi_align(cls);
-            stk = (stk + align - 1) & -align;
+            const uint32_t align = ty == WF_IR_TY_I128 ? 16u : wf_ir_abi_align(cls);
+            stk = (int32_t)wf_b2_frame_add((uint32_t)stk, 0u, align);
             if (agg && size != 0u)
             {
                 const uint8_t mop = size <= BUSTER_WF_B2_SMALL_COPY ? WF_MOP2_COPY : WF_MOP2_MEMCPY;
@@ -2666,7 +2666,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
                 (void)wf_b2_soa_push_m(&stack[nstack + 1u], WF_MOP2_STK_ARG, wf_b2_type_width(ty), 0u, 0u, i, ni, av, ni, ni, stk, 0u);
                 nstack += 1u;
             }
-            stk += (int32_t)((size + 7u) & ~7u);
+            stk = (int32_t)wf_b2_frame_add((uint32_t)stk, size, 8u);
         }
     }
     if (returns_agg)
@@ -3560,7 +3560,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                         uint32_t al = wf_ir_aux_hi(sf->imm_u64[ai]);
                         sz = sz == 0u ? 8u : sz;
                         al = al < 8u ? 8u : al;
-                        frame_off = (frame_off + sz + al - 1u) & ~(al - 1u);
+                        frame_off = wf_b2_frame_add(frame_off, sz, al);
                         alloca_off[ai] = frame_off;
                     }
                 }

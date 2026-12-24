@@ -3293,7 +3293,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && m->cc_scale == BUSTER_WF_B2_OUTGOING;
         const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
         // A conversion from long double to __int128 passes its operand on the stack.
-        const uint32_t end = size != 0u ? (uint32_t)m->disp + size : m->op == WF_MOP2_WIDE ? 16u : 0u;
+        const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
         const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
         expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
         outgoing = end > outgoing ? end : outgoing;
@@ -3350,6 +3350,10 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         e.pairs = e.save + (pairs ? 16u * fn->param_count : 0u);
         e.frame = e.pairs;
         e.outgoing = (outgoing + 15u) & ~15u;
+        if ((uint64_t)e.frame + e.outgoing >= BUSTER_WF_B2_FRAME_MOST)
+        {
+            wf_ke_refuse(&e, "a frame of 2^31 bytes or more");
+        }
         // A call's descriptors are in the function's pool of constants, which few functions have.
         for (uint32_t i = 0u; i < fn->inst_count && fn->const_pool_count != 0u; i += 1u)
         {

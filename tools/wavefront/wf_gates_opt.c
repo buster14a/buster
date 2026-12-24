@@ -268,7 +268,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "auto_type", 3u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
-    { "case_range", 1u, "", 0u },
+    { "case_range", 2u, "", 0u },
     { "complex", 93u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -282,7 +282,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
-    { "init_walk", 47u, "", 0u },
+    { "init_walk", 52u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
@@ -605,9 +605,11 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return *(int*)__builtin_alloca(x) = x; }\n"
           "int k(int x) { return only(x); }\n", "'k'",
           "it calls 'only', which has only an inline definition" },
-        // -O0's code has the right value, which wf_sema checks. The optimizer doesn't support this initializer (#6168).
-        { "int fine(int x) { return x + 1; }\nstruct T { int a[2], b; };\nstruct T* n(void) { static struct T s = (struct T){ { 4, 5 }, 6 }; return &s; }\n", "'n'",
-          "unsupported atom token in B1 sink" },
+        // Valid, though the optimizer's front end takes the constant for a mistake. -O0's copy of the reader has the last word.
+        { "int fine(int x) { return x + 1; }\nint m(void) { return _Generic((_Complex float){ 0 }, _Complex float: 1.0fi, default: 2) != 0; }\n", "'m'",
+          "B1 alone finds an error: an imaginary constant is not" },
+        { "int fine(int x) { return x + 1; }\nstruct S { char a[2147450000]; };\nvoid take(struct S);\nvoid l(struct S* p) { take(*p); }\n", "'l'",
+          "a frame of 2^31 bytes or more" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/opt_refusal.c", cfg->tmp_dir);
@@ -620,7 +622,7 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const bool strict = i % 2u == 0u;
         (void)unlink(obj);
         ok = wf_write_text(src, cases[i / 2u].text);
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-c", src, "-o", obj, NULL };
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-march=x86-64", "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
         ok = ok && (rc != 0) == strict && wf_path_exists(obj) != strict && wf_file_has(log, cases[i / 2u].function) &&
              wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'");
