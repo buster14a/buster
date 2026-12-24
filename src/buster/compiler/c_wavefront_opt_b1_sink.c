@@ -2099,7 +2099,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
                     const uint32_t fid = wf_b1_materialize_rval(fc, fv);
                     (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u,
                                              wf_opt_ssa_var_addr(ssa, tvar), fid, BUSTER_WF_IR_VAL_NONE,
-                                             wf_ir_aux_pack(res_sz == 0u ? 1u : res_sz, 0u), 0u,
+                                             wf_b1_copy_size(fc, res_wty), 0u,
                                              wf_ir_meta_pack(8u, 0u));
                     wf_b1_emit_br(fc, e.bb_end);
                 }
@@ -2122,7 +2122,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
                         fc->cur_terminated = false;
                         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u,
                                                  wf_opt_ssa_var_addr(ssa, tvar), e.true_val_id, BUSTER_WF_IR_VAL_NONE,
-                                                 wf_ir_aux_pack(res_sz == 0u ? 1u : res_sz, 0u), 0u,
+                                                 wf_b1_copy_size(fc, res_wty), 0u,
                                                  wf_ir_meta_pack(8u, 0u));
                         wf_b1_emit_br(fc, e.bb_end);
                     }
@@ -4179,7 +4179,7 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                     {
                         const uint32_t to = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off + (int64_t)k * stride);
                         const uint32_t bytes = wf_b1_emit_iconst(fc, WF_IR_TY_I64, size);
-                        (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, to, ptr, bytes, 0u, 0u, wf_ir_meta_pack(1u, 0u));
+                        (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, to, ptr, bytes, wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, wty))), 0u, wf_ir_meta_pack(1u, 0u));
                     }
                 }
                 else
@@ -5180,7 +5180,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             const uint32_t abi_wty = p_abi_wtys[pi];
             const uint32_t abi_v = p_abi_vs[pi];
             const uint8_t ir_ty = p_val_irtys[pi];
-            const uint32_t agg_sz = p_aggs[pi];
             uint32_t poty = potys != NULL ? potys[pi] : 0u;
             const uint32_t pv = BUSTER_UNLIKELY(abi_wty != pwty) ? wf_b1_convert_id(&fc, abi_v, abi_wty, pwty) : abi_v;
             if (BUSTER_LIKELY(pid != 0u && wf_b1_ok(&fc)))
@@ -5253,7 +5252,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                         if (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_AGG))
                         {
                             (void)wf_b1_emit_checked(&fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, wf_opt_ssa_var_addr(ssa, vid),
-                                                     pv, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(agg_sz == 0u ? 1u : agg_sz, 0u),
+                                                     pv, BUSTER_WF_IR_VAL_NONE, wf_b1_copy_size(&fc, pwty),
                                                      alias, wf_ir_meta_pack(al, 0u));
                         }
                         else

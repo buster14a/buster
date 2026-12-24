@@ -117,8 +117,11 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **IR without classes,** such as a dump older than them, is valid and can be interpreted, since the IR interpreter
     passes aggregates by value. It can't become code: B2's checker refuses every aggregate parameter, return value,
     argument, call result and `va_arg` without a class (`--self-test` has one of each).
-  - **Aggregates** are addresses of copies in the frame. `COPY` and `FILL` are at most 64 bytes, through a scratch
-    register; larger ones are `MEMCPY` and `MEMSET`, which clobber what a call does.
+  - **Aggregates** are addresses of copies in the frame, but where one can go straight to where it is needed (#6086): the
+    registers of a parameter or a result to the variable that takes it, and a call's arguments and a `return` from where it
+    was loaded. Nothing in between may use that memory. `COPY` and `FILL` are at most 64 bytes, through a scratch register;
+    larger ones are `MEMCPY` and `MEMSET`, which clobber what a call does. `COPY` moves 8 bytes at a time, since a load of 16
+    waits for two stores of 8, and 16 for vectors and beyond 32 bytes (`wf_b2_copy_piece`).
   - **`__int128` and `long double`** arithmetic is one `WIDE` operation that names the IR's opcode and types.
   - **Floating comparisons (#5832).** `<` and `<=` compare the operands the other way round, so that a NaN makes them
     false. `==` and `!=` have conditions of their own, `BUSTER_WF_B2_CC_OEQ` and `_UNE`, which are two x86 conditions
@@ -416,7 +419,6 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     doesn't touch the bytes that its mask leaves out.
   - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
     lane by lane. A lane that may be anything is zero there.
-  - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
   `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.
@@ -452,6 +454,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
 - `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](#inlined-calls-in-optimized-code-6090).
+- `tests/wavefront/opt_exec/struct_copies.c`: 35 kinds of structures handed on in the ways that need a copy or don't.
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
   object that is returned in memory (#6145).
