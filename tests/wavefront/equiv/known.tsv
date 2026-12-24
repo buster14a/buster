@@ -91,8 +91,7 @@ sqlite/sqlite3	opt	sqlite3_errmsg16	order	argument 2 of sqlite3ErrorWithMsg: wha
 sqlite/sqlite3	opt	sqlite3_log	order	the function called: what is read around a call
 sqlite/sqlite3	cc	sqlite3_open16	order	it writes 1 bytes that clang's code doesn't: what is read around a call or store
 sqlite/sqlite3	both	unixOpen	order	the function called: what is read around a call
-sqlite/sqlite3	cc	vdbeColumnFromOverflow	order	it calls *, and clang's code calls nothing more: what is read around a call or store
-sqlite/sqlite3	opt	whereLoopInsert	order	reads the whole unit of pIndex->idxType (#6255), whose address the two codes load after stores of another width
+sqlite/sqlite3	both	vdbeColumnFromOverflow	order	it calls *, and clang's code calls nothing more: what is read around a call or store
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
 lua/ldblib	opt	db_debug	order	argument 1 of fprintf: what is read around a call
@@ -243,7 +242,6 @@ values/narrow_call_caller	opt	nc_run_ptrs	order	the function called: what is rea
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	the result: what is read around a call
-values/record_layout	both	data rl_union_bit	differs	clang's object has only the bytes of the bit-field
 values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
