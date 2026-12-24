@@ -1043,6 +1043,8 @@ static const char* const cxx_spellings[] = {
     // Numbers.
     "0", "1", "0x1.8p3", "12_km", "12_e", "0x1F_h", "100ms", "1h", "1.5_km", "1.5h", "1e5_x", ".5_x", "1.5s", "12.5min", "3il", "0b11_b", "0x1p3_x", "1.e3", "1.", ".5", "1.5f", "1.5L", "0.1q",
     "2147483647", "2147483648", "4294967296", "0xffffffff", "0x80000000", "0x7fffffff", "0xffffffffffffffff", "18446744073709551615u", "9223372036854775807", "1l", "1ll", "1ul", "1llu", "0777", "0b101",
+    // Numbers that a sign goes on, none of them a constant, and an addition.
+    "0x1e+1", "0xE-1", "0x1e+", "0x1e+x.5", "1e+5e+5", "12_e+1", "0x1F_he-1", "0x1p+1e+1", "1.5e+x", ".5e-x", "0x1e++1", "0x1e->x", "0x1e +1", "0x1f+1", "x1e+1",
     // Operators.
     "::", ": :", ":::", "::::", ".*", ". *", "->*", "-> *", "->* *", "<=>", "<= >", "<=>=", "<=>>", "<=>>=", "...", "....", ". . .", "<::", "<::a", ">>", ">>=", ">>>",
     "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
@@ -1081,7 +1083,6 @@ static const uint32_t cxx_place_dialects[] = { CXX_DIALECT_GNU11, CXX_DIALECT_17
 //   - R"(a"b)" or 1'000 behind a word opens other literals.
 //   - Behind a1, `#` puts a blank before `.5s`, in C as well (#6198).
 //   - `...5`, `<<==`, `>>==` and `<<<=` are cut wrongly, in C as well (#6198), and only `A...5` is right in a program.
-//   - A sign behind a number's second `e` or `p` is part of the number, but not to the engine (#5913).
 //   - `<:`, `:>`, `<%`, `%>` and `%:` are digraphs, whose brackets and signs would match nothing.
 static void check_put_token(CheckText* out, const char* token)
 {
@@ -1091,8 +1092,7 @@ static void check_put_token(CheckText* out, const char* token)
     const bool number = strchr(token, '.') != NULL && (check_digit(first) || check_digit(token[1]));
     const bool shift = (last == '=' || last == '<' || last == '>') && (first == '=' || first == '<' || first == '>');
     const bool digraph = strchr("<:%", last) != NULL && strchr(":%>", first) != NULL && last != first;
-    const bool exponent = strchr("eEpP", last) != NULL && (first == '+' || first == '-');
-    if ((check_word_char(last) && (literal || number)) || exponent || (last == '.' && (check_word_char(first) || first == '\'')) || shift || digraph)
+    if ((check_word_char(last) && (literal || number)) || (last == '.' && (check_word_char(first) || first == '\'')) || shift || digraph)
     {
         check_put(out, " ", 1u);
     }

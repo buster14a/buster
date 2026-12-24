@@ -577,6 +577,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_string", true },
     { "open_string_crlf", true },
     { "open_string_blank", true },
+    { "pp_number", true },
     { "splice_comment", true },
     { "splice_comment_crlf", true },
     { "splice_comment_blank", true },
@@ -1660,6 +1661,26 @@ static const WfVlRow wf_vl_number[] = {
 };
 
 static const WfVlRow wf_vl_number_error[] = {
+    // A sign behind an exponent's letter belongs to the number (#5913): alone, behind a macro, in #if, and in the runs of 0xHH
+    // constants that are read 4, 8 and 16 at a time.
+    { "int x = 0x1e+1;", NULL, false },
+    { "int x = 0XE-1+2;", NULL, false },
+    { "int x = 0x1e+0x2;", NULL, false },
+    { "int x = 0x1e++1;", NULL, false },
+    { "int y; int x = 0x1e+y;", NULL, false },
+    { "int x = 1ue+1;", NULL, false },
+    { "double x = 1e+5e+5;", NULL, false },
+    { "double x = 1.5e+x;", NULL, false },
+    { "double x = 1e+__LINE__;", NULL, false },
+    { "#define I(x) x\nint x = I(0x1e+1);", NULL, false },
+    { "#define B 0x1e+1\nint x = B;", NULL, false },
+    { "#if 0x1e+1\n#endif\nint x;", NULL, false },
+    { "#if 0x1e+1 == 31\n#endif\nint x;", NULL, false },
+    { "int x[] = {0x1e+1,0x1e,0x1e,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e-1};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e+1,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e-1,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e+1,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e};", NULL, false },
     { "int x = 0x1g;", NULL, false },
     { "int x = 0xg1;", NULL, false },
     { "int x = 0x1_;", NULL, false },

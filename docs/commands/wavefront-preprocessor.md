@@ -316,12 +316,18 @@ after expansion refuses it.
   `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
   with `C(x)` giving `x`, the call only exists after an expansion.
 - **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
+- **Numbers behind an exponent's sign** (#5913): `0x1e+1` is one pp-number, whatever its radix (C17 6.4.8). The lexer makes a
+  token of each word, dot and sign, and the interner joins them. A number that ends in an e or a p with a sign behind it, and
+  isn't a constant such as `1e-5f`, becomes a `WF_TOK_NUMBER_HEAD`; the names behind it are interned with the rest of the
+  tile, and then `wf_number_tails_cold` drops the pieces and gives the head its spelling. Every such number is invalid. The hot
+  paths pay a test of one byte for each `0xHH` constant; the others already leave a number with a letter to the slow parser.
+  `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole).
 
-`wf_pptok` checks the rule as a matrix, 107 spellings in 30 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 139 spellings in 30 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
-  on four CPUs: 3,210 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  on four CPUs: 4,170 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.

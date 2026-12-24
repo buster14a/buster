@@ -5,13 +5,7 @@
 #5564	0x1p+3f	live-case	1
 #5564	5e-3	live-case	1
 #5564	1.0L	live-case	1
-// #5913: 0x1e+1 is read as three tokens.
-#5913	0x1e+1	str,str-nested	"0x1e+1 +1"
-#5913	0x1e+1	str-variadic	"0x1e+1 +1, z"
-#5913	0x1e+1	str-neighbours	"( 0x1e+1 +1 )"
-#5913	0x1e+1	live,live-argument,live-list	31
-#5913	0x1e+1	live-twice	62
-#5913	0x1e+1	live-function,live-static,live-case,if	1
+#5564	0x1ep+1	live-case	1
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	if,if-argument,if-body	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
@@ -26,6 +20,7 @@
 #5916	0x1p+3f	if,if-argument,if-body	1
 #5916	5e-3	if,if-argument,if-body	1
 #5916	1.0L	if,if-argument,if-body	1
+#5916	0x1ep+1	if,if-argument,if-body	1
 #5916	""	if,if-argument,if-body	1
 #5916	"a\\"b"	if,if-argument,if-body	1
 #5916	"\\\\"	if,if-argument,if-body	1

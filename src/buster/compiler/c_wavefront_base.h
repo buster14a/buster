@@ -472,6 +472,7 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
+    WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -1975,7 +1976,9 @@ struct WfTile
     bool saw_char;
     bool saw_float;
     bool has_amp;
-    bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
+    // What wf_parse_int_slow_ext left for wf_intern_tile to drop: 1 for the WF_TOK_OTHER tokens of a signed exponent, 2 for the
+    // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
+    uint8_t exp_hole;
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];

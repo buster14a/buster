@@ -864,6 +864,46 @@ static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uin
     }
 }
 
+// Whether c is a sign, which a pp-number takes behind an e, E, p or P.
+static inline bool wf_num_is_sign(uint8_t c)
+{
+    return ((uint32_t)(c - '+') & ~2u) == 0u;
+}
+
+// The end of the pp-number (C17 6.4.8) that src[p - 1] is part of. The source's zero padding ends one at the file's end.
+static uint64_t wf_num_end(const uint8_t* src, uint64_t p)
+{
+    bool more = true;
+    while (more)
+    {
+        const uint8_t before = (uint8_t)(src[p - 1u] | 0x20u);
+        more = wf_ident_char_lut[src[p]] != 0u || src[p] == '.' || (wf_num_is_sign(src[p]) && (before == 'e' || before == 'p'));
+        p += more ? 1u : 0u;
+    }
+    return p;
+}
+
+// Token idx, a number of len bytes at p, ends in an e or a p with a sign behind it, which is part of the number whatever its
+// radix (#5913): `0x1e+1` is one invalid pp-number. Unless it is the first of the three tokens of a constant such as `1e-5f`
+// (split_exp), which the caller joins, it becomes a WF_TOK_NUMBER_HEAD at its place, and true is returned. The tokens behind it
+// can't be dropped yet, since the names among them wait to be interned: wf_number_tails_cold does that.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len, bool split_exp)
+{
+    uint64_t word = len + 1u;
+    while (wf_ident_char_lut[p[word]] != 0u)
+    {
+        word += 1u;
+    }
+    const bool head = !split_exp || wf_num_end(p, len + 1u) != word;
+    if (head)
+    {
+        tile->kind[idx] = WF_TOK_NUMBER_HEAD;
+        tile->exp_hole |= 2u;
+    }
+    return head;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -966,7 +1006,11 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                                (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
                                (uint32_t)(p[len + 1u] - '0') <= 9u;
         const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') || split_exp);
-        if (exp_has_digit)
+        const bool signed_end = wf_num_is_sign(p[len]) && ((p[len - 1u] | 0x20u) == 'e' || (p[len - 1u] | 0x20u) == 'p');
+        if (BUSTER_UNLIKELY(signed_end) && wf_num_head_cold(tile, idx, p, len, split_exp))
+        {
+        }
+        else if (exp_has_digit)
         {
             uint32_t flen = len;
             if (split_exp)
@@ -977,7 +1021,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 tile->kind[idx + 1u] = WF_TOK_OTHER;
                 tile->kind[idx + 2u] = WF_TOK_OTHER;
                 tile->saw_float = true;
-                tile->exp_hole = true;
+                tile->exp_hole |= 1u;
             }
             uint64_t bits = 0u;
             uint8_t kind = WF_FLOAT_LIT_DOUBLE;
@@ -4159,6 +4203,12 @@ static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i
             {
                 u32 = (uint32_t)(s[ns] - '0');
             }
+            else if (i < n && wf_num_is_sign(s[i]) && (s[i - 1u] | 0x20u) == 'e')
+            {
+                // The sign is part of the number (#5913), which wf_pp_eval_if_cold refuses.
+                result = false;
+                done = true;
+            }
             else if (len == 2u && s[ns] != '0' && (uint8_t)(s[ns + 1u] - '0') <= 9u)
             {
                 u32 = (uint32_t)(s[ns] - '0') * 10u + (uint32_t)(s[ns + 1u] - '0');
@@ -6931,40 +6981,38 @@ static bool wf_lex_try_raw_bytes_cold(WfEngine* eng, uint32_t checked, uint32_t 
     return result;
 }
 
-// Whether token `t` and the bytes at `next`, where it must end, are pieces of one pp-number (C17 6.4.8): a number
-// before `.`; `.` before a word or `.`; a number, or a word right after `.` (`1.e`), ending in e/E/p/P before a sign;
-// that sign before a digit.
+// Whether token t starts a pp-number (C17 6.4.8).
+static inline bool wf_lex_starts_number(const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas, uint32_t t, uint32_t last)
+{
+    return kinds[t] == WF_TOK_INT || (kinds[t] == WF_TOK_DOT && t < last && kinds[t + 1u] == WF_TOK_INT && datas[t] + (uint32_t)lens[t] == datas[t + 1u]);
+}
+
+// Whether token `t` and the bytes at `next`, where it must end, are pieces of one pp-number (C17 6.4.8) or dots that may be one
+// token: a number before `.`; `.` before a word or `.`; and anything that goes on a number which started some pieces before, a
+// word, a dot, or a sign after e, E, p or P (#5913).
 BUSTER_WF_COLD
 static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
                                uint32_t start_count, uint32_t t, uint64_t next)
 {
     const uint8_t k = kinds[t];
-    const uint8_t c = src[next];
-    const uint8_t lc = (uint8_t)(c | 0x20u);
-    const bool digit_c = c >= '0' && c <= '9';
-    const bool word_c = digit_c || (lc >= 'a' && lc <= 'z') || c == '_';
-    const bool sign_c = c == '+' || c == '-';
-    const uint8_t before = (uint8_t)(src[next - 1u] | 0x20u);
-    const bool exp_before = before == 'e' || before == 'p';
-    const bool prev_adjacent = t > start_count && datas[t - 1u] + (uint32_t)lens[t - 1u] == datas[t];
-    const bool frac_word = k == WF_TOK_IDENT && prev_adjacent && kinds[t - 1u] == WF_TOK_DOT;
-    bool joins = false;
-    if (k == WF_TOK_INT)
+    bool joins = k == WF_TOK_DOT && (wf_ident_char_lut[src[next]] != 0u || src[next] == '.');
+    if (k == WF_TOK_INT || k == WF_TOK_IDENT || k == WF_TOK_PLUS || k == WF_TOK_MINUS)
     {
-        joins = c == '.' || (sign_c && exp_before);
-    }
-    else if (k == WF_TOK_DOT)
-    {
-        joins = word_c || c == '.';
-    }
-    else if (frac_word)
-    {
-        joins = sign_c && exp_before;
-    }
-    else if ((k == WF_TOK_PLUS || k == WF_TOK_MINUS) && prev_adjacent)
-    {
-        const uint8_t exp_c = (uint8_t)(src[datas[t] - 1u] | 0x20u);
-        joins = digit_c && (exp_c == 'e' || exp_c == 'p') && (kinds[t - 1u] == WF_TOK_INT || kinds[t - 1u] == WF_TOK_IDENT);
+        // The first of the tokens that touch, up to t, and then the number among them that may hold t.
+        uint32_t s = t;
+        while (s > start_count && datas[s - 1u] + (uint32_t)lens[s - 1u] == datas[s] &&
+               (kinds[s - 1u] == WF_TOK_INT || kinds[s - 1u] == WF_TOK_IDENT || kinds[s - 1u] == WF_TOK_DOT || kinds[s - 1u] == WF_TOK_PLUS || kinds[s - 1u] == WF_TOK_MINUS))
+        {
+            s -= 1u;
+        }
+        uint64_t end = 0u;
+        while (s <= t && !joins)
+        {
+            const bool number = datas[s] >= end && wf_lex_starts_number(kinds, lens, datas, s, t);
+            end = number ? wf_num_end(src, (uint64_t)datas[s] + 1u) : end;
+            joins = end > next;
+            s += 1u;
+        }
     }
     return joins && (uint64_t)datas[t] + (uint64_t)lens[t] == next;
 }
