@@ -1937,7 +1937,7 @@ struct ExecutableSectionGroups
 };
 
 // The names the linker defines (executable_linker_names).
-#define BUSTER_EXECUTABLE_LINKER_NAMES 22
+#define BUSTER_EXECUTABLE_LINKER_NAMES 23
 
 typedef struct ExecutableLayout ExecutableLayout;
 struct ExecutableLayout
@@ -4136,10 +4136,12 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
 // which binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF
 // header's address and the image's start, the preinit array's bounds (where .init_array starts, the empty
 // .preinit_array coinciding with it as GNU ld defines them), the text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and
-// .bss's start, and the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds. Each
-// name is a row of 32 bytes, zeros after it, which a symbol's name is compared with whole (executable_linker_index).
+// .bss's start, and the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds; and
+// __dso_handle, the image's start, as lld defines it. Each name is a row of 32 bytes, zeros after it, which a symbol's
+// name is compared with whole (executable_linker_index), two rows at once: a last one without a name fills the pair.
 #define BUSTER_EXECUTABLE_LINKER_NAME_BYTES 32
-static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
+#define BUSTER_EXECUTABLE_LINKER_NAME_PAIRS ((BUSTER_EXECUTABLE_LINKER_NAMES + 1) / 2)
+static const char executable_linker_names[2 * BUSTER_EXECUTABLE_LINKER_NAME_PAIRS][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
     "_GLOBAL_OFFSET_TABLE_",
     "__init_array_start",
     "__init_array_end",
@@ -4162,10 +4164,10 @@ static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES]
     "end",
     "__data_start",
     "data_start",
+    "__dso_handle",
 };
-_Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE_LINKER_NAMES, "the layout's room for the names' values");
 
-// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 22 together.
+// The linker's names' values, in the layout's linker_values: once a link, after its layout, all together.
 static void executable_linker_values(ExecutableLayout* layout)
 {
     const ExecutableSectionLayout* preinit = &layout->sections[EXECUTABLE_SECTION_PREINIT_ARRAY];
@@ -4205,8 +4207,9 @@ static void executable_linker_values(ExecutableLayout* layout)
         // __data_start/data_start (#4906): the .data section's start.
         layout->sections[EXECUTABLE_SECTION_DATA].address,
         layout->sections[EXECUTABLE_SECTION_DATA].address,
+        0,
     };
-    _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_ARRAY_LENGTH(executable_linker_names), "a value per name");
+    _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_EXECUTABLE_LINKER_NAMES, "a value per name");
     memcpy(layout->linker_values, computed, sizeof(computed));
 }
 
@@ -4215,22 +4218,24 @@ static void executable_linker_values(ExecutableLayout* layout)
 // row whose four 64-bit lanes are its own, if the row's name is as long.
 static uint32_t executable_linker_index(const Link* link, SymbolId symbol)
 {
-    _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) % 2 == 0 && BUSTER_ARRAY_LENGTH(executable_linker_names) <= 32, "two rows a vector, a bit a row");
+    _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) <= 32, "a bit a row");
     const NameId name = link->symbols.name[symbol];
     const uint32_t length = name != 0 ? link->names.length[name] : 0;
     const uint32_t loaded = length < BUSTER_EXECUTABLE_LINKER_NAME_BYTES ? length : BUSTER_EXECUTABLE_LINKER_NAME_BYTES;
     const __m512i text = _mm512_broadcast_i64x4(_mm256_maskz_loadu_epi8((__mmask32)_bzhi_u64(0xffffffffull, loaded), link->names.bytes[name]));
     uint32_t equal = 0;
-    for (uint32_t pair = 0; pair < BUSTER_ARRAY_LENGTH(executable_linker_names) / 2; pair += 1)
+    for (uint32_t pair = 0; pair < BUSTER_EXECUTABLE_LINKER_NAME_PAIRS; pair += 1)
     {
         const uint32_t lanes = _mm512_cmpeq_epi64_mask(text, _mm512_loadu_si512(executable_linker_names[2 * pair]));
         equal |= (uint32_t)((lanes & 0x0f) == 0x0f) << (2 * pair) | (uint32_t)((lanes & 0xf0) == 0xf0) << (2 * pair + 1);
     }
+    // The row that fills the last pair is no name's, not even the empty one's.
+    equal &= (1u << BUSTER_EXECUTABLE_LINKER_NAMES) - 1;
     // The first such row, or row 0 for none; a name of 32 bytes or more is no row's, which have a zero at least.
     const uint32_t row = equal != 0 ? (uint32_t)__builtin_ctz(equal) : 0;
     const __m256i row_bytes = _mm256_loadu_si256((const __m256i*)executable_linker_names[row]);
     const uint32_t row_length = (uint32_t)__builtin_popcount(_mm256_test_epi8_mask(row_bytes, row_bytes));
-    return equal != 0 && length == row_length ? row : BUSTER_ARRAY_LENGTH(executable_linker_names);
+    return equal != 0 && length == row_length ? row : BUSTER_EXECUTABLE_LINKER_NAMES;
 }
 
 // Exchanges two atoms' records, every column of LinkAtoms together.
@@ -5120,7 +5125,7 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
         else
         {
             const uint32_t index = executable_linker_index(link, symbol);
-            found = index < BUSTER_ARRAY_LENGTH(executable_linker_names);
+            found = index < BUSTER_EXECUTABLE_LINKER_NAMES;
             if (found)
             {
                 *value = layout->linker_values[index];

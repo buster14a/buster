@@ -9253,8 +9253,9 @@ static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* 
 }
 
 // What the release links of mold's benchmark suite found (#6363): a version script makes an executable's names local in
-// .symtab too, garbage collection keeps a note outside a group, and a shared library's own libraries may refer to a name that
-// nothing on the line defines, unless --no-allow-shlib-undefined is given.
+// .symtab too, garbage collection keeps a note outside a group, a shared library's own libraries may refer to a name that
+// nothing on the line defines, unless --no-allow-shlib-undefined is given, and __dso_handle is the image's start where no
+// startup object defines it.
 static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
     static const char* const names[] = { "fdriver_links_main", "fdriver_links_library", "fdriver_links_user" };
@@ -9264,9 +9265,10 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
         "int fdriver_links_global(void) { return 40; }\n"
         "int fdriver_links_local(void) { return 1; }\n"
         "__attribute__((weak)) int fdriver_links_weak(void) { return 1; }\n"
-        "extern char _end[];\nextern char __bss_start[];\nchar* fdriver_links_ends[] = { _end, __bss_start };\n"
-        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak() - (fdriver_links_ends[0] < fdriver_links_ends[1]); }\n",
-        "int fdriver_links_nowhere(void);\nint fdriver_links_used(void) { return fdriver_links_nowhere(); }\n",
+        "extern char _end[];\nextern char __bss_start[];\nextern char __ehdr_start[];\nextern char __dso_handle[] __attribute__((visibility(\"hidden\")));\n"
+        "char* fdriver_links_ends[] = { _end, __bss_start, __dso_handle, __ehdr_start };\n"
+        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak() - (fdriver_links_ends[0] < fdriver_links_ends[1]) - (fdriver_links_ends[2] != fdriver_links_ends[3]); }\n",
+        "extern char __dso_handle[] __attribute__((visibility(\"hidden\")));\nvoid* fdriver_links_self = __dso_handle;\nint fdriver_links_nowhere(void);\nint fdriver_links_used(void) { return fdriver_links_nowhere(); }\n",
         "int fdriver_links_used(void);\nint fdriver_links_user(void) { return fdriver_links_used(); }\n",
     };
     static const char* const flags[] = { "-O0", "-fPIC" };
@@ -9311,6 +9313,9 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
     ready = ready && foreign_driver_test_link_shared(tally, directory, "suite_links_library", library, (char*[]){ objects[1] }, 1);
     if (ready)
     {
+        const Elf64_Sym self = foreign_driver_test_symbol(foreign_test_read(arena, library), "__dso_handle");
+        foreign_test_expect(tally, self.st_name != 0 && self.st_value == 0 && self.st_shndx != SHN_UNDEF && ELF64_ST_BIND(self.st_info) == STB_LOCAL,
+                            "a library's __dso_handle is its own start", 0);
         char* arguments[] = { objects[2], library, (char*)"-z", (char*)"defs", (char*)"--no-allow-shlib-undefined" };
         foreign_driver_test_link_shared(tally, directory, "suite_links_user", user, arguments, 2);
         foreign_driver_test_link_shared(tally, directory, "suite_links_user_defs", user, arguments, 4);
