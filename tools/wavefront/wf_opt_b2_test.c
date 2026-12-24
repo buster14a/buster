@@ -648,6 +648,90 @@ static bool b2_run_described(bool quiet)
     return ok;
 }
 
+// Loops that B2's search alone takes apart (#6298): two in a row, whose exits it visits after their bodies; one that only a
+// `break` leaves; and one with a way out in one arm of an `if`, inside another. INSIDE has an inner loop that jumps back
+// before its exit and after it. TWO_WAYS is a cycle with two entries, which stays as it is, and AROUND a loop around one.
+// --exec has the same in functions of more than 64 blocks.
+static bool b2_run_loop_order(bool quiet)
+{
+    static const char ir[] =
+        "extern fn @c() -> i32\n"
+        "fn @row() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb3\nbb2:\n  %3:i32 = call @c()\n  br bb1\nbb3:\n  %4:i32 = call @c()\n  %5:i32 = iconst 0x0\n"
+        "  %6:i1 = icmp ne %4, %5\n  cond_br %6, bb4, bb5\nbb4:\n  %7:i32 = call @c()\n  br bb3\nbb5:\n  ret\n}\n"
+        "fn @forever() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb3\nbb2:\n  br bb4\nbb3:\n  %3:i32 = call @c()\n  br bb1\nbb4:\n  %4:i32 = call @c()\n  ret\n}\n"
+        "fn @nested() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb9\nbb2:\n  %3:i32 = call @c()\n  %4:i32 = iconst 0x0\n  %5:i1 = icmp ne %3, %4\n  cond_br %5, bb3, bb4\n"
+        "bb3:\n  %6:i32 = call @c()\n  br bb6\nbb4:\n  %7:i32 = call @c()\n  %8:i32 = iconst 0x0\n  %9:i1 = icmp ne %7, %8\n"
+        "  cond_br %9, bb5, bb6\nbb5:\n  %10:i32 = call @c()\n  br bb7\nbb6:\n  %11:i32 = call @c()\n  br bb2\nbb7:\n  %12:i32 = call @c()\n"
+        "  %13:i32 = iconst 0x0\n  %14:i1 = icmp ne %12, %13\n  cond_br %14, bb8, bb1\nbb8:\n  %15:i32 = call @c()\n  br bb7\nbb9:\n  ret\n}\n"
+        "fn @inside() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb7\nbb2:\n  %3:i32 = call @c()\n  %4:i32 = iconst 0x0\n  %5:i1 = icmp ne %3, %4\n  cond_br %5, bb3, bb4\n"
+        "bb3:\n  %6:i32 = call @c()\n  %7:i32 = iconst 0x0\n  %8:i1 = icmp ne %6, %7\n  cond_br %8, bb5, bb6\n"
+        "bb4:\n  %9:i32 = call @c()\n  br bb2\nbb5:\n  %10:i32 = call @c()\n  br bb2\nbb6:\n  %11:i32 = call @c()\n  br bb1\nbb7:\n  ret\n}\n"
+        "fn @two_ways() -> void [auto] {\nbb0:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n  cond_br %2, bb1, bb2\n"
+        "bb1:\n  %3:i32 = call @c()\n  br bb2\nbb2:\n  %4:i32 = call @c()\n  %5:i32 = iconst 0x0\n  %6:i1 = icmp ne %4, %5\n"
+        "  cond_br %6, bb1, bb3\nbb3:\n  ret\n}\n"
+        "fn @around() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb6\nbb2:\n  %3:i32 = call @c()\n  %4:i32 = iconst 0x0\n  %5:i1 = icmp ne %3, %4\n  cond_br %5, bb3, bb4\n"
+        "bb3:\n  %6:i32 = call @c()\n  br bb4\nbb4:\n  %7:i32 = call @c()\n  %8:i32 = iconst 0x0\n  %9:i1 = icmp ne %7, %8\n"
+        "  cond_br %9, bb3, bb5\nbb5:\n  %10:i32 = call @c()\n  br bb1\nbb6:\n  ret\n}\n";
+    static const uint32_t wanted[] = { 2u, 1u, 3u, 2u, 0u, 1u };
+    // The blocks of each in the order of its code, worked out by hand, a digit for each. Behind a loop's test comes what follows the
+    // loop, so that one that turns no time or is left at once falls through. K-RA's order is another in all but FOREVER and
+    // TWO_WAYS.
+    static const char* const layouts[] = { "013542", "01324", "0192457836", "01724365", "0123", "0162345" };
+    const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
+    char why[256] = "out of memory";
+    B2xSuite s;
+    WfOptB2VerifyErr err;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    ok = ok && s.mod.func_count == count && b2x_compile(&s.code, &s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [loop order]: B2 never saw the functions: %s\n", why);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        WfOptB2FuncOut out;
+        uint32_t header = UINT32_MAX;
+        uint32_t loops = 0u;
+        memset(&out, 0, sizeof(out));
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[i], i, WF_B2_K_ALL, true, &out);
+        const bool valid = ok && wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err);
+        const bool together = valid && b2x_loops_together(&s.mod.funcs[i], &out, &header, &loops);
+        const uint32_t blocks = (uint32_t)strlen(layouts[i]);
+        bool laid = valid && out.rpo_count == blocks;
+        bool same = laid;
+        for (uint32_t ri = 0u; ri < blocks && laid; ri += 1u)
+        {
+            laid = out.layout[ri] == (uint32_t)(layouts[i][ri] - '0');
+            same = same && out.layout[ri] == out.rpo_order[ri];
+        }
+        laid = laid && same == (i == 1u || i == 4u);
+        if (!ok || !together || !err.ok || loops != wanted[i] || !laid)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [loop order]: function %u: %s (header bb%u, %u loops of %u)\n", i,
+                    !ok ? "B2 failed" : !err.ok ? err.msg : !together ? "a loop's blocks are apart" : !laid ? "the code is laid out in another order" : "another number of loops",
+                    header, loops, wanted[i]);
+            ok = false;
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: the blocks of 9 loops are together, a cycle with two entries is no loop, and the code is laid out as before\n");
+    }
+    return ok;
+}
+
 // Whether each register has a number of its own that leads back to its class and lane, whether no other number is a register, and
 // whether the numbers are the ones that the masks of 64 registers, the encoder and K-Emit count on (#6125).
 static bool b2_run_register_numbers(bool quiet)
@@ -1536,7 +1620,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_register_numbers(quiet) &&
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
               b2_run_wide_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
@@ -1656,6 +1740,12 @@ int main(int argc, char** argv)
                     if (all_ok && err.ok)
                     {
                         wf_b2_verify_live_dce(&v_arena, fn, fi, &out, &err);
+                    }
+                    uint32_t header = 0u;
+                    uint32_t loops = 0u;
+                    if (all_ok && err.ok && !b2x_loops_together(fn, &out, &header, &loops))
+                    {
+                        wf_b2v_fail(&err, fi, header, loops, "SoA-LoopOrder", "the blocks of the loop at this header are apart");
                     }
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
                     {

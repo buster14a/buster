@@ -89,13 +89,24 @@ enum WfInlState
 
 enum WfInlFlag
 {
-    WF_INL_ONE_BLOCK = 1u,
-    WF_INL_GOTO = 2u,      // its blocks may form a loop with two entries
-    WF_INL_OWN_DATA = 4u,  // it has a static object or its name
-    WF_INL_LAST_RET = 8u,  // it returns once, at its end
-    WF_INL_MAY = 16u,      // always_inline, and nothing in its declarations keeps its calls
-    WF_INL_NEEDED = 32u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
-    WF_INL_SEEN = 64u,     // its declarations have been looked at for the two above
+    WF_INL_GOTO = 1u,     // its blocks may form a loop with two entries
+    WF_INL_OWN_DATA = 2u, // it has a static object or its name
+    WF_INL_MAY = 4u,      // always_inline, and nothing in its declarations keeps its calls
+    WF_INL_NEEDED = 8u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
+    WF_INL_SEEN = 16u,    // its declarations have been looked at for the two above
+};
+
+// The masks of a body's rows, one behind the other from WfInlFn.masks on. A body of one block has only the first.
+enum WfInlMask
+{
+    WF_INL_MORE,     // they need more than a copy
+    WF_INL_FOLDS,    // their value may follow from their operands'
+    WF_INL_CONSTANT, // an integer or a function's address
+    WF_INL_ADDRESS,  // the latter
+    WF_INL_OBJECT,   // an object in the frame
+    WF_INL_SHARED,   // an operation that folds, a branch or a home's write in another block uses them
+    WF_INL_PINNED,   // a two-way phi's operands, which its predecessors must have
+    WF_INL_MASKS,
 };
 
 // A function of the unit as a callee (c_wavefront_opt_inline.c), by its index in the capture store.
@@ -103,9 +114,11 @@ typedef struct WfInlFn WfInlFn;
 struct WfInlFn
 {
     uint32_t func;    // its finished rows in the module, or UINT32_MAX
-    uint32_t special; // the mask of its rows that need more than a copy, in WfInline.special
+    uint32_t masks;   // of its rows (enum WfInlMask), in WfInline.masks
     uint32_t lists;   // its vectors made of lanes, in WfInline.lists
     uint32_t list_count;
+    uint32_t through; // how many calls through a pointer it has
+    uint32_t objects; // and in the frame, the one for its value included
     uint8_t state;    // enum WfInlState
     uint8_t flags;    // enum WfInlFlag
 };
@@ -129,6 +142,74 @@ struct WfInlRoom
     uint32_t insts;
     uint32_t blocks;
     uint32_t vars;
+    uint32_t objects;
+};
+
+// What the arguments of one call say of a body of several blocks (wf_inl_look_ahead). A block can run if a way leads there on which
+// each branch on a known value goes the way that it says.
+typedef struct WfInlAhead WfInlAhead;
+struct WfInlAhead
+{
+    uint64_t* reached;     // the blocks that can run
+    uint64_t* again;       // of these, the ones to look at, and those that have been
+    uint64_t* looked;
+    uint32_t* next;        // the only block that can follow each, BUSTER_WF_INL_WAYS or BUSTER_WF_INL_STOP
+    uint32_t* into;        // how many ways lead into each
+    uint64_t* known;       // the rows with one value whenever they run, and of these the addresses of functions and places in the frame
+    uint64_t* address;
+    uint64_t* values;      // the value of each, the function's symbol, or BUSTER_WF_INL_PLACE and the place
+    uint64_t* home_known;  // the same for the homes at each block's beginning: WORDS masks and LANES values a block
+    uint64_t* home_address;
+    uint64_t* home_values;
+    uint64_t* out;         // and at the end of the block that is looked at: two masks, then the values
+    uint32_t words;        // 0 if the homes aren't followed
+    uint32_t lanes;
+    bool blind;            // nothing is, neither homes nor arguments
+};
+
+// A body that is being copied. The ones that it stands in lie below it on the stack (WfInline.bodies).
+typedef struct WfInlBody WfInlBody;
+struct WfInlBody
+{
+    const WfOptFunc* g;
+    const uint64_t* masks;
+    uint32_t mask_words;
+    uint32_t fi;             // by its index in the capture store
+    uint32_t mark;           // where its tables begin in WfInline.room
+    uint32_t block;          // the block that is being copied, its next row and its last
+    uint32_t row;
+    uint32_t last;
+    uint32_t folds;          // how many constants have had their users looked for
+    uint32_t args;           // the arguments of the call that is about to take a body: how many, in the caller's list behind its last call's
+    uint32_t value;          // of the whole body, once it is DONE
+    uint32_t result;         // the variable that several returns write, or UINT32_MAX
+    uint32_t object;         // or the object that they write, OBJECT_OFF bytes behind this row
+    uint32_t object_off;
+    uint32_t piece; // BUSTER_WF_IR_PIECE if the object holds a vector, else 0
+    bool done;
+    bool one;                // one block
+    bool whole;              // or one after the other, which stand in the caller's current block: the map has the homes' values
+    bool first;              // the block that is being copied goes on in the one that the body began in
+    uint32_t* map;           // where each row is in the caller, then each home as the caller's current block has it
+    uint64_t* todo;          // the rows that need more than a copy
+    uint64_t* left_out;      // rows that are constants and get no place until something needs one, or NULL
+    const WfInlList* lists;  // its vectors made of lanes, and the next one
+    const WfInlList* list;
+    const WfInlList* lists_end;
+    // For several blocks
+    uint32_t* homes;         // the variable that each home is, or UINT32_MAX
+    uint32_t* writes;        // the values that a block's end gives the homes
+    uint64_t* often;         // the homes that are written more than once
+    uint32_t* held;          // what the map has only for the caller's current block
+    uint32_t held_count;
+    uint64_t* joined;        // the blocks that go on where the only one before them ends
+    uint64_t* heads;         // the others that are left to copy, but for TAIL
+    uint32_t returning;      // the block with the only return that can run, or UINT32_MAX
+    uint32_t tail;           // the one from which on it goes there without a branch
+    uint32_t exit;           // the caller's block behind the body, if the returns don't lead there by themselves
+    uint32_t* starts;        // where each block begins and ends in the caller
+    uint32_t* ends;
+    WfInlAhead ahead;
 };
 
 typedef struct WfInline WfInline;
@@ -137,26 +218,21 @@ struct WfInline
     WfOptIrArena arena;
     WfInlFn* fns;  // NULL where no function of the unit is always_inline
     uint32_t last; // the function that was lowered last
-    WfInlRoom room; // for the one being lowered
-    uint64_t* special;
-    uint32_t special_used;
-    uint32_t special_cap;
+    WfInlRoom needs; // the one being lowered
+    uint64_t* masks;
+    uint32_t mask_used;
+    uint32_t mask_cap;
     WfInlList* lists;
     uint32_t list_count;
     uint32_t list_cap;
     uint32_t* lanes;
     uint32_t lane_count;
     uint32_t lane_cap;
-    // For the body being taken: where each row of the callee is in the caller, then each home as the current block has it;
-    // the variables that the homes are, behind them the values of one block's writes; the homes that the current block has
-    // read; the blocks; the rows left to handle.
-    uint32_t* map;
-    uint32_t* homes;
-    uint32_t* reads;
-    uint32_t read_count;
-    uint32_t* blocks;
-    uint64_t* todo;
-    uint8_t fn_flags; // of the function being lowered
+    uint32_t* fn_of_sym; // by a symbol of the module, its function in FNS plus one, once that goes into its callers
+    WfInlBody* bodies;   // those that are being copied, and room for their tables
+    uint64_t* room;
+    uint32_t room_used;
+    uint8_t fn_flags;    // of the function being lowered
 };
 
 // Lowers function FNS[AT], whose callers are the ones before it, with wf_inl_lower.
@@ -2004,7 +2080,7 @@ static bool wf_b1_fold_icmp(uint8_t pred, uint64_t a, uint64_t b, int64_t sa, in
 
 // Folds the integer operation OP of type TY on constants, as -O0's lowering folds what it parses: *VALUE gets the result. The
 // ones without a defined result (a division by 0 or of the least value by -1, a shift past the width) are left for the code.
-static bool wf_b1_fold_const(uint8_t op, uint32_t bits, uint32_t from, uint64_t a, uint64_t b, uint64_t* value)
+static inline __attribute__((always_inline)) bool wf_b1_fold_const(uint8_t op, uint32_t bits, uint32_t from, uint64_t a, uint64_t b, uint64_t* value)
 {
     const int64_t sa = wf_b1_sext(a, from);
     const int64_t sb = wf_b1_sext(b, from);

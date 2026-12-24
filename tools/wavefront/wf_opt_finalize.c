@@ -1096,7 +1096,7 @@ static void wf_fin_code(WfFin* f)
     }
     for (uint32_t i = 0u; i < out->rpo_count; i += 1u)
     {
-        wf_fin_block(f, out->rpo_order[i], i + 1u < out->rpo_count ? f->label_base + out->rpo_order[i + 1u] : UINT32_MAX);
+        wf_fin_block(f, out->layout[i], i + 1u < out->rpo_count ? f->label_base + out->layout[i + 1u] : UINT32_MAX);
     }
     for (uint32_t i = 0u; i < f->stubs.count; i += 1u)
     {

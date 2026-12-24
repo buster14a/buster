@@ -2121,6 +2121,16 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     return out;
 }
 
+// Ends an arm that can't run: it doesn't come to the end of its `?:`. Only its type counts.
+static void wf_sink_end_dead_arm(WfB1FnCtx* fc, bool dead)
+{
+    if (dead && !fc->cur_terminated && wf_b1_ok(fc))
+    {
+        (void)wf_b1_emit_imm(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u);
+        fc->cur_terminated = true;
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry e, WfB1Val vtop)
 {
@@ -2146,6 +2156,7 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     }
     const bool t_void = (tw & BUSTER_WF_TY_VOID) != 0u && (tw & BUSTER_WF_TY_PTR_MASK) == 0u;
     const bool f_void = (fw & BUSTER_WF_TY_VOID) != 0u && (fw & BUSTER_WF_TY_PTR_MASK) == 0u;
+    wf_sink_end_dead_arm(fc, e.dead == 2u);
     const bool f_term = fc->cur_terminated;
     const bool t_term = e.true_term != 0u;
     const uint32_t false_exit = ssa->cur_bb;
@@ -2566,12 +2577,23 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             }
             else
             {
-                wf_b1_emit_cond_br(fc, c_i1, bb_true, bb_false);
+                // With a constant condition nothing leads to one of the arms.
+                uint64_t holds = 0u;
+                const bool constant = wf_b1_const_int(ssa, c_i1, &holds);
+                if (constant)
+                {
+                    wf_b1_emit_br(fc, holds != 0u ? bb_true : bb_false);
+                }
+                else
+                {
+                    wf_b1_emit_cond_br(fc, c_i1, bb_true, bb_false);
+                }
                 wf_opt_ssa_set_block(ssa, bb_true);
                 fc->cur_terminated = false;
                 WfB1SinkScEntry* const e = &sink->sc_stk[sink->sc_top++];
                 memset(e, 0, sizeof(*e));
                 e->kind = 3u;
+                e->dead = !constant ? 0u : holds != 0u ? 2u : 1u;
                 e->bb_rhs = bb_false;
                 e->bb_end = bb_end;
                 sink->vstk[sb + vsp++] = wf_b1_v_none();
@@ -2604,6 +2626,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             e->kind = 4u;
             e->true_wty = tv.wf_ty;
             e->true_oty = wf_b1_v_opt_ty(tv);
+            wf_sink_end_dead_arm(fc, e->dead == 1u);
             e->true_term = fc->cur_terminated ? 1u : 0u;
             e->true_exit_bb = ssa->cur_bb;
             const bool t_void = (tv.wf_ty & BUSTER_WF_TY_VOID) != 0u && (tv.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
@@ -5267,12 +5290,13 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     mc->arena_before = mc->mod->arena.used;
     WfB1FnCtx fc;
     const uint32_t room = mc->roomy ? 8u : 1u;
-    const WfInlRoom taken = mc->inl.room;
+    const WfInlRoom taken = mc->inl.needs;
     if (wf_b1_fn_ctx_begin(&fc, mc, fn, (ps.est_blocks + taken.blocks) * room, (ps.est_insts + taken.insts) * room, (ps.est_vars + nparams + taken.vars) * room))
     {
         WfOptSsaBuilder* const ssa = fc.ssa;
         ssa->has_expr_bb_switch = false;
         ssa->has_goto = false;
+        ssa->late_objects = taken.objects < BUSTER_WF_INL_OBJECTS ? taken.objects : BUSTER_WF_INL_OBJECTS;
         ssa->dedup_reads = true;
         fc.is_variadic = is_variadic;
         const uint32_t saved_undo = eng->undo_count;

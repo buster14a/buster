@@ -479,7 +479,8 @@ struct WfOptB2FuncOut
     uint64_t* live_bits;       // ceil(inst_count / 64) words (bit i == 1 iff IR inst i is live)
     uint32_t live_words;
     uint32_t live_inst_count;
-    uint32_t* rpo_order;       // rpo_order[0..rpo_count)
+    uint32_t* rpo_order;       // rpo_order[0..rpo_count), which K-RA numbers places in
+    uint32_t* layout;          // the same blocks in the order that K-Emit lays them out (#6298)
     uint32_t* rpo_num;         // rpo_num[b] = RPO index or UINT32_MAX if unreachable
     uint32_t* loop_depth;      // exact natural-loop nesting depth per block b
     uint32_t* live_in_off;     // block b's live-in slice in live_in_vals[] (AoS Arm A)

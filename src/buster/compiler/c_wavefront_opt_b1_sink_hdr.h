@@ -54,7 +54,7 @@ struct WfB1SinkScEntry
     uint8_t kind;      // 1 = LAND, 2 = LOR, 3 = TERN_Q, 4 = TERN_C
     uint8_t true_term;
     uint8_t is_gnu_elvis;
-    uint8_t pad0;
+    uint8_t dead;      // the arm of a `?:` that a constant condition leaves out: 1 = the first, 2 = the second
     uint32_t bb_lhs_exit;
     uint32_t bb_rhs;
     uint32_t bb_end;
