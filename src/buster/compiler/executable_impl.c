@@ -9560,6 +9560,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->lane_count = lanes;
         capture->words_per_lane = (uint32_t)shared->words_per_lane;
         capture->relaxed_symbol = shared->relaxed;
+        capture->symbolic_mode = shared->symbolic_mode;
         capture->file_size = layout->file_size;
         capture->header_bytes = layout->header_bytes;
         capture->image_base = layout->base;
@@ -9592,6 +9593,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->dynamic_bits = shared->dynamic_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->canonical_bits = shared->canonical_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->relaxable_bits = shared->relaxable_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
+        capture->stub_bits = shared->stub_marks != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->selected_symbol_ids = selected->count != 0 && selected->ids != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, selected->count) : 0;
         capture->symbol_symtab_index = link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
         capture->atom_kept_sizes = shared->frame_pool != 0 && link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
@@ -9608,6 +9610,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                         (link->symbols.reference == 0 || link->symbols.count == 0 || capture->references != 0) &&
                         (shared->dynamic_bits == 0 || shared->words_per_lane == 0 || capture->dynamic_bits != 0) &&
                         (shared->canonical_bits == 0 || shared->words_per_lane == 0 || capture->canonical_bits != 0) &&
+                        (shared->stub_marks == 0 || shared->words_per_lane == 0 || capture->stub_bits != 0) &&
                         (shared->relaxable_bits == 0 || shared->words_per_lane == 0 || capture->relaxable_bits != 0) &&
                         (selected->count == 0 || selected->ids == 0 || capture->selected_symbol_ids != 0) &&
                         (link->symbols.count == 0 || capture->symbol_symtab_index != 0) &&
@@ -9698,6 +9701,11 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
             if (capture->canonical_bits != 0)
             {
                 memcpy(capture->canonical_bits, shared->canonical_bits, shared->words_per_lane * sizeof(uint64_t));
+            }
+            if (capture->stub_bits != 0)
+            {
+                // The lanes' rows, reduced into the first (executable_reduce_got).
+                memcpy(capture->stub_bits, shared->stub_marks, shared->words_per_lane * sizeof(uint64_t));
             }
             if (capture->relaxable_bits != 0)
             {

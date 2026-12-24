@@ -9619,44 +9619,77 @@ static void foreign_driver_test_refusals(ForeignTestTally* tally, const char* di
 
 // Both dialects of TLS access in one link, to the same symbols and to others: __tls_get_addr's relax in an executable
 // whose descriptor for an import doesn't, a shared library gives a symbol that both reach a pair for each, and its
-// descriptor for a symbol that nothing preempts (-Bsymbolic) has the symbol's offset. The programs need the system's libc,
-// without which the loader can't allocate a library's thread-locals.
+// descriptor for a symbol that nothing preempts (hidden, or any with -Bsymbolic) has the symbol's offset. The dialects
+// are in two objects and, joined by -r, in one; they reach default, hidden, local and imported symbols; and each output
+// has the same bytes on every count of lanes. The programs need the system's libc, without which the loader can't
+// allocate a library's thread-locals.
 static void foreign_driver_test_tls_dialects(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object, const ForeignTestSystem* system)
 {
     static const char library_text[] = "__thread int fdriver_td_import = 5;\n";
-    static const char own_text[] = "__thread int fdriver_td_a = 1, fdriver_td_b = 2, fdriver_td_c = 3, fdriver_td_d = 4;\n";
+    static const char own_text[] =
+        "__thread int fdriver_td_a = 1, fdriver_td_b = 2, fdriver_td_c = 3, fdriver_td_d = 4;\n"
+        "__attribute__((visibility(\"hidden\"))) __thread int fdriver_td_h = 6;\n";
+    // Each function returns an address, so that both dialects' can be compared. The descriptor of the hidden one is
+    // spelled out, since clang reaches it from the module's base.
     static const char access_text[] =
         "#define JOIN2(a, b) a##b\n"
         "#define JOIN(a, b) JOIN2(a, b)\n"
-        "#define ACCESS(name) extern __thread int name; int* JOIN(BY, name)(void) { return &name; }\n"
+        "#define ACCESS(name) int* JOIN(BY, name)(void) { return &name; }\n"
+        "extern __thread int fdriver_td_a, ONLY, fdriver_td_d, fdriver_td_import;\n"
         "ACCESS(fdriver_td_a)\n"
         "ACCESS(ONLY)\n"
         "ACCESS(fdriver_td_d)\n"
-        "ACCESS(fdriver_td_import)\n";
+        "ACCESS(fdriver_td_import)\n"
+        "static __thread int local = LOCAL, other = 1;\n"
+        "int JOIN(BY, local)(void) { other += 1; return local * other; }\n"
+        "#ifdef DESCRIBED\n"
+        "__asm__(\".hidden fdriver_td_h\\n.globl gnu2_fdriver_td_h\\n.type gnu2_fdriver_td_h, @function\\ngnu2_fdriver_td_h: subq $8, %rsp\\n\"\n"
+        "        \"leaq fdriver_td_h@tlsdesc(%rip), %rax\\ncall *fdriver_td_h@tlscall(%rax)\\naddq %fs:0, %rax\\naddq $8, %rsp\\nret\\n\");\n"
+        "#else\n"
+        "extern __attribute__((visibility(\"hidden\"))) __thread int fdriver_td_h;\n"
+        "ACCESS(fdriver_td_h)\n"
+        "#endif\n";
     static const char main_text[] =
-        "int *gnu_fdriver_td_a(void), *gnu_fdriver_td_b(void), *gnu_fdriver_td_d(void), *gnu_fdriver_td_import(void);\n"
-        "int *gnu2_fdriver_td_a(void), *gnu2_fdriver_td_c(void), *gnu2_fdriver_td_d(void), *gnu2_fdriver_td_import(void);\n"
+        "int *gnu_fdriver_td_a(void), *gnu_fdriver_td_b(void), *gnu_fdriver_td_d(void), *gnu_fdriver_td_import(void), *gnu_fdriver_td_h(void);\n"
+        "int *gnu2_fdriver_td_a(void), *gnu2_fdriver_td_c(void), *gnu2_fdriver_td_d(void), *gnu2_fdriver_td_import(void), *gnu2_fdriver_td_h(void);\n"
+        "int gnu_local(void), gnu2_local(void);\n"
         "int main(void)\n"
         "{\n"
         "    if (*gnu_fdriver_td_a() != 1 || *gnu_fdriver_td_b() != 2 || *gnu_fdriver_td_d() != 4 || *gnu_fdriver_td_import() != 5) return 1;\n"
         "    if (*gnu2_fdriver_td_a() != 1 || *gnu2_fdriver_td_c() != 3 || *gnu2_fdriver_td_d() != 4 || *gnu2_fdriver_td_import() != 5) return 2;\n"
         "    if (gnu_fdriver_td_a() != gnu2_fdriver_td_a() || gnu_fdriver_td_d() != gnu2_fdriver_td_d()) return 3;\n"
-        "    return gnu_fdriver_td_import() == gnu2_fdriver_td_import() ? 42 : 4;\n"
+        "    if (*gnu_fdriver_td_h() != 6 || gnu_fdriver_td_h() != gnu2_fdriver_td_h()) return 4;\n"
+        "    if (gnu_local() != 14 || gnu2_local() != 16) return 5;\n"
+        "    return gnu_fdriver_td_import() == gnu2_fdriver_td_import() ? 42 : 6;\n"
         "}\n";
     static const struct
     {
         const char* name;
         const char* text;
-        const char* flags[5];
+        const char* flags[7];
+        uint32_t count;
     } sources[] = {
-        { "library", library_text, { "-O2", "-fPIC" } },
-        { "own", own_text, { "-O2", "-fPIC" } },
-        { "gnu", access_text, { "-O2", "-fPIC", "-mtls-dialect=gnu", "-DBY=gnu_", "-DONLY=fdriver_td_b" } },
-        { "gnu2", access_text, { "-O2", "-fPIC", "-mtls-dialect=gnu2", "-DBY=gnu2_", "-DONLY=fdriver_td_c" } },
-        { "main", main_text, { "-O2", "-fPIC" } },
+        { "library", library_text, { "-O2", "-fPIC" }, 2 },
+        { "own", own_text, { "-O2", "-fPIC" }, 2 },
+        { "gnu", access_text, { "-O2", "-fPIC", "-mtls-dialect=gnu", "-DBY=gnu_", "-DONLY=fdriver_td_b", "-DLOCAL=7" }, 6 },
+        { "gnu2", access_text, { "-O2", "-fPIC", "-mtls-dialect=gnu2", "-DBY=gnu2_", "-DONLY=fdriver_td_c", "-DLOCAL=8", "-DDESCRIBED" }, 7 },
+        { "main", main_text, { "-O2", "-fPIC" }, 2 },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* kind;
+        // The library's -Bsymbolic, or an option that is the default.
+        const char* option;
+    } kinds[] = {
+        { "pie", "-pie", "-Bdynamic" },
+        { "no_pie", "-no-pie", "-Bdynamic" },
+        { "shared", "-shared", "-Bdynamic" },
+        { "symbolic", "-shared", "-Bsymbolic" },
     };
     ForeignTestPath objects[BUSTER_ARRAY_LENGTH(sources)];
     ForeignTestPath library;
+    ForeignTestPath joined;
     bool made = system->found;
     foreign_test_expect(tally, made, "find system libraries for the TLS dialects", 0);
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
@@ -9664,69 +9697,84 @@ static void foreign_driver_test_tls_dialects(ForeignTestTally* tally, const char
         ForeignTestPath source;
         snprintf(source, sizeof(source), "%s/fdriver_td_%s.c", directory, sources[i].name);
         snprintf(objects[i], sizeof(objects[i]), "%s/fdriver_td_%s.o", directory, sources[i].name);
-        made = foreign_driver_test_compile_c(tally, "compile a TLS dialect's fixture", source, objects[i], sources[i].text, sources[i].flags, sources[i].flags[2] != 0 ? 5 : 2) && made;
+        made = foreign_driver_test_compile_c(tally, "compile a TLS dialect's fixture", source, objects[i], sources[i].text, sources[i].flags, sources[i].count) && made;
     }
     snprintf(library, sizeof(library), "%s/libfdriver_td.so", directory);
+    snprintf(joined, sizeof(joined), "%s/fdriver_td_joined.o", directory);
     char* library_inputs[] = { (char*)"-soname", (char*)"libfdriver_td.so", objects[0] };
     made = made && foreign_driver_test_link_shared(tally, directory, "td_library", library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
-    for (uint32_t kind = 0; made && kind < 2; kind += 1)
+    if (made)
     {
-        char* arguments[] = {
-            kind == 0 ? (char*)"-pie" : (char*)"-no-pie",
-            (char*)"-dynamic-linker",
-            interpreter.pointer,
-            (char*)"-rpath",
-            (char*)"$ORIGIN",
-            start_object,
-            objects[4],
-            objects[2],
-            objects[3],
-            objects[1],
-            library,
-            (char*)system->directories[0],
-            (char*)system->directories[1],
-            (char*)system->directories[2],
-            (char*)"-lc",
-        };
-        foreign_driver_test_invoke(tally, directory, kind == 0 ? "td_pie" : "td_no_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(output, sizeof(output), "%s/fdriver_td_joined.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_td_joined.err", directory);
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", objects[2], objects[3], (char*)"-o", joined, 0 };
+        made = test_run(arguments, output, errors) == 0;
+        foreign_test_expect(tally, made, "join both TLS dialects in one object", joined);
     }
-    for (uint32_t symbolic = 0; made && symbolic < 2; symbolic += 1)
+    for (uint32_t c = 0; made && c < 2 * BUSTER_ARRAY_LENGTH(kinds); c += 1)
     {
-        const char* name = symbolic == 0 ? "td_shared" : "td_symbolic";
-        char soname[64];
-        ForeignTestPath accesses;
-        snprintf(soname, sizeof(soname), "libfdriver_%s.so", name);
-        snprintf(accesses, sizeof(accesses), "%s/%s", directory, soname);
-        char* inputs[] = {
-            (char*)"-soname",
-            soname,
-            symbolic == 0 ? (char*)"-Bdynamic" : (char*)"-Bsymbolic",
-            objects[2],
-            objects[3],
-            objects[1],
-            library,
-        };
-        char* arguments[] = {
-            (char*)"-pie",
-            (char*)"-dynamic-linker",
-            interpreter.pointer,
-            (char*)"-rpath",
-            (char*)"$ORIGIN",
-            start_object,
-            objects[4],
-            accesses,
-            library,
-            (char*)system->directories[0],
-            (char*)system->directories[1],
-            (char*)system->directories[2],
-            (char*)"-lc",
-        };
-        if (foreign_driver_test_link_shared(tally, directory, name, accesses, inputs, BUSTER_ARRAY_LENGTH(inputs)))
+        const uint32_t k = c / 2;
+        const bool together = c % 2 != 0;
+        const bool shared = strcmp(kinds[k].kind, "-shared") == 0;
+        const uint64_t saved = arena->length;
+        String8 first = { 0 };
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
-            char program[64];
-            snprintf(program, sizeof(program), "%s_run", name);
-            foreign_driver_test_invoke(tally, directory, program, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char name[64];
+            char soname[80];
+            char lanes[16];
+            ForeignTestPath accesses;
+            snprintf(name, sizeof(name), "td_%s_%s_%u", kinds[k].name, together ? "one" : "two", foreign_test_lanes[l]);
+            snprintf(soname, sizeof(soname), "libfdriver_%s.so", name);
+            snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+            snprintf(accesses, sizeof(accesses), "%s/%s", directory, soname);
+            char* inputs[] = {
+                (char*)"--lanes",
+                lanes,
+                (char*)kinds[k].option,
+                together ? joined : objects[2],
+                together ? (char*)"-Bdynamic" : objects[3],
+                objects[1],
+                library,
+            };
+            char* program[24] = {
+                shared ? (char*)"-pie" : (char*)kinds[k].kind,
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                start_object,
+                objects[4],
+                (char*)system->directories[0],
+                (char*)system->directories[1],
+                (char*)system->directories[2],
+            };
+            uint32_t count = 10;
+            if (shared)
+            {
+                program[count++] = accesses;
+                program[count++] = library;
+            }
+            else
+            {
+                memcpy(program + count, inputs, sizeof(inputs));
+                count += BUSTER_ARRAY_LENGTH(inputs);
+            }
+            program[count++] = (char*)"-lc";
+            // A library's program is linked and run once, on its first count of lanes.
+            const bool linked = !shared || foreign_driver_test_link_shared(tally, directory, name, accesses, inputs, BUSTER_ARRAY_LENGTH(inputs));
+            String8 bytes = { 0 };
+            if (linked && (!shared || l == 0))
+            {
+                bytes = foreign_driver_test_invoke(tally, directory, name, "-o", program, count, true, 42, arena);
+            }
+            bytes = shared && linked ? foreign_test_read(arena, accesses) : bytes;
+            first = l == 0 ? bytes : first;
+            foreign_test_expect(tally, bytes.length != 0 && foreign_driver_test_same(first, bytes), "both TLS dialects' output is the same on every count of lanes", name);
         }
+        arena_pop_to(arena, saved);
     }
 }
 
