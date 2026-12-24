@@ -7578,7 +7578,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     continue;
                 }
-                const bool last_space = fr->pending_space; // a blank that no token of the body took
+                bool last_space = fr->pending_space; // a blank that no token of the body took
                 fr->pending_space = false;
                 if (fr->va_gap_len != 0u)
                 {
@@ -7601,6 +7601,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     eng->pp_stream_saw_paste = true;
                     w = fr->subst_base;
                     uint32_t r = fr->subst_base;
+                    uint8_t space = 0u; // of the empty operands before this token
                     while (r < scr_used)
                     {
                         if (r + 1u < scr_used && scratch[r + 1u].kind == WF_TOK_PP_PASTE)
@@ -7612,6 +7613,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 cur = wf_pp_paste_pair_cold(eng, &cur, &scratch[r + 1u]);
                                 r += 2u;
                             }
+                            cur.flags |= space;
+                            space = cur.kind == WF_TOK_PP_PLACEMARKER ? cur.flags & BUSTER_WF_PP_SPACE : 0u;
                             if (cur.kind != WF_TOK_PP_PLACEMARKER)
                             {
                                 scratch[w++] = cur;
@@ -7619,13 +7622,18 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         }
                         else
                         {
-                            if (scratch[r].kind != WF_TOK_PP_PLACEMARKER && scratch[r].kind != WF_TOK_PP_PASTE)
+                            WfPpTok kept = scratch[r];
+                            kept.flags |= space;
+                            const bool dropped = kept.kind == WF_TOK_PP_PLACEMARKER || kept.kind == WF_TOK_PP_PASTE;
+                            space = dropped ? kept.flags & BUSTER_WF_PP_SPACE : 0u;
+                            if (!dropped)
                             {
-                                scratch[w++] = scratch[r];
+                                scratch[w++] = kept;
                             }
                             r += 1u;
                         }
                     }
+                    last_space |= space != 0u;
                 }
 
                 const uint32_t sub_cnt = w - fr->subst_base;
@@ -8247,12 +8255,16 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     // As many arguments as parameters (C17 6.10.3p4), where nothing between the parentheses is one empty argument if
                     // there is a parameter (#6198). A variadic macro may leave out its variable argument, as in clang and gcc. The
                     // expanders before this one leave it every call whose count isn't its macro's.
-                    const uint32_t given = saw_any_arg_tok || fixed_params != 0u ? arg_idx + 1u : 0u;
-                    if (BUSTER_UNLIKELY(is_var ? given < fixed_params : given != nparams))
+                    const uint32_t raw_args = saw_any_arg_tok || arg_idx > 0u ? arg_idx + 1u : 0u;
+                    if (BUSTER_UNLIKELY(raw_args != nparams))
                     {
-                        wf_fail_cold(eng, given < fixed_params ? "too few arguments provided to function-like macro invocation"
-                                                               : "too many arguments provided to function-like macro invocation");
-                        break;
+                        const uint32_t given = raw_args == 0u && fixed_params != 0u ? 1u : raw_args;
+                        if (is_var ? given < fixed_params : given != nparams)
+                        {
+                            wf_fail_cold(eng, given < fixed_params ? "too few arguments provided to function-like macro invocation"
+                                                                   : "too many arguments provided to function-like macro invocation");
+                            break;
+                        }
                     }
 
                     if (m->tok_count == 0u)
@@ -8269,7 +8281,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     {
                         fr->arg_len[arg_idx] = scr_used - fr->arg_start[arg_idx];
                     }
-                    const uint32_t raw_args = (saw_any_arg_tok || arg_idx > 0u) ? (arg_idx + 1u) : 0u;
                     uint32_t total_args = raw_args;
                     // Pad missing trailing variadic/empty args cleanly with empty ranges.
                     while (total_args < nparams && total_args < BUSTER_WF_PP_MAX_PARAMS)
@@ -18524,15 +18535,24 @@ static inline __attribute__((always_inline)) bool wf_flat_flush_lit(
     return ok;
 }
 
-// Token at of a plan comes behind something that was expanded, or starts what replaced it. If it is a parenthesis, no name before it
-// is a call of it, whatever later passes put there: the name's next token was another one (C17 6.10.3p10).
-BUSTER_WF_COLD
-static void wf_pp_flat_set_apart_cold(WfFlatSoA* flat, uint32_t at, uint32_t end)
+// Tokens start to end of a plan replaced a macro or a call, and token behind of the pass before comes next. A parenthesis that starts
+// the replacement, or comes next where that is empty, isn't a call's of the name before it, whatever later passes put there: the
+// name's next token was another one (C17 6.10.3p10). True if the replacement is empty.
+static inline __attribute__((always_inline)) bool wf_pp_flat_set_apart(WfFlatSoA* nxt, uint32_t start, uint32_t end, WfFlatSoA* cur, uint32_t behind, uint32_t n)
 {
-    if (at < end && flat->kind[at] == WF_TOK_LPAREN)
+    const bool empty = start == end;
+    if (BUSTER_UNLIKELY(empty))
     {
-        flat->flags[at] |= BUSTER_WF_PP_APART;
+        if (behind < n && cur->kind[behind] == WF_TOK_LPAREN)
+        {
+            cur->flags[behind] |= BUSTER_WF_PP_APART;
+        }
     }
+    else
+    {
+        nxt->flags[start] |= (uint8_t)(nxt->kind[start] == WF_TOK_LPAREN ? BUSTER_WF_PP_APART : 0u);
+    }
+    return empty;
 }
 
 // Complex fixed-point template bytecode compiler (bodies with ##, nested macros, WF_MAC_SINGLE chains,
@@ -18593,7 +18613,7 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
     const uint64_t mac_mask[16], const uint32_t* exp_ids, uint32_t nexp, uint32_t t_hs, uint32_t nhs,
     const uint32_t sub_s[16], const uint32_t sub_e[16], uint32_t arg_lo, uint32_t arg_hi,
     uint32_t* pdeps, uint32_t* io_npdeps, uint64_t pdep_bloom[4], bool* io_pdep_ovf, uint32_t pdep_cache[64],
-    bool* io_has_rt_paste, bool* io_used_param_in_nested_call)
+    bool* io_has_rt_paste, bool* io_used_param_in_nested_call, bool* io_lost_blank)
 {
     bool composed = false;
     if (wf_pp_plan_valid(eng, smid, sm_mut, mac_gen))
@@ -18681,6 +18701,7 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
                                   (sbi + 1u < st_n && eng->pp_tok_kind[st_s + sbi + 1u] == WF_TOK_PP_PASTE)));
                             if (as == ae)
                             {
+                                *io_lost_blank = true;
                                 if (is_paste_adj_p)
                                 {
                                     if (wn >= BUSTER_WF_FLAT_MAX)
@@ -19336,10 +19357,6 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 // directly instead of re-expanding its raw nested token tree across multiple passes.
                 bool composed = false;
                 const uint32_t call_start = wn;
-                for (uint32_t p = 0u; p < sm->param_count; p += 1u)
-                {
-                    lost_blank |= sub_s[p] == sub_e[p];
-                }
                 if (!eng->hdr_rec_active && eng->pp_dep_capture_on == 0u && !sm_var)
                 {
                     WfMacro* const sm_mut = &eng->macros[smid];
@@ -19350,7 +19367,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             eng, sm_mut, smid, sid, self_id, mac_gen, nxt, cur, &wn,
                             mac_mask, exp_ids, nexp, t_hs, nhs, sub_s, sub_e, i + 2u, ai,
                             pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache,
-                            &has_rt_paste, &used_param_in_nested_call);
+                            &has_rt_paste, &used_param_in_nested_call, &lost_blank);
                     }
                 }
                 if (composed)
@@ -19358,10 +19375,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     literal = ai + 1u;
                     mw = literal >> 6;
                     mbits = (mw < nwords) ? (mac_mask[mw] & (~UINT64_C(0) << (literal & 63u))) : UINT64_C(0);
-                    lost_blank |= wn == call_start || (sm->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
+                    lost_blank |= wf_pp_flat_set_apart(nxt, call_start, wn, cur, ai + 1u, n) || (sm->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
                     changed = true;
-                    wf_pp_flat_set_apart_cold(nxt, call_start, wn);
-                    wf_pp_flat_set_apart_cold(cur, ai + 1u, wn == call_start ? n : 0u);
                     continue;
                 }
 
@@ -19446,6 +19461,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         const bool is_raw_p = (sbfl & BUSTER_WF_PP_PARAM_RAW) != 0u;
                         if (as == ae)
                         {
+                            lost_blank = true;
                             if (is_raw_p)
                             {
                                 if (wn >= BUSTER_WF_FLAT_MAX)
@@ -19506,10 +19522,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 literal = ai + 1u;
                 mw = literal >> 6;
                 mbits = (mw < nwords) ? (mac_mask[mw] & (~UINT64_C(0) << (literal & 63u))) : UINT64_C(0);
-                lost_blank |= wn == call_start;
+                lost_blank |= wf_pp_flat_set_apart(nxt, call_start, wn, cur, ai + 1u, n);
                 changed = true;
-                wf_pp_flat_set_apart_cold(nxt, call_start, wn);
-                wf_pp_flat_set_apart_cold(cur, ai + 1u, wn == call_start ? n : 0u);
                 continue;
             }
 
@@ -19523,7 +19537,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 literal = i + 1u;
                 changed = true;
                 lost_blank = true;
-                wf_pp_flat_set_apart_cold(cur, i + 1u, n);
+                (void)wf_pp_flat_set_apart(nxt, wn, wn, cur, i + 1u, n);
                 if (nflat < 64u)
                 {
                     flat_mids[nflat++] = smid;
@@ -19605,9 +19619,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         const uint32_t sn = (uint32_t)sm_mut->cached_need;
                         wf_flat_copy_pp_lit(nxt, wn, eng, sm_mut->param_start, sn, BUSTER_WF_PP_SPACE, nhs);
                         wn += sn;
-                        lost_blank |= sn == 0u || (sm_mut->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
-                        wf_pp_flat_set_apart_cold(nxt, wn - sn, wn);
-                        wf_pp_flat_set_apart_cold(cur, i + 1u, sn == 0u ? n : 0u);
+                        lost_blank |= wf_pp_flat_set_apart(nxt, wn - sn, wn, cur, i + 1u, n) || (sm_mut->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
                         wf_pp_merge_plan_deps(eng, smid, sid, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
                         literal = i + 1u;
                         changed = true;
@@ -19670,8 +19682,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 }
                 literal = i + 1u;
                 changed = true;
-                wf_pp_flat_set_apart_cold(nxt, sub_start, wn);
-                wf_pp_flat_set_apart_cold(cur, i + 1u, wn == sub_start ? n : 0u);
+                (void)wf_pp_flat_set_apart(nxt, sub_start, wn, cur, i + 1u, n);
                 continue;
             }
             ok = false;
