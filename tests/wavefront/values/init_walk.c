@@ -869,10 +869,10 @@ uint32_t iw_whole(uint64_t* out, int32_t v)
 }
 
 static int32_t iw_calls;
-static int32_t iw_next(void)
+static int32_t iw_next(int32_t value)
 {
     iw_calls += 1;
-    return iw_calls;
+    return value; // not the count, since C leaves the calls' order open (C17 6.7.9p23)
 }
 
 // Values without braces for a range whose elements had other ones (#6334): each is evaluated once, for every element, and
@@ -893,8 +893,8 @@ uint32_t iw_ranged_calls(uint64_t* out)
     IwRanged r[3] = { { 1, 2, 3 }, { c[0], c[1], 5 }, { c[0], c[1] } };
     IwRangedNumbers n[3] = { { 3, 4, 5, 6.0L, 5 }, { 3, 4, 5, 6.0L, 0 }, { 3, 4, 5, 6.0L, 6 } };
 #else
-    IwRanged r[3] = { [0] = { 7, 8, 3 }, [1].b = 5, [2].k = 9, [0 ... 2] = iw_next(), iw_next() };
-    IwRangedNumbers n[3] = { [0] = { 1, 2, 3, 4.0L, 5 }, [2].e = 6, [1].q = 7, [0 ... 2] = iw_next(), iw_next(), iw_next(), iw_next() };
+    IwRanged r[3] = { [0] = { 7, 8, 3 }, [1].b = 5, [2].k = 9, [0 ... 2] = iw_next(1), iw_next(2) };
+    IwRangedNumbers n[3] = { [0] = { 1, 2, 3, 4.0L, 5 }, [2].e = 6, [1].q = 7, [0 ... 2] = iw_next(3), iw_next(4), iw_next(5), iw_next(6) };
 #endif
     uint32_t count = 0u;
     for (uint32_t i = 0u; i < 3u; i += 1u)
