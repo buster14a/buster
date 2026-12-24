@@ -1338,8 +1338,10 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
-    const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
-                               hide                                                                 ? STV_HIDDEN :
+    // A version script's local names include those that the linker places, as with GNU ld, lld and mold.
+    hide = hide || (linker && output->version_node_count + output->version_local_count != 0 && !foreign_link_export_kept(output, names->bytes[name], names->length[name]));
+    const uint8_t visibility = hide                                                                 ? STV_HIDDEN :
+                               linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);

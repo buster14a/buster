@@ -9264,7 +9264,8 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
         "int fdriver_links_global(void) { return 40; }\n"
         "int fdriver_links_local(void) { return 1; }\n"
         "__attribute__((weak)) int fdriver_links_weak(void) { return 1; }\n"
-        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak(); }\n",
+        "extern char _end[];\nextern char __bss_start[];\nchar* fdriver_links_ends[] = { _end, __bss_start };\n"
+        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak() - (fdriver_links_ends[0] < fdriver_links_ends[1]); }\n",
         "int fdriver_links_nowhere(void);\nint fdriver_links_used(void) { return fdriver_links_nowhere(); }\n",
         "int fdriver_links_used(void);\nint fdriver_links_user(void) { return fdriver_links_used(); }\n",
     };
@@ -9280,7 +9281,7 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
     }
     ForeignTestPath script;
     snprintf(script, sizeof(script), "%s/fdriver_links.map", directory);
-    static const char* const scripts[] = { "{ global: *_global; main; local: *; };\n", "V1 { global: *_global; main; local: *; };\n" };
+    static const char* const scripts[] = { "{ global: *_global; main; _end; local: *; };\n", "V1 { global: *_global; main; _end; local: *; };\n" };
     static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
     for (uint32_t c = 0; ready && c < 4; c += 1)
     {
@@ -9295,6 +9296,9 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
         const uint32_t local = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "fdriver_links_local").st_info);
         const uint32_t weak = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "fdriver_links_weak").st_info);
         foreign_test_expect(tally, global == STB_GLOBAL && local == STB_LOCAL && weak == STB_LOCAL, "a version script's local names are local in an executable", lanes[c & 1]);
+        const uint32_t end = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "_end").st_info);
+        const uint32_t bss_start = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "__bss_start").st_info);
+        foreign_test_expect(tally, end == STB_GLOBAL && bss_start == STB_LOCAL, "a version script's local names include those that the linker places", lanes[c & 1]);
         const bool kept = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVKEPT", 8) != 0;
         const bool grouped = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVGONE", 8) != 0;
         foreign_test_expect(tally, kept, "a note is in the output", lanes[c & 1]);
