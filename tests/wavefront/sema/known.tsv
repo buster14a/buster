@@ -1128,6 +1128,7 @@
 #5564	C4	expr	*pc	accepted	assigned
 #5564	C4	expr	&*pc	accepted	address	assigned
 #5564	C4	expr	&*vp	accepted	address	assigned
+#5564	C4	expr	&vp[1]	accepted	address	assigned
 #5564	C4	expr	vp + 1	accepted	address	assigned
 #5564	C4	expr	&*pl	accepted	address	assigned
 #5564	C4	expr	(c ? pl : p)	accepted	address	assigned
