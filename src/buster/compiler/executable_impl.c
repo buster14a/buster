@@ -13259,8 +13259,8 @@ static bool executable_script_bound_awaited(const ExecutableScriptLayout* layout
 // Records __start_NAME and __stop_NAME, `start` and `stop`, for the output section NAME, a C identifier, that holds the
 // input sections NAME. `slot` is the section's, or UINT32_MAX for one that the layout drops as empty. That is GNU ld's
 // rule where several output sections have the name: one of other inputs or of data alone doesn't count (lld takes the
-// first). The first pattern that matches NAME takes every input of that name, or the orphans do, so only one output
-// section holds them, and a bound gets its value once.
+// first). One pattern takes every input of that name, or they are orphans and stay together, so only one output section
+// holds them, and a bound gets its value once.
 static bool executable_script_bounds(ExecutableScriptLayout* layout, String8 name, uint32_t slot, uint64_t start, uint64_t stop)
 {
     static const String8 prefixes[2] = { { .pointer = (char*)"__start_", .length = 8 }, { .pointer = (char*)"__stop_", .length = 7 } };
@@ -14403,39 +14403,45 @@ static bool executable_script_holds_its_name(const ExecutableScriptLayout* layou
     return result;
 }
 
-// Whether a script's output section holds data statements alone. GNU ld gives the orphans of its name one of their own.
-static bool executable_script_data_alone(const LinkerScriptSection* section)
+// The section type of an atom, by its class where that has none in the file.
+static uint32_t executable_script_atom_type(const Link* link, AtomId atom)
 {
-    bool data = false;
-    bool input = false;
-    for (uint32_t i = 0; i < section->content_count; i += 1)
-    {
-        data = data || section->contents[i].kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA;
-        input = input || section->contents[i].kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
-    }
-    return data && !input;
+    const uint32_t named = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
+    return executable_script_atom_nobits(link, atom) ? SHT_NOBITS : named;
 }
 
-// The orphans of a script's output section's own name (`.foo : { *(.bar) }` and inputs `.foo`, which no pattern of the
-// script matches) go into it, after its contents, as GNU ld and lld place them: into the first one of the name. Returns
-// `section`, or a copy with that input description, or null without memory. With --orphan-handling=error they are left
-// to be refused.
-static const LinkerScriptSection* executable_script_with_orphans(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
+// Whether the orphans `name` go into the script's section of that name, as GNU ld decides it: into one that has nothing
+// yet, but not into one of data statements alone (`data`), nor into one whose first input, `first`, has another type or
+// isn't loaded where they are. So NOBITS and PROGBITS aren't mixed, and (NOLOAD) drops no contents. All of them or none:
+// the section with the inputs of its name is the one that has the bounds (executable_script_bounds).
+static bool executable_script_orphans_fit(const ExecutableScriptLayout* layout, String8 name, AtomId first, bool data, bool noload)
+{
+    const Link* link = layout->link;
+    bool result = first == 0 ? !data : !noload;
+    for (AtomId atom = 1; first != 0 && result && atom < link->atoms.count; atom += 1)
+    {
+        const String8 section = link->atoms.section[atom];
+        if (layout->placed[atom] == 0 && section.length == name.length && memcmp(section.pointer, name.pointer, name.length) == 0)
+        {
+            const uint64_t alloc = executable_script_class_flags(link->atoms.class[atom]) ^ executable_script_class_flags(link->atoms.class[first]);
+            result = executable_script_atom_type(link, atom) == executable_script_atom_type(link, first) && (alloc & SHF_ALLOC) == 0;
+        }
+    }
+    return result;
+}
+
+// `section` with an input description of its own name after its contents, for the orphans of that name (`.foo : {
+// *(.bar) }` and inputs `.foo`), which GNU ld and lld place there; `section` itself where a pattern of the script
+// matches the name, or --orphan-handling=error refuses orphans; or null without memory.
+static const LinkerScriptSection* executable_script_with_orphans(ExecutableScriptLayout* layout, const LinkerScriptSection* section)
 {
     const LinkerScriptSection* result = section;
     const String8 name = section->name;
-    bool takes = layout->options->orphan_handling != 2 && !linker_script_name_is(name, "/DISCARD/") && !executable_script_data_alone(section) &&
-                 !linker_script_matches_name(layout->options->script, name);
+    bool takes = layout->options->orphan_handling != 2 && !linker_script_name_is(name, "/DISCARD/") && !linker_script_matches_name(layout->options->script, name);
     for (uint32_t i = 0; takes && i < name.length; i += 1)
     {
         // A pattern of the name matches the name alone.
         takes = name.pointer[i] != '*' && name.pointer[i] != '?' && name.pointer[i] != '[' && name.pointer[i] != '\\';
-    }
-    for (uint32_t s = 0; takes && s < index; s += 1)
-    {
-        const ExecutableScriptOutSection* before = &layout->sections[s];
-        takes = before->script == NULL || before->name.length != name.length || memcmp(before->name.pointer, name.pointer, name.length) != 0 ||
-                executable_script_data_alone(before->script);
     }
     if (takes)
     {
@@ -14470,7 +14476,7 @@ static const LinkerScriptSection* executable_script_with_orphans(ExecutableScrip
 
 static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* script_section)
 {
-    const LinkerScriptSection* section = executable_script_with_orphans(layout, index, script_section);
+    const LinkerScriptSection* section = executable_script_with_orphans(layout, script_section);
     bool result = section != NULL && !layout->failed;
     ExecutableScriptOutSection* out = &layout->sections[index];
     const Link* link = layout->link;
@@ -14501,14 +14507,21 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         bool has_data = false;
         bool uniform = true;
         bool seen_atom = false;
+        AtomId first_atom = 0;
         uint32_t uniform_type = SHT_PROGBITS;
         uint64_t uniform_entsize = 0;
         for (uint32_t i = 0; result && i < section->content_count; i += 1)
         {
             const LinkerScriptContent* content = &section->contents[i];
-            if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+            const bool orphans = section != script_section && i + 1 == section->content_count;
+            if (orphans && !executable_script_orphans_fit(layout, out->name, first_atom, has_data, section->noload))
+            {
+                // They stay orphans, in an output section of their own.
+            }
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
             {
                 result = executable_script_collect(layout, content, 1, &lists[i]);
+                first_atom = first_atom == 0 && lists[i].count != 0 ? lists[i].atoms[0] : first_atom;
                 for (uint32_t a = 0; result && a < lists[i].count; a += 1)
                 {
                     const AtomId atom = lists[i].atoms[a];

@@ -9473,6 +9473,7 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         BOUNDS_OWN,
         BOUNDS_EMPTY,
         BOUNDS_ZERO,
+        BOUNDS_NOBITS,
         BOUNDS_PROVIDED,
         BOUNDS_OBJECTS,
     } BoundsObject;
@@ -9501,6 +9502,11 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
                         "extern int __start_bounds[], __stop_bounds[];\n"
                         "int fdriver_name_after_the_bounds;\n"
                         "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
+        [BOUNDS_NOBITS] = "__asm__(\".section bounds,\\\"aw\\\",@nobits\\n.zero 12\\n.previous\\n\");\n"
+                          "__attribute__((section(\"filler\"), used)) int fdriver_bounds_filler[2] = { 1, 2 };\n"
+                          "extern int __start_bounds[], __stop_bounds[];\n"
+                          "int fdriver_name_after_the_bounds;\n"
+                          "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(((unsigned long)__stop_bounds - (unsigned long)__start_bounds) / 4 + 39)); }\n",
         [BOUNDS_PROVIDED] = "extern int fdriver_provided[];\n"
                             "int fdriver_name_after_the_bounds;\n"
                             "void _start(void) { __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"((unsigned long)fdriver_provided / 4 + 39)); }\n",
@@ -9523,6 +9529,9 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         bool text_end;
         // An option beside the script, or null.
         const char* option;
+        // The script's commands before SECTIONS, or null, and the flags of the segment that then holds the bounds.
+        const char* headers;
+        uint32_t segment_flags;
     };
     static const BoundsCase cases[] = {
         {
@@ -9666,6 +9675,43 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
             .value = 0x500000,
         },
         {
+            .name = "script_bounds_joined_header",
+            .headers = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }\n",
+            .statements = ".text : { *(.text) } :text bounds 0x500000 : { *(none) } :data .bss : { *(.bss) } :data ",
+            .exit_status = 42,
+            .bounded = true,
+            .symbol = "__start_bounds",
+            .value = 0x500000,
+            .segment_flags = PF_R | PF_W,
+        },
+        // As in GNU ld, they don't go into a section that isn't loaded, holds another type, or has data alone; and
+        // --orphan-handling=error refuses them wherever they would go.
+        {
+            .name = "script_bounds_apart_noload",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds (NOLOAD) : { *(filler) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .exit_status = 42,
+            .bounded = true,
+        },
+        {
+            .name = "script_bounds_apart_type",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .object = BOUNDS_NOBITS,
+            .exit_status = 42,
+            .bounded = true,
+        },
+        {
+            .name = "script_bounds_apart_data",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { LONG(1) *(none) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .exit_status = 42,
+            .bounded = true,
+        },
+        {
+            .name = "script_bounds_orphan_error",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .refusal = "executable writing failed: unsupported layout",
+            .option = "--orphan-handling=error",
+        },
+        {
             .name = "script_bounds_others_alone",
             .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } other : { *(bounds) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
             .refusal = "undefined symbol: __st",
@@ -9719,7 +9765,7 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
         ForeignTestPath script;
         char text[512];
         snprintf(script, sizeof(script), "%s/fdriver_%s.lds", directory, test->name);
-        const int length = snprintf(text, sizeof(text), "SECTIONS { . = 0x400000; %s}\n", test->statements);
+        const int length = snprintf(text, sizeof(text), "%sSECTIONS { . = 0x400000; %s}\n", test->headers != 0 ? test->headers : "", test->statements);
         const bool written = length > 0 && (uint64_t)length < sizeof(text) && foreign_test_write(script, text, (uint64_t)length);
         foreign_test_expect(tally, written, "write script bounds script", test->name);
         char* arguments[] = { (char*)"-static", (char*)"-T", script, objects[test->object], (char*)test->option };
@@ -9752,8 +9798,21 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
                 }
                 foreign_test_expect(tally, found && strcmp(bytes.pointer + table.image.section_names.sh_offset + section.sh_name, "bounds") == 0 &&
                                                  stop.st_shndx == start.st_shndx && start.st_value == section.sh_addr &&
-                                                 stop.st_value == section.sh_addr + section.sh_size,
+                                                 stop.st_value == section.sh_addr + section.sh_size &&
+                                                 section.sh_type == (test->object == BOUNDS_NOBITS ? SHT_NOBITS : SHT_PROGBITS),
                                     "a script's section bounds are its section's start and end", test->name);
+                if (test->headers != 0)
+                {
+                    const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+                    bool held = false;
+                    for (uint32_t p = 0; image.valid && p < image.header->e_phnum; p += 1)
+                    {
+                        const Elf64_Phdr* segment = &image.program_headers[p];
+                        held = held || (segment->p_type == PT_LOAD && segment->p_flags == test->segment_flags && start.st_value >= segment->p_vaddr &&
+                                        stop.st_value <= segment->p_vaddr + segment->p_filesz);
+                    }
+                    foreign_test_expect(tally, held, "a script's section has the orphans of its name in its segment", test->name);
+                }
                 const uint8_t info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
                 foreign_test_expect(tally, start.st_info == info && stop.st_info == info && start.st_other == STV_PROTECTED && stop.st_other == STV_PROTECTED,
                                     "a script's section bounds are global and protected", test->name);

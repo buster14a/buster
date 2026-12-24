@@ -135,7 +135,8 @@ requirements. [Command index](README.md).
   that reads what isn't placed yet waits for the orphans, and reads `.` where it
   stands. An absolute definition of 0 comes before a `PROVIDE` too. Orphans of
   the name of a section that the script has, but whose name no pattern matches,
-  go into that section, after its contents, as GNU ld and lld place them.
+  go into that section, after its contents, by GNU ld's rule: where it has no
+  contents, or its first input has their type and it isn't `(NOLOAD)`.
   `-m elf_i386` writes ELF32 through a `-T` script's layout alone, and is refused
   without one, as the fixed layout is ELF64 (#6016).
   Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled
