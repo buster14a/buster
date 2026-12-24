@@ -85,7 +85,7 @@ A function's size is the number of its lowered rows, each of which is an operati
   other one, so taking its body saves a smaller share. This brings the same speed for a third less added code.
 - **What it brings:** RAD's `radlink` takes 13% fewer cycles, `radbin` 18%, SQLite's speedtest1 10% and Lua's scripts 7%, for 5% to 14% more code.
   At `-O1` no program's code grows by more than 0.1%.
-- **What it costs:** `sqlite3.c` takes 13% more cycles to compile, RAD's units 4% to 12% and Lua's files 7%.
+- **What it costs:** `sqlite3.c` takes 15% more cycles to compile at `-O2`, RAD's units and Lua's files 8% to 14%. At `-O1` it's 1% to 4%.
 - **Limits:** a function takes ordinary bodies of up to 2,000 rows and one for each token of its own, and 4,096 bytes of the frame for their
   objects. A body with more than 1,024 bytes of objects stays a call. A function with over 352 tokens isn't looked at.
 - **What stays a call as well:** a function that calls itself, a C17 `inline` definition without `static`, whose call may mean the external one,
