@@ -5967,6 +5967,25 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
     return cp;
 }
 
+// A float constant's spelling where its source is gone (the baked predefines): nine digits and an F, with clang's shortest
+// exponent, 1.19209290e-7F.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_float_cold(double value, uint8_t* dst, uint32_t cap)
+{
+    char text[32];
+    const int n = snprintf(text, sizeof(text), "%#.9gF", value);
+    char* const exponent = strchr(text, 'e');
+    uint32_t len = (uint32_t)n;
+    if (exponent != NULL && exponent[2] == '0')
+    {
+        memmove(exponent + 2, exponent + 3, strlen(exponent + 3) + 1u);
+        len -= 1u;
+    }
+    len = len < cap ? len : cap;
+    memcpy(dst, text, len);
+    return len;
+}
+
 // Copies token t's spelling to dst, which holds at least cap + 1 bytes. Returns its length, at most cap.
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
@@ -6035,8 +6054,8 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                     const uint32_t ty = eng->i64_type[t->data];
                     const bool uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
                     const bool is64 = (ty & 3u) == 3u;
-                    int w = snprintf((char*)dst, cap, is64 ? (uns ? "%lluUL" : "%lldL") : (uns ? "%lluU" : "%lld"),
-                                     (unsigned long long)v);
+                    const bool is_ll = is64 && eng->i64_is_ll[t->data] != 0u;
+                    int w = snprintf((char*)dst, cap, "%llu%s%s", (unsigned long long)v, uns ? "U" : "", is_ll ? "LL" : (is64 ? "L" : ""));
                     result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
                 }
                 else
@@ -6070,20 +6089,17 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                              (unsigned long long)qw[0], qexp != 0u ? (int)qexp - 16383 : -16382);
                             }
                         }
+                        else if (kind == WF_FLOAT_LIT_FLOAT)
+                        {
+                            float fv = 0.0f;
+                            const uint32_t fb = (uint32_t)eng->f64_pool[t->data];
+                            memcpy(&fv, &fb, 4u);
+                            w = (int)wf_pp_spell_float_cold((double)fv, dst, cap);
+                        }
                         else
                         {
                             double dv = 0.0;
-                            if (kind == WF_FLOAT_LIT_FLOAT)
-                            {
-                                float fv = 0.0f;
-                                uint32_t fb = (uint32_t)eng->f64_pool[t->data];
-                                memcpy(&fv, &fb, 4u);
-                                dv = (double)fv;
-                            }
-                            else
-                            {
-                                memcpy(&dv, &eng->f64_pool[t->data], 8u);
-                            }
+                            memcpy(&dv, &eng->f64_pool[t->data], 8u);
                             w = snprintf((char*)dst, cap, "%.17g", dv);
                         }
                         result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
@@ -7006,6 +7022,9 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     return fr->quoted_file_off;
 }
 
+// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
+#define BUSTER_WF_DYNAMIC_VERSION 0u
+
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
 {
@@ -7046,6 +7065,13 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         out.kind = WF_TOK_PRAGMA_OP;
         out.data = inv->src_off;
         out.len = 7u;
+    }
+    else if (m->dyn_kind == BUSTER_WF_DYNAMIC_VERSION)
+    {
+        static const char version[] = "\"4.2.1 Compatible Buster\"";
+        out.kind = WF_TOK_STR;
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)version, (uint32_t)sizeof(version) - 1u, 0u);
+        out.len = (uint8_t)(sizeof(version) - 1u);
     }
     else if (m->dyn_kind == 3u)
     {
@@ -25057,23 +25083,29 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
 // wf_pp_pragma_ops_cold then takes `( string-literal )` after it. `defined(_Pragma)` is 1, as in clang. The baked
 // tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
 BUSTER_WF_COLD
-static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
+static void wf_pp_seed_dynamic_cold(WfEngine* eng, const char* name, uint8_t kind)
 {
-    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"_Pragma", 7u);
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, (uint32_t)strlen(name));
     if (id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[id] == 0u)
     {
         WfMacro m;
         memset(&m, 0, sizeof(m));
         m.ident_id = id;
         m.mac_kind = WF_MAC_DYNAMIC;
-        m.dyn_kind = 7u;
+        m.dyn_kind = kind;
         wf_pp_install_macro_struct(eng, id, &m, false);
         const uint32_t mid = eng->macro_of_ident[id];
         if (mid != 0u)
         {
-            eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000007);
+            eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000000) | kind;
         }
     }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
+{
+    wf_pp_seed_dynamic_cold(eng, "_Pragma", 7u);
 }
 
 // GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
@@ -25483,6 +25515,20 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
     // C17 6.10.8.3: <stdatomic.h> needs the __c11_atomic builtins, which are refused until #5565 lowers them.
     wf_pp_define_cstr_line_cold(eng, "__STDC_NO_ATOMICS__ 1");
+    // The rest of what gcc and clang both define (#5611); clang's values, since the types of <stdint.h> are clang's.
+    static const char* const common_predefs[] = {
+        "__CHAR16_TYPE__ unsigned short",
+        "__GXX_ABI_VERSION 1002",
+        "__FLT_NORM_MAX__ 3.40282347e+38F",
+        "__DBL_NORM_MAX__ 1.7976931348623157e+308",
+        "__INT_FAST16_WIDTH__ 16",
+        "__INT_FAST32_WIDTH__ 32",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(common_predefs) / sizeof(common_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
+    }
+    wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }
