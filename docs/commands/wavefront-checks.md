@@ -161,7 +161,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   has a verdict of its own.
 
 **The gate.** `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's units and SQLite's shell.
-Of 15,355 functions a compiler, 74% are proved and 9% more to 3 turns; 12% are undecided. It takes 22 s on the 9700X and
+Of 15,286 functions a compiler, 74% are proved and 9% more to 3 turns; 12% are undecided. It takes 22 s on the 9700X and
 75 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
 functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our

@@ -33,10 +33,10 @@ rad	cc	-	at least	1547
 rad	cc	-	at least to 3 turns	1870
 rad	opt	-	at least	1562
 rad	opt	-	at least to 3 turns	1900
-values	cc	-	at least	4033
-values	cc	-	at least to 3 turns	4203
-values	opt	-	at least	4051
-values	opt	-	at least to 3 turns	4234
+values	cc	-	at least	4002
+values	cc	-	at least to 3 turns	4174
+values	opt	-	at least	4021
+values	opt	-	at least to 3 turns	4206
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
@@ -242,6 +242,7 @@ values/fn_declarators	both	old_parameters	order	the result: what is read around 
 values/fnptr_result	both	through_members	order	the result: what is read around a call
 values/fold64	both	f_idx_side_effect	order	the result: what is read around a call
 values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
+values/init_walk	both	-	refused	clang has no ranges in the braces of a function's object that leave some members out (#6334)
 values/line_sat	both	-	refused	clang refuses GNU C that ours take
 values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know
 values/narrow_call_caller	opt	nc_run_ptrs	order	the function called: what is read around a call or store
