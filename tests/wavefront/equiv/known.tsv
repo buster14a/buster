@@ -112,7 +112,7 @@ lua/luac	opt	pmain	order	argument 1 of fprintf: what is read around a call
 lua/lundump	opt	loadProtos	order	it calls luaS_createlngstrobj where clang's code calls luaC_barrier_: what is read around a call
 lua/lundump	both	symbol table	differs	#6319: a call that never runs
 lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around a call
-musl/__stack_chk_fail	both	__init_ssp	order	memory at the end: what is read around a call
+musl/__stack_chk_fail	cc	__init_ssp	order	memory at the end: what is read around a call
 musl/__tz	both	do_tzset	order	argument 2 of strcmp: what is read around a call
 musl/aio	both	io_thread_func	order	it calls _pthread_cleanup_pop where clang's code calls ___errno_location: what is read around a call
 musl/atoi	cc	symbol table	differs	#6319: a call that never runs
@@ -125,7 +125,7 @@ musl/duplocale	both	duplocale	order	memory at the end: what is read around a cal
 musl/finite	cc	symbol table	differs	#6319: a call that never runs
 musl/finitef	cc	symbol table	differs	#6319: a call that never runs
 musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
-musl/ftrylockfile	both	__unlist_locked_file	order	memory at the end: what is read around a call
+musl/ftrylockfile	cc	__unlist_locked_file	order	memory at the end: what is read around a call
 musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 musl/inet_pton	cc	symbol table	differs	#6319: a call that never runs
 musl/isalnum	cc	symbol table	differs	#6319: a call that never runs
@@ -134,7 +134,7 @@ musl/lio_listio	cc	notify_signal	order	memory at the call of syscall: what is re
 musl/lio_listio	opt	wait_thread	order	memory at the call of syscall: what is read around a call
 musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
 musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a call
-musl/pthread_create	both	__do_cleanup_pop	order	memory at the end: what is read around a call
+musl/pthread_create	cc	__do_cleanup_pop	order	memory at the end: what is read around a call
 musl/random	cc	random	order	memory at the call of __unlock: what is read around a call
 musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
 musl/strfmon	cc	symbol table	differs	#6319: a call that never runs

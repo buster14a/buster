@@ -287,7 +287,7 @@ Both copies stop at the first error.
 **Making a refused function's code isn't enough to check it.** That expands the calls of `always_inline` functions,
 where an argument such as `++` passes. And a function with only an inline definition gets no code at all. So `-O0`'s
 copy reads what B1 hasn't read to its end twice, for the checks and for the code. `sqlite3.c`, Lua and the RAD
-Debugger have no such function. musl has 602, most of them because of inline assembly.
+Debugger have no such function. musl has 213, most of them because of inline assembly.
 
 **A limit of `-O0`'s that something relied on has to be found, too.** `-O0`'s lowering refuses a frame of 2 GiB or more,
 and K-Emit made a negative `sub rsp` for one. It refuses it itself now.

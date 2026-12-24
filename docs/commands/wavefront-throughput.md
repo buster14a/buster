@@ -297,11 +297,20 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
     arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
     only for the rows `cond_ran_mask` sets.
+  - A 64-bit or floating constant's spelling is an offset in the VFS arena or the source arena, tagged with the unit
+    that may read it (`i64_src`, `f64_src`). Both are recorded, and a restore and a sticky reset tag the kept entries
+    for the next unit, eight at a time ([#6326](https://github.com/buster14a/buster/issues/6326)).
   - A sparse list that would not be smaller than its table is written dense.
   - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
     207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
     `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
     ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
+- **What a sticky reset keeps** of a preamble's macros is what the last units parsed (bodies) and expanded (plans) of
+  them. `wf_pre_keep_macro_text_cold` reserves the text that those wrote to the source arena, such as the string a `#`
+  made; code that caches anything else for a preamble's macro has to call it too, or the next unit writes over that
+  text (#6326). A restored unit's own text starts at `BUSTER_WF_PRE_SRC_BASE` or later, so that it can be kept.
+- **The batch's templates and parsed bodies** (`wf_pp_batch_*`, without the pool as well) hold only what later units can
+  read: text in the VFS arena, and constants with their offsets there. A plan that names the unit's own text is made again.
 - **Refused**, and compiled as before:
   - a block that emits bytes, relocations or aliases;
   - one that leaves function or preprocessor state, or ends inside an item;
@@ -364,6 +373,10 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       so a missed row changes no object;
     - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
       fresh, restored or sticky preamble unit, matching the unit compiled alone;
+    - `spell` (#6326), by both drivers: `#` and `##` on every kind of constant, from a header that is replayed and one that
+      isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows; one value in
+      five spellings, and empty arguments. Batches run with and without the pool, in both orders, and each unit alone must
+      spell its string as clang does. The 260 units of the grouped batch (#6333) spell a constant too;
     - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
       different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
       restored preamble and a remembered phrase keep must still name the right extras (clearing `tyex_deep` and

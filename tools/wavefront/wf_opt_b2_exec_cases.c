@@ -41,7 +41,7 @@ struct B2xCase
     uint8_t most; // how many inputs it gets at most, or 0 without a limit of its own
 };
 
-#define BUSTER_B2X_TEXT_CAP (UINT32_C(128) << 20)
+#define BUSTER_B2X_TEXT_CAP (UINT32_C(192) << 20)
 #define BUSTER_B2X_CASE_CAP 32768u
 #define BUSTER_B2X_TEMPS 40000u // the numbers of a function's rows that the generator counts itself (B2xGen.temp) start here
 
@@ -341,6 +341,71 @@ static void b2x_gen_x86(B2xGen* g)
     }
     b2x_def(g, B2X_MEMORY, "keep_store", "ptr, i64", "i64", "  store %0, %1 align 1 alias 0\n  x86.sys keep %0\n  inline_asm\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = add %2, %1\n  ret %3\n",
             BUSTER_B2X_ARGS(""));
+}
+
+// System calls and the thread pointer (#6094). The calls are the ones that wf_interp_syscall answers, and the native code makes them, too:
+// one that no kernel has, with each number of arguments, whose registers the checker looks at, then two that read all six between them.
+static void b2x_gen_syscalls(B2xGen* g)
+{
+    // Every parameter comes in another register than its argument wants, and lives on.
+    static const char* const given[7] = { "%9", "%9, %5", "%9, %5, %4", "%9, %5, %4, %3", "%9, %2, %1, %0, %3", "%9, %1, %2, %5, %0, %3", "%9, %5, %4, %3, %2, %1, %0" };
+    static const char* const counts[7] = { "0", "1", "2", "3", "4", "5", "6" };
+    for (uint32_t n = 0u; n < 7u; n += 1u)
+    {
+        b2x_def(g, B2X_RANDOM, "syscall_none_$a", "i64, i64, i64, i64, i64, i64", "i64",
+                "  %6:i64 = iconst 0xffff\n  %7:i64 = iconst 0x1000\n  %8:i64 = and %0, %6\n  %9:i64 = add %8, %7\n  %10:i64 = syscall ($b)\n  %11:i64 = sub %10, %0\n"
+                "  %12:i64 = xor %11, %1\n  %13:i64 = sub %12, %2\n  %14:i64 = xor %13, %3\n  %15:i64 = sub %14, %4\n  %16:i64 = xor %15, %5\n  ret %16\n",
+                BUSTER_B2X_ARGS(counts[n], given[n]));
+    }
+    // futex(&a, FUTEX_WAKE_OP_PRIVATE, %0, %1, &b, op): nobody waits, and b changes by the operation and operand in op.
+    b2x_def(g, B2X_RANDOM, "syscall_wake_op", "i64, i64, i64", "i64",
+            "  %3:ptr = alloca size 8 align 8\n  %4:i64 = iconst 4\n  %5:ptr = ptradd %3, %4\n  %6:i32 = trunc %0\n  store %3, %6 align 4 alias 0\n  %7:i32 = trunc %1\n"
+            "  store %5, %7 align 4 alias 0\n  %8:i64 = ptrtoint %3\n  %9:i64 = ptrtoint %5\n  %10:i64 = iconst 0x77ffffff\n  %11:i64 = and %2, %10\n  %12:i64 = iconst 202\n"
+            "  %13:i64 = iconst 133\n  %14:i64 = syscall (%12, %8, %13, %0, %1, %9, %11)\n  %15:i64 = load %3 align 8 alias 0\n  %16:i64 = mul %14, %13\n  %17:i64 = add %15, %16\n  ret %17\n",
+            BUSTER_B2X_ARGS(""));
+    // rt_sigprocmask(SIG_BLOCK, 0, &old, size), where the size is right or 0, which it refuses.
+    b2x_def(g, B2X_RANDOM, "syscall_old_mask", "i64, i64", "i64",
+            "  %2:ptr = alloca size 16 align 8\n  store %2, %0 align 8 alias 0\n  %3:i64 = iconst 8\n  %4:ptr = ptradd %2, %3\n  store %4, %1 align 8 alias 0\n  %5:i64 = ptrtoint %4\n"
+            "  %6:i64 = iconst 14\n  %7:i64 = iconst 0\n  %8:i64 = and %1, %3\n  %9:i64 = syscall (%6, %7, %7, %5, %8)\n  %10:i64 = load %2 align 8 alias 0\n  %11:i64 = load %4 align 8 alias 0\n"
+            "  %12:i64 = sub %10, %11\n  %13:i64 = mul %12, %3\n  %14:i64 = xor %13, %9\n  ret %14\n",
+            BUSTER_B2X_ARGS(""));
+    // The kernel's own registers hold values of the loop, some of them doubles. Nothing but the result may come from rcx or r11.
+    b2x_def(g, B2X_RANDOM, "syscall_loop", "i64, i64, i64, f64", "i64",
+            "  %4:i64 = iconst 7\n  %5:i64 = and %2, %4\n  %6:i64 = iconst 0\n  %7:i64 = iconst 0x2000\n  %8:i64 = iconst 1\n  br bb1\nbb1:\n  %10:i64 = phi2 %6, %20\n  %11:i64 = phi2 %0, %15\n"
+            "  %12:f64 = phi2 %3, %16\n  %13:i64 = add %7, %10\n  %14:i64 = syscall (%13, %11, %1, %10, %0, %2, %11)\n  %15:i64 = sub %14, %11\n  %16:f64 = fneg %12\n  %20:i64 = add %10, %8\n"
+            "  %21:i1 = icmp ult %20, %5\n  cond_br %21, bb1, bb2\nbb2:\n  %22:i64 = bitcast %16\n  %23:i64 = xor %22, %15\n  %24:i64 = sub %23, %1\n  ret %24\n",
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "thread_pointer", "i64", "i64", "  %1:i64 = x86.nul fs0\n  %2:i64 = sub %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(""));
+    // A volatile one that nobody reads is still there, and the load before it isn't put into the operation behind it.
+    b2x_def(g, B2X_MEMORY, "thread_pointer_volatile", "ptr, i64", "i64",
+            "  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = x86.nul.volatile fs0\n  %4:i64 = sub %1, %2\n  ret %4\n", BUSTER_B2X_ARGS(""));
+    // More live values than registers: spilled arguments, and a thread pointer in each register or in a slot.
+    static const char* const crowded[2] = { "syscall", "thread_pointer" };
+    for (uint32_t which = 0u; which < 2u; which += 1u)
+    {
+        b2x_def(g, B2X_RANDOM, "$a_crowded", "i64, i64", "i64", "  %2:i64 = iconst 0xfff\n  %3:i64 = and %0, %2\n  %4:i64 = iconst 0x3000\n  %5:i64 = add %3, %4\n", BUSTER_B2X_ARGS(crowded[which]));
+        g->used -= 2u; // reopen the body
+        for (uint32_t k = 0u; k < 18u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 20u + k, k % 3u == 0u ? "mul" : k % 3u == 1u ? "sub" : "xor", k == 0u ? 1u : 19u + k, k % 2u);
+            if (which == 1u)
+            {
+                b2x_put(g, "  %%%u:i64 = x86.nul fs0\n", 40u + k);
+            }
+        }
+        b2x_put(g, which == 0u ? "  %%60:i64 = syscall (%%5, %%20, %%37, %%21, %%36, %%22, %%35)\n" : "  %%60:i64 = x86.nul fs0\n");
+        for (uint32_t k = 0u; k < 18u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 61u + k, k % 2u == 0u ? "sub" : "mul", 60u + k, 20u + k);
+        }
+        uint32_t last = 78u;
+        for (uint32_t k = 0u; k < 18u && which == 1u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 80u + k, k % 2u == 0u ? "sub" : "xor", last, 40u + k);
+            last = 80u + k;
+        }
+        b2x_put(g, "  ret %%%u\n}\n", last);
+    }
 }
 
 static void b2x_gen_compare(B2xGen* g)
@@ -1623,6 +1688,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_wide.c"
 #include "wf_opt_b2_exec_vec.c"
 #include "wf_opt_b2_exec_mask.c"
+#include "wf_opt_b2_exec_mem.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1653,6 +1719,7 @@ static void b2x_generate(B2xGen* g)
     b2x_put(g, "global @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n");
     b2x_gen_arith(g);
     b2x_gen_x86(g);
+    b2x_gen_syscalls(g);
     b2x_gen_compare(g);
     b2x_gen_convert(g);
     b2x_gen_float(g);
@@ -1673,6 +1740,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vec(g);
     b2x_gen_masks(g);
     b2x_gen_mask_twins(g, first_wide, wide_text, end_wide, wide_end);
+    b2x_gen_mem(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);

@@ -99,20 +99,41 @@ static void b1_t3_unit(const WfOptModule* mod, const char* unit)
 }
 
 
-// For b1_run_inlined_constants: what changes a callee's finished rows before its caller takes them.
+// For b1_run_inlined_constants and b1_run_inlined_scatter: what changes a callee's finished rows before its caller takes them.
 typedef struct B1Widen B1Widen;
 struct B1Widen
 {
     WfB1ModuleCtx* mc;
+    bool (*change)(WfOptModule* mod, WfOptFunc* g); // whether it could, or NULL to leave them as they are, for a control
     uint32_t turns; // how many callees came so far
-    bool changes;   // or it leaves them as they are, for a control
     bool changed;
 };
-static B1Widen* b1_widen; // NULL but for that test's units
+static B1Widen* b1_widen; // NULL but for those tests' units
 
-// Lowers a callee. When the second one's turn comes, the first has its rows: six constants of 16 bytes, K's words 10 * K + 1 and + 2. They
-// become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the words go on in the others.
-static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
+// Lowers a callee. When the second one's turn comes, the first has its rows, which change.
+static void b1_widen_callee(void* data, const uint32_t* fns, uint32_t at_fn)
+{
+    B1Widen* const w = (B1Widen*)data;
+    WfInline* const inl = &w->mc->inl;
+    WfInlFn* f = NULL;
+    w->turns += 1u;
+    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->change != NULL && w->turns == 2u; k += 1u)
+    {
+        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
+    }
+    if (f != NULL)
+    {
+        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
+        w->changed = w->change(w->mc->mod, g);
+        f->list_count = 0u; // from which its vectors would be made again
+        wf_inl_note_rows(w->mc, f, g); // the inliner's notes are about the rows that G had
+    }
+    wf_inl_lower(w->mc, fns[at_fn]);
+}
+
+// Six constants of 16 bytes, K's words 10 * K + 1 and + 2, become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the
+// words go on in the others.
+static bool b1_widen_constants(WfOptModule* mod, WfOptFunc* g)
 {
     static const uint8_t types[6] = { WF_IR_TY_V512, WF_IR_TY_V512, WF_IR_TY_V256, WF_IR_TY_V256, WF_IR_TY_V512, WF_IR_TY_V128 };
     static const uint8_t pieces[6] = { 4u, 2u, 2u, 1u, 1u, 1u };
@@ -120,18 +141,10 @@ static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
     {
         ALL = 11,
     };
-    B1Widen* const w = (B1Widen*)data;
-    WfInline* const inl = &w->mc->inl;
-    WfInlFn* f = NULL;
-    w->turns += 1u;
-    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->changes && w->turns == 2u; k += 1u)
-    {
-        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
-    }
-    WfOptConst128* const pool = f != NULL ? (WfOptConst128*)wf_opt_ir_arena_alloc(&w->mc->mod->arena, ALL * sizeof(WfOptConst128), 64u) : NULL;
+    WfOptConst128* const pool = (WfOptConst128*)wf_opt_ir_arena_alloc(&mod->arena, ALL * sizeof(WfOptConst128), 64u);
+    bool changed = false;
     if (pool != NULL)
     {
-        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
         const WfOptConst128* const was = g->const_pool;
         uint32_t at = 0u;
         for (uint32_t i = 0u; i < g->inst_count; i += 1u)
@@ -150,13 +163,68 @@ static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
         }
         g->const_pool = pool;
         g->const_pool_count = at;
-        f->list_count = 0u; // from which their vectors would be made again
-        w->changed = at == ALL;
+        changed = at == ALL;
     }
-    wf_inl_lower(w->mc, fns[at_fn]);
+    return changed;
 }
 
-// wf_b1_sink_build_unit_ex with b1_widen_constants for a check.
+// The constant 101, 102 becomes eight indexes; the integer that comes of a byte that's extended, a mask; the load by the first parameter, a
+// gather; and the stores of that integer and by the second parameter, the two rows of a scatter of what the gather loads.
+static bool b1_widen_accesses(WfOptModule* mod, WfOptFunc* g)
+{
+    static const uint64_t indexes[8] = { 3u, 1u, 4u, 7u, 0u, 6u, 2u, 5u };
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    WfOptConst128* const pool = (WfOptConst128*)wf_opt_ir_arena_alloc(&mod->arena, 4u * sizeof(WfOptConst128), 64u);
+    uint32_t index = none;
+    uint32_t mask = none;
+    uint32_t loaded = none;
+    uint32_t stores = 0u;
+    for (uint32_t i = 0u; i < g->inst_count && pool != NULL; i += 1u)
+    {
+        WfOptInst* const in = &g->insts[i];
+        WfOptInstAux* const ax = &g->aux[i];
+        const uint8_t op = in->op;
+        if (op == WF_IR_OP_FCONST && g->const_pool[wf_ir_aux_lo(ax->imm_u64)].lo == 101u)
+        {
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                pool[k] = (WfOptConst128){ .lo = indexes[2u * k], .hi = indexes[2u * k + 1u] };
+            }
+            g->const_pool = pool;
+            g->const_pool_count = 4u;
+            in->ty = WF_IR_TY_V512;
+            ax->imm_u64 = wf_ir_aux_pack(0u, 4u);
+            index = i;
+        }
+        else if (op == WF_IR_OP_SEXT)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_UN, .ty = WF_IR_TY_K8, .op0 = in->op0, .op1 = none, .op2 = none };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_KFROM, 0u) };
+            mask = i;
+        }
+        else if (op == WF_IR_OP_LOAD && in->ty == WF_IR_TY_V128)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_GATHER, .ty = WF_IR_TY_V512, .op0 = in->op0, .op1 = index, .op2 = mask };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_GATHERQQ, 3u) };
+            loaded = i;
+        }
+        else if (op == WF_IR_OP_STORE && mask != none && in->op1 == mask)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_MASK, .ty = WF_IR_TY_VOID, .op0 = mask, .op1 = none, .op2 = none };
+            *ax = (WfOptInstAux){ .imm_u64 = 0u };
+            stores += 1u;
+        }
+        else if (op == WF_IR_OP_STORE && loaded != none && in->op1 == loaded)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_SCATTER, .ty = WF_IR_TY_VOID, .op0 = in->op0, .op1 = index, .op2 = loaded };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_SCATTERQQ, 3u) };
+            stores += 1u;
+        }
+    }
+    return index != none && mask != none && loaded != none && stores == 2u;
+}
+
+// wf_b1_sink_build_unit_ex with b1_widen_callee for a check.
 static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
 {
     WfB1ModuleCtx mc;
@@ -177,7 +245,7 @@ static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* s
             while (mc.fn_work_head < mc.fn_work_tail)
             {
                 const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
-                wf_inl_prepare(&mc, fi, b1_widen_constants, b1_widen);
+                wf_inl_prepare(&mc, fi, b1_widen_callee, b1_widen);
             }
             ok = true;
         }
@@ -2096,6 +2164,49 @@ static bool b1_run_tls_symbols(void)
     return ok;
 }
 
+// Suite 1e2: a call of __builtin_memcpy, __builtin_memmove or __builtin_memset names the library's function, whatever stands behind the
+// builtin's name in the source. One of a size that isn't constant calls it.
+static bool b1_run_builtin_symbols(void)
+{
+    static const char* const src =
+        "void f(char* d, char* s, long n)\n"
+        "{\n"
+        "    __builtin_memcpy(d, s, n);\n"
+        "    __builtin_memmove (d, s, n);\n"
+        "    __builtin_memset(d, 1, n);\n"
+        "    __builtin_memcpy(s, d, n + 1);\n"
+        "}\n";
+    static const char* const names[4] = { "f", "memcpy", "memmove", "memset" };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [builtin_symbols]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("builtin_symbols", src, &mod, &ssa, &st) && st.refused_fns == 0u && mod.sym_count == 4u;
+        for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+        {
+            ok = wf_opt_mod_find_sym(&mod, names[i], (uint32_t)strlen(names[i])) != BUSTER_WF_IR_SYM_NONE;
+        }
+        if (ok)
+        {
+            printf("[builtin_symbols] PASS (memcpy, memmove and memset, each once)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [builtin_symbols]: a symbol isn't named memcpy, memmove or memset\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1f: the mark for a loop with two entries goes along with the body (#6090). B2 builds other intervals for a function that
 // has one, and no program's output shows that it is missing.
 static bool b1_run_inlined_goto(void)
@@ -2227,13 +2338,13 @@ static bool b1_run_inlined_constants(void)
         b1_run_b2 = true;
         for (uint32_t control = 0u; control < 2u && ok; control += 1u)
         {
-            B1Widen w = { .changes = control == 0u };
+            B1Widen w = { .change = control == 0u ? b1_widen_constants : NULL };
             WfB1Stats st;
             uint32_t entry = 0u;
             memset(&st, 0, sizeof(st));
             wf_opt_mod_reset(&mod);
             b1_widen = &w;
-            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == w.changes && b1_find_func_by_name(&mod, "main", &entry);
+            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == (control == 0u) && b1_find_func_by_name(&mod, "main", &entry);
             b1_widen = NULL;
             const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
             // Without a call left in it, `main` has taken both bodies.
@@ -2261,6 +2372,172 @@ static bool b1_run_inlined_constants(void)
         }
         wf_opt_ir_arena_destroy(&scratch);
         wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// How many rows of FN are operation OP, or if NEXT isn't WF_IR_OP_INVALID, have another one than that behind them.
+static uint32_t b1_count_rows(const WfOptFunc* fn, uint8_t op, uint8_t next)
+{
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i + 1u < fn->inst_count; i += 1u)
+    {
+        count += fn->insts[i].op == op && (next == WF_IR_OP_INVALID || fn->insts[i + 1u].op != next) ? 1u : 0u;
+    }
+    return count;
+}
+
+// Suite 1i: a gather and a scatter in a body that is inlined (#6125), as b1_run_inlined_constants has its constants. The body makes the
+// address to scatter to between the scatter's two rows, from one that is a global's at the first call and a place in the frame at the
+// second, which the inliner makes anew in the block that uses it. Both copies need the pair whole and nothing else between its rows. The
+// third call's argument says that their block doesn't run, so that both rows stay behind. The unit without the change says 8: it moves two
+// words at each of the first two calls.
+static bool b1_run_inlined_scatter(void)
+{
+    static const char* const src =
+        "#define AI inline __attribute__((always_inline))\n"
+        "typedef unsigned long long W __attribute__((vector_size(16)));\n"
+        "unsigned long long table[8] __attribute__((aligned(16))) = { 10, 11, 12, 13, 14, 15, 16, 17 };\n"
+        "unsigned long long out[10] __attribute__((aligned(16)));\n"
+        "W index[4];\n"
+        "int mark;\n"
+        "AI void move(W* from, W* to, int lanes, int go)\n"
+        "{\n"
+        "    index[0] = (W){ 101, 102 };\n"
+        "    if (mark) mark = 1;\n"
+        "    if (go)\n"
+        "    {\n"
+        "        int m = (signed char)lanes;\n"
+        "        W picked = *from;\n"
+        "        mark = m;\n"
+        "        to[1] = picked;\n"
+        "    }\n"
+        "}\n"
+        "AI void after(void) {}\n"
+        "int main(void)\n"
+        "{\n"
+        "    static const unsigned long long want[2][8] = { { 0, 11, 12, 13, 14, 0, 16, 17 }, { 10, 0, 0, 0, 0, 15, 0, 0 } };\n"
+        "    unsigned long long local[12] __attribute__((aligned(16))) = { 0 };\n"
+        "    int wrong = 0;\n"
+        "    move((W*)table, (W*)out, 0x6F, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x90, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x7F, 0);\n"
+        "    after();\n"
+        "    for (int i = 0; i < 8; i += 1) wrong += (out[i + 2] != want[0][i]) + (local[i + 4] != want[1][i]);\n"
+        "    return wrong;\n"
+        "}\n";
+    static const int32_t exits[2] = { 0, 8 };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [inlined_scatter]: allocation failed\n");
+    }
+    else
+    {
+        const bool runs_b2 = b1_run_b2;
+        ok = true;
+        b1_arch = WF_OPT_ARCH_V4;
+        b1_run_b2 = true;
+        for (uint32_t control = 0u; control < 2u && ok; control += 1u)
+        {
+            B1Widen w = { .change = control == 0u ? b1_widen_accesses : NULL };
+            WfB1Stats st;
+            uint32_t entry = 0u;
+            uint32_t body = 0u;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            b1_widen = &w;
+            ok = b1_compile_and_build_mem("inlined_scatter", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == (control == 0u) && b1_find_func_by_name(&mod, "main", &entry) &&
+                 b1_find_func_by_name(&mod, "move", &body);
+            b1_widen = NULL;
+            const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
+            // Without a call left in it, `main` has taken the bodies.
+            const uint32_t pairs = control == 0u ? 2u : 0u;
+            const uint32_t apart = v.ok ? b1_count_rows(&mod.funcs[body], WF_IR_OP_VEC_MASK, WF_IR_OP_VEC_SCATTER) : 0u;
+            const uint32_t masks = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_MASK, WF_IR_OP_INVALID) : 0u;
+            const uint32_t scatters = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_SCATTER, WF_IR_OP_INVALID) : 0u;
+            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u && apart == pairs / 2u && masks == pairs && scatters == pairs)
+            {
+                WfOptInterpResult r;
+                ok = b1_run_interp_main(&mod, "inlined_scatter", &r) && r.exit_code == exits[control];
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [inlined_scatter]: %d words are wrong, and should be %d%s: %s\n", r.exit_code, exits[control], control != 0u ? " without the change" : "", r.msg);
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [inlined_scatter]: %s: %u and %u rows for %u scatters\n", v.ok ? "a body stays a call, no address is made between a scatter's rows, or one is in main that doesn't run" : v.msg, masks,
+                        scatters, pairs);
+                ok = false;
+            }
+        }
+        b1_run_b2 = runs_b2;
+        b1_arch = WF_OPT_ARCH_X86_64;
+        if (ok)
+        {
+            printf("[inlined_scatter] PASS (a gather and a scatter whose address is made between its two rows do what they should in both places that take them, in the IR and as B2's machine operations, and neither row is where their block doesn't run)\n");
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1j: T3's census takes no loop for a scan that loads, stores, gathers or scatters under a mask (#6125). Its list has the rows with an
+// effect by name, and what isn't there counts as none. No C source makes these rows yet, so the loops are written as IR.
+static bool b1_run_scan_effects(void)
+{
+    static const char* const extra[5] = {
+        "",
+        "  %12:v128 = vec.load load.d %0, %3 imm 0\n",
+        "  vec.store store.d %0, %1, %3 imm 0\n",
+        "  %12:v128 = vec.gather gather.dd %0, %1, %3 imm 2\n",
+        "  vec.mask %3\n  vec.scatter scatter.dd %0, %1, %1 imm 2\n",
+    };
+    char text[4096];
+    char err[256] = "allocation failed";
+    size_t used = 0u;
+    for (uint32_t k = 0u; k < 5u; k += 1u)
+    {
+        const int n = snprintf(text + used, sizeof(text) - used,
+                               "fn @scan_%u(ptr, v128, i8) -> i64 [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:v128 = param 1\n  %%2:i8 = param 2\n  %%3:k8 = vec.un mask.from.int %%2 imm 0\n"
+                               "  %%4:i64 = iconst 0\n  %%5:i64 = iconst 1\n  %%6:i8 = iconst 0\n  br bb1\nbb1:\n  %%7:i64 = phi2 %%4, %%10\n  %%8:ptr = ptradd %%0, %%7\n  %%9:i8 = load %%8 align 1 alias 0\n%s"
+                               "  %%10:i64 = add %%7, %%5\n  %%11:i1 = icmp eq %%9, %%6\n  cond_br %%11, bb2, bb1\nbb2:\n  ret %%7\n}\n",
+                               k, extra[k]);
+        used += n > 0 && (size_t)n < sizeof(text) - used ? (size_t)n : 0u;
+    }
+    WfOptModule mod;
+    WfT3Work work;
+    WfT3Census census;
+    memset(&work, 0, sizeof(work));
+    memset(&census, 0, sizeof(census));
+    const bool room = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    bool ok = room && wf_t3_work_init(&work) && wf_opt_parse_ir(text, used, &mod, err, sizeof(err));
+    if (ok)
+    {
+        wf_t3_census_module(&mod, &work, &census, NULL, "scan_effects");
+        ok = census.innermost == 5u && census.verdicts[WF_T3_SCAN] == 1u && census.verdicts[WF_T3_REFUSE_EFFECT] == 4u;
+        snprintf(err, sizeof(err), "of %llu loops %llu are scans and %llu have an effect, not 1 and 4", (unsigned long long)census.innermost, (unsigned long long)census.verdicts[WF_T3_SCAN],
+                 (unsigned long long)census.verdicts[WF_T3_REFUSE_EFFECT]);
+    }
+    if (ok)
+    {
+        printf("[scan_effects] PASS (a loop that loads, stores, gathers or scatters under a mask is no scan)\n");
+    }
+    else
+    {
+        fprintf(stderr, "FAIL [scan_effects]: %s\n", err);
+    }
+    wf_t3_work_destroy(&work);
+    if (room)
+    {
         wf_opt_mod_destroy(&mod);
     }
     return ok;
@@ -3295,6 +3572,10 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_builtin_symbols())
+        {
+            all_ok = false;
+        }
         if (!b1_run_function_features())
         {
             all_ok = false;
@@ -3312,6 +3593,14 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_inlined_constants())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_inlined_scatter())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_scan_effects())
         {
             all_ok = false;
         }
