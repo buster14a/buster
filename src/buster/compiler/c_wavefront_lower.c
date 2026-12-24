@@ -16777,7 +16777,8 @@ static void wf_type_scope_close_cold(WfEngine* eng, WfTypeFrame* frame)
     frame->scoped = false;
 }
 
-// The first token of kind K in [p, end) outside parentheses, brackets and braces, or end.
+// The first token of kind K in [p, end) outside parentheses, brackets and braces, or end. It doesn't know `?:`, whose middle operand may have a
+// `,` of its own without parentheses.
 static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k)
 {
     while (p < end && kinds[p] != k)
