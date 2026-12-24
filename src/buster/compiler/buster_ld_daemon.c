@@ -62,7 +62,8 @@ typedef enum DaemonRequestKind
 
 // What decides a client's link beside its arguments (#6312): its working directory and the two variables that GNU ld's
 // search for the DT_NEEDED names off the line reads (foreign_search_offline), empty for one that isn't set. A request has
-// them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL.
+// them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL. Its umask, which the
+// output's mode follows, is in the request's header.
 typedef enum DaemonClientString
 {
     DAEMON_CLIENT_DIRECTORY,
@@ -76,6 +77,7 @@ struct DaemonClient
 {
     // Each with a NUL after it.
     String8 strings[DAEMON_CLIENT_STRINGS];
+    uint32_t mask;
 };
 
 typedef struct DaemonWireRequest DaemonWireRequest;
@@ -85,6 +87,7 @@ struct DaemonWireRequest
     uint32_t kind;
     uint32_t argc;
     uint32_t payload_bytes;
+    uint32_t mask;
 };
 
 typedef struct DaemonWireResponse DaemonWireResponse;
@@ -238,11 +241,15 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
             uint8_t* wire = malloc(total_wire);
             if (wire != 0)
             {
+                // A process reads its umask by setting it.
+                const mode_t mask = umask(0);
+                umask(mask);
                 const DaemonWireRequest hdr = {
                     .magic = BUSTER_LD_MAGIC,
                     .kind = (uint32_t)kind,
                     .argc = u_argc,
                     .payload_bytes = (uint32_t)total_payload,
+                    .mask = (uint32_t)mask,
                 };
                 memcpy(wire, &hdr, sizeof(hdr));
                 size_t cursor = sizeof(hdr);
@@ -1452,6 +1459,7 @@ static uint64_t daemon_compute_request_key(const DaemonClient* client, uint32_t 
         h = daemon_hash_bytes_fnv(client->strings[s].pointer, client->strings[s].length, h);
         h = daemon_hash_bytes_fnv("\xff", 1, h);
     }
+    h = daemon_hash_bytes_fnv(&client->mask, sizeof(client->mask), h);
     for (uint32_t i = 0; i < argc; i += 1)
     {
         h = daemon_hash_bytes_fnv(argv[i].pointer, argv[i].length, h);
@@ -1462,7 +1470,7 @@ static uint64_t daemon_compute_request_key(const DaemonClient* client, uint32_t 
 
 static bool daemon_entry_matches_key(const DaemonLinkEntry* entry, uint64_t key_hash, const DaemonClient* client, uint32_t argc, const String8* argv)
 {
-    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc;
+    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc && entry->client.mask == client->mask;
     for (uint32_t s = 0; match && s < DAEMON_CLIENT_STRINGS; s += 1)
     {
         match = daemon_same_string(entry->client.strings[s], client->strings[s]);
@@ -6752,6 +6760,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
         fprintf(stderr, "link-foreign: cannot chdir to %s: %s\n", req_cwd, strerror(errno));
         prep_valid = false;
     }
+    umask((mode_t)client->mask);
 
     // Build argv[0]="buster-ld" followed by normalized link args, then expand @response files safely.
     Scratch req_scratch = scratch_begin(0);
@@ -6863,7 +6872,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
 
         char** persisted_argv = prep_ok ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, char*, (uint64_t)key_argc + 1) : 0;
         String8* persisted_key = prep_ok && key_argc != 0 ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, String8, key_argc) : 0;
-        DaemonClient persisted_client = { 0 };
+        DaemonClient persisted_client = { .mask = client->mask };
         prep_ok = prep_ok && persisted_argv != 0 && (key_argc == 0 || persisted_key != 0);
         if (prep_ok)
         {
@@ -7118,7 +7127,7 @@ static void daemon_serve_loop(DaemonState* daemon)
                 {
                     size_t cursor = 0;
                     bool parse_ok = true;
-                    DaemonClient asked_by = { 0 };
+                    DaemonClient asked_by = { .mask = req.mask };
                     for (uint32_t s = 0; parse_ok && s < DAEMON_CLIENT_STRINGS; s += 1)
                     {
                         parse_ok = daemon_wire_take(payload, req.payload_bytes, &cursor, &asked_by.strings[s]);

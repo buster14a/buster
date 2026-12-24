@@ -20,6 +20,7 @@ struct BldWireRequest
     uint32_t kind;
     uint32_t argc;
     uint32_t payload_bytes;
+    uint32_t mask;
 };
 
 typedef struct BldWireResponse BldWireResponse;
@@ -57,6 +58,7 @@ static bool bld_starts_with(const char* s, const char* prefix)
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -186,6 +188,14 @@ static const char* bld_getcwd(char* buf, size_t size)
 {
     const char* cwd = getcwd(buf, size);
     return cwd != 0 ? cwd : "";
+}
+
+// A process reads its umask by setting it.
+static uint32_t bld_umask(void)
+{
+    const mode_t mask = umask(0);
+    umask(mask);
+    return (uint32_t)mask;
 }
 
 #else // Raw Linux x86-64 syscalls (-nostdlib)
@@ -420,6 +430,14 @@ static const char* bld_getcwd(char* buf, size_t size)
     return r > 0 && buf[0] == '/' ? buf : "";
 }
 
+// A process reads its umask by setting it.
+static uint32_t bld_umask(void)
+{
+    const long mask = bld_sys1(SYS_umask, 0);
+    bld_sys1(SYS_umask, mask);
+    return (uint32_t)mask;
+}
+
 #endif
 
 static const char* bld_find_env(char** envp, const char* key)
@@ -558,6 +576,7 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
                     .kind = kind,
                     .argc = fwd_argc,
                     .payload_bytes = (uint32_t)payload,
+                    .mask = bld_umask(),
                 };
                 bld_copy(wire, &req, sizeof(req));
                 size_t cursor = sizeof(req);

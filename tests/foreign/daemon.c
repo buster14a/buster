@@ -22,7 +22,9 @@
 //
 // What one client gives must not reach another's link, nor the daemon's own state stand in for a client's (#6312): an
 // interpreter that a line named, and the client's LD_LIBRARY_PATH and LD_RUN_PATH.
-// So must a client's working directory be the one that it is in, not the one that the daemon went to by the same path before.
+// So must a client's working directory be the one that it is in, not the one that the daemon went to by the same path before,
+// and an output have the mode of the client's umask. Each is linked by both clients: buster-ld, and with --client the thin
+// buster-ldc, which has a buster-ld beside it.
 //
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
@@ -39,7 +41,7 @@
 // the rewrites that left a file's identity, size and times as they were, the only ones that show anything. Too few fail with
 // --coarse, which hosted CI gives; without it the test says that nothing was shown, as where it can't mount one.
 //
-// daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]
+// daemon [--coarse DIRECTORY] [--client BUSTER_LDC] BUSTER_LD [CLANG]
 
 #define _GNU_SOURCE
 #include <elf.h>
@@ -131,6 +133,8 @@ typedef struct DaemonTest DaemonTest;
 struct DaemonTest
 {
     const char* ld;
+    // What the clients of daemon_test_client run: `ld`, or --client's.
+    const char* client;
     const char* clang;
     char directory[DAEMON_TEST_PATH_BYTES];
     char socket[DAEMON_TEST_PATH_BYTES];
@@ -1616,7 +1620,7 @@ static bool daemon_test_make(const DaemonTest* test, const DaemonTestFile* file)
 static int daemon_test_beside_link(const DaemonTest* test, const DaemonTestBeside* beside, bool daemon, const char* output, bool* full)
 {
     char log[DAEMON_TEST_PATH_BYTES + 64];
-    char* arguments[14] = { (char*)test->ld, "--time", "-o", (char*)output };
+    char* arguments[14] = { (char*)(daemon ? test->client : test->ld), "--time", "-o", (char*)output };
     for (uint32_t i = 0; i < 8; i += 1)
     {
         arguments[4 + i] = (char*)beside->line[i];
@@ -1643,7 +1647,7 @@ static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBe
         words[count] = beside->line[i];
         count += 1;
     }
-    size_t length = 4 * sizeof(uint32_t);
+    size_t length = 5 * sizeof(uint32_t);
     for (uint32_t i = 0; i < count; i += 1)
     {
         const uint32_t bytes = (uint32_t)strlen(words[i]);
@@ -1654,7 +1658,7 @@ static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBe
         }
         length += sizeof(bytes) + bytes + 1;
     }
-    const uint32_t header[4] = { DAEMON_TEST_MAGIC, 0, count - 3, (uint32_t)(length - sizeof(header)) };
+    const uint32_t header[5] = { DAEMON_TEST_MAGIC, 0, count - 3, (uint32_t)(length - sizeof(header)), 022 };
     memcpy(wire, header, sizeof(header));
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", test->socket);
@@ -1969,14 +1973,15 @@ static void daemon_test_client_directory(DaemonTest* test)
     snprintf(inner.directory, sizeof(inner.directory), "%.*s/again", 80, test->directory);
     snprintf(moved, sizeof(moved), "%s/moved", test->directory);
     char* const delete[] = { "rm", "-rf", inner.directory, NULL };
+    char* const clear[] = { "rm", "-rf", inner.directory, moved, NULL };
     for (uint32_t i = 0; i < 3; i += 1)
     {
         const DaemonTestFile files[] = { { .path = "again/main.o", .copy = "beside-main.o" }, { .path = "again/value.o", .copy = objects[i] } };
-        const bool cleared = i == 0 || (i == 1 ? rename(inner.directory, moved) == 0 : daemon_test_spawn(test, delete, environ, NULL) == 0);
+        const bool cleared = i == 1 ? rename(inner.directory, moved) == 0 : daemon_test_spawn(test, i == 0 ? clear : delete, environ, NULL) == 0;
         daemon_test_expect(test, cleared && daemon_test_make(test, &files[0]) && daemon_test_make(test, &files[1]) && daemon_test_client_same(&inner, &line, false),
                            "the client's directory is the one that it is in", whats[i]);
     }
-    char* gone[] = { "sh", "-c", "mkdir gone && cd gone && rmdir ../gone && exec \"$0\" \"$@\"", (char*)test->ld, "beside-main.o", "beside-one.o", "-o", "gone-output", NULL };
+    char* gone[] = { "sh", "-c", "mkdir gone && cd gone && rmdir ../gone && exec \"$0\" \"$@\"", (char*)test->client, "beside-main.o", "beside-one.o", "-o", "gone-output", NULL };
     char output[DAEMON_TEST_PATH_BYTES + 64];
     snprintf(output, sizeof(output), "%s/gone-output", inner.directory);
     // The daemon's directory, the last client's, has the inputs.
@@ -1992,6 +1997,10 @@ static void daemon_test_client(DaemonTest* test)
     static const DaemonTestBeside given = { .line = { "-pie", "beside-main.o", "value.so", "-dynamic-linker", "/lib/given.so" } };
     static const DaemonTestBeside other = { .line = { "-pie", "beside-main.o", "value.so", "--dynamic-linker=/lib/other.so" } };
     static const DaemonTestBeside none = { .line = { "-pie", "beside-main.o", "value.so" } };
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/client", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/client-fresh", test->directory);
     daemon_test_expect(test, daemon_test_client_same(test, &given, false), "a line's interpreter is its own", "the first line, which gives one");
     daemon_test_expect(test, daemon_test_client_same(test, &none, false), "a line's interpreter is its own", "a line without one after it");
     daemon_test_expect(test, daemon_test_client_same(test, &other, false), "a line's interpreter is its own", "a line that gives another");
@@ -2017,6 +2026,22 @@ static void daemon_test_client(DaemonTest* test)
         daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "a client without the variable is another link", names[i]);
     }
     daemon_test_client_directory(test);
+    // The clients' umasks in turn on one line, where the last output's mode is another; the daemon's own is the test's.
+    static const mode_t masks[] = { 077, 022, 027 };
+    const mode_t before = umask(0);
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        char what[16];
+        struct stat outputs[2] = { 0 };
+        snprintf(what, sizeof(what), "umask %03o", (unsigned)masks[i]);
+        umask(masks[i]);
+        const bool same = daemon_test_client_same(test, &none, false);
+        umask(before);
+        daemon_test_expect(test, same && stat(path, &outputs[0]) == 0 && stat(fresh, &outputs[1]) == 0 && outputs[0].st_mode == outputs[1].st_mode &&
+                                     (outputs[0].st_mode & 07777) == (0777 & ~masks[i]),
+                           "the output's mode is the client's", what);
+    }
+    umask(before);
 }
 
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
@@ -2103,20 +2128,26 @@ int main(int argc, char** argv)
     const char* const coarse_directory = !coarse ? NULL : realpath(argv[2], coarse_path) != NULL ? coarse_path : argv[2];
     argc -= coarse ? 2 : 0;
     argv += coarse ? 2 : 0;
+    char thin_client[PATH_MAX];
+    const bool thin = argc > 2 && strcmp(argv[1], "--client") == 0;
+    const bool thin_there = !thin || (realpath(argv[2], thin_client) != NULL && access(thin_client, X_OK) == 0);
+    argc -= thin ? 2 : 0;
+    argv += thin ? 2 : 0;
     DaemonTest test = {
         .coarse = coarse_directory,
         .ld = argc > 1 && realpath(argv[1], ld) != NULL ? ld : NULL,
         .clang = argc > 2 ? argv[2] : "clang",
     };
+    test.client = test.ld;
     const char* temporary = getenv("TMPDIR") != NULL && getenv("TMPDIR")[0] != 0 ? getenv("TMPDIR") : "/tmp";
     snprintf(test.directory, sizeof(test.directory), "%s/buster-daemon-XXXXXX", temporary);
     if (argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]\n");
+        fprintf(stderr, "usage: daemon [--coarse DIRECTORY] [--client BUSTER_LDC] BUSTER_LD [CLANG]\n");
     }
-    else if (test.ld == NULL || access(test.ld, X_OK) != 0 || mkdtemp(test.directory) == NULL || strlen(test.directory) > 80)
+    else if (test.ld == NULL || access(test.ld, X_OK) != 0 || !thin_there || mkdtemp(test.directory) == NULL || strlen(test.directory) > 80)
     {
-        fprintf(stderr, "daemon: no executable %s, or no short temporary directory under %s\n", argv[1], temporary);
+        fprintf(stderr, "daemon: no executable %s or --client's, or no short temporary directory under %s\n", argv[1], temporary);
     }
     else
     {
@@ -2228,17 +2259,21 @@ int main(int argc, char** argv)
         }
         daemon_test_expect(&test, !full_started || daemon_test_stop(&test), "the daemon of one entry stops with status 0", "after its requests");
         // Last, since it leaves the test without the two variables.
-        setenv("LD_RUN_PATH", "conf-2", 1);
-        setenv("LD_LIBRARY_PATH", "conf-2", 1);
-        const bool client_started = beside_started && daemon_test_start(&test, NULL);
-        unsetenv("LD_RUN_PATH");
-        unsetenv("LD_LIBRARY_PATH");
-        daemon_test_expect(&test, client_started, "the daemon for what a client has of its own starts", test.socket);
-        if (client_started)
+        for (uint32_t c = 0; c < (thin ? 2 : 1); c += 1)
         {
-            daemon_test_client(&test);
+            test.client = c == 0 ? test.ld : thin_client;
+            setenv("LD_RUN_PATH", "conf-2", 1);
+            setenv("LD_LIBRARY_PATH", "conf-2", 1);
+            const bool client_started = beside_started && daemon_test_start(&test, NULL);
+            unsetenv("LD_RUN_PATH");
+            unsetenv("LD_LIBRARY_PATH");
+            daemon_test_expect(&test, client_started, "the daemon for what a client has of its own starts", test.client);
+            if (client_started)
+            {
+                daemon_test_client(&test);
+            }
+            daemon_test_expect(&test, !client_started || daemon_test_stop(&test), "the daemon for what a client has of its own stops with status 0", test.client);
         }
-        daemon_test_expect(&test, !client_started || daemon_test_stop(&test), "the daemon for what a client has of its own stops with status 0", "after its links");
         printf("buster-ld daemon: %u checks, %u failures\n", test.checks, test.failures);
         if (test.failures == 0)
         {
