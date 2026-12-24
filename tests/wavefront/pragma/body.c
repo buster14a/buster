@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #pragma GCC visibility and #pragma weak inside function bodies (#6124): each holds from its place in the file on, past the
-// function's end too, and ends where its pop is, in a body or not. Symbols and the linked run must match clang's. The
-// optimizer alone gets them right (#6139).
+// function's end too, and ends where its pop is, in a body or not. Symbols and the linked run must match clang's.
 int pb_before = 1;
 int pb_push(void)
 {
@@ -66,3 +65,50 @@ int pb_weak_fn(void) { return 17; }
 int pb_weak_data = 18;
 int pb_missing(void);
 int pb_strong_fn(void) { return pb_missing ? pb_missing() : 19; }
+
+// Bodies that are never compiled (#6139): static inline ones, and an inline definition that isn't external.
+static inline int unused(void)
+{
+#pragma GCC visibility push(hidden)
+    return 20;
+}
+int pb_after_unused(void) { return 21; }
+static inline int unused_parameter(int x)
+{
+#pragma GCC visibility push(protected)
+#pragma weak pb_weak_later
+    return x;
+}
+int pb_after_parameter = 22;
+inline int pb_inline_only(int x)
+{
+#pragma GCC visibility pop
+    return x;
+}
+int pb_after_inline = 23;
+
+// A pop alone, whose push is at file scope, and an old-style definition; the function itself has the visibility of its own place.
+int pb_pops(void)
+{
+#pragma GCC visibility pop
+    return 24;
+}
+int pb_after_pops(void) { return 25; }
+int pb_old_style(a) int a;
+{
+#pragma GCC visibility push(hidden)
+    return a;
+}
+int pb_after_old_style = 26;
+#pragma GCC visibility pop
+int pb_weak_later = 27;
+
+// Expanded twice, with a push and a pop that must count once.
+static inline __attribute__((always_inline)) int twice(int x)
+{
+#pragma GCC visibility push(hidden)
+    return x + 1;
+}
+int pb_expands(void) { return twice(1) + twice(2); }
+#pragma GCC visibility pop
+int pb_end = 28;

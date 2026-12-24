@@ -319,7 +319,8 @@ struct WfVlUnit
 // declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
 // homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
 // copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
-// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), and declarations after them (#6139), at every
+// tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
