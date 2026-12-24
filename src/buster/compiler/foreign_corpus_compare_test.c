@@ -1214,6 +1214,165 @@ static ForeignCorpusEvidence foreign_corpus_evidence(const ForeignCorpusLoaded* 
     return result;
 }
 
+// Calls `each` for every file in `loaded`, with its bytes and its name. An archive is read once for all its members.
+static void foreign_corpus_each_file(const ForeignCorpusLoaded* loaded, void (*each)(void* context, String8 file, const char* path), void* context)
+{
+    for (uint64_t i = 0; i < loaded->count;)
+    {
+        char path[PATH_MAX + 16];
+        snprintf(path, sizeof(path), "%s", loaded->files[i]);
+        const uint64_t length = strlen(path);
+        char* member = length != 0 && path[length - 1] == ')' ? strrchr(path, '(') : 0;
+        if (member != 0)
+        {
+            *member = 0;
+        }
+        const String8 file = foreign_corpus_map(path);
+        uint64_t end = i + 1;
+        if (member == 0)
+        {
+            each(context, file, path);
+        }
+        else
+        {
+            // The members of one archive follow each other.
+            const uint64_t prefix = strlen(path);
+            while (end < loaded->count && strncmp(loaded->files[end], path, prefix) == 0 && loaded->files[end][prefix] == '(')
+            {
+                end += 1;
+            }
+            ForeignCorpusMember found;
+            String8 long_names = { 0 };
+            uint64_t at = 8;
+            while (foreign_corpus_next_member(file, &at, &long_names, &found))
+            {
+                char wanted[PATH_MAX + 1100];
+                snprintf(wanted, sizeof(wanted), "%s(%s)", path, foreign_corpus_base_name(found.name));
+                char* key = wanted;
+                if (bsearch(&key, loaded->files + i, end - i, sizeof(char*), foreign_corpus_compare_text) != 0)
+                {
+                    char thin[2 * PATH_MAX];
+                    snprintf(thin, sizeof(thin), "%.*s%s", found.name[0] == '/' ? 0 : (int)(foreign_corpus_base_name(path) - path), path, found.name);
+                    const String8 bytes = found.bytes.length != 0 ? found.bytes : foreign_corpus_map(thin);
+                    each(context, bytes, wanted);
+                    foreign_corpus_unmap(found.bytes.length != 0 ? (String8){ 0 } : bytes);
+                }
+            }
+        }
+        i = end;
+        foreign_corpus_unmap(file);
+    }
+}
+
+// Hashes in a table of their own, in order once they are sorted.
+typedef struct ForeignCorpusHashes ForeignCorpusHashes;
+struct ForeignCorpusHashes
+{
+    uint64_t* values;
+    uint64_t count;
+    uint64_t capacity;
+};
+
+static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash)
+{
+    if (hashes->count == hashes->capacity)
+    {
+        const uint64_t capacity = hashes->capacity != 0 ? hashes->capacity * 2 : 4096;
+        uint64_t* grown = realloc(hashes->values, capacity * sizeof(uint64_t));
+        hashes->values = grown != 0 ? grown : hashes->values;
+        hashes->capacity = grown != 0 ? capacity : hashes->capacity;
+    }
+    if (hashes->count < hashes->capacity)
+    {
+        hashes->values[hashes->count] = hash;
+        hashes->count += 1;
+    }
+}
+
+// The COMDAT groups that several loaded files have, any of whose copies a linker may keep, and the names that these copies
+// refer to: the copies may refer to one function each in its way, by its name or by its section, and only a reference by
+// name may need a GOT slot.
+typedef struct ForeignCorpusCopies ForeignCorpusCopies;
+struct ForeignCorpusCopies
+{
+    ForeignCorpusHashes groups;
+    ForeignCorpusHashes names;
+    bool naming;
+    bool read;
+};
+
+static void foreign_corpus_copies_file(void* context, String8 file, const char* path)
+{
+    (void)path;
+    ForeignCorpusCopies* copies = context;
+    const ForeignCorpusObject object = foreign_corpus_object(file);
+    uint8_t* members = copies->naming && object.section_count != 0 ? calloc(object.section_count, 1) : 0;
+    for (uint64_t s = 1; s < object.section_count; s += 1)
+    {
+        const ForeignCorpusSection* section = &object.sections[s];
+        const ForeignCorpusWord* words = (const ForeignCorpusWord*)(const void*)(file.pointer + section->sh_offset);
+        if (section->sh_type == SHT_GROUP && foreign_corpus_inside(file, section) && section->sh_size >= sizeof(Elf64_Word) && (words[0] & GRP_COMDAT) != 0 &&
+            section->sh_info < object.symbol_count)
+        {
+            const uint64_t signature = foreign_corpus_name_hash(foreign_corpus_object_name(&object, section->sh_info));
+            if (!copies->naming)
+            {
+                foreign_corpus_hashes_add(&copies->groups, signature);
+            }
+            else if (members != 0 && copies->groups.count != 0 &&
+                     bsearch(&signature, copies->groups.values, copies->groups.count, sizeof(uint64_t), foreign_corpus_compare_addresses) != 0)
+            {
+                for (uint64_t w = 1; w < section->sh_size / sizeof(Elf64_Word); w += 1)
+                {
+                    members[words[w] < object.section_count ? words[w] : 0] = 1;
+                }
+            }
+        }
+    }
+    for (uint64_t s = 1; members != 0 && s < object.section_count; s += 1)
+    {
+        const ForeignCorpusSection* section = &object.sections[s];
+        const ForeignCorpusRela* entries = (const ForeignCorpusRela*)(const void*)(file.pointer + section->sh_offset);
+        const bool wanted = section->sh_type == SHT_RELA && foreign_corpus_inside(file, section) && section->sh_info < object.section_count && members[section->sh_info] != 0;
+        for (uint64_t i = 0; wanted && i < section->sh_size / sizeof(Elf64_Rela); i += 1)
+        {
+            const uint64_t symbol = ELF64_R_SYM(entries[i].r_info);
+            if (symbol >= object.first_global && symbol < object.symbol_count)
+            {
+                foreign_corpus_hashes_add(&copies->names, foreign_corpus_name_hash(foreign_corpus_object_name(&object, symbol)));
+            }
+        }
+    }
+    free(members);
+}
+
+// Reads the loaded files' groups, keeps those that are there more than once, and then reads what their copies refer to.
+static void foreign_corpus_read_copies(ForeignCorpusCopies* copies, const ForeignCorpusLoaded* loaded)
+{
+    foreign_corpus_each_file(loaded, foreign_corpus_copies_file, copies);
+    if (copies->groups.count != 0)
+    {
+        qsort(copies->groups.values, copies->groups.count, sizeof(uint64_t), foreign_corpus_compare_addresses);
+    }
+    uint64_t kept = 0;
+    for (uint64_t i = 1; i < copies->groups.count; i += 1)
+    {
+        if (copies->groups.values[i] == copies->groups.values[i - 1])
+        {
+            copies->groups.values[kept] = copies->groups.values[i];
+            kept += 1;
+        }
+    }
+    copies->groups.count = kept;
+    copies->naming = true;
+    foreign_corpus_each_file(loaded, foreign_corpus_copies_file, copies);
+    if (copies->names.count != 0)
+    {
+        qsort(copies->names.values, copies->names.count, sizeof(uint64_t), foreign_corpus_compare_addresses);
+    }
+    copies->read = true;
+}
+
 // What a reference linker writes otherwise than link-foreign, where both choices are valid: the comparison counts each
 // row it explains as documented, prints the counts, and fails on any other row one side has alone.
 typedef enum ForeignCorpusReason
@@ -1243,6 +1402,7 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_EXTRA_MEMBER,
     FOREIGN_CORPUS_REASON_LOCAL_REFERENCE,
     FOREIGN_CORPUS_REASON_VERSION_NAME,
+    FOREIGN_CORPUS_REASON_COPY_SLOT,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1270,6 +1430,7 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_KEPT_MEMBER] = "a definition of a file that the reference linker alone loads, for a name that another loaded file defines too",
     [FOREIGN_CORPUS_REASON_EXTRA_MEMBER] = "a definition of a file that link-foreign alone loads, for a name that another loaded file defines too",
     [FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] = "a reference to a vague-linkage definition is bound locally, where the reference linker keeps it symbolic",
+    [FOREIGN_CORPUS_REASON_COPY_SLOT] = "a GOT slot is only for a reference in a COMDAT group that several files have, of which each linker keeps another's",
     [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
@@ -1286,6 +1447,10 @@ struct ForeignCorpusContext
     // What the files define that link-foreign alone loaded, and those that the reference linker alone did.
     ForeignCorpusEvidence extra;
     ForeignCorpusEvidence kept;
+    // The files that link-foreign loaded, and what the copies of their COMDAT groups refer to, which is read on the first
+    // row that asks.
+    const ForeignCorpusLoaded* loaded;
+    ForeignCorpusCopies copies;
     // Our image's versions, and the hashes of the names that it defines at a COPY relocation's address, a copy and its
     // aliases.
     ForeignCorpusVersions versions;
@@ -1397,7 +1562,7 @@ static ForeignCorpusReason foreign_corpus_pair_reason(const ForeignCorpusContext
 }
 
 // The reason a row that one side has alone (ours, or the reference's) is the reference linker's documented choice.
-static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* context, ForeignCorpusCategory category, bool ours, const ForeignCorpusRow* row,
+static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, ForeignCorpusCategory category, bool ours, const ForeignCorpusRow* row,
                                                  const ForeignCorpusRows* other)
 {
     ForeignCorpusReason result = FOREIGN_CORPUS_REASON_NONE;
@@ -1443,6 +1608,14 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
                  ours && slot && context->lld && definition != 0 && !replaceable                   ? FOREIGN_CORPUS_REASON_RELAXED_SLOT :
                  !ours && slot && both                                                             ? FOREIGN_CORPUS_REASON_SECOND_SLOT :
                                                                                                      FOREIGN_CORPUS_REASON_NONE;
+        if (result == FOREIGN_CORPUS_REASON_NONE && slot && !both && context->loaded != 0)
+        {
+            if (!context->copies.read)
+            {
+                foreign_corpus_read_copies(&context->copies, context->loaded);
+            }
+            result = foreign_corpus_is_among(context->copies.names.values, context->copies.names.count, name) ? FOREIGN_CORPUS_REASON_COPY_SLOT : result;
+        }
     }
     return result;
 }
@@ -1793,6 +1966,7 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
             .lld = strstr(linker, "lld") != 0,
             .ours = ours,
             .theirs = &theirs,
+            .loaded = our_files,
         };
         // mold's --trace names each member of an archive that it reads, loaded or not, which is no evidence.
         if (!context.mold)
@@ -1821,6 +1995,8 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
                 printf("    %s differs, as documented: %" PRIu64 ": %s\n", linker, context.documented[reason], foreign_corpus_reasons[reason]);
             }
         }
+        free(context.copies.groups.values);
+        free(context.copies.names.values);
     }
     arena_pop_to(arena, mark);
 }

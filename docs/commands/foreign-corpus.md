@@ -79,7 +79,10 @@ compiled differently in different members) is kept from another input than
 another linker keeps it from, and a member extracted for a vague-linkage name
 another loaded member also defines brings definitions the other linkers leave
 out, which is counted as documented only where `link-foreign`'s and lld's
-`--trace` say that one side alone loaded a file that defines the name. Any other
+`--trace` say that one side alone loaded a file that defines the name. Of a
+COMDAT group that several loaded files have, each linker may keep another's copy,
+and one copy may refer by name to what another refers to by section: a GOT slot
+that one side has alone is documented for such a name. Any other
 row one side has alone fails the test, and the first 12 are printed.
 
 **The contents** of each output, the other linkers' too, are checked for a part

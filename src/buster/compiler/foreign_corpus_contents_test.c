@@ -511,6 +511,21 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
     arena_pop_to(arena, mark);
 }
 
+typedef struct ForeignCorpusContentsPass ForeignCorpusContentsPass;
+struct ForeignCorpusContentsPass
+{
+    const ForeignCorpusOutput* output;
+    ForeignCorpusCoverage* coverage;
+    bool quiet;
+    Arena* arena;
+};
+
+static void foreign_corpus_contents_file(void* context, String8 file, const char* path)
+{
+    const ForeignCorpusContentsPass* pass = context;
+    foreign_corpus_check_object(pass->output, file, path, pass->coverage, pass->quiet, pass->arena);
+}
+
 // Checks an output against the files in `loaded` (foreign_corpus_loaded). The fields that are wrong are counted, and the
 // first ones printed unless `quiet`.
 static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, bool quiet, Arena* arena)
@@ -518,53 +533,10 @@ static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* ima
     const uint64_t mark = arena->length;
     ForeignCorpusCoverage result = { 0 };
     const ForeignCorpusOutput output = foreign_corpus_output(image, arena);
-    char archive_path[PATH_MAX + 16] = { 0 };
-    for (uint64_t i = 0; output.ready && i < loaded->count;)
+    ForeignCorpusContentsPass pass = { .output = &output, .coverage = &result, .quiet = quiet, .arena = arena };
+    if (output.ready)
     {
-        // The members of one archive follow each other: it is read once for all of them.
-        char path[PATH_MAX + 16];
-        snprintf(path, sizeof(path), "%s", loaded->files[i]);
-        const uint64_t length = strlen(path);
-        char* member = length != 0 && path[length - 1] == ')' ? strrchr(path, '(') : 0;
-        if (member != 0)
-        {
-            *member = 0;
-        }
-        snprintf(archive_path, sizeof(archive_path), "%s", path);
-        const String8 file = foreign_corpus_map(archive_path);
-        if (member == 0)
-        {
-            foreign_corpus_check_object(&output, file, path, &result, quiet, arena);
-            i += 1;
-        }
-        else
-        {
-            const uint64_t prefix = strlen(archive_path);
-            uint64_t end = i;
-            while (end < loaded->count && strncmp(loaded->files[end], archive_path, prefix) == 0 && loaded->files[end][prefix] == '(')
-            {
-                end += 1;
-            }
-            ForeignCorpusMember found;
-            String8 long_names = { 0 };
-            uint64_t at = 8;
-            while (foreign_corpus_next_member(file, &at, &long_names, &found))
-            {
-                char wanted[PATH_MAX + 1100];
-                snprintf(wanted, sizeof(wanted), "%s(%s)", archive_path, foreign_corpus_base_name(found.name));
-                char* key = wanted;
-                if (bsearch(&key, loaded->files + i, end - i, sizeof(char*), foreign_corpus_compare_text) != 0)
-                {
-                    char thin[2 * PATH_MAX];
-                    snprintf(thin, sizeof(thin), "%.*s%s", found.name[0] == '/' ? 0 : (int)(foreign_corpus_base_name(archive_path) - archive_path), archive_path, found.name);
-                    const String8 bytes = found.bytes.length != 0 ? found.bytes : foreign_corpus_map(thin);
-                    foreign_corpus_check_object(&output, bytes, wanted, &result, quiet, arena);
-                    foreign_corpus_unmap(found.bytes.length != 0 ? (String8){ 0 } : bytes);
-                }
-            }
-            i = end > i ? end : i + 1;
-        }
-        foreign_corpus_unmap(file);
+        foreign_corpus_each_file(loaded, foreign_corpus_contents_file, &pass);
     }
     arena_pop_to(arena, mark);
     return result;
