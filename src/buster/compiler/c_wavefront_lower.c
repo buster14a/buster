@@ -1228,6 +1228,21 @@ static inline bool wf_field_is_sibling(const WfStructField* f, const WfStructFie
     return n->byte_off <= f->byte_off && wf_field_start_bit(n) <= wf_field_start_bit(f);
 }
 
+// Gives the tables that find a struct's member by its name the field fi.
+static inline __attribute__((always_inline)) void wf_member_index(
+    WfEngine* eng, const WfStructInfo* si, uint32_t struct_id, uint32_t field_id, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+{
+    const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
+    const uint32_t h = fkey * UINT32_C(0x9e3779b1);
+    const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
+    wf_member_l1_put(eng, h, fkey, pv, fi);
+    if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
+                         eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
+    {
+        (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    }
+}
+
 // Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring 512 KiB eng->members
 // hash-table population until an actual member_l1 eviction miss on a >4-field struct (#5487).
 BUSTER_WF_COLD_OZ
@@ -1276,15 +1291,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
         }
-        const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-        const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
-        wf_member_l1_put(eng, h, fkey, pv, fi);
-        if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
-                             eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
-        {
-            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
-        }
+        wf_member_index(eng, si, struct_id, field_id, byte_off, field_type, fi);
     }
     else
     {
@@ -1830,7 +1837,7 @@ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
                     }
                     else
                     {
-                        result = 1u << (t & 3u);
+                        result = BUSTER_UNLIKELY(wf_ty_is_bitfield(t)) ? wf_ty_bf_size(t) : 1u << (t & 3u);
                     }
                 }
             }
@@ -4769,6 +4776,12 @@ struct WfStructFrame
     uint8_t pack;
     // `is_packed` or `pack`: its members don't simply take their type's alignment.
     bool packs;
+    // The run of bit-fields that is open (wf_end_bitfield_run_cold): its end in bits, or 0 for none, its first byte, and
+    // the struct's last fields before the run and in it.
+    uint32_t run_begin;
+    uint64_t run_end;
+    uint32_t run_before;
+    uint32_t run_last;
 };
 
 // What a member's declaration asks for besides its type (#5571, #6117).
@@ -4909,6 +4922,67 @@ static bool wf_body_packed_after_cold(const WfEngine* eng, uint32_t p, uint32_t 
     return packed;
 }
 
+// Ends the run of bit-fields that `fr` has open, behind which byte `end` is the next that isn't the run's (#6255). A run
+// ends with the body, at a member that isn't a bit-field and at one without a width. To C17 (3.14) it is one memory
+// location, and what stands beside it is another, which a second thread may write at the same time. So no access leaves the
+// run. A field whose type's storage unit does gets an access of fewer bytes: the unit's bytes in the run are cut into parts
+// of 4, 2 and 1 bytes, and the field is read and written with the part that it is in. The unit's other fields there have the
+// same parts, since a load that needs the bytes of a narrower store waits for it. A field in two parts has its own bytes.
+BUSTER_WF_COLD
+static void wf_end_bitfield_run_cold(WfEngine* eng, WfStructFrame* fr, uint32_t end)
+{
+    WfStructField* const fields = eng->struct_fields;
+    WfStructInfo* const si = &eng->structs[fr->sid];
+    uint32_t fi = fr->run_before != 0u ? fields[fr->run_before].next_field : si->first_field;
+    const uint32_t behind = fr->run_last != 0u ? fields[fr->run_last].next_field : si->first_field;
+    const uint32_t limit = behind != 0u ? fields[behind].byte_off : end;
+    const uint32_t used = (uint32_t)((fr->run_end + 7u) >> 3);
+    uint32_t prev = fr->run_before;
+    while (fi != behind)
+    {
+        WfStructField* const f = &fields[fi];
+        const uint32_t ty = f->field_type;
+        const uint32_t unit = f->byte_off;
+        const uint32_t unit_end = unit + (1u << wf_ty_size_log2(ty));
+        if (!wf_ty_bf_is_narrow(ty) && (unit < fr->run_begin || unit_end > limit))
+        {
+            const uint32_t lo = unit > fr->run_begin ? unit : fr->run_begin;
+            const uint32_t hi = unit_end < limit ? unit_end : limit;
+            const uint32_t width = wf_ty_bf_width(ty);
+            const uint32_t own = unit + (wf_ty_bf_off(ty) >> 3);
+            const uint32_t own_end = unit + ((wf_ty_bf_off(ty) + width + 7u) >> 3);
+            uint32_t at = lo;
+            uint32_t left = (used < hi ? used : hi) - lo;
+            left = left == 3u && lo + 4u <= hi ? 4u : left; // the fourth byte is padding
+            uint32_t bytes = 1u << wf_bitfield_part_log2(left);
+            while (at + bytes <= own)
+            {
+                at += bytes;
+                left -= bytes;
+                bytes = 1u << wf_bitfield_part_log2(left);
+            }
+            if (own_end > at + bytes)
+            {
+                at = own;
+                bytes = own_end - own;
+                bytes = bytes == 3u && own + 4u <= hi ? 4u : bytes;
+            }
+            const uint32_t bit = (own - at) * 8u + (wf_ty_bf_off(ty) & 7u);
+            f->byte_off = at;
+            f->field_type = wf_ty_make_narrow_bitfield(ty, bytes, bit, width);
+            f->bf_meta = (f->bf_meta & ~UINT32_C(0xff)) | bit;
+            wf_member_index(eng, si, fr->sid, f->field_id, at, f->field_type, fi);
+        }
+        if (prev != 0u && f->byte_off <= fields[prev].byte_off)
+        {
+            si->overlap_flags |= BUSTER_WF_STRUCT_HAS_OVERLAP;
+        }
+        prev = fi;
+        fi = f->next_field;
+    }
+    fr->run_end = 0u;
+}
+
 // Reads the bit-field `fid`, or an unnamed one, of type `ty` from its width at `p` on, places it and returns the token
 // behind it.
 BUSTER_WF_COLD
@@ -4942,17 +5016,36 @@ static uint32_t wf_parse_bitfield_cold(WfEngine* eng, WfStructFrame* fr, const W
     }
     const uint32_t ty_align = wf_type_align(eng, ty);
     const uint32_t falign = ask->td_align > ty_align ? ask->td_align : ty_align;
+    const WfStructInfo* const si = &eng->structs[fr->sid];
+    if (fr->run_end != 0u && (fr->run_end != fr->bit_off || fr->run_last != si->last_field))
+    {
+        wf_end_bitfield_run_cold(eng, fr, (uint32_t)((fr->run_end + 7u) >> 3)); // another member came behind it
+    }
+    if (fr->run_end == 0u)
+    {
+        fr->run_begin = (uint32_t)(fr->bit_off >> 3);
+        fr->run_before = si->last_field;
+    }
     const uint64_t bit = wf_place_bitfield_cold(fr, ubits, falign, req, packed, bw, fid != 0u);
     if (fid != 0u && bw != 0u)
     {
         // The field is read in its type's storage unit where that holds it and the record can't end before it, or
-        // else from its first byte on (#5558, #6006).
+        // else from its first byte on (#5558, #6006). The end of its run may still narrow the access.
         const uint64_t in_unit = bit % ubits;
         const bool by_unit = !fr->is_packed && !packed && (fr->pack == 0u || fr->pack >= usz) && in_unit + bw <= ubits;
         const uint64_t first_bit = by_unit ? bit - in_unit : bit & ~UINT64_C(7);
         const uint32_t bpos = (uint32_t)(bit - first_bit);
         const uint32_t bty = by_unit ? wf_ty_make_bitfield(ty, bpos, bw) : wf_ty_make_packed_bitfield(ty, bpos, bw);
         wf_member_insert(eng, fr->sid, fid, wf_checked_size(eng, first_bit >> 3), bty, ex);
+    }
+    if (bw == 0u && fr->run_end != 0u)
+    {
+        wf_end_bitfield_run_cold(eng, fr, wf_checked_size(eng, fr->bit_off >> 3));
+    }
+    else if (bw != 0u && !fr->is_union)
+    {
+        fr->run_end = fr->bit_off;
+        fr->run_last = si->last_field;
     }
     return p;
 }
@@ -4971,6 +5064,10 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
     fr->max_align = post_align > fr->max_align ? post_align : fr->max_align;
     const uint64_t byte_end = (fr->bit_off + 7u) >> 3;
     const uint32_t total = wf_checked_size(eng, (byte_end + fr->max_align - 1u) & ~(uint64_t)(fr->max_align - 1u));
+    if (fr->run_end != 0u)
+    {
+        wf_end_bitfield_run_cold(eng, fr, total);
+    }
     if (fr->sid <= eng->pre_hwm_struct && fr->sid != eng->pre_mat_active_sid)
     {
         eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
@@ -28052,10 +28149,12 @@ static uint32_t wf_init_global_struct_burst_cold(
                 break;
             }
             const uint32_t foff = st_base + f.byte_off;
+            uint32_t fsz = 1u << wf_ty_size_log2(fty);
             if (wf_ty_is_bitfield(fty))
             {
                 const uint32_t boff = wf_ty_bf_off(fty);
                 const uint32_t bw = wf_ty_bf_width(fty);
+                fsz = wf_ty_bf_size(fty);
                 if (BUSTER_LIKELY(boff + bw <= 8u && foff + 1u <= eng->data_cap))
                 {
                     if (foff != bf_off)
@@ -28099,7 +28198,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                 }
                 wf_store_global_int_inline(eng, foff, fty, iv);
             }
-            const uint32_t eoff = (foff - data_off) + (1u << wf_ty_size_log2(fty));
+            const uint32_t eoff = (foff - data_off) + fsz;
             if (eoff > max_end)
             {
                 max_end = eoff;
@@ -28436,7 +28535,7 @@ static uint32_t wf_init_global_step_cold(
             {
                 wf_store_global_int_inline(eng, target_off, target_ty, iv);
                 p = next_p;
-                const uint32_t end_w = (target_off - data_off) + (1u << wf_ty_size_log2(target_ty));
+                const uint32_t end_w = (target_off - data_off) + wf_type_byte_size_fast(eng, target_ty);
                 if (end_w > written)
                 {
                     written = end_w;
