@@ -11,6 +11,7 @@
 //
 //   --names FILE    old and new names, two words a line: of what another file sees, and in the texts that a program prints
 //   --allow FILE    the functions that may differ; `revisions` reads HEAD's tools/ci/same-code-allowed.txt
+//   --strict        no exception at all: takes neither --names nor --allow, and leaves HEAD's list unread
 //   --file          the linked programs must be the same files too, byte for byte
 //
 // Each shipped program is one translation unit, and clang's text of it (-S -fno-verbose-asm) names all that its object has:
@@ -401,6 +402,7 @@ struct Rules
     size_t rename_count;
     size_t rename_capacity;
     Text allowed; // lines "PROGRAM/FUNCTION", each followed by its reasons
+    bool strict;  // no function may differ, whatever a list says
     // What compare_listings found an internal function of the base to be called in the head, where that is another name.
     Rename* learned;
     size_t learned_count;
@@ -483,7 +485,7 @@ static void rules_names(Rules* rules, const char* path)
 static bool rules_allow(const Rules* rules, const char* program, Slice function)
 {
     bool allowed = false;
-    for (size_t start = 0; !allowed && start < rules->allowed.length;)
+    for (size_t start = 0; !rules->strict && !allowed && start < rules->allowed.length;)
     {
         const char* line = rules->allowed.bytes + start;
         const char* newline = memchr(line, '\n', rules->allowed.length - start);
@@ -494,6 +496,32 @@ static bool rules_allow(const Rules* rules, const char* program, Slice function)
         start += length + 1;
     }
     return allowed;
+}
+
+// Takes the exceptions of a tree's own list at `path`, if there is one and --allow named none. --strict leaves it unread.
+static bool rules_take_list(Rules* rules, const char* path)
+{
+    Text allowed = { 0 };
+    const bool taken = !rules->strict && rules->allowed.length == 0 && access(path, R_OK) == 0 && read_file(path, &allowed);
+    if (taken)
+    {
+        rules->allowed = allowed;
+    }
+    return taken;
+}
+
+// How many functions the list lets through: its lines that aren't a comment or a reason.
+static uint32_t rules_entries(const Rules* rules)
+{
+    uint32_t entries = 0;
+    bool first = true; // of its line
+    for (size_t i = 0; i < rules->allowed.length; i += 1)
+    {
+        const char c = rules->allowed.bytes[i];
+        entries += first && c != '#' && c != ' ' && c != '\n' ? 1 : 0;
+        first = c == '\n';
+    }
+    return entries;
 }
 
 // Whether `base` becomes `head` when every old name in it becomes its new one.
@@ -858,6 +886,15 @@ static bool compare_listings(const char* program, const char* base, const char* 
             printf(", %u texts with new names", c.renamed_texts);
         }
         printf(c.allowed ? ", %u functions that may differ\n" : "\n", c.allowed);
+        // What a list lets through isn't compared at all, so it is named each time.
+        for (size_t i = 0; c.allowed != 0 && i < pieces; i += 1)
+        {
+            const Slice name = c.base.pieces[i].name;
+            if (c.base.pieces[i].function && rules_allow(rules, program, name))
+            {
+                printf("  not compared: %.*s\n", (int)name.length, name.bytes);
+            }
+        }
     }
     else if (!quiet && c.base.piece_count == c.head.piece_count && c.differences <= pieces / 8)
     {
@@ -1496,12 +1533,8 @@ static int same_revisions(const char* directory, const char* base, const char* h
         }
     }
     same_run(commands, logs, count);
-    Text allowed = { 0 };
-    char* allowed_path = same_text("%s/head/tools/ci/same-code-allowed.txt", directory);
-    if (access(allowed_path, R_OK) == 0 && read_file(allowed_path, &allowed) && rules->allowed.length == 0)
-    {
-        rules->allowed = allowed;
-    }
+    const bool listed = rules_take_list(rules, same_text("%s/head/tools/ci/same-code-allowed.txt", directory));
+    printf("Exceptions: %u functions%s, %zu new names%s\n", rules_entries(rules), listed ? " in the head's tools/ci/same-code-allowed.txt" : "", rules->rename_count, rules->strict ? " (--strict)" : "");
     bool same = true;
     for (size_t p = 0; p < BUSTER_SAME_PROGRAMS; p += 1)
     {
@@ -1537,6 +1570,53 @@ struct Case
     const char* names; // --names' file
 };
 
+static bool same_test_file(const char* path, const char* text)
+{
+    FILE* file = fopen(path, "w");
+    const bool written = file != NULL && fputs(text, file) >= 0;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+// Whether this program ends with `status` for the arguments.
+static bool same_test_command(const char* arguments, int status)
+{
+    char self[PATH_MAX];
+    const ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    self[length > 0 ? length : 0] = '\0';
+    const int ended = system(same_text("'%s' %s > /dev/null 2>&1", self, arguments));
+    return WIFEXITED(ended) && WEXITSTATUS(ended) == status;
+}
+
+// --strict. A message's length that is right only for the old name passes twice where the new names are an exception: the
+// function that has them isn't compared, and with the old name in both nothing is wrong. Against a base with the new name
+// it is found, whatever a list lets through. TEXTS are those of the fixture as it is, with the new name, with the fixed
+// length, and with both.
+static bool same_test_strict(const char* work, char* const texts[4])
+{
+    static const char list_text[] = "# a comment\nfixture/says\n  why  the program's new name\nfixture/other\n";
+    const char* const list = same_text("%s/list", work);
+    const char* const names = same_text("%s/names", work);
+    bool ok = same_test_file(list, list_text) && same_test_file(names, "buster-older buster-new\n");
+    Rules none = { 0 };
+    Rules listed = { 0 };
+    Rules strict = { .strict = true };
+    rules_names(&listed, names);
+    ok = ok && rules_take_list(&listed, list) && rules_entries(&listed) == 2 && !rules_take_list(&strict, list) && rules_entries(&strict) == 0;
+    ok = ok && compare_listings("fixture", texts[0], texts[3], &listed, true) && compare_listings("fixture", texts[0], texts[2], &none, true);
+    strict.allowed = listed.allowed; // it wouldn't count
+    ok = ok && !compare_listings("fixture", texts[1], texts[3], &strict, true) && compare_listings("fixture", texts[1], texts[1], &strict, true);
+    // The command takes no exception with it, not even an empty one.
+    ok = ok && same_test_command(same_text("--strict text fixture '%s' '%s'", texts[1], texts[1]), 0) && same_test_command(same_text("--strict text fixture '%s' '%s'", texts[1], texts[3]), 1);
+    ok = ok && same_test_command(same_text("--strict --allow '%s' text fixture '%s' '%s'", list, texts[1], texts[1]), 2);
+    ok = ok && same_test_command(same_text("--names /dev/null --strict text fixture '%s' '%s'", texts[1], texts[1]), 2);
+    ok = ok && same_test_command(same_text("--allow '%s' --names '%s' text fixture '%s' '%s'", list, names, texts[0], texts[3]), 0);
+    if (!ok)
+    {
+        printf("::error::same-code's self-test: --strict lets an exception through, or finds a difference where none is.\n");
+    }
+    return ok;
+}
+
 static bool same_self_test(const char* fixture)
 {
     static const Case cases[] = {
@@ -1568,6 +1648,10 @@ static bool same_self_test(const char* fixture)
         { "ANOTHER_TEXT", true, "# the program's own name\nbuster-old buster-new-name\n" },
         { "ANOTHER_TEXT", false, "buster-old buster-other\n" },
         { "ONE_MORE_FUNCTION", false, "" },
+        // same_test_strict takes these three by their places.
+        { "NEW_NAME", false, "" },
+        { "THE_OLD_LENGTH", true, "" },
+        { "NEW_NAME_WITH_THE_OLD_LENGTH", false, "" },
     };
     char work[] = "/tmp/same-code.XXXXXX";
     if (mkdtemp(work) == NULL)
@@ -1588,9 +1672,8 @@ static bool same_self_test(const char* fixture)
     const char* names_path = same_text("%s/names", work);
     for (size_t i = 0; i < count; i += 1)
     {
-        FILE* file = fopen(names_path, "w");
         Rules rules = { 0 };
-        if (file == NULL || fputs(cases[i].names, file) < 0 || fclose(file) != 0)
+        if (!same_test_file(names_path, cases[i].names))
         {
             same_die("can't write %s", names_path);
         }
@@ -1612,6 +1695,8 @@ static bool same_self_test(const char* fixture)
     ok = compare_listings("fixture", unchanged, changed, &allow, true) && !compare_listings("other", unchanged, changed, &allow, true) &&
          !compare_listings("fixture", unchanged, same_text("%s/%d.s", work, 8), &allow, true) && ok;
     printf(ok ? "" : "::error::same-code's self-test: a function that may differ is judged wrongly, or a case above is.\n");
+    char* const texts[4] = { same_text("%s/0.s", work), same_text("%s/%zu.s", work, count - 3), same_text("%s/%zu.s", work, count - 2), same_text("%s/%zu.s", work, count - 1) };
+    ok = same_test_strict(work, texts) && ok;
     // The linked programs: at other addresses, with other contents, and with other names, which the texts prove or nothing does.
 #define BUSTER_SAME_STATIC "-fno-pie -no-pie -static -Wl,-e,start "
 #define BUSTER_SAME_SHARED "-fPIC -shared -DPAD=0 "
@@ -1690,7 +1775,7 @@ static bool same_self_test(const char* fixture)
     ok = system(remove) == 0 && ok;
     if (ok)
     {
-        printf("same-code --self-test: %zu texts and %zu programs judged as planted\n", count, link_count);
+        printf("same-code --self-test: %zu texts and %zu programs judged as planted, and --strict takes no exception\n", count, link_count);
     }
     return ok;
 }
@@ -1703,21 +1788,28 @@ int main(int argc, char** argv)
     size_t count = 0;
     size_t hot = 0;
     bool same_file = false;
+    bool excepted = false;
     for (int i = 1; i < argc; i += 1)
     {
         const bool value = i + 1 < argc;
         if (strcmp(argv[i], "--names") == 0 && value)
         {
             i += 1;
+            excepted = true;
             rules_names(&rules, argv[i]);
         }
         else if (strcmp(argv[i], "--allow") == 0 && value)
         {
             i += 1;
+            excepted = true;
             if (!read_file(argv[i], &rules.allowed))
             {
                 same_die("--allow's file can't be read");
             }
+        }
+        else if (strcmp(argv[i], "--strict") == 0)
+        {
+            rules.strict = true;
         }
         else if (strcmp(argv[i], "--file") == 0)
         {
@@ -1729,6 +1821,10 @@ int main(int argc, char** argv)
             words[count] = argv[i];
             count += 1;
         }
+    }
+    if (rules.strict && excepted)
+    {
+        same_die("--strict takes no exception, so neither --names nor --allow");
     }
     if (count >= 2 && strcmp(words[0], "revisions") == 0)
     {
@@ -1750,7 +1846,7 @@ int main(int argc, char** argv)
     else
     {
         fputs("usage: same-code revisions DIR [BASE [HEAD [PROGRAM...]]] | text PROGRAM BASE.s HEAD.s | programs BASE HEAD [--hot NAME...] | --self-test FIXTURE.c\n"
-              "       [--names FILE] [--allow FILE] [--file]\n",
+              "       [--names FILE] [--allow FILE] [--strict] [--file]\n",
               stderr);
     }
     return result;
