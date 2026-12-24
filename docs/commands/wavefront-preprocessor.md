@@ -290,7 +290,7 @@ a line number is missing or is none; before, each was skipped or read as somethi
 - **`$`, UTF-8 and universal character names** begin identifiers to clang and gcc, so a directive with one is not
   refused. The engine defines no such macro yet (#5915).
 - **Parameters:** the body parser reads them only when the macro is used, so `wf_pp_params_check` checks every function-like
-  `#define`. One load accepts a plain list by its masks; comments, splices, `...`, `$`, long lists and errors go to
+  `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the logical line's end; comments, splices, `...`, `$`, long lists and errors go to
   `wf_pp_params_check_cold`. It doesn't look for a name used twice.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.

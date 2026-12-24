@@ -1887,6 +1887,21 @@ static const WfVlRow wf_vl_directive_name[] = {
     { "#define F(a", NULL, false },
     { "#define F(a,", NULL, false },
     { "#define F(a // )", NULL, false },
+    { "#define F(a\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(a,b\nint y = (1);", NULL, false },
+    { "#define F(\n)", NULL, false },
     { "#define F(...", NULL, false },
     { "#define F(p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15,p16,p17,p18,p19,p20,p21,p22,p23,p24,p25,p26,p27,p28,p29,@) 1", NULL, false },
     { "#1x", NULL, false },
@@ -1894,6 +1909,20 @@ static const WfVlRow wf_vl_directive_name[] = {
     { "#line 1x", NULL, false },
     { "#line X", NULL, false },
     { "#line -1", NULL, false },
+};
+
+// No newline follows any of these: the file ends in the directive.
+static const WfVlRow wf_vl_directive_end[] = {
+    { "#@", NULL, false },
+    { "#define", NULL, false },
+    { "#ifdef", NULL, false },
+    { "#undef @", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
 };
 
 static const WfVlRow wf_vl_line_open[] = {
@@ -2173,6 +2202,8 @@ static const WfVlGroup wf_vl_groups[] = {
     // A directive's name, macro name, parameter or line number that is missing or none (#6340). directive_name.c has the valid neighbours.
     { "directive name", BUSTER_WF_VL_ROWS(wf_vl_directive_name),
       .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
+    { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).

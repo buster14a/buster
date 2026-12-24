@@ -9828,7 +9828,8 @@ BUSTER_WF_WARM_FE
 static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
 {
     const __m512i v = _mm512_loadu_si512((const void*)(eng->src + p));
-    const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')'));
+    const uint64_t inside = _bzhi_u64(UINT64_MAX, (uint32_t)(next - p < 64u ? next - p : 64u)); // the logical line's bytes
+    const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')) & inside;
     const uint64_t list = _blsmsk_u64(close) >> 1; // the bytes before the ')'
     const uint64_t digit = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
     const uint64_t word = digit | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')) |
