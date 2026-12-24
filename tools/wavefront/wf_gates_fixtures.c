@@ -2124,6 +2124,410 @@ static void wf_fx_preamble_stray(WfFx* fx)
     }
 }
 
+// Parses `<key><unsigned>` from a log file; returns UINT32_MAX when absent.
+static uint32_t wf_fx_parse_stat(const char* path, const char* key)
+{
+    static char buf[65536];
+    uint32_t val = UINT32_MAX;
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(buf, 1u, sizeof(buf) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    buf[n] = '\0';
+    const char* const p = strstr(buf, key);
+    if (p != NULL)
+    {
+        const char* q = p + strlen(key);
+        if (*q >= '0' && *q <= '9')
+        {
+            uint32_t acc = 0u;
+            while (*q >= '0' && *q <= '9')
+            {
+                acc = acc * 10u + (uint32_t)(*q - '0');
+                q += 1;
+            }
+            val = acc;
+        }
+    }
+    return val;
+}
+
+static bool wf_fx_write_padded_c(const char* path, const char* head, const char* tail, size_t pad_bytes)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        static char spaces[4096];
+        if (spaces[0] == '\0')
+        {
+            memset(spaces, ' ', sizeof(spaces));
+        }
+        const size_t hlen = strlen(head);
+        const size_t tlen = strlen(tail);
+        ok = (hlen == 0u || fwrite(head, 1u, hlen, fp) == hlen) && fwrite("/*", 1u, 2u, fp) == 2u;
+        size_t rem = pad_bytes;
+        while (ok && rem > 0u)
+        {
+            const size_t chunk = rem < sizeof(spaces) ? rem : sizeof(spaces);
+            ok = fwrite(spaces, 1u, chunk, fp) == chunk;
+            rem -= chunk;
+        }
+        ok = ok && fwrite("*/\n", 1u, 3u, fp) == 3u && (tlen == 0u || fwrite(tail, 1u, tlen, fp) == tlen);
+        if (fclose(fp) != 0)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// First-seen preamble bucketing on unordered large CLI batches (>=256 units, #6333):
+// 1. Interleaved 260-unit batch across two directories (distinct quoted headers with the same name,
+//    #define-prefixed preambles, shared angled headers, and no-block units) boosts sticky hits from 0 to >=200
+//    and produces byte-identical .o and -MD .d outputs vs --no-preamble-pool and standalone compiles.
+// 2. Duplicate .o basenames fall back to CLI order so the later unit still wins.
+// 3. A missing file falls back to CLI order, stopping at the missing file without compiling later units.
+// 4. @manifest with 260 interleaved jobs preserves strict manifest order (sticky=0).
+// 5. Two 4.5 MiB units exercise >64 KiB multi-read/fstat buffering and the 8 MiB source-cap fallback,
+//    preserving CLI order (sticky=0) and byte-identical .o and -MD .d outputs for buffered and post-cap units.
+static void wf_fx_preamble_bucket(WfFx* fx)
+{
+    enum
+    {
+        BKT_N = 260u,
+    };
+    static char src[BKT_N][BUSTER_WF_FX_PATH];
+    static char mf_buf[BKT_N * (BUSTER_WF_FX_PATH + 128u)];
+    const uint32_t before = fx->bad;
+    char path[BUSTER_WF_FX_PATH], inc[BUSTER_WF_FX_PATH + 4], work[BUSTER_WF_FX_PATH], text[512];
+    const char* argv[BKT_N + 16u];
+
+    wf_fx_out(fx, path, "bkt/inc");
+    snprintf(inc, sizeof(inc), "-I%s", path);
+    bool ok = wf_mkdir_p(path);
+    wf_fx_out(fx, path, "bkt/sub_a");
+    ok = ok && wf_mkdir_p(path);
+    wf_fx_out(fx, path, "bkt/sub_b");
+    ok = ok && wf_mkdir_p(path);
+
+    wf_fx_out(fx, path, "bkt/sub_a/h1.h");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H1_A\n#define BKT_H1_A\nstruct BktA { int a; int b; };\nextern int bkt_ext_a(struct BktA x);\n#define BKT_H1_V 101\n#endif\n");
+    wf_fx_out(fx, path, "bkt/sub_b/h1.h");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H1_B\n#define BKT_H1_B\nstruct BktB { int a; int b; };\nextern int bkt_ext_b(struct BktB x);\n#define BKT_H1_V 202\n#endif\n");
+    wf_fx_out(fx, path, "bkt/inc/h2.h");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H2\n#define BKT_H2\nstruct BktC { int a; int b; };\nextern int bkt_ext_c(struct BktC x);\n#define BKT_H2_V 303\n#endif\n");
+    wf_fx_out(fx, path, "bkt/inc/h3.h");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H3\n#define BKT_H3\nstruct BktD { int a; int b; };\nextern int bkt_ext_d(struct BktD x);\n#ifdef BKT_TEST_FEAT\n#define BKT_H3_V 404\n#else\n#define BKT_H3_V 4\n#endif\n#endif\n");
+
+    for (uint32_t i = 0u; i < BKT_N && ok; i += 1u)
+    {
+        const uint32_t grp = i & 3u;
+        if (grp == 0u)
+        {
+            wf_fx_out(fx, src[i], "bkt/sub_a/u%03u.c", i);
+            snprintf(text, sizeof(text), "#include \"h1.h\"\nint bkt_fn_%u(int x) { struct BktA s = { x, BKT_H1_V + %u }; return bkt_ext_a(s); }\n", i, i);
+        }
+        else if (grp == 1u)
+        {
+            wf_fx_out(fx, src[i], "bkt/sub_b/u%03u.c", i);
+            snprintf(text, sizeof(text), "#include \"h1.h\"\nint bkt_fn_%u(int x) { struct BktB s = { x, BKT_H1_V + %u }; return bkt_ext_b(s); }\n", i, i);
+        }
+        else if (grp == 2u)
+        {
+            wf_fx_out(fx, src[i], "bkt/sub_a/u%03u.c", i);
+            snprintf(text, sizeof(text), "#define BKT_TEST_FEAT\n#include <h3.h>\nint bkt_fn_%u(int x) { struct BktD s = { x, BKT_H3_V + %u }; return bkt_ext_d(s); }\n", i, i);
+        }
+        else if (i >= 240u)
+        {
+            wf_fx_out(fx, src[i], "bkt/sub_b/u%03u.c", i);
+            snprintf(text, sizeof(text), "int bkt_fn_%u(int x) { return x + %u; }\n", i, i);
+        }
+        else
+        {
+            wf_fx_out(fx, src[i], "bkt/%s/u%03u.c", ((i >> 2) & 1u) == 0u ? "sub_a" : "sub_b", i);
+            snprintf(text, sizeof(text), "#include <h2.h>\nint bkt_fn_%u(int x) { struct BktC s = { x, BKT_H2_V + %u }; return bkt_ext_c(s); }\n", i, i);
+        }
+        ok = wf_write_text(src[i], text);
+    }
+
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing bkt/"))
+    {
+        // 1a. Interleaved 260-unit pooled batch: grouping must drive sticky hits from 0 to >=200.
+        wf_fx_out(fx, work, "bkt/pooled");
+        uint32_t n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = inc;
+        argv[n++] = "--preamble-stats";
+        for (uint32_t i = 0u; i < BKT_N; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        if (wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making bkt/pooled") &&
+            wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "preamble bucket pooled"))
+        {
+            const uint32_t sticky = wf_fx_parse_stat(fx->log, "sticky=");
+            if (sticky == UINT32_MAX || sticky < 200u)
+            {
+                wf_fx_fail(fx, "preamble bucket: expected sticky>=200 on interleaved 260-unit batch, got %u:", sticky);
+                wf_fx_print_file(fx->log);
+            }
+        }
+
+        // 1b. Pooled -MD and --no-preamble-pool -MD: all 260 .o and .d outputs must match byte-for-byte.
+        char work_md[BUSTER_WF_FX_PATH], work_np[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, work_md, "bkt/pooled_md");
+        wf_fx_out(fx, work_np, "bkt/nopool_md");
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = inc;
+        argv[n++] = "-MD";
+        for (uint32_t i = 0u; i < BKT_N; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool md_ok = wf_fx_need(fx, wf_mkdir_p(work_md) ? 0 : 1, "making bkt/pooled_md") &&
+                           wf_fx_need(fx, wf_run_proc((char* const*)argv, work_md, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "preamble bucket pooled -MD");
+        n = 0u;
+        argv[n++] = fx->cc;
+        argv[n++] = "-c";
+        argv[n++] = "-w";
+        argv[n++] = inc;
+        argv[n++] = "-MD";
+        argv[n++] = "--no-preamble-pool";
+        for (uint32_t i = 0u; i < BKT_N; i += 1u)
+        {
+            argv[n++] = src[i];
+        }
+        argv[n] = NULL;
+        const bool np_ok = wf_fx_need(fx, wf_mkdir_p(work_np) ? 0 : 1, "making bkt/nopool_md") &&
+                           wf_fx_need(fx, wf_run_proc((char* const*)argv, work_np, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "preamble bucket nopool -MD");
+        if (md_ok && np_ok)
+        {
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH], c[BUSTER_WF_FX_PATH];
+                wf_fx_out(fx, a, "bkt/pooled/u%03u.o", i);
+                wf_fx_out(fx, b, "bkt/pooled_md/u%03u.o", i);
+                wf_fx_out(fx, c, "bkt/nopool_md/u%03u.o", i);
+                if (!wf_files_equal(a, c) || !wf_files_equal(b, c))
+                {
+                    wf_fx_fail(fx, "preamble bucket: u%03u.o differs from --no-preamble-pool", i);
+                    break;
+                }
+                wf_fx_out(fx, b, "bkt/pooled_md/u%03u.d", i);
+                wf_fx_out(fx, c, "bkt/nopool_md/u%03u.d", i);
+                if (!wf_files_equal(b, c))
+                {
+                    wf_fx_fail(fx, "preamble bucket: u%03u.d differs from --no-preamble-pool", i);
+                    break;
+                }
+            }
+            // Spot standalone check across all 5 categories.
+            static const uint32_t spots[5] = { 0u, 1u, 2u, 3u, 259u };
+            wf_fx_out(fx, work, "bkt/alone");
+            if (wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making bkt/alone"))
+            {
+                for (uint32_t s = 0u; s < 5u; s += 1u)
+                {
+                    const uint32_t idx = spots[s];
+                    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(work, fx->log, fx->cc, "-c", "-w", inc, "-MD", src[idx]), "preamble bucket spot alone"))
+                    {
+                        char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                        wf_fx_out(fx, a, "bkt/alone/u%03u.o", idx);
+                        wf_fx_out(fx, b, "bkt/pooled/u%03u.o", idx);
+                        if (!wf_files_equal(a, b))
+                        {
+                            wf_fx_fail(fx, "preamble bucket: u%03u.o differs from standalone", idx);
+                        }
+                        wf_fx_out(fx, a, "bkt/alone/u%03u.d", idx);
+                        wf_fx_out(fx, b, "bkt/pooled_md/u%03u.d", idx);
+                        if (!wf_files_equal(a, b))
+                        {
+                            wf_fx_fail(fx, "preamble bucket: u%03u.d differs from standalone", idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Duplicate .o basename: sub_a/dup.c appears after sub_b/dup.c in CLI order, while sub_a's
+        //    preamble bucket opens at index 0. Grouping would invert their order; fallback keeps sub_a/dup.c winning.
+        char dup_a[BUSTER_WF_FX_PATH], dup_b[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, dup_a, "bkt/sub_a/dup.c");
+        wf_fx_out(fx, dup_b, "bkt/sub_b/dup.c");
+        if (wf_fx_need(fx, (wf_write_text(dup_a, "#include \"h1.h\"\nint bkt_dup(void) { return 11 + BKT_H1_V; }\n") &&
+                            wf_write_text(dup_b, "#include \"h1.h\"\nint bkt_dup(void) { return 22 + BKT_H1_V; }\n"))
+                               ? 0
+                               : 1,
+                       "writing bkt dup.c"))
+        {
+            char dup_alone[BUSTER_WF_FX_PATH], dup_batch[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, dup_alone, "bkt/dup_alone");
+            wf_fx_out(fx, dup_batch, "bkt/dup_batch");
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            argv[n++] = src[0];
+            argv[n++] = dup_b;
+            argv[n++] = dup_a;
+            for (uint32_t i = 1u; i < 256u; i += 1u)
+            {
+                argv[n++] = src[i];
+            }
+            argv[n] = NULL;
+            if (wf_fx_need(fx, wf_mkdir_p(dup_alone) && wf_mkdir_p(dup_batch) ? 0 : 1, "making bkt/dup dirs") &&
+                wf_fx_need(fx, BUSTER_WF_FX_RUN(dup_alone, fx->log, fx->cc, "-c", "-w", inc, dup_a), "preamble bucket dup alone") &&
+                wf_fx_need(fx, wf_run_proc((char* const*)argv, dup_batch, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "preamble bucket dup batch"))
+            {
+                char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                wf_fx_out(fx, a, "bkt/dup_alone/dup.o");
+                wf_fx_out(fx, b, "bkt/dup_batch/dup.o");
+                if (!wf_files_equal(a, b))
+                {
+                    wf_fx_fail(fx, "preamble bucket: duplicate .o basename did not keep last CLI unit");
+                }
+            }
+        }
+
+        // 3. Missing file at index 10: must fall back to CLI order, emit u009.o, report missing_10.c, and not emit u012.o.
+        char missing_path[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, missing_path, "bkt/missing_10.c");
+        wf_fx_out(fx, work, "bkt/miss");
+        if (wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making bkt/miss"))
+        {
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                argv[n++] = i == 10u ? missing_path : src[i];
+            }
+            argv[n] = NULL;
+            const int rc = wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+            char o9[BUSTER_WF_FX_PATH], o12[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, o9, "bkt/miss/u009.o");
+            wf_fx_out(fx, o12, "bkt/miss/u012.o");
+            if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "missing_10.c") || !wf_path_exists(o9) || wf_path_exists(o12))
+            {
+                wf_fx_fail(fx, "preamble bucket: missing file did not preserve CLI failure order (exit %d, u009=%d, u012=%d):",
+                           rc, (int)wf_path_exists(o9), (int)wf_path_exists(o12));
+                wf_fx_print_file(fx->log);
+            }
+        }
+
+        // 4. @manifest with 260 interleaved jobs must keep strict manifest order (sticky=0).
+        char mf_path[BUSTER_WF_FX_PATH], mf_arg[BUSTER_WF_FX_PATH + 2];
+        wf_fx_out(fx, work, "bkt/mf");
+        wf_fx_out(fx, mf_path, "bkt/mf.manifest");
+        snprintf(mf_arg, sizeof(mf_arg), "@%s", mf_path);
+        size_t pos = (size_t)snprintf(mf_buf, sizeof(mf_buf), "#buster-wf-manifest-v1\n");
+        for (uint32_t i = 0u; i < BKT_N && pos + BUSTER_WF_FX_PATH + 64u < sizeof(mf_buf); i += 1u)
+        {
+            pos += (size_t)snprintf(mf_buf + pos, sizeof(mf_buf) - pos, "job m%u\nsrc %s\nobj u%03u.o\ndep \ntarget \n", i, src[i], i);
+        }
+        if (wf_fx_need(fx, wf_mkdir_p(work) && wf_write_text(mf_path, mf_buf) ? 0 : 1, "writing bkt/mf.manifest") &&
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(work, fx->log, fx->cc, "-w", inc, "--preamble-stats", mf_arg), "preamble bucket @manifest"))
+        {
+            if (!wf_file_has(fx->log, "sticky=0 "))
+            {
+                wf_fx_fail(fx, "preamble bucket: @manifest reordered jobs (expected sticky=0):");
+                wf_fx_print_file(fx->log);
+            }
+        }
+
+        // 5. Source-cap fallback (>8 MiB cumulative sources): unit 10 (4.5 MiB) exercises >64 KiB multi-read/fstat
+        // buffering, unit 11 (4.5 MiB) trips the 8 MiB cap, and all 260 units compile in exact CLI order (sticky=0)
+        // with byte-identical .o and -MD .d outputs across buffered (0..10) and post-cap (11..259) units.
+        char cap_src_dir[BUSTER_WF_FX_PATH], big10[BUSTER_WF_FX_PATH], big11[BUSTER_WF_FX_PATH];
+        char cap_pool[BUSTER_WF_FX_PATH], cap_np[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, cap_src_dir, "bkt/cap_src");
+        wf_fx_out(fx, big10, "bkt/cap_src/u010.c");
+        wf_fx_out(fx, big11, "bkt/cap_src/u011.c");
+        wf_fx_out(fx, cap_pool, "bkt/cap_pooled");
+        wf_fx_out(fx, cap_np, "bkt/cap_nopool");
+        const size_t pad_4_5m = (size_t)4500u * 1024u;
+        if (wf_fx_need(fx, (wf_mkdir_p(cap_src_dir) && wf_mkdir_p(cap_pool) && wf_mkdir_p(cap_np) &&
+                            wf_fx_write_padded_c(big10, "#include <h2.h>\n", "int bkt_f010(void) { return 10 + BKT_H2_V; }\n", pad_4_5m) &&
+                            wf_fx_write_padded_c(big11, "#define BKT_TEST_FEAT 1\n#include <h3.h>\n", "int bkt_f011(void) { return 11 + BKT_H3_V; }\n", pad_4_5m))
+                               ? 0
+                               : 1,
+                       "writing bkt/cap_src big units"))
+        {
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            argv[n++] = "-MD";
+            argv[n++] = "--preamble-stats";
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                argv[n++] = i == 10u ? big10 : (i == 11u ? big11 : src[i]);
+            }
+            argv[n] = NULL;
+            const bool cap_ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, cap_pool, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT),
+                                           "preamble bucket cap-fallback -MD");
+            if (cap_ok && !wf_file_has(fx->log, "sticky=0 "))
+            {
+                wf_fx_fail(fx, "preamble bucket: >8 MiB cap fallback did not preserve CLI order (expected sticky=0):");
+                wf_fx_print_file(fx->log);
+            }
+            n = 0u;
+            argv[n++] = fx->cc;
+            argv[n++] = "-c";
+            argv[n++] = "-w";
+            argv[n++] = inc;
+            argv[n++] = "-MD";
+            argv[n++] = "--no-preamble-pool";
+            for (uint32_t i = 0u; i < BKT_N; i += 1u)
+            {
+                argv[n++] = i == 10u ? big10 : (i == 11u ? big11 : src[i]);
+            }
+            argv[n] = NULL;
+            const bool cap_np_ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, cap_np, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT),
+                                              "preamble bucket cap-fallback nopool -MD");
+            if (cap_ok && cap_np_ok)
+            {
+                for (uint32_t i = 0u; i < BKT_N; i += 1u)
+                {
+                    char a[BUSTER_WF_FX_PATH], b[BUSTER_WF_FX_PATH];
+                    wf_fx_out(fx, a, "bkt/cap_pooled/u%03u.o", i);
+                    wf_fx_out(fx, b, "bkt/cap_nopool/u%03u.o", i);
+                    if (!wf_files_equal(a, b))
+                    {
+                        wf_fx_fail(fx, "preamble bucket: cap-fallback u%03u.o differs from --no-preamble-pool", i);
+                        break;
+                    }
+                    wf_fx_out(fx, a, "bkt/cap_pooled/u%03u.d", i);
+                    wf_fx_out(fx, b, "bkt/cap_nopool/u%03u.d", i);
+                    if (!wf_files_equal(a, b))
+                    {
+                        wf_fx_fail(fx, "preamble bucket: cap-fallback u%03u.d differs from --no-preamble-pool", i);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble bucket: %u failures over %u units\n", fx->bad - before, (unsigned)BKT_N);
+    }
+}
+
 // Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
 // each unit compiled alone against the production driver's batches.
 static void wf_fx_preamble(WfFx* fx)
@@ -2155,6 +2559,7 @@ static void wf_fx_preamble(WfFx* fx)
         wf_fx_preamble_trivial(fx);
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
+        wf_fx_preamble_bucket(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
 }
