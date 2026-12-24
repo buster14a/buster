@@ -13085,6 +13085,8 @@ struct ExecutableScriptLayout
     bool eh_frame_hdr_orphan;
     // eh_frame_hdr_count is counted (it is counted at most once, before the walk or at an orphan .eh_frame).
     bool eh_frame_hdr_counted;
+    // A script's section holds the build-id note, after its contents (executable_script_place_section).
+    bool build_id_noted;
     ExecutableScriptValue* values;
     uint32_t value_count;
     uint32_t value_capacity;
@@ -13961,6 +13963,33 @@ static bool executable_script_eh_frame_hdr_counted(ExecutableScriptLayout* layou
     return layout->eh_frame_hdr_count != UINT32_MAX;
 }
 
+// The build-id note: its header, "GNU" and the digest.
+#define BUSTER_EXECUTABLE_SCRIPT_NOTE_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES)
+
+// The script's first PT_NOTE program header, which the build-id note goes to, or null for no such header or no note.
+static const LinkerScriptPhdr* executable_script_note_phdr(const ExecutableScriptLayout* layout)
+{
+    const LinkerScript* script = layout->options->script;
+    const LinkerScriptPhdr* result = NULL;
+    for (uint32_t i = 0; layout->options->build_id_style != BUSTER_EXECUTABLE_BUILD_ID_NONE && result == NULL && i < script->phdr_count; i += 1)
+    {
+        result = script->phdrs[i].type == PT_NOTE ? &script->phdrs[i] : NULL;
+    }
+    return result;
+}
+
+// Whether `section`'s own :phdr list names `phdr`.
+static bool executable_script_lists_phdr(const LinkerScriptSection* section, const LinkerScriptPhdr* phdr)
+{
+    bool result = false;
+    for (uint32_t p = 0; phdr != NULL && !result && p < section->phdr_count; p += 1)
+    {
+        const String8 name = section->phdrs[p];
+        result = name.length == phdr->name.length && (name.length == 0 || memcmp(name.pointer, phdr->name.pointer, name.length) == 0);
+    }
+    return result;
+}
+
 static bool executable_script_name_is_eh_frame_hdr(String8 name)
 {
     return name.length == 13 && memcmp(name.pointer, ".eh_frame_hdr", 13) == 0;
@@ -14500,6 +14529,15 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
             {
                 out->generated = true;
                 layout->dot += generated;
+            }
+            // The build-id note ends the first section of the PT_NOTE that has contents, laid out with it: what follows
+            // starts after the note.
+            if (!layout->build_id_noted && (out->piece_count != 0 || layout->dot != vma) && executable_script_lists_phdr(section, executable_script_note_phdr(layout)))
+            {
+                result = executable_script_align_up(layout->dot, 4, &layout->dot);
+                layout->dot += BUSTER_EXECUTABLE_SCRIPT_NOTE_BYTES;
+                out->build_id_note = true;
+                layout->build_id_noted = true;
             }
         }
         if (result)
@@ -16242,45 +16280,16 @@ static bool executable_script_dynamic_fill(ExecutableScriptLayout* layout, const
     return result;
 }
 
-// The build-id note's place and the generated tables' sizes: the note appended at the first PT_NOTE section's
-// end (or its own section), and .symtab/.strtab/.shstrtab slots found or appended at their script places.
+// The generated tables' sizes: .symtab/.strtab/.shstrtab slots found or appended at their script places, after a section
+// of its own for the build-id note where the script's PT_NOTE has no section to hold it.
 static bool executable_script_tables(ExecutableScriptLayout* layout)
 {
     const LinkerScript* script = layout->options->script;
     const Link* link = layout->link;
     bool result = !layout->failed;
-    const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
-    const LinkerScriptPhdr* note_phdr = NULL;
-    const bool noted = layout->options->build_id_style != BUSTER_EXECUTABLE_BUILD_ID_NONE;
-    for (uint32_t i = 0; noted && note_phdr == NULL && i < script->phdr_count; i += 1)
-    {
-        note_phdr = script->phdrs[i].type == PT_NOTE ? &script->phdrs[i] : NULL;
-    }
-    bool marked = false;
-    if (note_phdr != NULL)
-    {
-        for (uint32_t i = 0; !marked && i < layout->section_count; i += 1)
-        {
-            ExecutableScriptOutSection* section = &layout->sections[i];
-            if (section->script != NULL && executable_script_section_emitted(section))
-            {
-                for (uint32_t p = 0; !marked && p < section->script->phdr_count; p += 1)
-                {
-                    const String8 name = section->script->phdrs[p];
-                    marked = name.length == note_phdr->name.length &&
-                             (name.length == 0 || memcmp(name.pointer, note_phdr->name.pointer, name.length) == 0);
-                    if (marked)
-                    {
-                        section->build_id_note = true;
-                        section->size += note_size;
-                    }
-                }
-            }
-        }
-    }
     // No PT_NOTE in the script (the kernel's setup script has no PHDRS at all): GNU ld writes no build-id
     // there, and an appended note section past .bss would push setup.bin past its setup_size.
-    if (!marked && note_phdr != NULL)
+    if (!layout->build_id_noted && executable_script_note_phdr(layout) != NULL)
     {
         uint32_t index = 0;
         result = result && executable_script_append_section(layout, (String8){ .pointer = (char*)".note.gnu.build-id", .length = strlen(".note.gnu.build-id") }, NULL, &index);
@@ -16293,13 +16302,13 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
             {
                 section->vma = vma;
                 section->lma = vma - layout->last_delta;
-                section->size = note_size;
+                section->size = BUSTER_EXECUTABLE_SCRIPT_NOTE_BYTES;
                 section->align = 4;
                 section->type = SHT_NOTE;
                 section->flags = SHF_ALLOC;
                 section->alloc = true;
                 section->build_id_note = true;
-                layout->dot = vma + note_size;
+                layout->dot = vma + BUSTER_EXECUTABLE_SCRIPT_NOTE_BYTES;
             }
         }
     }
@@ -16578,19 +16587,31 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         memset(lend, 0, sizeof(uint64_t) * 64);
         memset(seg_align, 0, sizeof(uint64_t) * 64);
     }
+    // A section without a :phdr list takes the last one before it, as GNU ld and lld place it, also where the layout drops
+    // the empty section that has the list. One before every list takes the first, and none takes a PT_INTERP (GNU ld's).
+    // In a list, NONE stands for no segment: the section is in the file alone.
+    const LinkerScriptSection* listed = NULL;
+    for (uint32_t i = 0; listed == NULL && i < layout->section_count; i += 1)
+    {
+        const LinkerScriptSection* section = layout->sections[i].script;
+        listed = section != NULL && section->phdr_count != 0 ? section : NULL;
+    }
     for (uint32_t i = 0; result && i < layout->section_count; i += 1)
     {
         ExecutableScriptOutSection* section = &layout->sections[i];
+        const bool lists = section->script != NULL && section->script->phdr_count != 0;
+        listed = lists ? section->script : listed;
         if (!section->alloc || !executable_script_section_emitted(section))
         {
             continue;
         }
         bool has_load = false;
-        if (section->script != NULL)
+        bool unloaded = false;
+        if (listed != NULL)
         {
-            for (uint32_t p = 0; result && p < section->script->phdr_count; p += 1)
+            for (uint32_t p = 0; result && p < listed->phdr_count; p += 1)
             {
-                const String8 name = section->script->phdrs[p];
+                const String8 name = listed->phdrs[p];
                 uint32_t seg = UINT32_MAX;
                 for (uint32_t s = 0; seg == UINT32_MAX && s < layout->segment_count; s += 1)
                 {
@@ -16598,12 +16619,16 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                     seg = segment_name.length == name.length && (name.length == 0 || memcmp(segment_name.pointer, name.pointer, name.length) == 0) ? s
                                                                                                                                                  : UINT32_MAX;
                 }
-                if (seg == UINT32_MAX)
+                if (seg == UINT32_MAX && linker_script_name_is(name, "NONE"))
+                {
+                    unloaded = true;
+                }
+                else if (seg == UINT32_MAX)
                 {
                     executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
                     result = false;
                 }
-                else
+                else if (lists || layout->segments[seg].type != PT_INTERP)
                 {
                     if (layout->segments[seg].type == PT_LOAD)
                     {
@@ -16621,7 +16646,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 }
             }
         }
-        if (result && !has_load)
+        if (result && !has_load && !unloaded)
         {
             // The preceding load segment by address, gap or not, as GNU ld assigns unassigned sections to the
             // segment their address continues (the flags need not match: .init.text joins the RW data segment),
@@ -16674,9 +16699,10 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             if ((masks[i] & (1ull << s)) != 0)
             {
                 ExecutableScriptSegment* segment = &layout->segments[s];
+                // The physical address is the first section's, as in GNU ld and lld: a later one's AT may break the delta.
+                segment->paddr = section->vma < segment->vaddr ? section->lma : segment->paddr;
                 segment->vaddr = section->vma < segment->vaddr ? section->vma : segment->vaddr;
                 vend[s] = section->vma + section->size > vend[s] ? section->vma + section->size : vend[s];
-                segment->paddr = section->lma < segment->paddr ? section->lma : segment->paddr;
                 lend[s] = section->lma + section->size > lend[s] ? section->lma + section->size : lend[s];
                 seg_align[s] = section->align > seg_align[s] ? section->align : seg_align[s];
                 if (!segment->has_flags)
@@ -16794,7 +16820,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 const ExecutableScriptOutSection* section = &layout->sections[i];
                 if (file_placed[i] != 0 && (masks[i] & (1ull << order[o])) != 0)
                 {
-                    offset = section->file_offset - (section->lma - segment->paddr);
+                    offset = section->file_offset - (section->vma - segment->vaddr);
                     break;
                 }
             }
@@ -16807,7 +16833,8 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 {
                     if (file_placed[i] == 0)
                     {
-                        section->file_offset = offset + (section->lma - segment->paddr);
+                        // By the address that the loader maps the byte at, not the LMA, whose delta an AT may break.
+                        section->file_offset = offset + (section->vma - segment->vaddr);
                         file_placed[i] = 1;
                     }
                     if (section->type != SHT_NOBITS)
@@ -16827,7 +16854,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     for (uint32_t i = 0; result && i < layout->section_count; i += 1)
     {
         ExecutableScriptOutSection* section = &layout->sections[i];
-        if (!section->alloc && executable_script_section_emitted(section))
+        if (masks[i] == 0 && executable_script_section_emitted(section))
         {
             uint64_t offset = cursor;
             result = executable_script_align_up(offset, section->align, &offset);
@@ -17586,7 +17613,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         }
         // Sections in file order: pieces with their gaps filled, generated tables at their slots, the build-id
         // note appended at its section's end (its digest patched in after the hash over everything written).
-        const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+        const uint64_t note_size = BUSTER_EXECUTABLE_SCRIPT_NOTE_BYTES;
         uint32_t* order = arena_push(scratch.arena, sizeof(uint32_t) * (layout.section_count != 0 ? layout.section_count : 1), 8);
         uint32_t order_count = 0;
         ok = ok && order != NULL;
