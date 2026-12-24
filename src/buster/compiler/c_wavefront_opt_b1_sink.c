@@ -472,39 +472,6 @@ static uint32_t wf_sink_handle_return(WfB1SinkCtx* sink, uint32_t p, uint32_t bo
 // 3. Expression Sink Callbacks (called by c_wavefront_lower.c's wf_eval_expr)
 // ---------------------------------------------------------------------------
 
-// Evaluates the arguments in the parentheses at *P_IO, in order, and leaves *P_IO behind them. ARGS gets the first CAP.
-BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_args_cold(WfB1SinkCtx* sink, uint32_t* p_io, WfB1Val* args, uint32_t cap)
-{
-    const uint8_t* const kinds = wf_sink_fc(sink)->eng->tok_kind;
-    const uint32_t limit = sink->body_limit;
-    uint32_t p = *p_io;
-    uint32_t n = 0u;
-    uint32_t n_stored = 0u;
-    WfB1LiveFrame* const saved_head = sink->live_head;
-    WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
-    sink->live_head = &lf_args;
-    sink->live_depth += 1u;
-    bool more = p < limit && kinds[p] == WF_TOK_LPAREN;
-    while (more && p + 1u < limit && kinds[p + 1u] != WF_TOK_RPAREN && wf_b1_ok(wf_sink_fc(sink)))
-    {
-        const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
-        if (n < cap)
-        {
-            args[n] = v;
-            n_stored = n + 1u;
-        }
-        n += 1u;
-        more = p < limit && kinds[p] == WF_TOK_COMMA;
-    }
-    sink->live_depth -= 1u;
-    sink->live_head = saved_head;
-    const uint32_t end = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-    wf_sink_fc(sink)->unread = wf_sink_fc(sink)->unread || (p + 1u != end && !(n == 0u && p + 2u == end));
-    *p_io = end;
-    return n;
-}
-
 // The end of the argument that starts at P: the comma or the parenthesis after it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_arg_end(const uint8_t* kinds, uint32_t p, uint32_t limit)
