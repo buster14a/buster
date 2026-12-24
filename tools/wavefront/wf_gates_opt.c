@@ -1347,7 +1347,7 @@ static const struct
     uint32_t count[2][BUSTER_WF_OPT_ACCESSES];
 } wf_opt_access_fixtures[] = {
     { "atomic_paths", true, { { 222u, 84u, 98u, 6u, 6u }, { 222u, 84u, 98u, 6u, 0u } } },
-    { "asm_atomics", false, { { 27u, 16u, 13u, 0u, 0u }, { 0u } } },
+    { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } } },
 };
 
 // What the functions of an object have, by the kinds of wf_opt_accesses.

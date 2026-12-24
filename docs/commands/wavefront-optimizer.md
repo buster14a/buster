@@ -442,6 +442,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - **Bit scans and mathematics:** `bsf`, `bsr`, `sqrtss`, `sqrtsd`, `cvtss2si` and `cvtsd2si` are `x86.un`, and `fabs`'s three
   templates a constant mask and `vec.bin pand`. These are values, so a `volatile` one falls back. `pause` and `hlt` are `inline_asm`
   with the instruction's number, and a barrier.
+- **Rounding and exceptions:** each of these rounds as `mxcsr` says where it stands. The optimizer merges no two of them and moves none
+  across a call, which clang and gcc may do and do at `-O2`, since the statements aren't `volatile`. An operation raises its exceptions if
+  somebody reads its value, and is gone with them if nobody does.
 - B1 checks all of these statements itself, so `-O0`'s copy doesn't read such a function again.
 - **What still falls back:** the x87 templates, for whose instructions the IR has no operations, and
   `mov %1,%%rsp ; jmp *%0`, which leaves the function without an end that the IR has.

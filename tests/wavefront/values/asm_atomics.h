@@ -57,3 +57,15 @@ double plain_sqrt(double, double*);
 float plain_sqrtf(float);
 long plain_lrint(double);
 long long plain_llrintf(float);
+
+struct Rounded
+{
+    long whole;
+    long wholef;
+    double root;
+    float rootf;
+    int flags; // of the first two, and then of the roots
+};
+void plain_modes(double, double, struct Rounded*);
+void change_mode(int); // to the nearest number, down, up, or to 0
+int take_flags(void);  // the exceptions since the last time

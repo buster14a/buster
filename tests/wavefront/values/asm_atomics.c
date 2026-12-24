@@ -203,3 +203,36 @@ long long plain_llrintf(float x)
     __asm__("cvtss2si %1, %0" : "=r"(r) : "x"(x));
     return r;
 }
+
+static inline struct Rounded round_all(double x, double square)
+{
+    struct Rounded r;
+    float f = (float)square;
+    (void)take_flags();
+    __asm__("cvtsd2si %1, %0" : "=r"(r.whole) : "x"(x));
+    __asm__("cvtss2si %1, %0" : "=r"(r.wholef) : "x"((float)x));
+    r.flags = take_flags();
+    __asm__("sqrtsd %1, %0" : "=x"(r.root) : "x"(square));
+    __asm__("sqrtss %1, %0" : "=x"(f) : "x"(f));
+    r.flags = r.flags * 256 + take_flags();
+    r.rootf = f;
+    return r;
+}
+
+// The same operands again and again in one function, with another rounding mode each time. The statements aren't volatile, so a compiler may
+// give all of them the first one's results, as clang and gcc do at -O2. Ours keeps each in its place, and its flags with it.
+void plain_modes(double x, double square, struct Rounded* to)
+{
+    change_mode(1);
+    to[0] = round_all(x, square);
+    change_mode(2);
+    to[1] = round_all(x, square);
+    change_mode(0);
+    to[2] = round_all(x, square);
+    for (int mode = 0; mode < 4; mode += 1)
+    {
+        change_mode(mode);
+        to[3 + mode] = round_all(x, square);
+    }
+    change_mode(0);
+}

@@ -50,6 +50,19 @@
         printf(" %lx %lx %lx %lx\n", (long)x[4], (long)tried, (long)x[0], (long)update_local_##n(a, b));                                      \
     }
 
+void change_mode(int mode)
+{
+    static const int modes[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+    (void)fesetround(modes[mode]);
+}
+
+int take_flags(void)
+{
+    const int flags = fetestexcept(FE_ALL_EXCEPT);
+    (void)feclearexcept(FE_ALL_EXCEPT);
+    return flags;
+}
+
 #define THREADS 4
 #define ROUNDS 20000
 static pthread_barrier_t together;
@@ -102,6 +115,17 @@ int main(void)
             const double c = plain_sqrt(fabs(x), &also);
             (void)fesetround(FE_TONEAREST);
             printf(" %ld %lld %a", a, b, c);
+        }
+        printf("\n");
+    }
+    for (int i = 0; i < 8; i += 1)
+    {
+        struct Rounded r[7];
+        plain_modes(reals[i], reals[i] * reals[i] + 2.0, r);
+        printf("modes");
+        for (int k = 0; k < 7; k += 1)
+        {
+            printf(" %ld %ld %a %a %x", r[k].whole, r[k].wholef, r[k].root, (double)r[k].rootf, r[k].flags);
         }
         printf("\n");
     }
