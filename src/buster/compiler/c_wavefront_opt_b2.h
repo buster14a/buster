@@ -103,108 +103,25 @@ typedef struct WfOptB2Work WfOptB2Work;
 struct WfOptB2Work
 {
     WfOptIrArena arena;
-    size_t persist_end; // arena offset after persistent generation-stamped arrays
-    uint32_t isa;       // what K-Match may select beyond baseline x86-64 (BUSTER_WF_B2_ISA_*)
+    uint32_t isa;        // what K-Match may select beyond baseline x86-64 (BUSTER_WF_B2_ISA_*)
     bool unshared_slots; // the function calls setjmp: a second return may read a slot whose value the first path was done with
-
-    uint32_t* gen_bb;   // generation marks per BB (len gen_bb_cap)
-    uint32_t gen_bb_cap;
-    uint32_t gen_bb_cur;
-
-    uint32_t* gen_inst; // generation marks per IR inst (len gen_inst_cap)
-    uint32_t gen_inst_cap;
-    uint32_t gen_inst_cur;
-
-    uint32_t* gen_val;  // secondary generation marks per IR inst
-    uint32_t gen_val_cap;
-    uint32_t gen_val_cur;
 };
+
+static inline bool wf_b2_work_init_ex(WfOptB2Work* w, size_t arena_bytes, bool use_huge)
+{
+    memset(w, 0, sizeof(*w));
+    w->isa = BUSTER_WF_B2_ISA_ALL;
+    return wf_opt_ir_arena_init_ex(&w->arena, arena_bytes, use_huge);
+}
 
 static inline bool wf_b2_work_init(WfOptB2Work* w, size_t arena_bytes)
 {
-    bool ok = false;
-    memset(w, 0, sizeof(*w));
-    w->isa = BUSTER_WF_B2_ISA_ALL;
-    if (wf_opt_ir_arena_init(&w->arena, arena_bytes))
-    {
-        const uint32_t bcap = 16384u;
-        const uint32_t icap = 262144u;
-        w->gen_bb = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)bcap * sizeof(uint32_t), 64u);
-        w->gen_inst = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)icap * sizeof(uint32_t), 64u);
-        w->gen_val = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)icap * sizeof(uint32_t), 64u);
-        if (w->gen_bb != NULL && w->gen_inst != NULL && w->gen_val != NULL)
-        {
-            w->gen_bb_cap = bcap;
-            w->gen_inst_cap = icap;
-            w->gen_val_cap = icap;
-            w->gen_bb_cur = 1u;
-            w->gen_inst_cur = 1u;
-            w->gen_val_cur = 1u;
-            w->persist_end = w->arena.used;
-            ok = true;
-        }
-        else
-        {
-            wf_opt_ir_arena_destroy(&w->arena);
-        }
-    }
-    return ok;
+    return wf_b2_work_init_ex(w, arena_bytes, true);
 }
 
 static inline void wf_b2_work_reset_fn(WfOptB2Work* w)
 {
-    w->arena.used = w->persist_end;
-}
-
-static inline uint32_t wf_b2_next_gen_bb(WfOptB2Work* w, uint32_t nb)
-{
-    w->gen_bb_cur += 1u;
-    if (w->gen_bb_cur == 0u)
-    {
-        memset(w->gen_bb, 0, (size_t)w->gen_bb_cap * sizeof(uint32_t));
-        w->gen_bb_cur = 1u;
-    }
-    if (nb > w->gen_bb_cap)
-    {
-        w->gen_bb = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)nb * sizeof(uint32_t), 64u);
-        w->gen_bb_cap = nb;
-        w->gen_bb_cur = 1u;
-    }
-    return w->gen_bb_cur;
-}
-
-static inline uint32_t wf_b2_next_gen_inst(WfOptB2Work* w, uint32_t ni)
-{
-    w->gen_inst_cur += 1u;
-    if (w->gen_inst_cur == 0u)
-    {
-        memset(w->gen_inst, 0, (size_t)w->gen_inst_cap * sizeof(uint32_t));
-        w->gen_inst_cur = 1u;
-    }
-    if (ni > w->gen_inst_cap)
-    {
-        w->gen_inst = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)ni * sizeof(uint32_t), 64u);
-        w->gen_inst_cap = ni;
-        w->gen_inst_cur = 1u;
-    }
-    return w->gen_inst_cur;
-}
-
-static inline uint32_t wf_b2_next_gen_val(WfOptB2Work* w, uint32_t ni)
-{
-    w->gen_val_cur += 1u;
-    if (w->gen_val_cur == 0u)
-    {
-        memset(w->gen_val, 0, (size_t)w->gen_val_cap * sizeof(uint32_t));
-        w->gen_val_cur = 1u;
-    }
-    if (ni > w->gen_val_cap)
-    {
-        w->gen_val = (uint32_t*)wf_opt_ir_arena_zalloc(&w->arena, (size_t)ni * sizeof(uint32_t), 64u);
-        w->gen_val_cap = ni;
-        w->gen_val_cur = 1u;
-    }
-    return w->gen_val_cur;
+    w->arena.used = 0u;
 }
 
 static inline void wf_b2_work_destroy(WfOptB2Work* w)

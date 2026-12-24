@@ -135,6 +135,9 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_getpid:
             result = getpid();
             break;
+        case SYS_getcwd:
+            result = getcwd((char*)a0, (size_t)a1) != NULL ? (long)(strlen((const char*)a0) + 1u) : -1;
+            break;
         case SYS_readlinkat:
             result = readlinkat((int)a0, (const char*)a1, (char*)a2, (size_t)a3);
             break;

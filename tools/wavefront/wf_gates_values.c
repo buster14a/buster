@@ -116,11 +116,18 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
+// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
+// no load may leave the structure (#6257). The opt gate runs it through buster-wf-opt -O2, too. The check of its object below wants
+// each byte loaded once, as a volatile object's must be, and an _Atomic object of up to 8 bytes in one load.
 // record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
 // and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// bitfield_neighbours.c does the same with the member before a run of bit-fields, or behind it, on a page without access:
+// no access may leave the run (#6255). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -365,7 +372,8 @@ struct WfVlUnit
 // forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
 // integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
-// object (#6229).
+// object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
+// fails (#6259), with operands, arguments and stepped variables that wait for its value.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -457,9 +465,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_layout", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
+    { "compare_exchange", false },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "bitfield_neighbours", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
@@ -565,6 +576,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "record_layout", true },
     { "request_align", false },
     { "returns_twice", true },
+    { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
     { "sizeof_operand", true },
@@ -3798,6 +3810,113 @@ static void wf_vl_instructions(WfFx* fx)
     wf_fx_free(&dis);
 }
 
+// The bytes that a load moves into REGISTER, by the instruction's name or the register's.
+static uint32_t wf_vl_load_size(const char* instruction, const char* reg)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t size;
+    } known[] = { { "movzb", 1u }, { "movzw", 2u }, { "movss", 4u }, { "movsd", 8u }, { "movups", 16u }, { "movdqu", 16u }, { "movaps", 16u }, { "movdqa", 16u } };
+    uint32_t size = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(known) && size == 0u; i += 1u)
+    {
+        size = strncmp(instruction, known[i].name, strlen(known[i].name)) == 0 ? known[i].size : 0u;
+    }
+    const bool half = strncmp(reg, "%e", 2u) == 0 || reg[strlen(reg) - 1u] == 'd';
+    return size != 0u ? size : (half ? 4u : 8u);
+}
+
+// What FUNCTION loads after its last store, but for the registers that it gives back, must be SIZE bytes in a row, each once and
+// the first at AT unless that is negative, in one load where the object is ATOMIC (#6257).
+static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* function, int32_t at, uint32_t size, bool atomic)
+{
+    uint32_t from;
+    uint32_t to;
+    if (wf_vl_function(fx, dis, function, &from, &to))
+    {
+        char place[64] = "";
+        long low = 0;
+        long high = 0;
+        uint32_t bytes = 0u;
+        uint32_t loads = 0u;
+        bool same = true;
+        for (uint32_t i = from; i < to; i += 1u)
+        {
+            const char* const tab = strrchr(dis->line[i], '\t');
+            const char* const code = tab != NULL ? tab + 1 : dis->line[i];
+            const char* const open = strchr(code, '(');
+            const char* const close = open != NULL ? strstr(open, "),%") : NULL;
+            if (open != NULL && (close == NULL || code[strlen(code) - 1u] == ')'))
+            {
+                bytes = 0u; // a store: what came before it was read for it
+                loads = 0u;
+            }
+            else if (open != NULL && strncmp(code, "lea", 3u) != 0 && !wf_vl_matches(close, "^\\),%(rbx|r1[2-5])$"))
+            {
+                const long disp = strtol(code + strcspn(code, " ") + strspn(code + strcspn(code, " "), " "), NULL, 16);
+                const uint32_t n = wf_vl_load_size(code, close + 2);
+                char base[64];
+                snprintf(base, sizeof(base), "%.*s", (int)(close - open), open);
+                same = loads == 0u || (same && strcmp(base, place) == 0);
+                snprintf(place, sizeof(place), "%s", base);
+                low = loads == 0u || disp < low ? disp : low;
+                high = loads == 0u || disp + (long)n > high ? disp + (long)n : high;
+                bytes += n;
+                loads += 1u;
+            }
+        }
+        // As many bytes as from the first to the last: none twice, if none is missing. A missing one would show in the value.
+        if (!same || bytes != size || high - low != (long)size || (at >= 0 && low != at) || (atomic && loads != 1u))
+        {
+            wf_fx_fail(fx, "%s loads %u bytes from %ld to %ld of an object in %u loads, not each of its %u once%s", function, bytes, low, high, loads, size, atomic ? " and at once" : "");
+        }
+    }
+}
+
+// return_bounds.c's returned values, by where they are.
+static void wf_vl_returned_bytes(WfFx* fx)
+{
+    static const struct
+    {
+        const char* type;
+        uint32_t size;
+        bool atomic;
+    } others[] = { { "Ints", 12u, false }, { "Shorts", 10u, false }, { "Mixed", 9u, false }, { "Tail", 12u, false }, { "Union", 7u, true }, { "Bits", 3u, true }, { "Vector2", 2u, false }, { "Vector4", 4u, false } };
+    static const char* const locals[4] = { "local", "constant_local", "volatile_local", "volatile_parameter" };
+    WfFxLines dis = wf_vl_disassemble(fx, BUSTER_WF_VL_SHARED("return_bounds-wf.o"), false);
+    for (uint32_t i = 0u; i < 30u + BUSTER_WF_FX_COUNT(others); i += 1u)
+    {
+        // RbChars1 to 16, RbDouble1 to 7, RbHole1 to 7 and the others.
+        const bool other = i >= 30u;
+        const uint32_t n = i < 16u ? i + 1u : (i - 16u) % 7u + 1u;
+        const uint32_t hole = i >= 23u && !other ? 8u : 0u;
+        const uint32_t size = other ? others[i - 30u].size : (i >= 16u && i < 23u ? 8u + n : n);
+        char type[32];
+        if (other)
+        {
+            snprintf(type, sizeof(type), "%s", others[i - 30u].type);
+        }
+        else
+        {
+            snprintf(type, sizeof(type), "%s%u", i < 16u ? "Chars" : (i < 23u ? "Double" : "Hole"), n);
+        }
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_pointer_Rb%s", type), (int32_t)hole, size, false);
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_volatile_Rb%s", type), (int32_t)hole, size, false);
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_%s_Rb%s", locals[k], type), -1, size, false);
+        }
+        if (i < 8u || (other && others[i - 30u].atomic))
+        {
+            const uint32_t whole = size > 4u ? 8u : (size > 2u ? 4u : size);
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_Rb%s", type), 0, whole, true);
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_local_Rb%s", type), -1, whole, true);
+        }
+    }
+    wf_fx_free(&dis);
+}
+
 // narrow_call (#5557, #5669), and access widths (#5747): narrow_width.c's char and short arguments read volatile and _Atomic objects
 // whole, so its nw_ functions have no byte or word load from memory.
 static void wf_vl_narrow_calls(WfFx* fx)
@@ -4065,6 +4184,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_label_differences,
     wf_vl_saved_registers,
     wf_vl_instructions,
+    wf_vl_returned_bytes,
 };
 
 // Every job that comes after the units' own: the checks, the refusals and the tile targets.

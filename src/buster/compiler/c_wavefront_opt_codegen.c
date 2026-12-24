@@ -44,9 +44,9 @@ struct WfOptCodegen
     WfOptModule mod;
     WfOptSsaBuilder ssa;
     WfOptB2Work b2;
-    WfOptIrArena arena;     // homes, the encoder's buffers
     WfOptIrArena verify;    // the verifiers' own, with --opt-verify only
-    WfOptEncWork enc;
+    WfOptIrArena inl_arena; // stashed between units for wf_inl_begin
+    size_t b2_huge_end;     // bytes from b2.arena.base already advised MADV_HUGEPAGE
     WfOptHome* homes;       // by IR symbol
     uint32_t* placing;      // globals whose relocations are still to be written
     uint32_t* homed;        // the symbols that got a home for the function being appended
@@ -73,14 +73,69 @@ enum WfOptReferred
     WF_OPT_REFERRED_CHECKED = 2,
 };
 
+// Promotes untouched 2 MiB slabs of b2.arena to THP when a unit or function will fill them (>= 1 MiB).
+static void wf_opt_codegen_advise_b2_huge(WfOptCodegen* cg, size_t est_bytes)
+{
+#ifdef MADV_HUGEPAGE
+    const size_t huge = (size_t)(UINT64_C(2) << 20);
+    const size_t half = huge >> 1;
+    const size_t want = est_bytes >= half ? ((est_bytes + half) & ~(huge - 1u)) : 0u;
+    const size_t safe_lo = (cg->b2.arena.high_water + huge - 1u) & ~(huge - 1u);
+    const size_t lo = cg->b2_huge_end > safe_lo ? cg->b2_huge_end : safe_lo;
+    if (want > lo && want <= cg->b2.arena.cap)
+    {
+        (void)madvise(cg->b2.arena.base + lo, want - lo, MADV_HUGEPAGE);
+        cg->b2_huge_end = want;
+    }
+#else
+    (void)cg;
+    (void)est_bytes;
+#endif
+}
+
+// End-of-unit reset: keeps the mapped arenas (mod, b2, verify, inl_arena) alive across units in a process (#6142).
 static void wf_opt_codegen_end(WfOptCodegen* cg)
 {
+    if (cg->mc.inl.arena.owned)
+    {
+        wf_opt_ir_arena_destroy(&cg->inl_arena);
+        cg->inl_arena = cg->mc.inl.arena;
+        memset(&cg->mc.inl.arena, 0, sizeof(cg->mc.inl.arena));
+    }
     wf_b1_mod_ctx_destroy(&cg->mc);
-    wf_opt_ssa_destroy(&cg->ssa);
+    if (cg->ssa.scratch.owned)
+    {
+        wf_opt_ssa_destroy(&cg->ssa);
+    }
+    else
+    {
+        memset(&cg->ssa, 0, sizeof(cg->ssa));
+    }
+    cg->homes = NULL;
+    cg->placing = NULL;
+    cg->homed = NULL;
+    cg->homed_count = 0u;
+    cg->home_cap = 0u;
+    memset(cg->helpers, 0, sizeof(cg->helpers));
+    cg->referred = NULL;
+    cg->referred_cap = 0u;
+    cg->isa = 0u;
+    cg->emitted = 0u;
+    cg->refused = 0u;
+    cg->why = NULL;
+    cg->msg[0] = '\0';
+    cg->own_kind = NULL;
+    cg->own_data = NULL;
+    cg->ready = false;
+}
+
+static void wf_opt_codegen_destroy(WfOptCodegen* cg)
+{
+    wf_opt_codegen_end(cg);
     wf_opt_mod_destroy(&cg->mod);
     wf_b2_work_destroy(&cg->b2);
-    wf_opt_ir_arena_destroy(&cg->arena);
     wf_opt_ir_arena_destroy(&cg->verify);
+    wf_opt_ir_arena_destroy(&cg->inl_arena);
     memset(cg, 0, sizeof(*cg));
 }
 
@@ -91,23 +146,29 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const size_t mod_arena_sz = tok_tot > 800000u ? (UINT64_C(1) << 31) : (UINT64_C(256) << 20);
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
     const uint32_t names = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END); // the unit's symbols are those of its end
-    memset(cg, 0, sizeof(*cg));
+    wf_opt_codegen_end(cg);
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
-    bool ok = wf_opt_mod_init_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
-              wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
-              wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
-              wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
-              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) && wf_inl_begin(&cg->mc) &&
-              (!eng->opt->cfg.opt_verify || wf_opt_ir_arena_init(&cg->verify, (size_t)1u << 31));
+    bool ok = wf_opt_mod_reuse_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
+              wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) &&
+              (cg->b2.arena.owned || wf_b2_work_init_ex(&cg->b2, (size_t)1u << 31, false)) &&
+              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc);
     if (ok)
     {
+        cg->mc.inl.arena = cg->inl_arena;
+        memset(&cg->inl_arena, 0, sizeof(cg->inl_arena));
+        ok = wf_inl_begin(&cg->mc) &&
+             (!eng->opt->cfg.opt_verify || cg->verify.owned || wf_opt_ir_arena_init_ex(&cg->verify, (size_t)1u << 31, false));
+    }
+    if (ok)
+    {
+        wf_opt_codegen_advise_b2_huge(cg, (size_t)eng->opt->store.tok_longest * 320u);
         cg->b2.isa = cg->isa;
         cg->home_cap = cg->mod.sym_cap;
-        cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
-        cg->placing = (uint32_t*)wf_opt_ir_arena_alloc(&cg->arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
-        cg->homed = (uint32_t*)wf_opt_ir_arena_alloc(&cg->arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
+        cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
         cg->referred_cap = eng->ident_count + 1u;
-        cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->arena, cg->referred_cap, 64u);
+        cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->mod.arena, cg->referred_cap, 64u);
+        cg->placing = (uint32_t*)wf_opt_ir_arena_alloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
+        cg->homed = (uint32_t*)wf_opt_ir_arena_alloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(uint32_t), 64u);
         ok = cg->homes != NULL && cg->placing != NULL && cg->homed != NULL && cg->referred != NULL;
         cg->mc.referred = cg->referred;
         cg->mc.referred_cap = cg->referred_cap;
@@ -797,6 +858,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const WfOptFunc* const ir = &cg->mod.funcs[built];
         const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+        wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
         {
@@ -824,11 +886,13 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         WfOptEncReloc* const relocs =
             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
         uint32_t* const label_off = (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u);
+        WfOptEncWork enc;
+        const bool enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc, &cg->b2.arena, emit.op_count);
         if (need > eng->text_cap)
         {
             (void)wf_elf_map_grow_text_cold(eng, need);
         }
-        if (relocs == NULL || label_off == NULL || need > eng->text_cap)
+        if (relocs == NULL || label_off == NULL || !enc_ok || need > eng->text_cap)
         {
             cg->why = "no room to encode it";
         }
@@ -848,7 +912,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 .reloc_cap = emit.op_count + 1u,
                 .isa = eng->opt->cfg.isa_mask,
             };
-            const WfOptEncResult r = wf_opt_enc_job(&job, &cg->enc);
+            const WfOptEncResult r = wf_opt_enc_job(&job, &enc);
             if (r.status != WF_ENC_OK)
             {
                 const WfOptPhysMop m = r.fail_op < emit.op_count ? emit.ops[r.fail_op] : (WfOptPhysMop){ 0 };
@@ -881,7 +945,7 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
     bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
     if (ok && !cg->ready && !wf_opt_codegen_begin(cg, eng))
     {
-        wf_opt_codegen_end(cg);
+        wf_opt_codegen_destroy(cg);
         *why = "the optimizing path has no memory for the unit";
         ok = false;
     }

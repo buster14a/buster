@@ -120,12 +120,29 @@ requirements. [Command index](README.md).
   GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
-  flags (#5054). A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
+  flags (#5054).
+  With `PHDRS`, an output section without a `:phdr` list is in the segments of
+  the last list before it, or of the first one where none comes before, as GNU
+  ld places it, also where the section that has the list is empty and dropped
+  (lld takes the first `PT_LOAD` where no list comes before). `:NONE` keeps a
+  section, and those that take its list, in the file but in no segment.
+  A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
   `--eh-frame-hdr` builds it, wherever it has an `.eh_frame` output section
   with records (#5201): 4-aligned in the section the script names, right after
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
+  It also gets `__start_NAME` and `__stop_NAME` for an output section `NAME`, a C
+  identifier, that holds the input sections `NAME`, one that the script names or
+  an orphan, as GNU ld defines them (#6309): an object's definition, `--defsym`
+  and the script's assignment come before them, a `PROVIDE` doesn't. Where the
+  script discards the input's section or renames it, a strong reference is
+  refused as undefined and a weak one is 0. An assignment, `PROVIDE` or `ASSERT`
+  that reads what isn't placed yet waits for the orphans, and reads `.` where it
+  stands. An absolute definition of 0 comes before a `PROVIDE` too. Orphans of
+  the name of a section that the script has, but whose name no pattern matches,
+  go into that section, after its contents, by GNU ld's rule: where it has no
+  contents, or its first input has their type and it isn't `(NOLOAD)`.
   `-m elf_i386` writes ELF32 through a `-T` script's layout alone, and is refused
   without one, as the fixed layout is ELF64 (#6016).
   Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled

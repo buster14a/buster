@@ -1809,6 +1809,190 @@ static bool b1_run_qualifiers(void)
     return ok;
 }
 
+// The records of b1_run_bit_fields: what is around a field `f` of WIDTH bits, behind LEAD bits of the same type. An even number of
+// those has no name, and an odd WIDTH makes `f` signed, whatever the bits before it are.
+typedef enum B1FieldShape : uint32_t
+{
+    B1_FIELD_ALONE,      // nothing: the type's whole unit is the run's
+    B1_FIELD_BEHIND,     // a char before the bits
+    B1_FIELD_BETWEEN,    // the same, and behind `f` a field that fills the unit, with which it may share a part
+    B1_FIELD_BEFORE,     // a char behind `f`
+    B1_FIELD_ZERO_WIDTH, // `char : 0;` before `f`, and a char behind it
+    B1_FIELD_SHAPES,
+} B1FieldShape;
+
+// The first bit of `f` in such a record, or UINT32_MAX when it would not be in the type's first unit with what is behind it.
+static uint32_t b1_field_bit(B1FieldShape shape, uint32_t unit, uint32_t lead, uint32_t width)
+{
+    const uint32_t bit = shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? 8u + lead : shape == B1_FIELD_ZERO_WIDTH ? (lead + 7u) & ~7u : lead;
+    const uint32_t room = shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH ? unit - 8u : unit;
+    const bool fits = bit + width <= room && (shape != B1_FIELD_ZERO_WIDTH || lead != 0u) && (shape != B1_FIELD_BETWEEN || bit + width < unit);
+    return fits ? bit : UINT32_MAX;
+}
+
+// The bytes that FN loads and stores through its first parameter. False when it touches others or a second store takes a byte again.
+static bool b1_field_bytes(const WfOptFunc* fn, uint32_t* loaded, uint32_t* stored)
+{
+    bool ok = true;
+    *loaded = 0u;
+    *stored = 0u;
+    for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+    {
+        const WfOptBlock* const block = &fn->blocks[b];
+        for (uint32_t i = block->inst_off; i < block->inst_off + block->inst_count; i += 1u)
+        {
+            const WfOptInst* const ins = &fn->insts[i];
+            if (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_STORE)
+            {
+                const bool stores = ins->op == WF_IR_OP_STORE;
+                uint64_t at = 0u;
+                uint32_t ptr = ins->op0;
+                while (fn->insts[ptr].op == WF_IR_OP_PTRADD && fn->insts[fn->insts[ptr].op1].op == WF_IR_OP_ICONST)
+                {
+                    at += fn->aux[fn->insts[ptr].op1].imm_u64;
+                    ptr = fn->insts[ptr].op0;
+                }
+                const uint32_t bytes = wf_ir_type_bytes(stores ? fn->insts[ins->op1].ty : ins->ty);
+                const uint32_t bits = at < 16u ? ((1u << bytes) - 1u) << at : 0u;
+                ok = ok && fn->insts[ptr].op == WF_IR_OP_PARAM && bits != 0u && (!stores || (*stored & bits) == 0u);
+                *loaded |= stores ? 0u : bits;
+                *stored |= stores ? bits : 0u;
+            }
+        }
+    }
+    return ok;
+}
+
+// Suite 1d2: which bytes an access of a bit-field takes (#6255). For every field that fits beside a member of another kind, or alone
+// in its type's unit: the layout puts it where the ABI does, its access has the field's bits and stays inside the run, and B1's
+// load and store take those bytes, each stored once. buster-wf's wf_test_bit_field_words has -O0's half.
+static bool b1_run_bit_fields(void)
+{
+    static const char* const types[3] = { "short", "int", "long" };
+    static char src[1u << 20];
+    uint32_t fields = 0u;
+    uint32_t narrow = 0u;
+    bool ok = true;
+    for (uint32_t k = 0u; k < 3u * B1_FIELD_SHAPES && ok; k += 1u)
+    {
+        const B1FieldShape shape = (B1FieldShape)(k % B1_FIELD_SHAPES);
+        const uint32_t unit = 16u << (k / B1_FIELD_SHAPES);
+        const char* const type = types[k / B1_FIELD_SHAPES];
+        size_t n = 0u;
+        uint32_t count = 0u;
+        for (uint32_t lead = 0u; lead < unit; lead += 1u)
+        {
+            for (uint32_t width = 1u; width <= unit; width += 1u)
+            {
+                if (b1_field_bit(shape, unit, lead, width) != UINT32_MAX && n < sizeof(src))
+                {
+                    char bits[64] = "";
+                    if (lead != 0u)
+                    {
+                        snprintf(bits, sizeof(bits), "unsigned %s %s : %u;", type, (lead & 1u) != 0u ? "l" : "", lead);
+                    }
+                    char behind[64] = "";
+                    if (shape == B1_FIELD_BETWEEN)
+                    {
+                        snprintf(behind, sizeof(behind), " %s t : %u;", type, unit - 8u - lead - width);
+                    }
+                    else if (shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH)
+                    {
+                        snprintf(behind, sizeof(behind), " char e;");
+                    }
+                    n += (size_t)snprintf(src + n, sizeof(src) - n,
+                                          "struct R%u { %s%s%s %s %s f : %u;%s };\n%s g%u(struct R%u* p) { return p->f; }\nvoid s%u(struct R%u* p, %s v) { p->f = v; }\n", count,
+                                          shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? "char b; " : "", bits, shape == B1_FIELD_ZERO_WIDTH ? " char : 0;" : "",
+                                          (width & 1u) != 0u ? "signed" : "unsigned", type, width, behind, type,
+                                          count, count, count, count, type);
+                    count += 1u;
+                }
+            }
+        }
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = n < sizeof(src);
+        if (count == 0u)
+        {
+            // No field of a short is behind another byte and before one more.
+        }
+        else if (ok && wf_opt_mod_init_ex(&mod, UINT64_C(64) << 20, 8192u, 8192u, 16384u, 1u << 18, 1u << 16, 1024u) && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+        {
+            ok = b1_compile_and_build_mem("bit-fields", src, &mod, &ssa, &st) && mod.func_count == 2u * count && b1_eng.struct_count >= count;
+            uint32_t at = 0u;
+            for (uint32_t lead = 0u; lead < unit && ok; lead += 1u)
+            {
+                for (uint32_t width = 1u; width <= unit && ok; width += 1u)
+                {
+                    const uint32_t bit = b1_field_bit(shape, unit, lead, width);
+                    if (bit != UINT32_MAX)
+                    {
+                        // The unit's records are the last ones, in order, and `f` is the first bit-field of each with a name or the second.
+                        const WfStructInfo* const si = &b1_eng.structs[b1_eng.struct_count - count + 1u + at];
+                        uint32_t ty = 0u;
+                        uint32_t from = 0u;
+                        uint32_t before = lead & 1u;
+                        for (uint32_t fi = si->first_field; fi != 0u; fi = b1_eng.struct_fields[fi].next_field)
+                        {
+                            const WfStructField* const f = &b1_eng.struct_fields[fi];
+                            if (wf_ty_is_bitfield(f->field_type))
+                            {
+                                from = before == 0u ? f->byte_off : from;
+                                ty = before == 0u ? f->field_type : ty;
+                                before -= 1u;
+                            }
+                        }
+                        const uint32_t to = from + wf_ty_bf_size(ty);
+                        const uint32_t run_from = shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? 1u : shape == B1_FIELD_ZERO_WIDTH ? bit / 8u : 0u;
+                        const uint32_t run_to = shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH ? (bit + width + 7u) / 8u : unit / 8u;
+                        const bool placed = si->size == unit / 8u && from * 8u + wf_ty_bf_off(ty) == bit && wf_ty_bf_width(ty) == width && from >= run_from && to <= run_to &&
+                                            from * 8u <= bit && to * 8u >= bit + width && (shape != B1_FIELD_ALONE || (from == 0u && to == unit / 8u));
+                        const uint32_t all = ((1u << (to - from)) - 1u) << from;
+                        uint32_t loaded[2] = { 0u, 0u };
+                        uint32_t stored[2] = { 0u, 0u };
+                        bool touched = true;
+                        for (uint32_t s = 0u; s < 2u; s += 1u)
+                        {
+                            char name[16];
+                            uint32_t fi = 2u * at + s; // the order of the source, but for a module that has another
+                            snprintf(name, sizeof(name), "%c%u", s == 0u ? 'g' : 's', at);
+                            const WfOptSymbol* const sym = &mod.syms[mod.funcs[fi].sym_id];
+                            const bool here = sym->name_len == strlen(name) && memcmp(mod.str_pool + sym->name_off, name, sym->name_len) == 0;
+                            touched = (here || b1_find_func_by_name(&mod, name, &fi)) && b1_field_bytes(&mod.funcs[fi], &loaded[s], &stored[s]) && touched;
+                        }
+                        if (!placed || !touched || loaded[0] != all || stored[0] != 0u || stored[1] != all || (loaded[1] & ~all) != 0u)
+                        {
+                            fprintf(stderr, "FAIL [bit-fields]: shape %u, %s, %u bits behind %u: the layout has %u bits from %u on in bytes %u to %u, the read loads %#x, the write loads %#x and stores %#x\n",
+                                    (uint32_t)shape, type, width, lead, wf_ty_bf_width(ty), from * 8u + wf_ty_bf_off(ty), from, to, loaded[0], loaded[1], stored[1]);
+                            ok = false;
+                        }
+                        narrow += wf_ty_bf_is_narrow(ty) ? 1u : 0u;
+                        at += 1u;
+                    }
+                }
+            }
+            fields += count;
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [bit-fields]: shape %u of %s, a unit of %u records\n", (uint32_t)shape, type, count);
+        }
+    }
+    if (ok)
+    {
+        printf("[bit-fields] PASS (%u records, %u of them with a field that has fewer bytes than its type)\n", fields, narrow);
+    }
+    return ok;
+}
+
 // Suite 1e: every kind of object with thread storage duration has a symbol that says so (#5829), in the module and in one
 // read back from its binary form. That is all the IR says of it: K-Emit makes an operand that names one this thread's.
 static bool b1_run_tls_symbols(void)
@@ -2096,6 +2280,58 @@ static bool b1_run_label_diff_refusal(void)
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
+// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
+// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
+static bool b1_run_exchange_room(void)
+{
+#define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
+    "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
+    "#define E10 E E E E E E E E E E\n"                                                                      \
+    "#define E100 E10 E10 E10 E10 E10 E10 E10 E10 E10 E10\n"                                                 \
+    "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
+    "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
+    "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
+    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+#undef BUSTER_B1_EXCHANGES
+    bool ok = true;
+    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena scratch;
+        if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+        {
+            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfB1Stats st;
+            WfOptInterpResult r;
+            memset(&st, 0, sizeof(st));
+            memset(&r, 0, sizeof(r));
+            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
+                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+            }
+            wf_opt_interp_result_destroy(&r);
+            wf_opt_ir_arena_destroy(&scratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+    if (ok)
+    {
+        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
     }
     return ok;
 }
@@ -3023,6 +3259,10 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_bit_fields())
+        {
+            all_ok = false;
+        }
         if (!b1_run_tls_symbols())
         {
             all_ok = false;
@@ -3032,6 +3272,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_label_diff_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_exchange_room())
         {
             all_ok = false;
         }
