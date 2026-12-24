@@ -368,6 +368,73 @@ static void wf_ke_fconst(WfEmit* e, uint8_t reg, uint64_t lo, uint64_t hi, uint8
     }
 }
 
+// The place of COUNT pieces of 16 bytes, repeated until there are WIDTH bytes, as a displacement from BUSTER_WF_EMIT_SYM_CONSTS.
+static int32_t wf_ke_pool_whole(WfEmit* e, const WfOptConst128* pieces, uint32_t count, uint32_t width)
+{
+    WfOptEmitOut* const out = e->out;
+    const uint32_t n = width / 16u;
+    uint32_t at = 0u;
+    uint32_t same = 0u;
+    while (same < n && at + n <= out->const_count)
+    {
+        same = 0u;
+        while (same < n && out->consts[at + same].lo == pieces[same % count].lo && out->consts[at + same].hi == pieces[same % count].hi)
+        {
+            same += 1u;
+        }
+        at += same < n ? 1u : 0u;
+    }
+    if (same < n && out->const_count + n > e->const_cap)
+    {
+        wf_ke_refuse(e, "the constant buffer is full");
+        at = 0u;
+    }
+    else if (same < n)
+    {
+        at = out->const_count;
+        for (uint32_t k = 0u; k < n; k += 1u)
+        {
+            out->consts[at + k] = pieces[k % count];
+        }
+        out->const_count = at + n;
+    }
+    return (int32_t)(at * 16u);
+}
+
+// REG = a constant of WIDTH bytes, 32 or 64: COUNT pieces of 16, repeated until it is full. The zeros of a 16-byte instruction reach
+// the register's end.
+static BUSTER_B2_OUTLINE void wf_ke_wide_const(WfEmit* e, uint8_t reg, const WfOptConst128* pieces, uint32_t count, uint8_t width)
+{
+    const uint64_t word = pieces[0].lo;
+    bool same = true;
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        same = same && pieces[k].lo == word && pieces[k].hi == word;
+    }
+    if (same && word == 0u)
+    {
+        wf_ke_vector(e, WF_VI_XOR_D, 16u, reg, reg, reg);
+    }
+    else if (same && word == UINT64_MAX && wf_vi_has(WF_VI_TERN_D, width, e->fn->isa))
+    {
+        WfOptPhysMop m = wf_ke_mop(wf_vi_op(WF_VI_TERN_D), width, reg, reg, reg);
+        m.cc_scale = wf_vi_cs(WF_VI_TERN_D);
+        m.idx_reg = reg;
+        m.disp = 0xFF;
+        wf_ke_push(e, m);
+    }
+    else
+    {
+        const uint32_t vi = same ? WF_VI_REPEAT_Q : WF_VI_LOAD_Q;
+        WfOptPhysMop m = wf_ke_mop(wf_vi_op(vi), width, reg, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+        m.cc_scale = wf_vi_cs(vi);
+        m.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+        m.disp = same ? wf_ke_pool(e, word, word) : wf_ke_pool_whole(e, pieces, count, width);
+        m.imm32 = (int32_t)BUSTER_WF_EMIT_SYM_CONSTS;
+        wf_ke_push(e, m);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Labels, branches and edges
 // ---------------------------------------------------------------------------
@@ -726,7 +793,11 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
         else if ((a.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
         {
             const uint64_t value = wf_ir_aux_pack((uint32_t)a.disp, (uint32_t)a.imm32);
-            if (xmm && a.width == 16u)
+            if (xmm && a.width > 16u)
+            {
+                wf_ke_wide_const(e, reg, &e->fn->const_pool[(uint32_t)a.disp], (uint32_t)a.imm32, a.width);
+            }
+            else if (xmm && a.width == 16u)
             {
                 const WfOptConst128 v = e->fn->const_pool[(uint32_t)a.disp];
                 wf_ke_fconst(e, reg, v.lo, v.hi, 16u);
@@ -1340,37 +1411,55 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
     }
 }
 
+// Vector operation WHAT as the encoder's own instruction, which writes to any register: on more than 16 bytes, or where baseline x86-64
+// has none. An integer that is repeated goes to the result's register first if the target can't do both at once.
+static BUSTER_B2_OUTLINE void wf_ke_vec_own(WfEmit* e, uint32_t what, WfOptPhysMop m)
+{
+    const int32_t imm = (int32_t)wf_ir_vec_imm((uint32_t)m.imm32);
+    const uint64_t isa = e->fn->isa;
+    const bool half = what == WF_VEC_HALF;
+    uint32_t vi = !half ? wf_vi_of_vec[what] : m.width == 16u ? (uint32_t)WF_VI_GET_16 : (uint32_t)WF_VI_GET_32;
+    if (vi == WF_VI_NONE)
+    {
+        wf_ke_refuse(e, "a vector operation that has no form of this width");
+    }
+    else if (half && imm == 0)
+    {
+        wf_ke_vector(e, WF_VI_MOV_Q, m.width, m.dst_reg, m.src0_reg, BUSTER_WF_EMIT_NONE);
+    }
+    else
+    {
+        if (wf_vi_repeat_low(vi) != vi && !wf_vi_has(vi, m.width, isa))
+        {
+            wf_ke_vector(e, vi == WF_VI_REPEAT_GQ ? WF_VI_FROM_GQ : WF_VI_FROM_GD, 16u, m.dst_reg, m.src0_reg, BUSTER_WF_EMIT_NONE);
+            m.src0_reg = m.dst_reg;
+            vi = wf_vi_repeat_low(vi);
+        }
+        m.op = wf_vi_op(vi);
+        m.cc_scale = wf_vi_cs(vi);
+        m.width = half ? (uint8_t)(2u * m.width) : m.width;
+        m.flags = 0u;
+        m.disp = wf_ir_vec_last_imm(what) != 0u ? imm : 0;
+        m.imm32 = 0;
+        wf_ke_push(e, m);
+    }
+}
+
 // A vector operation: one instruction, or a move between registers for a floating point value that stays in one.
 static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
 {
-    // The instructions of vec.bin, pshufd and pmovmskb: the prefix, the opcode and, for one that is not in the map after 0F, its
-    // map's byte there.
-    static const uint8_t code[WF_VEC_COUNT][3] = {
-        [WF_VEC_PSHUFD] = { 0x66u, 0x70u },    [WF_VEC_PAND] = { 0x66u, 0xDBu },      [WF_VEC_POR] = { 0x66u, 0xEBu },
-        [WF_VEC_PXOR] = { 0x66u, 0xEFu },      [WF_VEC_PADDB] = { 0x66u, 0xFCu },     [WF_VEC_PADDW] = { 0x66u, 0xFDu },
-        [WF_VEC_PADDD] = { 0x66u, 0xFEu },     [WF_VEC_PADDQ] = { 0x66u, 0xD4u },     [WF_VEC_PSUBB] = { 0x66u, 0xF8u },
-        [WF_VEC_PSUBW] = { 0x66u, 0xF9u },     [WF_VEC_PSUBD] = { 0x66u, 0xFAu },     [WF_VEC_PSUBQ] = { 0x66u, 0xFBu },
-        [WF_VEC_PMULLW] = { 0x66u, 0xD5u },    [WF_VEC_PMULUDQ] = { 0x66u, 0xF4u },   [WF_VEC_PCMPEQB] = { 0x66u, 0x74u },
-        [WF_VEC_PCMPEQW] = { 0x66u, 0x75u },   [WF_VEC_PCMPEQD] = { 0x66u, 0x76u },   [WF_VEC_PCMPGTB] = { 0x66u, 0x64u },
-        [WF_VEC_PCMPGTW] = { 0x66u, 0x65u },   [WF_VEC_PCMPGTD] = { 0x66u, 0x66u },   [WF_VEC_ADDPS] = { 0u, 0x58u },
-        [WF_VEC_ADDPD] = { 0x66u, 0x58u },     [WF_VEC_SUBPS] = { 0u, 0x5Cu },        [WF_VEC_SUBPD] = { 0x66u, 0x5Cu },
-        [WF_VEC_MULPS] = { 0u, 0x59u },        [WF_VEC_MULPD] = { 0x66u, 0x59u },     [WF_VEC_DIVPS] = { 0u, 0x5Eu },
-        [WF_VEC_DIVPD] = { 0x66u, 0x5Eu },     [WF_VEC_CMPPS] = { 0u, 0xC2u },        [WF_VEC_CMPPD] = { 0x66u, 0xC2u },
-        [WF_VEC_PUNPCKLDQ] = { 0x66u, 0x62u }, [WF_VEC_PUNPCKLQDQ] = { 0x66u, 0x6Cu }, [WF_VEC_PSLLW] = { 0x66u, 0xF1u },
-        [WF_VEC_PSLLD] = { 0x66u, 0xF2u },     [WF_VEC_PSLLQ] = { 0x66u, 0xF3u },     [WF_VEC_PSRLW] = { 0x66u, 0xD1u },
-        [WF_VEC_PSRLD] = { 0x66u, 0xD2u },     [WF_VEC_PSRLQ] = { 0x66u, 0xD3u },     [WF_VEC_PSRAW] = { 0x66u, 0xE1u },
-        [WF_VEC_PSRAD] = { 0x66u, 0xE2u },     [WF_VEC_PMOVMSKB] = { 0x66u, 0xD7u },  [WF_VEC_PUNPCKLBW] = { 0x66u, 0x60u },
-        [WF_VEC_PUNPCKLWD] = { 0x66u, 0x61u }, [WF_VEC_PUNPCKHBW] = { 0x66u, 0x68u }, [WF_VEC_PUNPCKHWD] = { 0x66u, 0x69u },
-        [WF_VEC_PUNPCKHDQ] = { 0x66u, 0x6Au }, [WF_VEC_PUNPCKHQDQ] = { 0x66u, 0x6Du }, [WF_VEC_SHUFPS] = { 0u, 0xC6u },
-        [WF_VEC_PALIGNR] = { 0x66u, 0x0Fu, 0x3Au }, [WF_VEC_PSHUFB] = { 0x66u, 0x00u, 0x38u }, [WF_VEC_SHA1NEXTE] = { 0u, 0xC8u, 0x38u },
-        [WF_VEC_SHA1MSG1] = { 0u, 0xC9u, 0x38u }, [WF_VEC_SHA1MSG2] = { 0u, 0xCAu, 0x38u }, [WF_VEC_SHA1RNDS4] = { 0u, 0xCCu, 0x3Au },
-        [WF_VEC_SHA256MSG1] = { 0u, 0xCCu, 0x38u }, [WF_VEC_SHA256MSG2] = { 0u, 0xCDu, 0x38u },
-    };
     const uint32_t what = wf_ir_vec_what((uint32_t)m.imm32);
     const int32_t imm = wf_ir_vec_last_imm(what) != 0u ? (int32_t)wf_ir_vec_imm((uint32_t)m.imm32) : -1;
+    const uint32_t sse = what < WF_VEC_COUNT && m.width <= 16u ? wf_ir_vec_sse[what] : 0u;
+    const uint8_t prefix = (uint8_t)(sse >> 16);
+    const uint8_t map = (uint8_t)(sse >> 8);
     if (what >= WF_VEC_COUNT)
     {
         wf_ke_refuse(e, "an unknown vector operation");
+    }
+    else if (sse == 0u)
+    {
+        wf_ke_vec_own(e, what, m);
     }
     else if (what == WF_VEC_FROM_INT)
     {
@@ -1386,7 +1475,7 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     }
     else if (what == WF_VEC_PSHUFD || what == WF_VEC_PMOVMSKB)
     {
-        wf_ke_sse_map(e, code[what][0], code[what][2], code[what][1], m.dst_reg, m.src0_reg, false, imm);
+        wf_ke_sse_map(e, prefix, map, (uint8_t)sse, m.dst_reg, m.src0_reg, false, imm);
     }
     else if (m.dst_reg != m.src0_reg)
     {
@@ -1394,7 +1483,7 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     }
     else
     {
-        wf_ke_sse_map(e, code[what][0], code[what][2], code[what][1], m.dst_reg, m.src1_reg, false, imm);
+        wf_ke_sse_map(e, prefix, map, (uint8_t)sse, m.dst_reg, m.src1_reg, false, imm);
     }
 }
 
@@ -2599,7 +2688,11 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             break;
         }
         case WF_MOP2_MOV_FCONST:
-            if (m.width == 16u)
+            if (m.width > 16u)
+            {
+                wf_ke_wide_const(e, m.dst_reg, &e->fn->const_pool[(uint32_t)m.disp], (uint32_t)m.imm32, m.width);
+            }
+            else if (m.width == 16u)
             {
                 const WfOptConst128 c = e->fn->const_pool[(uint32_t)m.disp];
                 wf_ke_fconst(e, m.dst_reg, c.lo, c.hi, 16u);
@@ -3214,7 +3307,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
                             (uint64_t)fn->succ_count * 2u + (uint64_t)fn->switch_case_count * 8u + entries / 2u + BUSTER_WF_EMIT_EXPANSION;
     const uint64_t label_cap = 16u + (uint64_t)fn->block_count + (uint64_t)fn->succ_count + (uint64_t)expansions * 2u +
                                (uint64_t)fn->switch_case_count;
-    const uint32_t const_cap = 4u + expansions + b2->edge_mop_count;
+    const uint32_t const_cap = (4u + expansions + b2->edge_mop_count) * (b2->wide_bytes != 0u ? 4u : 1u);
     if (e.refused == NULL && op_cap < (UINT32_C(1) << 26))
     {
         e.op_cap = (uint32_t)op_cap;

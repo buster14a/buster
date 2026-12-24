@@ -281,6 +281,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 1u, "", 0u },
+    { "init_outer", 2u, "", 0u },
     { "init_walk", 47u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
@@ -2159,21 +2160,27 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
     char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
     bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
-    for (uint32_t i = 0u; ok && i < sizeof(runs) / sizeof(runs[0]); i += 1u)
+    const bool ready = ok;
+    if (!ready)
+    {
+        fprintf(stderr, "[gen] FAIL:\n");
+        wf_print_file_tail(log, 8192u);
+    }
+    for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // both, whatever the first one finds
     {
         char* av[] = {
             bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--wf-cc", (char*)cfg->wf_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
         };
-        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0;
-        if (ok)
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0)
         {
             wf_print_file_lines(log, "gen", "");
         }
-    }
-    if (!ok)
-    {
-        fprintf(stderr, "[gen] FAIL:\n");
-        wf_print_file_tail(log, 8192u);
+        else
+        {
+            ok = false;
+            fprintf(stderr, "[gen] FAIL: %s (a case that is listed and right has been fixed: remove its line from tests/wavefront/gen/known.tsv)\n", runs[i][0]);
+            wf_print_file_tail(log, 8192u);
+        }
     }
     return ok;
 }

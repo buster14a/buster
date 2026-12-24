@@ -2299,7 +2299,7 @@ static bool wf_b2v_two_address(const WfOptMop* m)
            (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) || op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
            op == WF_MOP2_CMOVCC || op == WF_MOP2_FNEG || op == WF_MOP2_FMA || op == WF_MOP2_FADD_RR || op == WF_MOP2_FADD_RM ||
            op == WF_MOP2_FSUB_RR || op == WF_MOP2_FSUB_RM || op == WF_MOP2_FMUL_RR || op == WF_MOP2_FMUL_RM ||
-           op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM || (op == WF_MOP2_VEC && wf_ir_vec_what(m->aux) > WF_VEC_LAST_UN);
+           op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM || (op == WF_MOP2_VEC && wf_ir_vec_ties(wf_ir_vec_what(m->aux), m->width));
 }
 
 // An operation that K-Emit makes several instructions or a library call of, which may write every register a call may.

@@ -852,20 +852,9 @@ enum WfOptViClasses
     WF_VS_K_TEST_C = WF_VS_K_UN_C,
 };
 
-// The list's columns, one byte an instruction. The memory operand's has the masking in bits 6 and 7, the rest's the feature
-// in bits 5 to 7.
-#define BUSTER_WF_VI_TABLE(table, value) \
-    static const uint8_t table[256] __attribute__((aligned(64))) = { \
-        BUSTER_WF_VI_LIST(value) \
-    }
+// The list's other columns, one byte an instruction. The memory operand's has the masking in bits 6 and 7.
 #define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(opcode),
 BUSTER_WF_VI_TABLE(wf_enc_vi_opcode, BUSTER_WF_VI);
-#undef BUSTER_WF_VI
-#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(prefix),
-BUSTER_WF_VI_TABLE(wf_enc_vi_prefix, BUSTER_WF_VI);
-#undef BUSTER_WF_VI
-#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(vex),
-BUSTER_WF_VI_TABLE(wf_enc_vi_vex, BUSTER_WF_VI);
 #undef BUSTER_WF_VI
 #define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)(shape##_R),
 BUSTER_WF_VI_TABLE(wf_enc_vi_routes, BUSTER_WF_VI);
@@ -875,9 +864,6 @@ BUSTER_WF_VI_TABLE(wf_enc_vi_classes, BUSTER_WF_VI);
 #undef BUSTER_WF_VI
 #define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)((tuple) | (masking) << 6),
 BUSTER_WF_VI_TABLE(wf_enc_vi_memory, BUSTER_WF_VI);
-#undef BUSTER_WF_VI
-#define BUSTER_WF_VI(name, opcode, prefix, feature, vex, shape, masking, tuple, rest) [WF_VI_##name] = (uint8_t)((rest) | (feature) << 5),
-BUSTER_WF_VI_TABLE(wf_enc_vi_rest, BUSTER_WF_VI);
 #undef BUSTER_WF_VI
 
 // An operation on masks of 1, 2, 4 and 8 bytes, by its row of enum WfOptViSize: the mandatory prefix, W in bit 2, what is
@@ -1044,12 +1030,12 @@ static __attribute__((noinline)) void wf_opt_enc_vectors(const WfOptEncJob* job,
             const __m512i inst = _mm512_ternarylogic_epi32(bc0, cs, col[0], 0xCA);
             const __mmask64 upper = _mm512_movepi8_mask(inst);
             const __m512i opcodes = wf_opt_enc_by_inst(wf_enc_vi_opcode, inst, upper);
-            const __m512i prefix = wf_opt_enc_by_inst(wf_enc_vi_prefix, inst, upper);
-            const __m512i vex = wf_opt_enc_by_inst(wf_enc_vi_vex, inst, upper);
+            const __m512i prefix = wf_opt_enc_by_inst(wf_vi_prefix, inst, upper);
+            const __m512i vex = wf_opt_enc_by_inst(wf_vi_vex, inst, upper);
             const __m512i routes = wf_opt_enc_by_inst(wf_enc_vi_routes, inst, upper);
             const __m512i classes = wf_opt_enc_by_inst(wf_enc_vi_classes, inst, upper);
             const __m512i memory = wf_opt_enc_by_inst(wf_enc_vi_memory, inst, upper);
-            const __m512i rest = wf_opt_enc_by_inst(wf_enc_vi_rest, inst, upper);
+            const __m512i rest = wf_opt_enc_by_inst(wf_vi_rest, inst, upper);
 
             const __mmask64 k_mem = _mm512_mask_test_epi8_mask(k_vi, flags, b02);
             const __mmask64 k_sym = _mm512_mask_test_epi8_mask(k_mem, flags, b04);

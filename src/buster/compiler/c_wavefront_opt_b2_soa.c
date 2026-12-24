@@ -2358,7 +2358,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s0 = sf->op0[i];
             s1 = op == WF_IR_OP_VEC_BIN ? sf->op1[i] : ni;
             from = op == WF_IR_OP_VEC_UN ? wf_b2_type_width(sf->ty[s0]) : 0u;
-            fl |= op == WF_IR_OP_VEC_BIN ? BUSTER_WF_VMOP_F_TWO_ADDR : 0u;
+            fl |= wf_ir_vec_ties(wf_ir_vec_what(ma), w) ? BUSTER_WF_VMOP_F_TWO_ADDR : 0u;
         }
         else if (op >= WF_IR_OP_VA_START && op <= WF_IR_OP_VA_END)
         {
@@ -4104,6 +4104,41 @@ static inline bool wf_b2_soa_is_remat(const WfOptSoAFunc* sf, uint32_t v)
     return tag == 1u || (__builtin_expect(tag == 2u, 0) && sf->op0[v] == BUSTER_WF_IR_VAL_NONE);
 }
 
+// What it costs to take the register of vector value V, whose uses weigh WEIGHT: nothing for one that can be made again, but for a
+// constant of more than 16 bytes, which each use then loads, only the store that it doesn't need.
+static inline uint32_t wf_b2_soa_vector_cost(const WfOptSoAFunc* sf, uint32_t v, uint32_t weight)
+{
+    const bool loads = sf->op[v] == WF_IR_OP_FCONST && wf_ir_type_is_wide_vec(sf->ty[v]);
+    return !wf_b2_soa_is_remat(sf, v) ? weight + 1u : loads ? weight : 0u;
+}
+
+// The lane of an operand that dies where vector value V is made, at position S, if an operation makes it that writes to a register of
+// its own: it has read its operands by then. 0xFF if there is none, or none of ALLOWED. One that writes over its first operand, which
+// is copied for it, must not get another's register. An operand may outlive its block's last operation although its interval ends
+// there. Operations with a baseline instruction on 16 bytes are left as they were.
+static BUSTER_B2_COLD uint8_t wf_b2_soa_dying_lane(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint32_t allowed, uint32_t v, uint32_t s,
+                                                   const uint8_t* val_reg)
+{
+    uint8_t lane = 0xFFu;
+    if (v < sf->inst_count && (s & 1u) == 0u)
+    {
+        const uint32_t k = (s >> 1) - 1u;
+        const uint32_t b = ctx->inst_bb[v];
+        const WfOptMop* const m = &out->vmops[k];
+        const bool inside = k >= out->bb_vmop_off[b] && k + 1u < out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
+        const bool own = inside && m->v_dst == v && m->op == WF_MOP2_VEC && (m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u && (m->width > 16u || wf_ir_vec_sse[wf_ir_vec_what(m->aux)] == 0u);
+        const uint32_t operands[2] = { m->v_src0, m->v_src1 };
+        for (uint32_t o = 0u; o < 2u && own; o += 1u)
+        {
+            const uint32_t ov = operands[o];
+            const uint8_t reg = ov < sf->val_count && rs->val_end[ov] == s ? val_reg[ov] : (uint8_t)BUSTER_WF_B2_REG_NONE;
+            const bool there = wf_b2_reg_rclass(reg) == WF_B2_RC_XMM && ((allowed >> wf_b2_reg_lane(reg)) & 1u) != 0u;
+            lane = there ? wf_b2_reg_lane(reg) : lane;
+        }
+    }
+    return lane;
+}
+
 // Lazily build bitset of xbb values allocated to physical registers (<= 40 bits set out of hundreds!).
 static BUSTER_B2_OUTLINE uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, const WfOptB2FuncOut* out,
                                                               const uint8_t* restrict val_reg)
@@ -4329,18 +4364,22 @@ static BUSTER_B2_COLD_PMOST void wf_b2_soa_alloc_non_gpr(const WfOptSoAFunc* sf,
             }
             else
             {
+                lane = wf_b2_soa_dying_lane(sf, ctx, out, rs, allowed, v, s, val_reg);
+            }
+            if (lane == 0xFFu)
+            {
                 if (__builtin_expect(!rs->weights_ready, 0))
                 {
                     wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
                 }
                 const uint32_t* const val_weight = rs->val_weight;
-                const uint32_t wv = is_rm ? 0u : (val_weight[v] + 1u);
+                const uint32_t wv = wf_b2_soa_vector_cost(sf, v, val_weight[v]);
                 uint32_t wt_arr[32] __attribute__((aligned(64)));
                 BUSTER_B2_NOVEC
                 for (uint32_t l = 0u; l < (upper ? 32u : 16u); l += 1u)
                 {
                     const uint32_t ov = st->xmm_val[l];
-                    wt_arr[l] = wf_b2_soa_is_remat(sf, ov) ? 0u : (val_weight[ov] + 1u);
+                    wt_arr[l] = wf_b2_soa_vector_cost(sf, ov, val_weight[ov]);
                 }
                 // Of the values with the least weight the one that ends last, as the least of ~end.
                 const __m512i v_ones = _mm512_set1_epi32(-1);
