@@ -49,12 +49,19 @@ Part of [the wavefront guide](wavefront.md).
   compilers. At every tile target too.
 - `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and unions
   whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks
-  such a field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+  such a field in its type word (`wf_ty_make_narrow_bitfield`: an offset and width pair that no other field has) and both
   compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the records right
   before a `PROT_NONE` page too. At every tile target.
   A named bit-field of type `__int128` is refused, whatever its width: the type word has six bits each for a field's
   offset and width, over `__int128`'s flag. One without a name is laid out
   ([#6221](https://github.com/buster14a/buster/issues/6221)).
+- `bitfield_neighbours.c` ([#6255](https://github.com/buster14a/buster/issues/6255)): bit-fields whose type's unit holds
+  another member, too: before the run, behind it, behind a field without a width, in or around an anonymous struct, or a
+  flexible array. Another thread may write that member meanwhile, so no access leaves the run
+  ([the rule](wavefront-language.md#record-layout-6117-6118-6119)). A race would show a wrong one only by chance: the harness
+  puts the bytes before the run, or behind it, on a `PROT_NONE` page instead, through a typedef with alignment 1. The unit also
+  has unsized arrays of such records and of packed ones, which got an element too many where the last field's type reached past
+  the record. At every tile target.
 - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
   qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
   `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and

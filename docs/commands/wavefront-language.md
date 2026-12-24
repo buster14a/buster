@@ -292,6 +292,14 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
   doesn't align the record. A union grows by the bytes that the bits need, not by the unit.
+- **What an access of a bit-field covers** (`wf_end_bitfield_run_cold`): its type's storage unit, if that stays inside the run.
+  A run is what C17 (3.14) makes one memory location: bit-fields without another member or a field without a width between
+  them. Beyond it a second thread may write at the same time
+  ([#6255](https://github.com/buster14a/buster/issues/6255)). The end of the run is known at the next member or at `}`, and then a
+  field whose unit leaves the run gets fewer bytes. The unit's bytes in the run are cut into parts of 4, 2 and 1, and the
+  field has the part that it is in, or, if it is in two, its own bytes. Fields side by side so have equal accesses: a load
+  waits when a narrower store has written a part of its bytes just before. The type word has the bytes
+  (`wf_ty_make_narrow_bitfield`), and the field's offset is the access's first byte.
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
