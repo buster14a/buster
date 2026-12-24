@@ -475,8 +475,7 @@ static inline bool wf_vi_has(uint32_t vi, uint32_t width, uint64_t isa)
     return evex || ((vex & WF_VX_LENGTHS & length) != 0u && (isa & vex_features[2u * (vex & WF_VX_FEATURES) + (width == 32u)]) != 0u);
 }
 
-// The instruction of each of vec.un's and vec.bin's operations on more than 16 bytes, and of those without a baseline one
-// (BUSTER_WF_VEC_LIST).
+// The instruction of each vector operation on more than 16 bytes, and of those without a baseline one (BUSTER_WF_VEC_LIST).
 static const uint8_t wf_vi_of_vec[WF_VEC_COUNT] = {
 #define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = WF_VI_##wide,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
@@ -490,13 +489,16 @@ static inline uint32_t wf_vi_repeat_low(uint32_t vi)
     return vi >= WF_VI_REPEAT_GB && vi <= WF_VI_REPEAT_GQ ? vi - WF_VI_REPEAT_GB + WF_VI_REPEAT_B : vi;
 }
 
-// Whether a processor with the features ISA has the instructions for vec.un's or vec.bin's operation WHAT with a vector result of WIDTH
-// bytes. Without AVX-512, an integer goes to a vector register before it is repeated. The baseline ones are the source's business.
+// Whether a processor with the features ISA has the instructions for vector operation WHAT with a result, or for a comparison operands, of
+// WIDTH bytes. Without AVX-512, an integer goes to a vector register before it is repeated. The baseline ones are the source's
+// business. Operations on masks alone are wherever a mask can be.
 static inline bool wf_vi_has_vec(uint32_t what, uint32_t width, uint64_t isa)
 {
     const uint32_t vi = what < WF_VEC_COUNT ? wf_vi_of_vec[what] : (uint32_t)WF_VI_NONE;
     const bool half = what == WF_VEC_HALF;
-    return half ? wf_vi_has(width == 16u ? WF_VI_GET_16 : WF_VI_GET_32, 2u * width, isa) : wf_vi_has(wf_vi_repeat_low(vi), width, isa);
+    return wf_ir_vec_is_mask_logic(what) ? (wf_ir_type_isa(WF_IR_TY_K8) & ~isa) == 0u
+           : half                        ? wf_vi_has(width == 16u ? WF_VI_GET_16 : WF_VI_GET_32, 2u * width, isa)
+                                         : wf_vi_has(wf_vi_repeat_low(vi), width, isa);
 }
 
 // The op and the bits of cc_scale that name instruction VI, and back.

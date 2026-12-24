@@ -158,9 +158,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
     spilled pointer, 200 random functions with more live values than registers, 60 with more live vectors, and 102 loops
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
-    of boundary values. Every one must match, and B2's checker must accept it. Fourteen kinds of fault are then seeded one
-    at a time, and some input must show each. With the ones below there are about 27,500 functions, and 5,000 of them have
-    [values of 32 and 64 bytes](wavefront-wide.md#arithmetic-6125).
+    of boundary values. Every one must match, and B2's checker must accept it. Seventeen kinds of fault are then seeded one
+    at a time, and some input must show each. With the ones below there are about 30,000 functions, and 7,200 of them have
+    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-both).
   - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
     that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
     ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
@@ -193,18 +193,18 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
       as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Twelve kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Sixteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [four in
-      arithmetic](wavefront-wide.md#arithmetic-6125). So must code that returns a
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eight in operations on vectors
+      and masks](wavefront-wide.md#tests-of-both). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
-    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values or [with
-    constants](wavefront-wide.md#arithmetic-6125), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
+    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
+    constants or with masks](wavefront-wide.md#tests-of-both), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
     118 s, on 4 CPUs).
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
@@ -350,10 +350,12 @@ code. The driver says so only when asked:
   `optimized verified`, `O0` or `unused`.
 - **`--bisect-fn=FIRST..LAST`** optimizes only the functions with these indexes. [`wf_opt_diff`](#differential-runs-wf_opt_diff-5524)
   searches with it.
+- **`-fno-inline`** and **`-fno-inline-functions`** leave ordinary functions out of their callers, or those that aren't declared `inline`
+  ([which calls take a body](wavefront-inlining.md#ordinary-functions)).
 
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
-[values of 32 and 64 bytes](wavefront-wide.md) and arithmetic on them.
+[values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
@@ -439,7 +441,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. 606 of their functions take `-O0`'s code, mostly for inline
+- musl's 1,336 units, and its run set against clang's build. About 600 of their functions take `-O0`'s code, mostly for inline
   assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
 - `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
@@ -457,7 +459,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `always_inline_scope.c`: functions that nothing defines but inline
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
-- `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](wavefront-inlining.md).
+- `tests/wavefront/opt_exec/inline.c`, `inline_blocks.c`, `inline_objects.c`, `inline_small.c`, `inline_unity.c` and `inline_sizes.c`:
+  [the inliner's programs](wavefront-inlining.md#tests).
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
   object that is returned in memory (#6145).

@@ -102,7 +102,8 @@ static inline uint16_t wf_b2_wide_emergency(WfB2MopBuf* buf, const WfB2Slots* sl
     return (uint16_t)(slots->wide_scratch + nth);
 }
 
-// The registers that a value of class RCLASS can be in. xmm16 to xmm31 are for wide values alone: no other's instructions know them.
+// The registers that a value of class RCLASS can be in, or be borrowed. xmm16 to xmm31 are for wide values alone: no other's instructions
+// know them.
 static inline uint64_t wf_b2_class_regs(const WfB2Slots* slots, uint8_t rclass, bool wide)
 {
     const uint64_t lower = rclass == WF_B2_RC_XMM ? (uint64_t)BUSTER_WF_B2_XMM_ALLOC_MASK << BUSTER_WF_B2_XMM_BASE
@@ -238,14 +239,18 @@ struct WfB2Loan
 
 // A register for a value of class RCLASS and WIDTH bytes: a free one, or one that is saved, whole. In a function with wide values a
 // vector register that none of the moves left reads or writes serves all of them, and wf_b2_edge_return gives it back; every other
-// one is saved for this value alone, a general register or a mask in SLOT.
+// one is saved for this value alone, a general register in SLOT. A mask goes through k0, which no value is ever in.
 static __attribute__((noinline, cold)) WfB2Loan wf_b2_edge_borrow(WfB2MopBuf* buf, const WfB2Slots* slots, WfB2EdgeRegs* regs, uint8_t rclass,
                                                                   uint8_t width, uint16_t slot)
 {
     const uint64_t can = wf_b2_class_regs(slots, rclass, width > 16u);
     const uint64_t unused = can & ~regs->live;
     WfB2Loan loan = { BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_SLOT_NONE };
-    if (unused != 0u)
+    if (rclass == WF_B2_RC_K)
+    {
+        loan.reg = (uint8_t)BUSTER_WF_B2_KMASK_BASE;
+    }
+    else if (unused != 0u)
     {
         loan.reg = wf_b2_first_reg(unused);
         buf->scratch_rmask |= UINT64_C(1) << loan.reg;
@@ -258,9 +263,7 @@ static __attribute__((noinline, cold)) WfB2Loan wf_b2_edge_borrow(WfB2MopBuf* bu
     {
         const bool whole = rclass == WF_B2_RC_XMM && slots->wide_bytes != 0u;
         const uint64_t idle = whole ? can & ~wf_b2_edge_moving(regs) : 0u;
-        const uint8_t last = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
-                             : rclass == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
-                                                    : (uint8_t)BUSTER_WF_B2_GPR_R11;
+        const uint8_t last = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u) : (uint8_t)BUSTER_WF_B2_GPR_R11;
         loan.reg = idle != 0u ? wf_b2_first_reg(idle) : whole ? wf_b2_first_reg(can) : last;
         const uint16_t to = whole ? wf_b2_wide_emergency(buf, slots, BUSTER_WF_B2_WIDE_LENT + (loan.reg >= BUSTER_WF_B2_XMM_HIGH_BASE ? 1u : 0u)) : slot;
         wf_b2_emit_edge_slot(buf, slots, loan.reg, to, wf_b2_borrowed_width(slots, rclass), false);

@@ -5402,8 +5402,8 @@ int main(int argc, char** argv)
                                                                 }
                                                                 if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
                                                                     (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
-                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
-                                                                    (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
+                                                                    (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
+                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)))
                                                                 {
                                                                     if (eng.elf_map != NULL)
                                                                     {

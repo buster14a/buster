@@ -96,6 +96,11 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #ifndef BUSTER_WF_TILE_MAX
 #define BUSTER_WF_TILE_MAX 262144u
 #endif
+// Parsing a deferred struct body (wf_stack_room_cold, #5443): the stack that may be in use before the limit is looked up,
+// the soft limit then asked for, and what is kept free for the body itself.
+#define BUSTER_WF_STACK_ROOM ((uintptr_t)512u << 10)
+#define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
+#define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
@@ -489,6 +494,12 @@ static inline bool wf_tok_is_stray(uint8_t k)
     return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
 }
 
+// A control byte that begins no C token (#5914), as to clang and gcc. NUL, tab, LF, VT, FF and CR are white space.
+static inline bool wf_is_control_stray(uint8_t c)
+{
+    return (c != 0u && c < ' ' && (c < '\t' || c > '\r')) || c == 0x7fu;
+}
+
 // The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
 // (#5912). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
@@ -501,6 +512,10 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '`')
     {
         reason = "stray '`' in program";
+    }
+    else if (wf_is_control_stray(c))
+    {
+        reason = "stray control character in program";
     }
     else if (c == '\\')
     {
@@ -3327,6 +3342,10 @@ struct WfEngine
     uint32_t data_reloc_looks;
     uint32_t data_reloc_index_lo;
     uint32_t data_reloc_index_hi;
+    // Where the stack stood when the engine was initialized, on the thread that lowers, and how much of it may be in use
+    // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
+    uintptr_t stack_base;
+    uintptr_t stack_room;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

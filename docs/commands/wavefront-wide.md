@@ -1,10 +1,10 @@
-# Wavefront: vectors of 32 and 64 bytes
+# Wavefront: vectors of 32 and 64 bytes, and masks
 
 What `buster-wf-opt` does with them, and what other compilers do with C's. **Wide** means 32 or 64 bytes here. Part of
 [the wavefront guide](wavefront.md). [The optimizer's guide](wavefront-optimizer.md) has the rest of that driver, and [the
 design](../wavefront-vectors.md) the reasons.
 
-**No C source makes a wide value in a register yet.** The IR has them for [SPMD code](../spmd.md), and the generated functions of
+**No C source makes a wide value or a mask in a register yet.** The IR has them for [SPMD code](../spmd.md), and the generated functions of
 `wf_opt_b2_test --exec` test them. C's own vectors of these sizes [stay in
 memory](#vectors-wider-than-16-bytes-with-an-avx-target-5849).
 
@@ -28,11 +28,12 @@ The IR's `v256` and `v512` are loaded, stored, copied, chosen by `select`, merge
   nothing wide in a register, also of a library function that K-Emit calls itself, and before each return of nothing wide
   (`wf_ke_clean_uppers`). Its parameters, the results of its calls, borrowed registers and moves on edges count. C functions that
   pass or take a 32- or 64-byte vector in a register get theirs by this rule too.
-- **`wf_opt_b2_test --dump-enc`** refuses a function with a wide value by name.
+- **`wf_opt_b2_test --dump-enc`** refuses a function with a wide value or a mask by name.
 
 ## Arithmetic (#6125)
 
-`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has the 78 operations of `vec.un` and `vec.bin`, each with one instruction or two:
+`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 109 operations. 31 are for [masks](#masks-6125). The other 78 are those of `vec.un` and
+`vec.bin` on vectors, each with one instruction or two:
 
 | For | Instruction | Its result |
 | --- | --- | --- |
@@ -63,16 +64,49 @@ The 38 are what works lane by lane without a mask:
   and all ones with AVX-512, without memory, repeats 8 bytes if that is enough, and loads the rest whole from `.rodata`, where it lies
   at a multiple of 16. K-RA weighs such a constant by its uses, so that a loop keeps it in a register. Every other constant
   weighs nothing: it is the first to go, and made again at each use.
-- **Not there yet:** comparisons and integer division, which need masks; shifts by a count for each lane, permutes, conversions
-  and fused multiply-add; memory operands, so that each load or constant is an instruction of its own.
+- **Not there yet:** integer division; shifts by a count for each lane, permutes, conversions and fused multiply-add; memory operands,
+  so that each load or constant is an instruction of its own.
 
 The inliner copies wide constants with all their pieces.
 
-**Tests:**
+## Masks (#6125)
+
+A mask has a bit for each lane, the lowest for the first, and says which lanes take part. Its type is the smallest of `k8` to `k64` with as
+many bits, so `k8` for 2 and 4 lanes too. **It is a value like any other:** a constant, loaded and stored, chosen by `select`, merged by
+phis and homes, spilled, and in a slot over a call.
+
+| Operation | In the IR | Its instruction, for 32-bit lanes |
+| --- | --- | --- |
+| Compare, among the lanes of an active mask | `%4:k16 = vec.cmp cmp.i32 %1, %2, %3 imm 1` | `vpcmpd`, `vpcmpud`, `vcmpps` |
+| Blend: `%2`'s lane where the mask has a bit, `%1`'s elsewhere | `%5:v512 = vec.ter blend.d %1, %2, %4 imm 0` | `vpblendmd` |
+| Lanes of 0 and -1 | `vec.un mask.lanes.d` | `vpmovm2d` |
+| Logic | `mask.and`, `mask.or`, `mask.xor`, `mask.not`; `mask.andn`, the second without the first's bits; `mask.shl` and `mask.shr` by the immediate; `mask.join`, the first above the second | `kandw`, `kandnw`, `kshiftlw`, `kunpckbw` and so on |
+| Moves | `mask.from.int`, `mask.to.int`, `mask.size` | `kmovw` |
+| Whether one, or every one, of the active lanes is set | `%6:i1 = vec.bin mask.any %4, %3 imm 0`, `mask.all` | `ktestw` or `kortestw` |
+
+- **A comparison's immediate** is the instruction's: 0 equal, 1 less, 2 less or equal, 4 not equal, 5 greater or equal, 6 greater, 3 never
+  and 7 always. For floating-point lanes there are all 32. The bits of its result above the last lane are 0, so that it is an
+  active mask itself.
+- **Every comparison names its active mask.** "All lanes" is a constant, which takes no register: K-Match leaves it out
+  (`wf_b2_soa_is_every_lane`).
+- **A branch on `mask.any` or `mask.all`** is the test and one jump.
+- **An undefined bit** spreads to its own lane or bit. But `mask.to.int` with one gives an undefined integer, and a test is
+  undefined if a bit of the active mask is, or the bit of an active lane.
+- **Nothing else takes a mask.** The IR's verifier refuses one in a scalar operation, from `add` to `icmp`, as a parameter, an argument or a
+  result, since C passes masks as integers.
+- **A target needs all the AVX-512 of `x86-64-v4`** for any mask, also for a `k8`, whose own instructions need less. [The
+  design](../wavefront-vectors.md#types-and-features) says why. Without a part of it, vectors of 16 and 32 bytes stay as they are.
+- **Registers:** `k1` to `k6`, numbers 33 to 38, given out as the vector registers are (`wf_b2_soa_alloc_non_gpr`): a loop keeps the mask that
+  it uses, and one that it doesn't goes to a slot of 16 bytes. An operation that needs one borrows it, saved with all 8 bytes. `k7` stays
+  free for gathers and scatters, which clear their mask. `k0` can't be an instruction's mask. It carries masks from slot to slot on an edge.
+- **Constants:** K-Emit makes a mask without a bit and one with all of its type in the register. Any other one it loads.
+- **Not there yet:** loads, stores, gathers and scatters under a mask, compress and expand.
+
+## Tests of both
 
 - **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and
-  compares with plain C that works lane by lane. Text and dump must come back, and 46 malformed rows are refused, as is every
-  wrong place and number of a constant's pieces.
+  compares with plain C that works lane by lane, and every order of a comparison with the processor. Text and dump must come back, and 107
+  malformed rows are refused, as is every wrong place and number of a constant's pieces.
 - **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2
   and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations.
 - **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
@@ -81,11 +115,17 @@ The inliner copies wide constants with all their pieces.
   live on or die, are the same, constant, in slots or a loop's; sums of all lanes; sixteen different NaNs in pairs; 20 functions with
   more vectors than registers; and 120 random ones. Then a twin, `X_constants`, of each of the 1,101 functions of
   `wf_opt_b2_exec_wide.c` that load or take wide values: every third of these is a constant there, in eight forms.
-- **Planted mistakes:** another operation, another immediate, a result in its first operand's register and half of a
-  constant. They are planted in what the interpreter runs, in what B2's checker reads and in the native code.
+- **`tools/wavefront/wf_opt_b2_exec_mask.c`** has about 2,200 functions with masks there: each operation in the same places;
+  `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
+  once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
+  whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
+- **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
+  and a test with its operands the other way round. They are planted in what the interpreter runs, in what B2's checker reads and in the
+  native code. The checker also gets half of a mask spilled and masks in `k0` and `k7`.
 - **`wf_opt_b2_test --self-test`** has what a run can't show, since the code would only be slower. Of 33 vectors that live across a
   loop, a constant that the loop uses keeps its register, and one that is needed once behind it gives way. No operand is copied to
-  save it. K-Emit writes a constant down once, and a number goes from a general register to every lane at once.
+  save it. K-Emit writes a constant down once, and a number goes from a general register to every lane at once. Of eight masks the one that
+  a loop uses keeps its register, "all lanes" takes none, and an edge saves none to move masks between slots.
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 

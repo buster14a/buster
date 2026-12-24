@@ -27,8 +27,15 @@ static const uint8_t wf_char3_mid_lut[256] = {
 };
 
 static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // Control bytes: NUL (which the source pad is), tab, LF, VT, FF and CR are white space, the rest stray (#5914).
+    0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, 0, 0, 0,
+    0, 0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
+    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
     0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
     WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
     WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
@@ -55,7 +62,7 @@ static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_LBRACE,
-    WF_TOK_BITOR | BUSTER_WF_CLS_DUP, WF_TOK_RBRACE, WF_TOK_BITNOT, 0,
+    WF_TOK_BITOR | BUSTER_WF_CLS_DUP, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
 };
 
 static const uint8_t wf_iota64[64] __attribute__((aligned(64))) = {
@@ -6078,7 +6085,7 @@ static bool wf_hash_starts_line_cold(WfEngine* eng, uint64_t pos)
     const uint8_t* const src = eng->src;
     const uint64_t floor = eng->cur_src_start;
     uint64_t line = pos;
-    while (line > floor && src[line - 1u] <= ' ' && src[line - 1u] != '\n' && src[line - 1u] != '\r')
+    while (line > floor && src[line - 1u] <= ' ' && src[line - 1u] != '\n' && src[line - 1u] != '\r' && !wf_is_control_stray(src[line - 1u]))
     {
         line -= 1u;
     }
@@ -6158,8 +6165,8 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     return next;
 }
 
-// A byte that begins no C token in active code (#5450): '@', '`', a '\' that splices nothing, a non-ASCII byte, or a
-// '#' that starts no directive (#5912), one of two in '##'.
+// A byte that begins no C token in active code (#5450): '@', '`', a '\' that splices nothing, a non-ASCII byte, a control
+// byte (#5914), or a '#' that starts no directive (#5912), one of two in '##'.
 // A '\' followed by blanks and a newline is a splice to clang. A stray byte is kept as a WF_TOK_STRAY token, so that
 // the preprocessor can discard it, spell it in '#', or let it reach the cold rejection. Whether it stands in a macro's
 // arguments is the expander's to say: in `C(D)(@)` it may, after C's expansion ends in D (#5895).

@@ -7,10 +7,11 @@ the spill slots, the calls and the encoding. Part of [#5520](https://github.com/
 - **The encoder's** vector and mask instructions.
 - **Wide values in registers,** loaded, stored, copied, chosen, passed and returned, with their slots and `vzeroupper`.
 - **Arithmetic that works lane by lane without a mask,** and wide constants.
+- **Masks in registers,** with comparisons, blends and logic.
 
-[Their guide](commands/wavefront-wide.md) describes both, and [what is built](#what-is-built) says where they differ from the
-text here. Masks, gathers and scatters aren't there, and no C source makes a wide value yet. Measurements are from the
-Ryzen 7 9700X.
+[Their guide](commands/wavefront-wide.md) describes the last three, and [what is built](#what-is-built) says where they differ from
+the text here. Memory under a mask, gathers and scatters aren't there, and no C source makes a wide value or a mask yet.
+Measurements are from the Ryzen 7 9700X.
 Those without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
 
@@ -45,6 +46,11 @@ Being passed in a register and being kept in one are two questions:
 | 32 bytes | AVX | AVX2 |
 | 64 bytes | AVX-512F | F, BW, DQ, VL and CD, as in `x86-64-v4` |
 | Masks | Never | The same set |
+
+**One set for every mask, `k8` for 2 or 4 lanes included, is stricter than the instructions ask.** `kmovw` and `kandw` need F alone, `kmovb`
+DQ, `kmovd` and `kmovq` BW, and a comparison of 16 or 32 bytes VL. It is strict on purpose. Allocation moves, saves and spills masks at
+sizes that no operation names, as when it saves a borrowed register with all 8 bytes, so no step behind the verifier has to ask which part of
+AVX-512 is there. A target with only a part of the set gets no masks and no 64-byte values, and keeps its vectors of 16 and 32 bytes.
 
 An operation can need more, such as VBMI. The table below says so.
 
@@ -225,14 +231,14 @@ lanes" and the mask register, and `width` is the length in bytes.
   the loop for general registers costs K-RA 2.5 to 5% ([#5680](https://github.com/buster14a/buster/issues/5680)).
 - **`k7` is reserved in every function with masks.** Giving it to functions without a gather isn't worth the code: in
   clang's build of `buster-wf-cc`, 1 of 1,406 functions uses all seven masks and 7 spill one.
-- **A mask can be evicted.** Today a new mask is spilled whenever the registers are busy, however rarely it is used.
+- **A mask can be evicted,** as a vector can: one that a loop needs pushes out one that it doesn't.
 - **A result that overwrites a source shares a register with none but `v_src0`.** A register is free only after its value's
   last use, so K-RA keeps this already. `wf_b2_soa_emit_slow` relies on it: it copies `v_src0` to the result's register
   first. A gather's result shares none at all, and the checker has to require that.
 - **Any other result** may take the register of a source that dies there. K-RA does that only if no register is free
   (`wf_b2_soa_dying_lane`).
-- **A wide constant** weighs what its uses weigh when K-RA picks what to evict (`wf_b2_soa_vector_cost`). Every other constant
-  weighs nothing, and so a loop would load its table again on each turn.
+- **A wide constant and a constant mask** weigh what their uses weigh when K-RA picks what to evict (`wf_b2_soa_vector_cost`). Every
+  other constant weighs nothing, and so a loop would load its table again on each turn.
 
 The same holds for a [home](commands/wavefront-optimizer.md#homes-5601), which stands for a variable's phis: it has one type, so
 one class, one width and one size of slot.
@@ -505,10 +511,8 @@ Places on `main` that what is left of stage 1 has to change, by file (`c_wavefro
 
 | File | What |
 | --- | --- |
-| `b2_soa.c` | `wf_b2_soa_emit_pick_scratch_slow` never frees a mask register. K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
-| `b2_edge.c` | `wf_b2_edge_borrow` falls back to `k7` for a mask |
+| `b2_soa.c` | K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
 | `t1.c`, `t3.c` | They too find an operand list by the opcodes of calls |
-| `b2_verify.c` | `wf_b2v_allocatable` refuses `k0` everywhere. Edge moves need it |
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes, so a wide one that is loaded whole can cross a line |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
@@ -535,9 +539,10 @@ Every stage keeps 1a's gate for code without wide values. Stage 1a has no other 
 | --- | --- |
 | #6143, #6146 | The encoder, and the native runs of the generated functions |
 | #6262 | Stage 1a without masks, and from 1b the moves, the calls and `vzeroupper`. It computes nothing with wide values, so that a mistake in the allocator or the frame, which silently loses half of a value, is looked for alone |
-| The next | The table, one vector operation for each scalar one that works lane by lane without a mask, and wide constants |
-| Then | Masks |
-| Then | Gathers, scatters, fused multiply-add, shifts by a count for each lane, permutes, conversions |
+| #6324 | The table, one vector operation for each scalar one that works lane by lane without a mask, and wide constants |
+| The next | Masks as values, comparisons and blends. They come before memory under a mask because the two fail in different ways: a mistake in the allocator loses a mask, and one in a masked store writes where nothing may be written |
+| Then | Loads, stores, compress, expand, gathers and scatters under a mask |
+| Then | Fused multiply-add, shifts by a count for each lane, permutes, conversions, integer division |
 | Last | VEX forms, if a loop of stage 2 shows that it needs them. SPMD code is for AVX-512, where wide values go to `zmm16` to `zmm31` first |
 
 Where it went another way than this text first said:
@@ -549,6 +554,11 @@ Where it went another way than this text first said:
 - **A constant** can stand wherever a value can: as an operand, an argument, a stored value, a result, and the first value of a
   phi or a home. It isn't tied to the entry block.
 - **Of two NaNs** either may come out of a wide sum or product, and both interpreters know that.
+- **A comparison always has its active mask as an operand.** "Every lane" is a constant there, not a mark in the operation's word: the
+  passes read all operands of a row without looking for one that isn't there. K-Match leaves the constant out.
+- **Scalar operations on masks are gone from the IR,** which took `add` to `not` on them. One way to write each operation is enough, and
+  nothing behind the IR knew them.
+- **A test of a mask** gives an `i1`, as `icmp` does. It is `vec.bin`'s, with no opcode of its own.
 - **The mark for floating-point operations** (`F_FP_FENV`) comes with the first pass that widens one.
 - **K-Emit decides about `vzeroupper` alone,** without a report from B2 and without a bit in the records.
 - **A value of up to 8 bytes on an edge** goes from slot to slot through a register of its own class, as before, and not

@@ -93,7 +93,7 @@ static bool wf_verify_result_type_ok(uint8_t rule, uint8_t ty)
         case WF_IR_RT_VOID: ok = (ty == WF_IR_TY_VOID); break;
         case WF_IR_RT_NONVOID: ok = (ty != WF_IR_TY_VOID); break;
         case WF_IR_RT_INT: ok = wf_ir_type_is_int(ty); break;
-        case WF_IR_RT_INT_MASK: ok = wf_ir_type_is_int(ty) || wf_ir_type_is_mask(ty); break;
+        case WF_IR_RT_MASK: ok = wf_ir_type_is_mask(ty); break;
         case WF_IR_RT_ICONST:
             ok = wf_ir_type_is_int(ty) || wf_ir_type_is_mask(ty) || ty == WF_IR_TY_PTR;
             break;
@@ -153,20 +153,47 @@ static bool wf_verify_operand_type_ok(uint8_t rule, uint8_t ty, uint8_t result_t
             break;
         case WF_IR_OT_SAME_BITS_RESULT: ok = wf_ir_type_bits(ty) == wf_ir_type_bits(result_ty); break;
         case WF_IR_OT_VEC: ok = wf_ir_type_is_vec(ty); break;
+        case WF_IR_OT_MASK: ok = wf_ir_type_is_mask(ty); break;
         default: ok = false; break;
     }
     return ok;
 }
 
-// Whether WORD, the low aux word of OP, is one of its operations, on an operand of type FROM and with a result of type TY.
-// vec.bin's second operand has its result's type (wf_verify_operand_type_ok).
-static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
+// Whether OP, with a result of type TY and a first operand of type FROM, moves a mask as it is or computes with one. All others work on
+// integers: one way to write each operation is enough, and what is behind the IR knows no other. A call passes none either.
+static bool wf_verify_takes_masks(uint8_t op, uint8_t ty, uint8_t from)
+{
+    bool takes = false;
+    switch (op)
+    {
+        case WF_IR_OP_UNDEF:
+        case WF_IR_OP_ICONST:
+        case WF_IR_OP_PHI:
+        case WF_IR_OP_PHI2:
+        case WF_IR_OP_SELECT:
+        case WF_IR_OP_LOAD:
+        case WF_IR_OP_STORE:
+        case WF_IR_OP_LOAD_ALIGNED_PAGE:
+        case WF_IR_OP_VEC_UN:
+        case WF_IR_OP_VEC_BIN:
+        case WF_IR_OP_VEC_CMP:
+        case WF_IR_OP_VEC_TER: takes = true; break;
+        case WF_IR_OP_BITCAST: takes = ty == from; break; // a copy, as of a home that changes
+        default: break;
+    }
+    return takes;
+}
+
+// Whether WORD, the low aux word of OP, is one of its operations, on a first operand of type FROM and with a result of type TY. A second
+// one has the first's type, and a comparison's third its result's (wf_verify_operand_type_ok). A blend's is a mask, of type THIRD.
+static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint8_t third, uint32_t word)
 {
     const uint32_t what = wf_ir_vec_what(word);
     const uint32_t imm = wf_ir_vec_imm(word);
-    const bool in_op = what < WF_VEC_COUNT && wf_ir_vec_is_unary(what) == (op == WF_IR_OP_VEC_UN);
+    const bool in_op = what < WF_VEC_COUNT && wf_ir_vec_op(what) == op;
     const uint8_t shape = in_op ? wf_ir_vec_shapes[what] : 0u;
     const uint32_t lane = in_op ? wf_ir_vec_lanes[what] : 0u;
+    const bool masks = wf_ir_type_is_mask(ty) && wf_ir_type_is_mask(from);
     const bool vector = ty == WF_IR_TY_V128 || (wf_ir_type_is_vec(ty) && in_op && wf_vi_of_vec[what] != WF_VI_NONE);
     const uint8_t scalar = shape == WF_VEC_SHAPE_TO ? ty : from;
     const bool fp = what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP || what == WF_VEC_SPLATSS || what == WF_VEC_SPLATSD;
@@ -180,6 +207,17 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
         case WF_VEC_SHAPE_MASK: typed = ty == WF_IR_TY_I32 && from == WF_IR_TY_V128; break;
         case WF_VEC_SHAPE_SPLAT: typed = vector && element; break;
         case WF_VEC_SHAPE_HALF: typed = (ty == WF_IR_TY_V128 && from == WF_IR_TY_V256) || (ty == WF_IR_TY_V256 && from == WF_IR_TY_V512); break;
+        case WF_VEC_SHAPE_CMP: typed = ty == wf_ir_mask_type(wf_ir_type_bytes(from) / lane); break;
+        case WF_VEC_SHAPE_BLEND: typed = typed && third == wf_ir_mask_type(wf_ir_type_bytes(ty) / lane); break;
+        case WF_VEC_SHAPE_KLANES: typed = vector && from == wf_ir_mask_type(wf_ir_type_bytes(ty) / lane); break;
+        case WF_VEC_SHAPE_KBITS:
+        case WF_VEC_SHAPE_KNOT:
+        case WF_VEC_SHAPE_KSHIFT: typed = masks && from == ty; break;
+        case WF_VEC_SHAPE_KJOIN: typed = masks && wf_ir_type_bytes(ty) == 2u * wf_ir_type_bytes(from); break;
+        case WF_VEC_SHAPE_KSIZE: typed = masks && from != ty; break;
+        case WF_VEC_SHAPE_KFROM: typed = wf_ir_type_is_mask(ty) && wf_ir_type_is_int(from) && from != WF_IR_TY_I1 && wf_ir_type_bytes(from) == wf_ir_type_bytes(ty); break;
+        case WF_VEC_SHAPE_KTO: typed = wf_ir_type_is_mask(from) && wf_ir_type_is_int(ty) && ty != WF_IR_TY_I1 && wf_ir_type_bytes(from) == wf_ir_type_bytes(ty); break;
+        case WF_VEC_SHAPE_KTEST: typed = wf_ir_type_is_mask(from) && ty == WF_IR_TY_I1; break;
         case WF_VEC_SHAPE_SHUFFLE:
         case WF_VEC_SHAPE_BITS:
         case WF_VEC_SHAPE_LANES:
@@ -192,12 +230,12 @@ static bool wf_verify_vec(uint8_t op, uint8_t ty, uint8_t from, uint32_t word)
     return in_op && typed && imm <= wf_ir_vec_last_imm(what);
 }
 
-// Whether a target with the features ISA has the operation of WORD on a result of type TY. A baseline one is always there, and the few
-// others on 16 bytes are the source's business.
-static bool wf_verify_vec_target(uint32_t word, uint8_t ty, uint64_t isa)
+// Whether a target with the features ISA has the operation of WORD on a first operand of type FROM and with a result of type TY. A baseline
+// one is always there, and the few others on 16 bytes are the source's business.
+static bool wf_verify_vec_target(uint32_t word, uint8_t ty, uint8_t from, uint64_t isa)
 {
     const uint32_t what = wf_ir_vec_what(word);
-    const uint32_t width = wf_ir_type_bytes(ty);
+    const uint32_t width = wf_ir_type_bytes(wf_ir_vec_shapes[what] == WF_VEC_SHAPE_CMP ? from : ty);
     return (width <= 16u && wf_ir_vec_sse[what] != 0u) || wf_vi_has_vec(what, width, isa);
 }
 
@@ -253,6 +291,13 @@ static const WfOptFunc* wf_verify_defined(const WfOptModule* mod, uint32_t sid)
 {
     const bool defined = sid < mod->sym_count && mod->syms[sid].kind == WF_IR_SYM_FUNC_DEF && mod->syms[sid].func_idx < mod->func_count;
     return defined ? &mod->funcs[mod->syms[sid].func_idx] : NULL;
+}
+
+// Whether a structure of SIZE bytes, UINT32_MAX if that isn't known, is one of the WANTED size that a call or its function describes. An empty
+// structure has nothing to pass, and a copy of it one byte.
+static bool wf_verify_same_size(uint32_t size, uint64_t wanted)
+{
+    return size == UINT32_MAX || size == wanted || (wanted == 0u && size == 1u);
 }
 
 static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc* fn, uint32_t vid)
@@ -352,7 +397,7 @@ static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModul
                     {
                         const uint32_t actual_sz = wf_verify_value_agg_size(mod, fn, av);
                         const uint32_t expected_sz = mod->param_agg_sizes[callee->param_off + k];
-                        if (actual_sz != UINT32_MAX && actual_sz != expected_sz)
+                        if (!wf_verify_same_size(actual_sz, expected_sz))
                         {
                             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
                                            "call aggregate argument size does not match callee signature");
@@ -407,13 +452,20 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
     const uint32_t first = aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
     const uint32_t count = wf_ir_call_agg_count(fn, inst, aux);
     bool wide = false;
+    bool masks = false;
     for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
     {
-        wide = wide || wf_ir_type_is_wide_vec(wf_verify_val_ty(fn, fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]));
+        const uint8_t arg_ty = wf_verify_val_ty(fn, fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k]);
+        wide = wide || wf_ir_type_is_wide_vec(arg_ty);
+        masks = masks || wf_ir_type_is_mask(arg_ty);
+    }
+    if (masks)
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "a mask as an argument, which C passes as an integer");
     }
     // An unnamed vector of more than 16 bytes is passed in memory, whatever registers are left (psABI 3.2.3), and only an
     // aggregate's class can say so.
-    if (wide && (aux->meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u)
+    else if (wide && (aux->meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u)
     {
         wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "a vector of more than 16 bytes in a call that may be variadic");
     }
@@ -442,7 +494,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
                 classes = classes && wf_ir_abi_can_be(next->hi, next->lo);
-                sizes = sizes && (size == UINT32_MAX || next->lo == size);
+                sizes = sizes && wf_verify_same_size(size, next->lo);
                 next += 1u;
             }
         }
@@ -476,7 +528,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
     }
     else if ((wf_ir_type_isa(ty) & ~fn->isa) != 0u)
     {
-        wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector longer than the target's registers");
+        wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, wf_ir_type_is_mask(ty) ? "a mask, which the target has no registers for" : "a vector longer than the target's registers");
     }
     else if (op == WF_IR_OP_VA_ARG && wf_ir_type_is_wide_vec(ty))
     {
@@ -542,9 +594,15 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         const uint8_t rrule = op < WF_IR_OP_COUNT ? wf_ir_op_result_tbl[op] : (uint8_t)WF_IR_RT_NONE;
         const uint32_t orules = op < WF_IR_OP_COUNT ? wf_ir_op_operand_tbl[op] : 0u;
         const uint32_t vals[3] = { inst->op0, inst->op1, inst->op2 };
+        bool masks = wf_ir_type_is_mask(ty);
         for (uint32_t k = 0u; k < nops && res->ok; k += 1u)
         {
             wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, vals[k]);
+            masks = masks || wf_ir_type_is_mask(wf_verify_val_ty(fn, vals[k]));
+        }
+        if (res->ok && masks && !wf_verify_takes_masks(op, ty, nops != 0u ? wf_verify_val_ty(fn, vals[0]) : ty))
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "a mask in an operation that takes none");
         }
         if (res->ok && !wf_verify_result_type_ok(rrule, ty))
         {
@@ -819,11 +877,13 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 break;
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
-                if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_ir_aux_lo(aux->imm_u64)))
+            case WF_IR_OP_VEC_CMP:
+            case WF_IR_OP_VEC_TER:
+                if (res->ok && !wf_verify_vec(op, ty, wf_verify_val_ty(fn, inst->op0), wf_verify_val_ty(fn, inst->op2), wf_ir_aux_lo(aux->imm_u64)))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such vector operation on these types");
                 }
-                else if (res->ok && !wf_verify_vec_target(wf_ir_aux_lo(aux->imm_u64), ty, fn->isa))
+                else if (res->ok && !wf_verify_vec_target(wf_ir_aux_lo(aux->imm_u64), ty, wf_verify_val_ty(fn, inst->op0), fn->isa))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_FEATURES, fi, bb, iid, "a vector operation that the target lacks");
                 }
@@ -976,9 +1036,17 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
     {
         wf_verify_fail(&res, WF_VERIFY_ERR_ENTRY_HAS_PREDS, fi, 0u, 0u, "entry block bb0 must have pred_count == 0");
     }
+    else if (wf_ir_type_is_mask(fn->ret_ty))
+    {
+        wf_verify_fail(&res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, 0u, 0u, "a mask as a function's result, which C returns as an integer");
+    }
     for (uint32_t k = 0u; k < fn->param_count && res.ok; k += 1u)
     {
-        if ((wf_ir_type_isa(mod->param_tys[fn->param_off + k]) & ~fn->isa) != 0u)
+        if (wf_ir_type_is_mask(mod->param_tys[fn->param_off + k]))
+        {
+            wf_verify_fail(&res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, 0u, k, "a mask as a parameter, which C passes as an integer");
+        }
+        else if ((wf_ir_type_isa(mod->param_tys[fn->param_off + k]) & ~fn->isa) != 0u)
         {
             wf_verify_fail(&res, WF_VERIFY_ERR_FEATURES, fi, 0u, k, "a parameter longer than the target's registers");
         }
@@ -1149,7 +1217,7 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
                 }
                 else if ((wf_ir_type_isa(fn->home_tys[h]) & ~fn->isa) != 0u)
                 {
-                    wf_verify_fail(&res, WF_VERIFY_ERR_FEATURES, fi, 0u, h, "a home for a vector longer than the target's registers");
+                    wf_verify_fail(&res, WF_VERIFY_ERR_FEATURES, fi, 0u, h, "a home for a value that the target has no registers for");
                 }
             }
             const uint32_t nval = ni + fn->home_count;
