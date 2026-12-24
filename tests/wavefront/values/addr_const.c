@@ -80,6 +80,15 @@ struct AcOp ac_ops[] = {
     {"c", 0, (int*)((char*)ac_arr + 8), (long)&((struct AcS*)0)->c},
 };
 AcFn ac_fns[] = {ac_f1, ac_f2, &ac_f1};
+// `*` of a function is the function again (#6164).
+AcFn ac_fderefs[] = {*ac_f1, **ac_f2, &*ac_f1, (*ac_f2), *&ac_f1, &**&ac_f2, *(AcFn)ac_f1, 1 ? *ac_f2 : 0, *(0 ? ac_f2 : ac_f1)};
+static AcFn ac_fderef = ***ac_f2;
+void* ac_fderef_void = (void*)*ac_f1;
+// The address of a function pointer object is an object's, and its `*` is the object again.
+AcFn ac_fp = ac_f1;
+AcFn* ac_fps[] = {&ac_fp, &*(&ac_fp), &*&*&ac_fp, ac_fderefs + 1, &*(ac_fderefs + 2), &ac_fderefs[3]};
+uintptr_t ac_fderef_int = (uintptr_t)*ac_f2;
+int ac_fderef_true = !!*ac_f1 + (*ac_f1 != 0) + (*ac_f2 == ac_f2);
 int* ac_pm = &ac_mat[1][2];
 int* ac_pm2 = ac_mat[2] + 1;
 int (*ac_prow)[4] = &ac_mat[1];
@@ -166,6 +175,25 @@ const char* ac_str_local(int i)
 int ac_call(int i, int x)
 {
     return ac_ops[i].f(x) + ac_fns[i](x);
+}
+
+int ac_call_deref(int i, int x)
+{
+    static AcFn local = *ac_f1;
+    static struct AcOp op = {.f = **ac_f2};
+    return i < 9 ? ac_fderefs[i](x) : i == 9 ? ac_fderef(x) : i == 10 ? local(x) : op.f(x);
+}
+
+int ac_fderef_values(void)
+{
+    int same = 0;
+    static AcFn* const local = &*(&ac_fp);
+    for (int i = 0; i < 6; i += 1)
+    {
+        same += (i < 3 ? ac_fps[i] == &ac_fp : ac_fps[i] == &ac_fderefs[i - 2]) && *ac_fps[i] == (i == 3 || i == 5 ? ac_f2 : ac_f1);
+    }
+    same += local == &ac_fp;
+    return same * 1000 + ac_fderef_true + (ac_fderef_void == (void*)ac_f1) * 10 + (ac_fderef_int == (uintptr_t)ac_f2) * 100;
 }
 
 long ac_static(int i)

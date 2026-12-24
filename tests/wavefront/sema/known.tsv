@@ -176,9 +176,7 @@
 #6156	T1	varies	_Generic(p, __typeof__(p): 1, default: 2)	accepted	body
 #6156	T1	varies	_Generic(&*p, int (*)[3]: 1, default: 2)	2	body
 #6156	T1	when	int (*q)(), then (*q)(int)	accepted	after	after-a-held-back-one
-#6157	T1	expr	*vp	26	address	typeof
-#6157	T1	expr	*vp	accepted	promoted	auto	assigned	null
-#6157	T1	expr	&*vp	26	type	promoted
+#6157	T1	expr	*vp	accepted	promoted	assigned	null
 #6160	T1	decl	_Atomic int @	0	cast
 #6160	T1	decl	int *_Atomic @	1	association
 #6160	T1	expr	ap	16	address	typeof
@@ -654,7 +652,6 @@
 #6163	C2	when	&w != 0, then weak	accepted	before	after	after-a-held-back-one
 #6163	C2	const	&w == 0	accepted	vector-size	int	long	double	bool	block-static
 #6163	C2	init	int @ = &w ? 1 : 2	accepted	file	static	block	thread
-#6164	C2	init	int (*@)(void) = *fn	refused	file	static	block	thread
 //
 // C3
 #5564	C3	const	0	accepted	width
@@ -1130,6 +1127,7 @@
 #5564	C4	expr	*pc	accepted	assigned
 #5564	C4	expr	&*pc	accepted	address	assigned
 #5564	C4	expr	&*vp	accepted	address	assigned
+#5564	C4	expr	&vp[1]	accepted	address	assigned
 #5564	C4	expr	vp + 1	accepted	address	assigned
 #5564	C4	expr	&*pl	accepted	address	assigned
 #5564	C4	expr	(c ? pl : p)	accepted	address	assigned

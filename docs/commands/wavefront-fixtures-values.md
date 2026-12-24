@@ -79,6 +79,8 @@ Part of [the wavefront guide](wavefront.md).
   symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
   keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
   address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  `*` of a function or of a pointer constant to one is the function again, so `*f`, `**f` and `&*f` are `f`'s address
+  ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which is refused.
   A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
@@ -306,16 +308,16 @@ Part of [the wavefront guide](wavefront.md).
   string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
   6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
   `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
-  the token it was given, so `("ab")[1]` stays an expression. The literal must fit the element type
-  (`wf_init_str_fits_cold`): outside braces another type is refused, and in braces the literal is left to the
-  element, whose own rules apply. A bare literal's element type is not checked yet. A member takes a literal whole
-  only if its elements are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace
-  elision. The `values` suite also requires the same object with and without the parentheses at file scope. Function bodies
+  the token it was given, so `("ab")[1]` stays an expression. The literal, bare or not, must fit the element type
+  (`wf_init_str_cold`, [#5977](https://github.com/buster14a/buster/issues/5977)): `float a[3] = "ab"` and
+  `char a[] = L"ab"` are refused, and so is such a literal in braces for an array of numbers. In braces a pointer or
+  `_Bool` element takes the literal's address, so `_Bool a[3] = {"ab"}` is one `true`, and rows and structures take
+  the literal by brace elision. An enumeration has its integer type here, so `U"ab"` fits an array of one. The `values` suite also requires the same object with and without the parentheses at file scope. Function bodies
   may differ in frame size alone, which follows the body's token count.
 - `string_value.c`: where a string literal does and does not stand for the whole array. An array type of unknown
   size that reaches the declaration whole, from a later declarator of a list or a typedef, takes its count from the
   literal as `b[]` does ([#5938](https://github.com/buster14a/buster/issues/5938)). Inside braces a literal
-  initializes a character array only if it is the whole value (`wf_init_whole_str_cold`); `"abc"[2]` is a character,
+  initializes a character array only if it is the whole value (`wf_init_whole_str`); `"abc"[2]` is a character,
   which brace elision gives to the first element ([#5939](https://github.com/buster14a/buster/issues/5939)).
 - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
   braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
