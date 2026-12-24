@@ -97,7 +97,7 @@ by half.
 
 ### The inputs
 
-- **`fetch-pinned linker-suite DEST [LINK...]`** unpacks the links that are named, or all.
+- **`fetch-suite DEST [LINK...]`** unpacks the links that are named, or all.
 - **One link can be fetched alone,** by one range request. Every 1 to 3 MB the archive has a point from which it can be
   unpacked: a decoder that starts there with an empty history gives the right bytes once the history it lacks is out of
   reach. So a fetch starts some MB early, and every file's hash decides. Clang release is about 115 MB this way.
