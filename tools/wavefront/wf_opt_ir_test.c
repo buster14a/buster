@@ -1443,6 +1443,74 @@ static bool test_verifier_negative_suite(void)
     return ok;
 }
 
+// How many bytes a copy moves at a time (#6086): 16, or what the back end likes. The parser reads each number that the IR can hold, and
+// the verifier refuses the others.
+static bool test_copy_pieces(void)
+{
+    static const struct
+    {
+        const char* text;
+        bool read;
+        bool accepted;
+        bool shown;
+    } pieces[] = {
+        { "", true, true, false },
+        { " piece 0", true, true, false },
+        { " piece 16", true, true, true },
+        { " piece 8", true, false, false },
+        { " piece 32", true, false, false },
+        { " piece 4294967295", true, false, false },
+        { " piece 4294967296", false, false, false },
+        { " piece 4294967312", false, false, false },
+        { " piece", false, false, false },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* before;
+        const char* behind;
+    } copies[] = {
+        { "agg.load", "  %2:agg = agg.load %0 size 32", " align 1 alias 0\n  agg.store %1, %2 size 32 align 1 alias 0\n" },
+        { "agg.store", "  %2:agg = agg.load %0 size 32 align 1 alias 0\n  agg.store %1, %2 size 32", " align 1 alias 0\n" },
+        { "memcpy", "  %2:i64 = iconst 32\n  memcpy %1, %0, %2", "\n" },
+    };
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(copies) / sizeof(copies[0]); c += 1u)
+    {
+        for (uint32_t p = 0u; p < sizeof(pieces) / sizeof(pieces[0]); p += 1u)
+        {
+            char ir[512];
+            char text[4096];
+            char perr[256];
+            size_t length = 0u;
+            snprintf(ir, sizeof(ir), "fn @f(ptr, ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:ptr = param 1\n%s%s%s  ret\n}\n",
+                     copies[c].before, pieces[p].text, copies[c].behind);
+            WfOptModule mod;
+            WfOptIrArena scratch;
+            bool right = false;
+            if (wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+            {
+                const bool read = wf_opt_parse_ir(ir, strlen(ir), &mod, perr, sizeof(perr));
+                const bool accepted = read && wf_opt_verify_module(&scratch, &mod).ok;
+                const bool shown = accepted && wf_opt_print_ir(&mod, text, sizeof(text), &length) && strstr(text, " piece ") != NULL;
+                right = read == pieces[p].read && accepted == pieces[p].accepted && shown == pieces[p].shown;
+                wf_opt_ir_arena_destroy(&scratch);
+                wf_opt_mod_destroy(&mod);
+            }
+            if (!right)
+            {
+                fprintf(stderr, "FAIL [copy_pieces]: %s with '%s' isn't read, accepted and shown as it should be\n", copies[c].name, pieces[p].text);
+            }
+            ok = right && ok;
+        }
+    }
+    if (ok)
+    {
+        printf("  [copy_pieces] PASS (three copies: 16 bytes at a time come back in the text, other numbers are refused, whatever their low half is)\n");
+    }
+    return ok;
+}
+
 // Indirect call signature checks run at interpreter dispatch time (#5568).
 static bool test_interp_indirect_call_signature(void)
 {
@@ -3786,6 +3854,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_opcode_row_consumers() && ok;
     ok = test_ssa_builder_2tier_and_4337_irreducible() && ok;
     ok = test_verifier_negative_suite() && ok;
+    ok = test_copy_pieces() && ok;
     ok = test_interp_indirect_call_signature() && ok;
     ok = test_linear_complexity_guards() && ok;
     ok = test_interp_scalar_int_and_i128() && ok;
@@ -3800,7 +3869,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_c_op_family_opt1_integration() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 18 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 19 TEST GROUPS PASS ===\n");
     }
     else
     {
