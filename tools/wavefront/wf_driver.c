@@ -725,7 +725,8 @@ static bool wf_test_literal_relocs(void)
 #if BUSTER_WF_ENABLE_TRACE
 // #6114: an initializer that replaces values looks only at the relocations and notes that the element at hand has, not at
 // the table's: 2,000 elements of each kind look at a few each. #6254: so does an array that outer designators come back to,
-// which sets every element by the first text and then every one by the second, if there is one.
+// which sets every element by the first text and then every one by the second, if there is one. A unit
+// looks at some relocations before it makes an index of them.
 static bool wf_test_replaced_values(void)
 {
     static const char* const elements[21][3] = {
@@ -788,7 +789,7 @@ static bool wf_test_replaced_values(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             eng.census = &census;
             wf_init_src_frame_0(&eng, "<replaced_values>", pos);
-            ok = ok && wf_compile_memory(&eng, false) && census.data_reloc_seen <= 32u * count;
+            ok = ok && wf_compile_memory(&eng, false) && census.data_reloc_seen <= BUSTER_WF_DATA_RELOC_LOOKS + 32u * count;
             if (!ok)
             {
                 fprintf(stderr, "FAIL: replaced values, %s: %llu looked at for %u (%s)\n", elements[c][1], (unsigned long long)census.data_reloc_seen,

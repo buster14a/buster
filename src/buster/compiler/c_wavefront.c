@@ -2240,7 +2240,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
-    wf_data_reloc_index_drop(eng);
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;
@@ -7229,7 +7230,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
-    wf_data_reloc_index_drop(eng);
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;

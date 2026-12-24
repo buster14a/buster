@@ -252,6 +252,7 @@ __asm__(
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
 #define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
+#define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
@@ -3318,8 +3319,10 @@ struct WfEngine
     uint32_t always_inline_unit;
     // Which of data_relocs lies in each 8 bytes of data_sec, for a value that replaces an earlier one (#6254): its number
     // from 1 on. It has those numbered above data_reloc_index_lo, up to data_reloc_index_hi, and none when they are equal;
-    // other entries are left over. Mapped by the first search that is long. At the tail so no hot field moves.
+    // other entries are left over. In use once the unit's searches have looked at BUSTER_WF_DATA_RELOC_LOOKS relocations, which
+    // data_reloc_looks counts. At the tail so no hot field moves.
     uint32_t* data_reloc_index;
+    uint32_t data_reloc_looks;
     uint32_t data_reloc_index_lo;
     uint32_t data_reloc_index_hi;
 #if BUSTER_WF_CXX

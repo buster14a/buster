@@ -23,8 +23,8 @@ static void io_print(const char* name, uint32_t which, const int32_t* values, ui
 
 int main(void)
 {
-    int32_t out[128];
-    for (uint32_t i = 0u; i < 12u; i += 1u)
+    int32_t out[512];
+    for (uint32_t i = 0u; i < 13u; i += 1u)
     {
         io_print("static", i, out, io_static(i, out));
     }

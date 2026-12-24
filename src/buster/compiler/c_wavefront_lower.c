@@ -24834,6 +24834,7 @@ static void wf_init_global_clear_cold(WfEngine* eng, uint32_t off, uint32_t size
         const uint32_t words = (uint32_t)(((uint64_t)off + size + 7u) / 8u) - first;
         const uint32_t held = eng->data_reloc_count > eng->data_reloc_from ? eng->data_reloc_count - eng->data_reloc_from : 0u;
         const bool indexed = words <= held && wf_data_reloc_index_ready_cold(eng);
+        eng->data_reloc_looks += !indexed && eng->data_reloc_looks < BUSTER_WF_DATA_RELOC_LOOKS ? held : 0u;
         for (uint32_t i = indexed ? words : held; i > 0u; i -= 1u)
         {
 #if BUSTER_WF_ENABLE_TRACE
@@ -24890,6 +24891,7 @@ static void wf_init_global_rep_cold(WfEngine* eng, uint32_t off, uint32_t size, 
     const uint32_t held = relocs > start ? relocs - start : 0u;
     const uint32_t words = size != 0u ? (off + size - 1u) / 8u - off / 8u + 1u : 0u;
     const bool indexed = rep->stale && words <= held && wf_data_reloc_index_ready_cold(eng);
+    eng->data_reloc_looks += rep->stale && !indexed && eng->data_reloc_looks < BUSTER_WF_DATA_RELOC_LOOKS ? held : 0u;
     for (uint32_t n = 0u; n < (indexed ? words : held) && !eng->failed; n += 1u)
     {
 #if BUSTER_WF_ENABLE_TRACE
@@ -25083,7 +25085,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         eng->data_used = (uint32_t)end;
         eng->rodata_used = lv->start_rodata;
         eng->data_reloc_count = lv->start_relocs;
-        wf_data_reloc_index_drop(eng);
+        wf_data_reloc_index_cut(eng);
         eng->data_reloc_max_off = lv->start_reloc_max;
         eng->label_data_fixup_count = lv->start_labels;
         lv->reserved_end = (uint32_t)end;

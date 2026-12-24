@@ -1536,11 +1536,19 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     return idx;
 }
 
-// Forgets the index of data_relocs: they, their offsets or their count changed other than by the two functions below.
+// Forgets the index of data_relocs: they or their offsets changed other than by the functions below.
 static inline void wf_data_reloc_index_drop(WfEngine* eng)
 {
     eng->data_reloc_index_lo = 0u;
     eng->data_reloc_index_hi = 0u;
+}
+
+// Relocations at the end of data_relocs were given back: the index keeps the ones before them.
+static inline void wf_data_reloc_index_cut(WfEngine* eng)
+{
+    const uint32_t count = eng->data_reloc_count;
+    eng->data_reloc_index_hi = eng->data_reloc_index_hi < count ? eng->data_reloc_index_hi : count;
+    eng->data_reloc_index_lo = eng->data_reloc_index_lo < count ? eng->data_reloc_index_lo : count;
 }
 
 // The relocation that the index has in the 8 bytes `word`: its number from 1 on, or 0.
@@ -1571,19 +1579,24 @@ static bool wf_data_reloc_index_put(WfEngine* eng, uint32_t number)
 }
 
 // Whether the index has all relocations from data_reloc_from on, once this has added the ones it lacks: each is added once
-// for as long as the index holds. A few are found faster by looking at them, and so are those the index can't hold, two
-// in the same 8 bytes.
+// for as long as the index holds. A few are found faster by looking at them, as are all in a unit that seldom searches,
+// for which the index's first pages would cost more, and those the index can't hold, two in the same 8 bytes.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_data_reloc_index_ready_cold(WfEngine* eng)
 {
     const uint32_t count = eng->data_reloc_count;
     const uint32_t from = eng->data_reloc_from;
-    bool ready = count > from && count - from > 16u;
+    bool ready = eng->data_reloc_looks >= BUSTER_WF_DATA_RELOC_LOOKS && count > from && count - from > 16u;
     if (ready && eng->data_reloc_index == NULL)
     {
         void* const m = mmap(NULL, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         eng->data_reloc_index = m != MAP_FAILED ? (uint32_t*)m : NULL;
         ready = eng->data_reloc_index != NULL;
+        if (ready)
+        {
+            // Few of its pages are used, and the kernel takes longer to clear a huge one than all the searches of most units.
+            (void)madvise(m, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t), MADV_NOHUGEPAGE);
+        }
     }
     if (ready)
     {
@@ -1637,6 +1650,7 @@ static uint32_t wf_data_reloc_find_cold(WfEngine* eng, uint32_t data_off)
             }
 #endif
             number = eng->data_relocs[i - 1u].offset == data_off ? i : 0u;
+            eng->data_reloc_looks += eng->data_reloc_looks < BUSTER_WF_DATA_RELOC_LOOKS ? 1u : 0u;
         }
     }
     return number;
@@ -1697,11 +1711,7 @@ static void wf_data_reloc_remove_cold(WfEngine* eng, uint32_t number)
     const uint32_t last = eng->data_reloc_count;
     eng->data_relocs[number - 1u] = eng->data_relocs[last - 1u];
     eng->data_reloc_count = last - 1u;
-    if (eng->data_reloc_index_hi >= last)
-    {
-        eng->data_reloc_index_hi = last - 1u;
-        eng->data_reloc_index_lo = eng->data_reloc_index_lo < last - 1u ? eng->data_reloc_index_lo : last - 1u;
-    }
+    wf_data_reloc_index_cut(eng);
     const bool moved = number > eng->data_reloc_index_lo && number <= eng->data_reloc_index_hi;
     if (moved && !wf_data_reloc_index_put(eng, number))
     {

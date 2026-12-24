@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Arrays whose initializers come back to earlier elements by outer designators (#6254). Each has more addresses or named
-// union members than the walks look through one by one, so they find an element's by where it lies. The elements are set
+// Arrays whose initializers come back to earlier elements by outer designators (#6254). The first one has so many addresses
+// that the walks go over to finding an element's by where it lies (BUSTER_WF_DATA_RELOC_LOOKS), as they do in the others,
+// which have more than the 16 that are looked through one by one. The elements are set
 // from the first on, from the last on, and out of order; the harness prints which address or value each one ends with.
 
 #include <stdint.h>
@@ -74,6 +75,14 @@ typedef struct __attribute__((packed))
 #define IO_UNIONS_3 { IO_UP(IO_D) IO_UP(IO_SAME) [3].b = 5 }
 #define IO_PACKS { IO_UP(IO_PACKED) IO_MIXED(IO_PACKED_P) }
 
+// 512 elements, each set again.
+#define IO_8(M, i) M(i) M((i) + 1) M((i) + 2) M((i) + 3) M((i) + 4) M((i) + 5) M((i) + 6) M((i) + 7)
+#define IO_64(M, i) IO_8(M, i) IO_8(M, (i) + 8) IO_8(M, (i) + 16) IO_8(M, (i) + 24) IO_8(M, (i) + 32) IO_8(M, (i) + 40) IO_8(M, (i) + 48) IO_8(M, (i) + 56)
+#define IO_512(M) IO_64(M, 0) IO_64(M, 64) IO_64(M, 128) IO_64(M, 192) IO_64(M, 256) IO_64(M, 320) IO_64(M, 384) IO_64(M, 448)
+#define IO_MANY_X(i) [i] = &io_x[(i) % 64],
+#define IO_MANY_Y(i) [511 - (i)] = &io_y[(i) % 63],
+static int32_t* io_many[] = { IO_512(IO_MANY_X) IO_512(IO_MANY_Y) };
+
 static int32_t* io_pointers_1[] = IO_POINTERS_1;
 static int32_t* io_pointers_2[] = IO_POINTERS_2;
 static IoPair io_pairs_1[] = IO_PAIRS_1;
@@ -139,6 +148,7 @@ uint32_t io_static(uint32_t which, int32_t* out)
             }
             break;
         case 11u: n = io_put_pointers(out, &io_pairs_5[0].a, 2u * IO_COUNT(io_pairs_5)); break;
+        case 12u: n = io_put_pointers(out, io_many, IO_COUNT(io_many)); break;
         default: break;
     }
     return n;
