@@ -34,6 +34,12 @@ U cccc_five_steps(U x) { return CALLS(f_five_steps); }
 U f_external BODY(S4)
 U cbcc_external(U x) { return CALLS(f_external); }
 
+// The 17th name in 64 tokens that is called, of a function that comes later.
+static __attribute__((noinline)) U far BODY(S1)
+static U f_seventeenth(U x);
+U bbcc_seventeenth(U x) { return far(far(far(far(far(far(far(far(far(far(far(far(far(far(far(far(f_seventeenth(x))))))))))))))))); }
+static U f_seventeenth BODY(S1)
+
 // In a loop: 56.
 static U f_ten_steps BODY(S8 S2)
 U cbcc_ten_steps(U x, int n) { for (int i = 0; i < n; i++) { x = CALLS(f_ten_steps); } return x; }
@@ -58,7 +64,6 @@ U cccc_behind_do(U x) { do { x += 9u; } while (x < 5u); return SIX(f_behind_do);
 
 // A call that is left in the body counts as 12 rows more. These have 13 rows with one, 12 without, and 10 with one, and so many calls that
 // they aren't a few.
-static __attribute__((noinline)) U far BODY(S1)
 static U f_call_after_two(U x) { S2 return far(x); }
 U cccc_call_after_two(U x) { x = CALLS(f_call_after_two); return CALLS(f_call_after_two); }
 static U f_two_steps BODY(S2)
@@ -234,7 +239,7 @@ int main(void)
 {
 #define SHOW(call) printf("%s %u\n", #call, call)
     U x = 12345;
-    SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(cbcc_ten_steps(x, 7)); SHOW(cccc_eleven_steps(x, 7));
+    SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(bbcc_seventeenth(x)); SHOW(cbcc_ten_steps(x, 7)); SHOW(cccc_eleven_steps(x, 7));
     SHOW(cccc_call_after_two(x)); SHOW(cbcc_two_steps(x)); SHOW(cbcc_call_after_one(x)); SHOW(cbcc_two_calls_inside(x, 3)); SHOW(cccc_two_calls_more(x, 3));
     SHOW(cbcc_condition(x)); SHOW(cbcc_step(x)); SHOW(cbcc_do(x)); SHOW(cccc_before(x)); SHOW(cccc_behind_for(x)); SHOW(cccc_behind_while(x)); SHOW(cccc_behind_do(x)); SHOW(cbcc_fits_five(x)); SHOW(cccc_fits_not_six(x)); SHOW(cbcc_external_four(x));
     SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cccc_once_more(x));

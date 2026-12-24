@@ -73,14 +73,16 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
         uint32_t found = 0u;
         for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
         {
+            // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
             const uint64_t names = wf_inl_names(s, fn, i, true);
-            for (uint32_t part = 0u; part < 64u; part += 16u)
+            const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
+            const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
+            _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
+            if (BUSTER_UNLIKELY(here > 16u))
             {
-                const __mmask16 here = (__mmask16)(names >> part);
-                const __m512i at = _mm512_add_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm512_set1_epi32((int)(i + part)));
-                _mm512_storeu_si512((void*)(calls + found), _mm512_maskz_compress_epi32(here, at));
-                found += _mm_popcnt_u32(here);
+                _mm512_storeu_si512((void*)(calls + found + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(at, 1)), _mm512_set1_epi32((int)i)));
             }
+            found += here;
         }
         uint32_t count = 0u;
         for (uint32_t c = 0u; c < found; c += 1u)
@@ -156,7 +158,7 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         inl->mask_cap = 1u << 18;
         inl->list_cap = 1u << 16;
         inl->lane_cap = 1u << 20;
-        inl->call_cap = opt->store.tok_kind_used / 2u + 64u; // each has a name and a `(`, and a vector may lie behind the last
+        inl->call_cap = opt->store.tok_kind_used / 2u + 64u; // each has a name and a `(`, and two vectors may lie behind the last
         const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->mask_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
                              ((size_t)inl->lane_cap + mc->mod->sym_cap + inl->call_cap) * sizeof(uint32_t) + BUSTER_WF_INL_DEPTH * sizeof(WfInlBody) +
                              2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject) + (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t) + 4096u;
