@@ -166,9 +166,18 @@ static void wf_ke_cmp_imm(WfEmit* e, uint8_t width, uint8_t reg, int32_t imm)
     wf_ke_push(e, m);
 }
 
+static bool wf_ke_is_mask(uint8_t reg)
+{
+    return wf_b2_reg_rclass(reg) == WF_B2_RC_K;
+}
+
 static void wf_ke_move(WfEmit* e, uint8_t dst, uint8_t src, uint8_t width)
 {
-    if (dst != src && width > 16u)
+    if (dst != src && wf_ke_is_mask(dst))
+    {
+        wf_ke_vector(e, WF_VI_K_MOV, width, dst, src, BUSTER_WF_EMIT_NONE);
+    }
+    else if (dst != src && width > 16u)
     {
         wf_ke_vector(e, WF_VI_MOV_Q, width, dst, src, BUSTER_WF_EMIT_NONE);
     }
@@ -196,12 +205,21 @@ static void wf_ke_raw(WfEmit* e, uint64_t value, uint8_t count)
     wf_ke_push(e, m);
 }
 
-// A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here. More than 16 bytes take a
-// vector instruction.
+// The vector instruction that loads WIDTH bytes into REG or, with STORES, stores them from there: for a mask, or for more than 16 bytes.
+// WF_VI_NONE where a move that every function has does it.
+static uint32_t wf_ke_mover(uint8_t reg, uint8_t width, bool stores)
+{
+    return wf_ke_is_mask(reg) ? (stores ? (uint32_t)WF_VI_K_STORE : (uint32_t)WF_VI_K_MOV)
+           : width > 16u      ? (stores ? (uint32_t)WF_VI_STORE_Q : (uint32_t)WF_VI_LOAD_Q)
+                              : (uint32_t)WF_VI_NONE;
+}
+
+// A register or memory at [BASE + DISP]; BASE rbp is the frame, whose displacements are final here.
 static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(width > 16u ? wf_vi_op(WF_VI_LOAD_Q) : WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
-    m.cc_scale = width > 16u ? wf_vi_cs(WF_VI_LOAD_Q) : 0u;
+    const uint32_t vi = wf_ke_mover(dst, width, false);
+    WfOptPhysMop m = wf_ke_mop(vi != WF_VI_NONE ? wf_vi_op(vi) : WF_MOP2_LOAD, width, dst, base, BUSTER_WF_EMIT_NONE);
+    m.cc_scale = vi != WF_VI_NONE ? wf_vi_cs(vi) : 0u;
     m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
     m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
     m.disp = disp;
@@ -210,8 +228,9 @@ static void wf_ke_load(WfEmit* e, uint8_t width, uint8_t dst, uint8_t base, int3
 
 static void wf_ke_store(WfEmit* e, uint8_t width, uint8_t src, uint8_t base, int32_t disp)
 {
-    WfOptPhysMop m = wf_ke_mop(width > 16u ? wf_vi_op(WF_VI_STORE_Q) : WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
-    m.cc_scale = width > 16u ? wf_vi_cs(WF_VI_STORE_Q) : 0u;
+    const uint32_t vi = wf_ke_mover(src, width, true);
+    WfOptPhysMop m = wf_ke_mop(vi != WF_VI_NONE ? wf_vi_op(vi) : WF_MOP2_STORE, width, BUSTER_WF_EMIT_NONE, base, BUSTER_WF_EMIT_NONE);
+    m.cc_scale = vi != WF_VI_NONE ? wf_vi_cs(vi) : 0u;
     m.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | (base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u));
     m.src0_reg = base == BUSTER_WF_EMIT_RBP ? BUSTER_WF_EMIT_NONE : base;
     m.idx_reg = src;
@@ -1451,6 +1470,57 @@ static BUSTER_B2_OUTLINE void wf_ke_vec_own(WfEmit* e, uint32_t what, WfOptPhysM
     }
 }
 
+// VALUE's low WIDTH bytes in mask register REG: no bit and every bit without memory, the rest from the function's constants. No flag changes.
+static BUSTER_B2_OUTLINE void wf_ke_mask_const(WfEmit* e, uint8_t reg, uint64_t value, uint8_t width)
+{
+    const uint64_t every = UINT64_MAX >> (64u - 8u * width);
+    const uint64_t bits = value & every;
+    if (bits == 0u || bits == every)
+    {
+        wf_ke_vector(e, bits == 0u ? WF_VI_K_XOR : WF_VI_K_XNOR, width, reg, reg, reg);
+    }
+    else
+    {
+        WfOptPhysMop m = wf_ke_mop(wf_vi_op(WF_VI_K_MOV), width, reg, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+        m.cc_scale = wf_vi_cs(WF_VI_K_MOV);
+        m.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+        m.disp = wf_ke_pool(e, bits, 0u);
+        m.imm32 = (int32_t)BUSTER_WF_EMIT_SYM_CONSTS;
+        wf_ke_push(e, m);
+    }
+}
+
+// Vector operation WHAT with a mask, one instruction. cc_scale has the first operand's bytes. A mask gets another size by a move of that:
+// whatever writes a mask register clears the bits above, so those above a smaller mask are 0 already.
+static BUSTER_B2_OUTLINE void wf_ke_vec_mask(WfEmit* e, uint32_t what, WfOptPhysMop m)
+{
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const uint8_t from = m.cc_scale;
+    const uint8_t mask = m.idx_reg;
+    uint32_t vi = wf_vi_of_vec[what];
+    if (shape == WF_VEC_SHAPE_CMP)
+    {
+        m.width = from;
+    }
+    else if (shape == WF_VEC_SHAPE_KTEST && m.src1_reg == BUSTER_WF_EMIT_NONE)
+    {
+        // Every bit of the type is active: ZF and CF of the mask itself.
+        vi = WF_VI_K_ORTEST;
+        m.src1_reg = m.src0_reg;
+    }
+    if (mask != BUSTER_WF_EMIT_NONE && (!wf_ke_is_mask(mask) || mask == BUSTER_WF_B2_KMASK_BASE))
+    {
+        wf_ke_refuse(e, "a lane mask in a register that can't be one");
+    }
+    m.op = wf_vi_op(vi);
+    m.cc_scale = (uint8_t)(wf_vi_cs(vi) | (mask != BUSTER_WF_EMIT_NONE ? mask - BUSTER_WF_B2_KMASK_BASE : 0u));
+    m.idx_reg = BUSTER_WF_EMIT_NONE;
+    m.flags = 0u;
+    m.disp = wf_ir_vec_last_imm(what) != 0u ? (int32_t)wf_ir_vec_imm((uint32_t)m.imm32) : 0;
+    m.imm32 = 0;
+    wf_ke_push(e, m);
+}
+
 // A vector operation: one instruction, or a move between registers for a floating point value that stays in one.
 static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
 {
@@ -1462,6 +1532,10 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     if (what >= WF_VEC_COUNT)
     {
         wf_ke_refuse(e, "an unknown vector operation");
+    }
+    else if (sse == 0u && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_CMP)
+    {
+        wf_ke_vec_mask(e, what, m);
     }
     else if (sse == 0u)
     {
@@ -1750,7 +1824,7 @@ static void wf_ke_setcc(WfEmit* e, WfOptPhysMop m)
     }
 }
 
-// A choice between vector registers, which have no conditional move.
+// A choice between vector or mask registers, which have no conditional move.
 static void wf_ke_cmov(WfEmit* e, WfOptPhysMop m)
 {
     if (m.dst_reg >= BUSTER_WF_B2_XMM_BASE)
@@ -1764,7 +1838,7 @@ static void wf_ke_cmov(WfEmit* e, WfOptPhysMop m)
         }
         else
         {
-            wf_ke_move(e, m.dst_reg, m.src1_reg, m.width > 16u ? m.width : 16u);
+            wf_ke_move(e, m.dst_reg, m.src1_reg, m.width > 16u || wf_ke_is_mask(m.dst_reg) ? m.width : 16u);
         }
         wf_ke_place(e, done);
     }
@@ -2624,7 +2698,7 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_VEC] = BUSTER_WF_EMIT_X,
 };
 
-// The same for a function with wide values: some of its ops are vector instructions, and a spill slot may be a wide one.
+// The same for a function with wide values or masks: some of its moves are vector instructions, and a spill slot may be a wide one.
 static const uint8_t wf_ke_each[128] __attribute__((aligned(64))) = { [0 ... 127] = BUSTER_WF_EMIT_X };
 
 // An op of such a function that isn't expanded. Nothing else comes here but what the scalar path doesn't know.
@@ -2632,12 +2706,13 @@ static BUSTER_B2_OUTLINE void wf_ke_plain(WfEmit* e, WfOptPhysMop m)
 {
     const WfEmitAt slot = wf_ke_slot(e, m.disp);
     const int32_t disp = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u ? m.disp - e->bias : m.disp;
-    const uint32_t vi = m.op == WF_MOP2_LOAD ? WF_VI_LOAD_Q : WF_VI_STORE_Q;
+    const uint8_t moved = m.op == WF_MOP2_STORE ? m.idx_reg : m.op == WF_MOP2_SPILL_STORE ? m.src0_reg : m.dst_reg;
+    const uint32_t vi = wf_ke_mover(moved, m.width, m.op == WF_MOP2_STORE);
     if (wf_ke_special[m.op & 127u] != 0u)
     {
         wf_ke_refuse(e, "an operation the scalar path doesn't expand");
     }
-    else if (m.width <= 16u)
+    else if (vi == WF_VI_NONE)
     {
         m.disp = disp;
         wf_ke_push(e, m);
@@ -2663,7 +2738,7 @@ static BUSTER_B2_OUTLINE void wf_ke_plain(WfEmit* e, WfOptPhysMop m)
     }
     else
     {
-        wf_ke_refuse(e, "an operation on more than 16 bytes that isn't a move");
+        wf_ke_refuse(e, "an operation on a mask or on more than 16 bytes that isn't a move");
     }
 }
 
@@ -2684,7 +2759,11 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
         {
             const uint64_t value = m.op == WF_MOP2_MOV_RI32 ? (uint64_t)(int64_t)m.disp
                                                             : wf_ir_aux_pack((uint32_t)m.disp, (uint32_t)m.imm32);
-            if (m.dst_reg >= BUSTER_WF_B2_XMM_BASE)
+            if (wf_ke_is_mask(m.dst_reg))
+            {
+                wf_ke_mask_const(e, m.dst_reg, value, m.width);
+            }
+            else if (m.dst_reg >= BUSTER_WF_B2_XMM_BASE)
             {
                 wf_ke_fconst(e, m.dst_reg, value, 0u, 16u);
             }
@@ -2984,7 +3063,7 @@ static uint8_t* wf_ke_thread_base(WfOptPhysMop* m)
         default:
         {
             const uint32_t vi = m->op >= BUSTER_WF_VI_OP ? wf_vi_of(m->op, m->cc_scale) : (uint32_t)WF_VI_COUNT;
-            base = vi == WF_VI_LOAD_Q || vi == WF_VI_STORE_Q ? &m->src0_reg : NULL;
+            base = vi == WF_VI_LOAD_Q || vi == WF_VI_STORE_Q || vi == WF_VI_K_MOV || vi == WF_VI_K_STORE ? &m->src0_reg : NULL;
             break;
         }
     }
@@ -3250,11 +3329,7 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
     for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
     {
         const WfOptInst* const ins = &fn->insts[i];
-        if (wf_ir_type_is_mask(ins->ty))
-        {
-            why = "a mask in a register";
-        }
-        else if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
+        if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
         {
             why = "a local aligned to more than 16 bytes";
         }
@@ -3277,7 +3352,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.isa = isa;
     e.callee = BUSTER_WF_EMIT_NONE;
     e.stack_align = 16u;
-    e.special = b2->wide_bytes != 0u ? wf_ke_each : wf_ke_special;
+    e.special = b2->wide_bytes != 0u || b2->has_masks ? wf_ke_each : wf_ke_special;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
     e.refused = wf_ke_unsupported(mod, fn);

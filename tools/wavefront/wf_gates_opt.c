@@ -282,7 +282,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 13u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
-    { "init_walk", 52u, "", 0u },
+    { "init_walk", 61u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
