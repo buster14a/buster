@@ -526,7 +526,7 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] System V calls between compilers (#5829: 21 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
+        printf("  [self] System V calls between compilers (#5829: 24 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
                "%u pairings of clang -O0 and -O2, buster-wf-cc and buster-wf-opt -O2 PASS\n", pairs);
     }
     return ok;
@@ -608,8 +608,6 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         // -O0's code has the right value, which wf_sema checks. The optimizer doesn't support this initializer (#6168).
         { "int fine(int x) { return x + 1; }\nstruct T { int a[2], b; };\nstruct T* n(void) { static struct T s = (struct T){ { 4, 5 }, 6 }; return &s; }\n", "'n'",
           "unsupported atom token in B1 sink" },
-        { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
-          "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/opt_refusal.c", cfg->tmp_dir);
@@ -622,11 +620,10 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const bool strict = i % 2u == 0u;
         (void)unlink(obj);
         ok = wf_write_text(src, cases[i / 2u].text);
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", i / 2u == count - 1u ? "-march=x86-64-v3" : "-march=x86-64",
-                       "-c", src, "-o", obj, NULL };
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", strict ? "--opt-strict" : "--opt-report", "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
         ok = ok && (rc != 0) == strict && wf_path_exists(obj) != strict && wf_file_has(log, cases[i / 2u].function) &&
-             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'") && !wf_file_has(log, "'kept'");
+             wf_file_has(log, cases[i / 2u].reason) && !wf_file_has(log, "'fine'");
         if (!ok)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 %s must %s %s for %s (rc=%d):\n", strict ? "--opt-strict" : "--opt-report",

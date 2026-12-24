@@ -213,6 +213,55 @@ int MINE(late)(struct Memory24 a, struct Memory24 b, struct Memory24 c, struct M
     return (int)(a.a + b.b + c.c + d.a + e.b + f.c) + g * 2 + h * 3 + i * 4 + (int)k + l * 5 + m * 6 + n * 7;
 }
 
+// Past the registers, a structure that goes in them but is aligned to 16 takes the next multiple of 16, and a packed one of a long
+// double the next eightbyte (#6284).
+struct Aligned16 { __attribute__((aligned(16))) int a; };
+struct PackedX87 { long double a; } __attribute__((packed));
+long THEIRS(stacked)(long a, long b, long c, long d, long e, long f, long g, struct Int128 h, long i, struct Aligned16 j, long k, struct PackedX87 l, struct Aligned16 m);
+long MINE(stacked)(long a, long b, long c, long d, long e, long f, long g, struct Int128 h, long i, struct Aligned16 j, long k, struct PackedX87 l, struct Aligned16 m)
+{
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + (long)h.a * 8 + (long)(h.a >> 64) * 9 + i * 10 + j.a * 11 + k * 12 + (long)l.a * 13 + m.a * 14;
+}
+int THEIRS(variable_stacked)(int n, ...);
+int MINE(variable_stacked)(int n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    int r = 0;
+    for (int i = 0; i < n; i++)
+    {
+        r = r * 3 + va_arg(ap, int);
+        r = r * 3 + (int)va_arg(ap, struct Int128).a;
+        r = r * 3 + va_arg(ap, struct Aligned16).a;
+        r = r * 3 + (int)va_arg(ap, struct PackedX87).a;
+    }
+    va_end(ap);
+    return r;
+}
+
+// GNU C's empty structure takes no room. The functions called here need its address, and so many more that it waits in the frame.
+struct Empty { };
+struct Aligned96 { __attribute__((aligned(32))) int a; long b[8]; };
+int THEIRS(touch)(const void* a, long b);
+int MINE(touch)(const void* a, long b) { return a != 0 ? (int)b : 0; }
+int THEIRS(empty)(struct Aligned96 a, long b, long c, long d, long f, struct Empty e);
+int MINE(empty)(struct Aligned96 a, long b, long c, long d, long f, struct Empty e)
+{
+    int r = THEIRS(touch)(&a, a.b[1]);
+    memset(&a, 0, sizeof(a));
+    r += THEIRS(touch)(&b, b);
+    memset(&b, 0, sizeof(b));
+    r += THEIRS(touch)(&c, c);
+    memset(&c, 0, sizeof(c));
+    r += THEIRS(touch)(&d, d);
+    memset(&d, 0, sizeof(d));
+    r += THEIRS(touch)(&f, f);
+    memset(&f, 0, sizeof(f));
+    r += THEIRS(touch)(&e, 100);
+    memset(&e, 90, sizeof(e));
+    return r;
+}
+
 // Without a prototype: the default promotions, for an old-style definition and for one that has their types.
 double THEIRS(old)();
 double MINE(old)(f, c, g, s, u, d)
@@ -347,6 +396,17 @@ int MINE(run)(void)
         const signed char c = (signed char)k;
         CHECK(THEIRS(late)(m, m, m, m, m, m, c, (unsigned char)k, (short)k, k, c, c, c) == 12 + k * 2 + (k & 255) * 3 + k * 4 + k + k * 18);
     }
+    const struct Int128 whole = { ((Wide)3 << 64) + 5 };
+    const struct Aligned16 sixteen = { 7 };
+    const struct PackedX87 packed = { 11 };
+    CHECK(THEIRS(stacked)(1, 2, 3, 4, 5, 6, 7, whole, 8, sixteen, 9, packed, sixteen) == 140 + 5 * 8 + 3 * 9 + 80 + 77 + 108 + 143 + 98);
+    expected = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        expected = (((expected * 3 + i) * 3 + 5) * 3 + 7) * 3 + 11;
+    }
+    CHECK(THEIRS(variable_stacked)(3, 0, whole, sixteen, packed, 1, whole, sixteen, packed, 2, whole, sixteen, packed) == expected);
+    CHECK(THEIRS(empty)((struct Aligned96){ 5, { 5, 6 } }, 1, 2, 3, 4, (struct Empty){ }) == 6 + 10 + 100);
     float f = 1.5f, g = -2.25f;
     signed char c = -3;
     short s = -400;
