@@ -355,7 +355,8 @@ struct WfVlUnit
 // read-modify-write slice: `++`, `--` and compound assignment on integer, float and double objects in all declaration
 // forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
 // integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
-// `_Atomic` scalar of each kind by eleven kinds of expression; wf_opt_atomic reads the locks from its object (#6229).
+// `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
+// object (#6229).
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,

@@ -85,11 +85,31 @@ static void note(const void* p, unsigned long n)
     }
 #define TEST(T, n) test_##n();
 #define TEST_INTEGERS(T, n) PATHS(RUN_INTEGER, T, n)
+#define TEST_COPIED(T, n)                                                          \
+    {                                                                              \
+        RUN(T, n, "set " #n " copied", store_set_##n##_copied)                     \
+        RUN(T, n, "get " #n " copied", plain_get_##n##_copied)                     \
+        const T started = plain_start_##n##_copied(1);                             \
+        hash = 2166136261u;                                                        \
+        note(&started, sizeof(started));                                           \
+        printf("start " #n " copied %08x\n", hash);                                \
+    }
+#define TEST_ADDED(T, n)                                                           \
+    RUN(T, n, "add " #n " copied", update_add_##n##_copied)                        \
+    RUN(T, n, "post " #n " copied", update_post_##n##_copied)
+#define TEST_LOOPED(T, n)                                                          \
+    RUN(T, n, "add " #n " copied", calls_add_##n##_copied)                         \
+    RUN(T, n, "post " #n " copied", calls_post_##n##_copied)
+#define TEST_OR(T, n) RUN(T, n, "or " #n " copied", update_or_##n##_copied)
 TYPES(USE)
 
 int main(void)
 {
     TYPES(TEST)
     INTEGERS(TEST_INTEGERS)
+    TYPES(TEST_COPIED)
+    ADDED(TEST_ADDED)
+    LOOPED(TEST_LOOPED)
+    INTEGERS(TEST_OR)
     return 0;
 }

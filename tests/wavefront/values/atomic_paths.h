@@ -4,6 +4,9 @@
 
 #define TYPES(X) X(signed char, sc) X(unsigned short, us) X(int, i) X(long, l) X(_Bool, b) X(float, f) X(double, d)
 #define INTEGERS(X) X(signed char, sc) X(unsigned short, us) X(int, i) X(long, l) X(_Bool, b)
+// The types whose += and ++ are one instruction, and those that need a loop around a compare-exchange.
+#define ADDED(X) X(signed char, sc) X(unsigned short, us) X(int, i) X(long, l)
+#define LOOPED(X) X(_Bool, b) X(float, f) X(double, d)
 
 // No unit has an object of these structs at file scope, so nothing lays them out before the functions.
 #define STRUCTS(T, n)           \
@@ -59,3 +62,20 @@ TYPES(STRUCTS)
 #define DECLARE_INTEGERS(T, n) PATHS(DECLARE_INTEGER, T, n)
 TYPES(DECLARE_ALL)
 INTEGERS(DECLARE_INTEGERS)
+
+// The accesses that always_inline functions make.
+#define DECLARE_COPIED(T, n)                   \
+    T store_set_##n##_copied ARGUMENTS(T, n);  \
+    T plain_get_##n##_copied ARGUMENTS(T, n);  \
+    T plain_start_##n##_copied(T x);
+#define DECLARE_ADDED(T, n)                    \
+    T update_add_##n##_copied ARGUMENTS(T, n); \
+    T update_post_##n##_copied ARGUMENTS(T, n);
+#define DECLARE_LOOPED(T, n)                   \
+    T calls_add_##n##_copied ARGUMENTS(T, n);  \
+    T calls_post_##n##_copied ARGUMENTS(T, n);
+#define DECLARE_OR(T, n) T update_or_##n##_copied ARGUMENTS(T, n);
+TYPES(DECLARE_COPIED)
+ADDED(DECLARE_ADDED)
+LOOPED(DECLARE_LOOPED)
+INTEGERS(DECLARE_OR)
