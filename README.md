@@ -30,6 +30,12 @@ A current bug to reproduce in ten minutes:
   ([#6135](https://github.com/buster14a/buster/issues/6135)): a
   [design](docs/cxx-rust-frontends.md) with measurements. Its first step, C++
   text, is being built. Nothing here compiles C++ or Rust yet.
+- **More hosts and targets**
+  ([#6265](https://github.com/buster14a/buster/issues/6265)): designs for
+  [the structure](docs/structure.md) that they need, for
+  [other hosts](docs/hosts.md) and for [AArch64 Linux](docs/targets.md) as a
+  target. Everything here runs on Linux x86-64 with AVX-512 and writes code for
+  x86-64 Linux so far.
 - **The linker**: `build/compiler link-foreign` and the standalone
   `build/buster-ld`, a separate executable, with the link representation, the
   object import, the foreign linker and the executable writer

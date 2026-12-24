@@ -6,8 +6,8 @@ guides under `docs/commands/`; do not maintain parallel copies.
 
 ## Goal and scope
 
-Build a new C compiler whose **implementation runs on Linux/x86-64, tuned for
-AMD Zen 5**, with heavy, deliberate use of SIMD intrinsics. Optimize both
+Build a new C compiler whose **implementation runs on Linux/x86-64 first, tuned
+for AMD Zen 5**, with heavy, deliberate use of SIMD intrinsics. Optimize both
 single-threaded compile throughput and useful multicore scaling while preserving
 C correctness and generated-program quality.
 
@@ -52,7 +52,9 @@ the earlier C compile path was deleted in
 front ends are being added to the same engine, one approved step at a time
 ([#6135](https://github.com/buster14a/buster/issues/6135),
 [design](docs/cxx-rust-frontends.md)). They leave C's objects unchanged and its
-speed within 1%.
+speed within 1%. A new [structure](docs/structure.md), more
+[hosts](docs/hosts.md) and more [targets](docs/targets.md) come one step at a
+time ([#6265](https://github.com/buster14a/buster/issues/6265)).
 
 This is a fresh compiler, not a compatibility branch of `buster14a/buster-legacy`.
 Do not inherit that repository's frameworks, historical token parsers, CI
@@ -135,8 +137,11 @@ x86-64-v3 version that
 [#5672](https://github.com/buster14a/buster/issues/5672) is building (until
 then such a CPU is refused by name, not by SIGILL). Never dispatch per
 function or inside compiler hot paths.
-Do not add other host operating systems. Broader output targets and extra
-applications are outside the current scope.
+Other hosts and output targets come only by the steps of
+[docs/hosts.md](docs/hosts.md) and [docs/targets.md](docs/targets.md)
+([#6265](https://github.com/buster14a/buster/issues/6265)): the owner starts the
+host steps' sessions, and each target step starts only when the owner says so.
+Extra applications are outside the current scope.
 
 ## Repository identity
 
@@ -251,9 +256,10 @@ sorting and segmented scans, bitsets, nearest-smaller-values and pointer
 jumping. Each function has one
 implementation, the vector one: no scalar twin, oracle or `--scalar` mode
 ([#2924](https://github.com/buster14a/buster/issues/2924)); tests use external
-oracles, frozen outputs or semantic checks. The x86-64-v3 version compiles the
-same source through a shim; an AVX2 kernel beside an AVX-512 one needs the
-owner's approval on its own issue (#5672).
+oracles, frozen outputs or semantic checks. Versions for other CPUs compile the
+same source through [the vector layer](docs/hosts.md#the-vector-layer). An AVX2
+kernel beside an AVX-512 one is written only if the owner picks it from the
+ranked list of that document's step Host 4.
 
 No stage is assumed inherently sequential. Where C fixes an order (macro state,
 typedef visibility), vectorize within each step and keep the ordered part small.
@@ -306,8 +312,9 @@ themselves: `tailscale ssh david@benchpress` ([guide](docs/commands/benchpress.m
 The runner hooks take the same lock; sessions and CI wait alike. Hold it **per
 run, never around a series of runs**: CI times out waiting after 10 minutes.
 One paired comparison, base and head interleaved, counts as one run when the
-whole hold stays under about 2 minutes. Keep PR jobs short. Benchmark timings
-come from this host under that lock, not cloud runners or the owner's desktop.
+whole hold stays under about 2 minutes. Keep PR jobs short. Timings of the Zen 5
+version come from this host under that lock, not cloud runners or the owner's
+desktop. GitHub's runners may time the other [hosts](docs/hosts.md).
 The `cores` queue doesn't replace it.
 
 Read [CI and benchmark selection](docs/commands/ci.md) before changing gates,
@@ -413,6 +420,7 @@ index](docs/commands/README.md#detailed-sections).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
+- `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `executable.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
