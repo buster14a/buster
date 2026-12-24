@@ -220,7 +220,8 @@ static inline struct Rounded round_all(double x, double square)
 }
 
 // The same operands again and again in one function, with another rounding mode each time. The statements aren't volatile, so a compiler may
-// give all of them the first one's results, as clang and gcc do at -O2. Ours keeps each in its place, and its flags with it.
+// give all of them the first one's results, as clang and gcc do at -O2. Ours keeps each in its place, and its flags with it. So the
+// reference has to be clang's code at -O0, and the harness checks every result by itself as well.
 void plain_modes(double x, double square, struct Rounded* to)
 {
     change_mode(1);

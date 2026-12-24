@@ -3,6 +3,7 @@
 // Prints what every function of asm_atomics.c returns and leaves behind, and runs its locks and updates in four threads; the values suite
 // builds this with clang.
 #include <fenv.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -63,6 +64,36 @@ int take_flags(void)
     return flags;
 }
 
+// Whether X as an integer is GOT in MODE, from the integer below it, which floor() has exactly.
+static int whole_is_right(double x, int mode, long got)
+{
+    const double low = floor(x);
+    const double part = x - low;
+    const int up = mode == 0 ? part > 0.5 || (part == 0.5 && fmod(low, 2.0) != 0.0) : mode == 2 ? part > 0.0 : mode == 3 && x < 0.0 && part > 0.0;
+    return fabs(x) >= 0x1p63 ? got == LONG_MIN : got == (long)low + up;
+}
+
+// Whether ROOT is SQUARE's in MODE: the number before it and the one after it lead to the bounds of what rounds to it. They have a bit more
+// than a double, and the sign of fmal() is exact.
+static int root_is_right(long double square, int mode, long double before, long double root, long double after)
+{
+    const long double low = mode == 0 ? (before + root) / 2.0L : mode == 2 ? before : root;
+    const long double high = mode == 0 ? (root + after) / 2.0L : mode == 2 ? root : after;
+    const long double below = fmal(low, low, -square), above = fmal(high, high, -square);
+    return isinf(square) ? isinf(root) : (mode == 2 ? below < 0.0L : below <= 0.0L) && (mode == 0 || mode == 2 ? above >= 0.0L : above > 0.0L);
+}
+
+static int rounded_is_right(double x, double square, int mode, const struct Rounded* r)
+{
+    // The floats come from C's conversions, which round by the mode as well.
+    change_mode(mode);
+    const volatile float f = (float)x, g = (float)square;
+    change_mode(0);
+    return whole_is_right(x, mode, r->whole) && whole_is_right(f, mode, r->wholef) &&
+           root_is_right(square, mode, nextafter(r->root, 0.0), r->root, nextafter(r->root, INFINITY)) &&
+           root_is_right(g, mode, nextafterf(r->rootf, 0.0f), r->rootf, nextafterf(r->rootf, INFINITY));
+}
+
 #define THREADS 4
 #define ROUNDS 20000
 static pthread_barrier_t together;
@@ -121,10 +152,17 @@ int main(void)
     for (int i = 0; i < 8; i += 1)
     {
         struct Rounded r[7];
-        plain_modes(reals[i], reals[i] * reals[i] + 2.0, r);
+        const double square = reals[i] * reals[i] + 2.0;
+        static const int order[7] = { 1, 2, 0, 0, 1, 2, 3 };
+        plain_modes(reals[i], square, r);
         printf("modes");
         for (int k = 0; k < 7; k += 1)
         {
+            if (!rounded_is_right(reals[i], square, order[k], &r[k]))
+            {
+                printf("\n%a in mode %d is wrong: %ld %ld %a %a\n", reals[i], order[k], r[k].whole, r[k].wholef, r[k].root, (double)r[k].rootf);
+                return 4;
+            }
             printf(" %ld %ld %a %a %x", r[k].whole, r[k].wholef, r[k].root, (double)r[k].rootf, r[k].flags);
         }
         printf("\n");

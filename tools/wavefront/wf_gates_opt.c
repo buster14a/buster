@@ -371,7 +371,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     }
     char* const log = path[LOG];
     char* const std = strcmp(name, "asm_ident") == 0 ? "-std=c17" : "-std=gnu17"; // its identifier is GNU C's keyword
-    char* cc_ref[] = { (char*)cfg->clang_bin, std, "-w", "-c", unit, "-o", path[REF], NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", std, "-w", "-c", unit, "-o", path[REF], NULL };
     char* cc_main[] = { (char*)cfg->clang_bin, std, "-w", "-c", harness, "-o", path[HARNESS], NULL };
     char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, std, "-w", "-O2", "--opt-verify", "--opt-report", "-c", unit, "-o", path[OPT], NULL };
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
@@ -1357,6 +1357,7 @@ struct WfOptAccesses
     uint32_t seen[BUSTER_WF_OPT_ACCESSES];
     uint32_t right[BUSTER_WF_OPT_ACCESSES];
     char wrong[BUSTER_WF_OPT_ACCESSES][128]; // the first that isn't right
+    uint32_t rounded;                        // instructions of plain_modes that round
     bool ok;                                 // the object could be read to its end
 };
 
@@ -1415,6 +1416,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
         }
         else
         {
+            const bool rounds = strstr(line, "\tcvtsd2si ") != NULL || strstr(line, "\tcvtss2si ") != NULL || strstr(line, "\tsqrtsd ") != NULL || strstr(line, "\tsqrtss ") != NULL;
+            found.rounded += rounds && strcmp(fn, "plain_modes") == 0 ? 1u : 0u;
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
@@ -1504,6 +1507,12 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
         snprintf(src, sizeof(src), "%s/tests/wavefront/values/%s.c", cfg->repo, name);
         char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
         const WfOptAccesses found = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? wf_opt_count_atomic(cfg, obj, log) : (WfOptAccesses){ 0 };
+        // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
+        if (i >= runs && strcmp(o[0], "-O2") == 0 && found.rounded != 16u)
+        {
+            fprintf(stderr, "[self] FAIL: %s -O2 on values/%s.c: plain_modes has %u instructions that round, and 16 are expected\n", driver, name, found.rounded);
+            ok = false;
+        }
         for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
         {
             const WfOptAccess* const a = &wf_opt_accesses[k];
