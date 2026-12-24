@@ -50,6 +50,24 @@ int st_outer = 9 ST_OUTER;
 int st_blank_splice = 7; \   
 int st_after_splice = 8;
 
+// Control bytes (#5914). A blank one (VT, FF, a CR LF end) before a '#' leaves it a directive; a stray one does not, so
+// the discarded argument below opens no group. Literals, comments and skipped groups keep any of them.
+#define ST_VT 1
+#define ST_FF 1
+ #define ST_BOTH 1
+#if !ST_VT || !ST_FF || !ST_BOTH
+#error a directive behind a blank control byte was not read
+#endif
+ST_DROP(
+#if 0
+)
+/* #if 0 */ // #if 0
+#if 0
+#endif
+ @
+#endif
+int st_control_literals = sizeof("##") + '';
+
 int st_sum(void)
 {
     // @ in a comment inside a function
