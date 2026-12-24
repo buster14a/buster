@@ -5237,7 +5237,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
 // if it has no body.
 BUSTER_WF_COLD
 static uint32_t wf_open_nested_cold(
-    WfEngine* eng, WfStructFrame* stk, uint32_t sp, uint32_t scan, uint32_t limit, uint32_t lead_align, bool lead_packed, WfTyEx lead_ex, uint32_t tag_scope)
+    WfEngine* eng, WfStructFrame* stk, uint32_t sp, uint32_t scan, uint32_t limit, uint32_t lead_align, bool lead_packed, uint32_t tag_scope)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -5297,6 +5297,12 @@ static uint32_t wf_open_nested_cold(
         }
         body = after_kw + 1u;
         nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
+        // The qualifiers in front of the keyword, but not what an attribute there holds. The loop over the members keeps none: few have a body.
+        WfTyEx lead_ex = 0u;
+        for (uint32_t q = scan; q > 0u && kinds[q - 1u] != WF_TOK_SEMI && kinds[q - 1u] != WF_TOK_LBRACE && kinds[q - 1u] != WF_TOK_RBRACE; q -= 1u)
+        {
+            lead_ex |= eng->tile->paren_depth[q - 1u] == eng->tile->paren_depth[scan] ? wf_tyex_qual(kinds[q - 1u]) : 0u;
+        }
         stk[sp] = (WfStructFrame){
             .sid = nsid,
             .bit_off = 0u,
@@ -5395,10 +5401,8 @@ static void wf_parse_struct_body_cold(
 
         // Check for nested inline `struct [tag] { ... }` or `union [tag] { ... }`!
         uint32_t scan = p;
-        WfTyEx lead_ex = 0u;
         while (scan < limit && (kinds[scan] == WF_TOK_KW_CONST || kinds[scan] == WF_TOK_KW_VOLATILE || kinds[scan] == WF_TOK_KW_EXTENSION))
         {
-            lead_ex |= wf_tyex_qual(kinds[scan]);
             scan += 1u;
             // Attributes in front of the qualifiers were read above, so any here follow one.
             if (BUSTER_UNLIKELY(scan < limit && (kinds[scan] == WF_TOK_KW_ATTRIBUTE || kinds[scan] == WF_TOK_KW_ALIGNAS)))
@@ -5410,7 +5414,7 @@ static void wf_parse_struct_body_cold(
         }
         if (scan < limit && (kinds[scan] == WF_TOK_KW_STRUCT || kinds[scan] == WF_TOK_KW_UNION))
         {
-            const uint32_t body = wf_open_nested_cold(eng, stk, sp, scan, limit, lead_align, lead_packed, lead_ex, tag_scope);
+            const uint32_t body = wf_open_nested_cold(eng, stk, sp, scan, limit, lead_align, lead_packed, tag_scope);
             if (body != 0u)
             {
                 sp += 1u;
