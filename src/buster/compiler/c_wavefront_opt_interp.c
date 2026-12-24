@@ -2402,6 +2402,9 @@ static uint64_t wf_interp_x86(uint32_t insn, uint32_t bits, uint64_t a, uint64_t
         case WF_X86_BSWAP:
             r = __builtin_bswap64(a) >> (64u - bits);
             break;
+        case WF_X86_FS0:
+            __asm__("mov %%fs:0, %0" : "=r"(r)); // the interpreter's own thread's, which the code it is compared with has, too
+            break;
         case WF_X86_BZHI:
             r = (b & 0xFFu) < bits ? a & ((UINT64_C(1) << (b & 0xFFu)) - 1u) : a;
             break;
@@ -2650,6 +2653,68 @@ static void wf_interp_x86_sys(WfInterpState* st, uint32_t word, uint64_t at)
     {
         wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "an instruction with fixed registers");
     }
+}
+
+// What the kernel answers to the system call WORDS, its number and then COUNT - 1 arguments. The interpreter asks the kernel itself, on
+// copies of the memory, but only for calls that do nothing else than what this knows of:
+//   - a number that no call has;
+//   - rt_sigprocmask without a new mask: the old one goes to the third argument, and the fourth says how long it is;
+//   - futex's FUTEX_WAKE_OP on two words that nobody waits for: the fifth argument's changes as the sixth says.
+// Between them, the last two show every argument that is in a wrong register. Any other call is refused. The two interpreters share it.
+static uint64_t wf_interp_syscall(WfInterpState* st, const uint64_t* words, uint32_t count)
+{
+    enum
+    {
+        RT_SIGPROCMASK = 14,
+        FUTEX = 202,
+        WAKE_OP_PRIVATE = 5 | 128,
+    };
+    const uint64_t number = words[0];
+    uint64_t a[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint64_t copy[2] = { 0u, 0u };
+    uint64_t back = 0u; // where the second copy goes
+    uint32_t bytes = 0u;
+    bool knows = false;
+    memcpy(a, words + 1, ((size_t)count - 1u) * sizeof(uint64_t));
+    if (number >= 4096u && number < (UINT64_C(1) << 30))
+    {
+        knows = true;
+    }
+    else if (number == RT_SIGPROCMASK && count == 5u && a[1] == 0u)
+    {
+        back = a[2];
+        bytes = back != 0u ? 8u : 0u;
+        a[2] = back != 0u ? (uint64_t)(uintptr_t)&copy[1] : 0u;
+        knows = true;
+    }
+    else if (number == FUTEX && count == 7u && a[1] == WAKE_OP_PRIVATE && ((a[0] | a[4]) & 3u) == 0u)
+    {
+        back = a[4];
+        bytes = 4u;
+        knows = wf_interp_mem_read(st, a[0], (uint8_t*)&copy[0], bytes) && wf_interp_mem_read(st, back, (uint8_t*)&copy[1], bytes);
+        a[0] = (uint64_t)(uintptr_t)&copy[0];
+        a[4] = (uint64_t)(uintptr_t)&copy[1];
+    }
+    uint64_t result = number;
+    if (knows)
+    {
+        register uint64_t r10 __asm__("r10") = a[3];
+        register uint64_t r8 __asm__("r8") = a[4];
+        register uint64_t r9 __asm__("r9") = a[5];
+        __asm__ volatile("syscall" : "+a"(result) : "D"(a[0]), "S"(a[1]), "d"(a[2]), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+        if ((int64_t)result >= 0 && bytes != 0u)
+        {
+            (void)wf_interp_mem_write(st, back, (const uint8_t*)&copy[1], bytes);
+        }
+        wf_interp_trace_push(st, WF_TRACE_SYSCALL, 0u, (uint16_t)count, 0u, number, result, 0u);
+    }
+    else if (st->res->ok)
+    {
+        char why[96];
+        (void)snprintf(why, sizeof(why), "strict refusal: system call %llu", (unsigned long long)number);
+        wf_interp_fail(st, WF_INTERP_ERR_UNALLOWED_EXTERN, why);
+    }
+    return result;
 }
 
 // The result of vec.un or vec.bin with the low aux word WORD on 16 bytes, and in *SR its undefined bits, from A and B and theirs.
@@ -3898,6 +3963,14 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_X86_NUL:
+            {
+                bool defined = false;
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = wf_interp_x86(wf_ir_aux_lo(aux->imm_u64), 64u, 0u, 0u, &defined);
+                break;
+            }
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
             case WF_IR_OP_VEC_CMP:
@@ -4641,8 +4714,23 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_SYSCALL:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                uint64_t words[BUSTER_WF_IR_SYSCALL_ARGS] = { 0u };
+                bool given = cnt != 0u && cnt <= BUSTER_WF_IR_SYSCALL_ARGS;
+                for (uint32_t k = 0u; k < cnt && given; k += 1u)
+                {
+                    given = wf_interp_require_defined(&st, &vals[fn->call_args[off + k]], "a system call's argument");
+                    words[k] = vals[fn->call_args[off + k]].v.u64;
+                }
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = given ? wf_interp_syscall(&st, words, cnt) : 0u;
+                break;
+            }
             case WF_IR_OP_CALL:
-            case WF_IR_OP_CALL_HELPER:
             case WF_IR_OP_CALL_IND:
             {
                 const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
